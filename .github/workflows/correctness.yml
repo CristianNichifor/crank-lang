@@ -100,6 +100,62 @@ jobs:
       arch: arm64
       machine: aarch64
       phase: wasmtime
+  code-changes:
+    name: code changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Detect changes outside documentation
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          base=$PUSH_BASE
+          if [ "$EVENT" = pull_request ]; then base=$PR_BASE; fi
+          # A manual run, a new branch or an unknown base checks everything.
+          if [ "$EVENT" = workflow_dispatch ] || ! git cat-file -e "${base:-0000000}^{commit}" 2>/dev/null; then
+            echo code=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$base"...HEAD | grep -Ev '^(docs/|LICENSE)|\.md$' || true)
+          if [ -n "$changed" ]; then echo code=true; else echo code=false; fi >> "$GITHUB_OUTPUT"
+  kernel-k0:
+    name: kernel K0 checks (x64)
+    needs: code-changes
+    if: ${{ needs.code-changes.outputs.code == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Restore pinned reference compiler archive cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/unified-reference-archives
+          key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+      - name: Install LLVM and pinned reference compilers
+        run: bash scripts/ci_bootstrap.sh
+      # GCC comes from build-essential in ci_bootstrap.sh, a second compiler
+      # family whose UBSan reads the same emitted C.
+      - name: GCC UBSan over the differential corpus
+        run: python kernel_k0_checks.py ubsan --jobs 4
+      - name: Emitted C is identical from two checkout paths
+        run: python kernel_k0_checks.py reproducible
   correctness-x64:
     name: correctness (x64)
     if: ${{ always() }}

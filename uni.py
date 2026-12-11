@@ -228,7 +228,9 @@ def main():
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
-                   help="Freestanding requires --target wasm and prohibits host I/O and allocation")
+                   help="Freestanding requires --target wasm or native and prohibits host I/O and allocation")
+    s.add_argument("--no-trap", action="store_true",
+                   help="Reject every operation that could trap unless proven safe (E720)")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
                    help="Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
@@ -356,7 +358,7 @@ def main():
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
-                                     _owned_lowering=True)
+                                     _owned_lowering=True, no_trap=args.no_trap)
             else:
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,
@@ -364,7 +366,7 @@ def main():
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu,
-                                     foreign_headers=args.foreign_header)
+                                     foreign_headers=args.foreign_header, no_trap=args.no_trap)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

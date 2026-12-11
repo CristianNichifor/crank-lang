@@ -1,0 +1,6 @@
+module base.wrapping
+
+// The wrapping_add intrinsic under a name base.atomic does not shadow.
+export fn sum(comptime T: Type, left: T, right: T) -> T {
+    return wrapping_add(left, right)
+}

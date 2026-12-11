@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -22,12 +22,17 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
+from native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
+                                 reject_kernel_atomics, reject_kernel_providers)
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
+# Marks a helper set whose bodies need __multi3 on wasm32. It lives in the
+# helper set so a reused cached body brings it along with its other helpers.
+WIDE_MULTIPLY = ("__multi3", "")
 WASM_MULTI3 = r"""#ifdef __wasm__
 /* Clang folds the checked 64-bit product test into a 128-bit multiply that
    wasm32 lowers to compiler-rt's __multi3, which this freestanding link lacks. */
@@ -43,6 +48,9 @@ __int128 __multi3(__int128 a, __int128 b) {
 }
 #endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
+
+_ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
+_WRAP_UNSIGNED = {"i32": "uni_u32", "u32": "uni_u32", "u8": "uni_u8", "i64": "uni_u64", "u64": "uni_u64", "usize": "uni_u64"}
 
 class CBackend:
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
@@ -111,7 +119,19 @@ class CBackend:
     def fresh(self, prefix="v"):
         self.counter += 1
         return f"u_{prefix.replace('@', '_')}_{self.counter}"
-    def line(self, text): self.lines.append("    " * self.indent + text)
+    no_trap = False
+    trap_site = None
+    def site_expr(self, n):
+        """expr() for a no-trap build: an emitted check is charged to the
+        innermost expression being lowered, so E720 points at the operator."""
+        outer, self.trap_site = self.trap_site, n
+        try:
+            return CBackend.expr(self, n)
+        finally:
+            self.trap_site = outer
+    def line(self, text):
+        if self.no_trap: reject_trap_site(text, self.trap_site)
+        self.lines.append("    " * self.indent + text)
     def ctype(self, ty):
         if ty.name in CTYPES: return CTYPES[ty.name]
         c_spelling = self.c_boundary_ctype(ty)
@@ -243,6 +263,35 @@ class CBackend:
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def atomic_body(self, fn, signature):
+        """Native C11 body of a base:atomic operation on the cell's storage, else None."""
+        match = _ATOMIC_OPERATION.search(fn.value)
+        if not fn.attrs.get("base_atomic") or match is None or fn.value in self.internal_results: return None
+        params = {p.value: p for p in fn.attrs["params"]}
+        target = params["target"]
+        typed = params.get("value") or params.get("expected")
+        value_type = self.ctype(typed.attrs["type"] if typed else fn.attrs["return"])
+        by_pointer = target.attrs["mutable"] or target.attrs.get("readonly")
+        storage = "&arg_target->f_value" if by_pointer else "&arg_target.f_value"
+        # GCC/Clang __atomic builtins need no header, so a native freestanding
+        # object can hold an atomic cell too (E721 checks every header).
+        cell = f"({'const ' if target.attrs.get('readonly') else ''}{value_type} *){storage}"
+        # Order.relaxed is the first variant (tag 1); every other member is at least seq_cst-safe.
+        def order(name): return f"(arg_{name}.tag == 1 ? __ATOMIC_RELAXED : __ATOMIC_SEQ_CST)"
+        operation = match.group(1)
+        if operation == "load": return f"return __atomic_load_n({cell}, {order('order')});"
+        if operation == "store": return f"__atomic_store_n({cell}, arg_value, {order('order')});"
+        if operation == "swap": return f"return __atomic_exchange_n({cell}, arg_value, {order('order')});"
+        if operation == "wrapping_add": return f"return __atomic_fetch_add({cell}, arg_value, {order('order')});"
+        result = self.ctype(fn.attrs["return"])
+        return (f"{value_type} observed = arg_expected; "
+                f"uni_u8 swapped = __atomic_compare_exchange_n({cell}, &observed, arg_desired, 0, "
+                f"{order('success')}, {order('failure')}); "
+                f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
+    def lower_atomic(self, signature, body, atomic):
+        """Compiler __atomic builtins on native; Wasm memory is not shared, so it keeps the plain body."""
+        plain = body.removeprefix(signature).lstrip("\n")
+        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain}\n#endif"
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
@@ -592,6 +641,11 @@ class CBackend:
             result = self.length(v, base) if n.value == "len" and base.name in {"array", "slice", "buffer", "str"} else f"({v}).f_{n.value}"
             return self.temporary(ty, result)
         if k == "index": return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
+        if k == "cast" and n.attrs.get("volatile_access") == "read" and self.profile == "freestanding":
+            # ptr.read_volatile: one volatile load, not the hosted access trap.
+            pointer = n.children[0].children[1].children[0].children[0]
+            address = self.expr(pointer)
+            return self.temporary(ty, f"(*(volatile {self.ctype(ty)} *)(__UINTPTR_TYPE__)({address}))")
         if k == "cast":
             if "target_pointer_words" in n.attrs:
                 # A pointer is one target word: sizeof(void *) is 4 on wasm32, 8 on native.
@@ -629,6 +683,7 @@ class CBackend:
             elif id(n) in self.call_count_sums:
                 # Wrapping, so even the unreachable overflow stays defined.
                 result = f"({self.ctype(ty)})((uni_u64){a} + (uni_u64){b})"
+            elif self.no_trap and proven_operator(n, ty.name): result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
@@ -801,7 +856,83 @@ class CBackend:
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
+    def numeric_intrinsic(self, name, values, ty, args=()):
+        """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
+        if name == "float.sqrt":
+            # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
+            return self.temporary(ty, f"__builtin_elementwise_sqrt({values[0]})")
+        if name.startswith("int.checked_"):
+            # The overflow flag feeds the error result directly: one jo/jc branch, no call.
+            operation = name.removeprefix("int.checked_")
+            if operation == "mul" and ty.elem.name in {"i64", "u64"}: self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"if (__builtin_{operation}_overflow({values[0]}, {values[1]}, &{result}.value)) "
+                      f"{{ {result}.failed=1; {result}.error={self.text('integer overflow')}; }}")
+            return result
+        bits = int(ty.name[1:])
+        ctype, unsigned = self.ctype(ty), f"uni_u{bits}"
+        a = f"({unsigned})({values[0]})"
+        suffix = "ll" if bits == 64 else ""
+        if name == "int.count_ones": return self.temporary(ty, f"({ctype})__builtin_popcount{suffix}({a})")
+        if name in {"int.leading_zeros", "int.trailing_zeros"}:
+            builtin = "__builtin_clz" if name == "int.leading_zeros" else "__builtin_ctz"
+            word = self.temporary(Ty(f"u{bits}"), a)
+            return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}) : {bits})")
+        if name == "int.byte_swap": return self.temporary(ty, f"({ctype})__builtin_bswap{bits}({a})")
+        maximum = f"({ctype})(({unsigned})~({unsigned})0{' >> 1' if ty.name.startswith('i') else ''})"
+        if name.startswith("int.saturating_"):
+            x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
+            operation = name.removeprefix("int.saturating_")
+            if ty.name.startswith("u"): clamp = "0" if operation == "sub" else maximum
+            else:
+                negative = f"({x} < 0) != ({y} < 0)" if operation == "mul" else f"{x} < 0"
+                clamp = f"({negative}) ? ({ctype})(-{maximum} - 1) : {maximum}"
+            if operation == "mul" and bits == 64: self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, "0")
+            self.line(f"if (__builtin_{operation}_overflow({x}, {y}, &{result})) {result} = {clamp};")
+            return result
+        if name in {"int.floor_div", "int.floor_rem"}:
+            x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
+            self.line(f"if ({y} == 0) uni_trap();")
+            if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
+            if name == "int.floor_div":
+                self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) uni_trap();")
+                quotient = self.temporary(ty, f"{x} / {y}")
+                self.line(f"if ({x} % {y} != 0 && (({x} ^ {y}) < 0)) {quotient} -= 1;")
+                return quotient
+            # MIN % -1 is 0 here as with %, and must not reach the hardware remainder.
+            remainder = self.temporary(ty, f"{y} == -1 ? 0 : {x} % {y}")
+            self.line(f"if ({remainder} != 0 && (({remainder} ^ {y}) < 0)) {remainder} += {y};")
+            return remainder
+        b = f"({unsigned})({values[1]})"
+        count = literal_count(args, bits)
+        if count is None and name in INT_COUNT_INTRINSICS:
+            count = self.temporary(Ty(f"u{bits}"), b)
+            self.line(f"if ({count} >= {bits}) uni_trap();")
+        if name == "int.wrapping_shift_left":
+            return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
+        if name in {"int.rotate_left", "int.rotate_right"}:
+            direction = "left" if name == "int.rotate_left" else "right"
+            return self.temporary(ty, f"({ctype})__builtin_rotate{direction}{bits}({a}, {count})")
+        op = {"int.wrapping_add": "+", "int.wrapping_sub": "-", "int.wrapping_mul": "*"}[name]
+        # Promote through uni_u64 so a 32-bit product never becomes signed int arithmetic.
+        return self.temporary(ty, f"({ctype})({unsigned})((uni_u64){a} {op} (uni_u64){b})")
+
+    def volatile_store(self, n):
+        """ptr.write_volatile in a freestanding build: one volatile store.
+
+        The checker's tree is assert(1 / ((address - address) + value * 0) == 0);
+        its operands are taken from there so the hosted trap is never emitted.
+        """
+        divisor = n.children[1].children[0].children[1]
+        pointer = divisor.children[0].children[0].children[0]
+        value = divisor.children[1].children[0].children[0]
+        address, stored = self.expr(pointer), self.expr(value)
+        self.line(f"*(volatile {self.ctype(self.ty(value))} *)(__UINTPTR_TYPE__)({address}) = {stored};")
+        return "0"
     def call(self, n):
+        if n.attrs.get("volatile_access") == "write" and self.profile == "freestanding":
+            return self.volatile_store(n)
         ty = self.ty(n)
         if n.attrs.get("indirect"):
             callee, *args = n.children
@@ -835,6 +966,15 @@ class CBackend:
         if name in {"arena_remaining", "arena_reset"}:
             arena = self.place(args[0].children[0])
             return self.temporary(ty, f"uni_{name}({arena})")
+        if name == "arena_from_address":
+            base, count = self.expr(args[0]), self.expr(args[1])
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            if self.profile == "freestanding":
+                self.line(f"{result}.value=uni_arena_from_slice((unsigned char *)(__UINTPTR_TYPE__)({base}), {count});")
+            else:
+                self.line(f"(void){base}; (void){count};")
+            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            return result
         if name == "arena_from_slice":
             backing = args[0].children[0]
             pointer = self.byte_storage(backing)
@@ -930,9 +1070,11 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
-            return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+            unsigned = _WRAP_UNSIGNED.get(ty.name, "uni_u64") if name == "wrapping_add" else "uni_u64"
+            return self.temporary(ty, f"({self.ctype(ty)})(({unsigned})({a}) {'+' if name == 'wrapping_add' else '*'} ({unsigned})({b}))")
         if name in {"load_u64_le", "load_u32_le"}:
             width = 8 if name == "load_u64_le" else 4
             source, at = self.eager(args)
@@ -1284,6 +1426,7 @@ class CBackend:
             self.destroy(owner.value, owner.ty)
 
     def stmt(self, n):
+        if self.no_trap: self.trap_site = n
         scope = self.scopes.current
         start = scope.mark()
         self.emit_statement(n)
@@ -1436,9 +1579,10 @@ class CBackend:
         return "\n".join(lines)
     def helper_source(self):
         lines = []
-        if any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in self.helpers):
+        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY)
+        if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
             lines.append(WASM_MULTI3)
-        for ty, operator in sorted(self.helpers):
+        for ty, operator in arithmetic:
             plan = plan_arithmetic(operator, ty)
             op, c = plan.kind.value, CTYPES[ty]
             checks = {check.kind: check for check in plan.checks}
@@ -1595,6 +1739,9 @@ class CBackend:
             if self._function_emission_reuse is not None:
                 emitted_helpers = set(self.helpers)
                 self.helpers = helper_accumulator | emitted_helpers
+            atomic = self.atomic_body(fn, signature)
+            if atomic is not None:
+                body = self.lower_atomic(signature, body, atomic)
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
@@ -1646,6 +1793,9 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
+        if self.no_trap:
+            # The arena runtime refuses instead of trapping (c_arena_runtime.h).
+            header = "#define UNI_NO_TRAP 1\n" + header
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
@@ -1705,6 +1855,17 @@ class CBackend:
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
+def reject_trapping_operations(checker, profile):
+    """Raise E720 for the first operation a no-trap build cannot prove safe.
+
+    Other backends call this so one emitter decides what counts as proven."""
+    emitter = CBackend(checker, profile=profile)
+    emitter.no_trap = True
+    emitter.expr = emitter.site_expr
+    with phase("no-trap check"):
+        emitter.generate()
+
+
 def target_cpu_option(target_cpu, target, optimize):
     """Clang flag selecting an opt-in native CPU for release builds, or none."""
     if target_cpu is None:
@@ -1728,7 +1889,7 @@ NATIVE_ALLOC_PROFILE = False
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
-          foreign_headers=()):
+          foreign_headers=(), no_trap=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     target_cpu_option(target_cpu, target, optimize)
@@ -1757,6 +1918,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         pending.extend(expression_children(node))
         pending.extend(node.attrs.get("body", ()))
         pending.extend(node.attrs.get("else", ()))
+    if profile == "freestanding" and target == "native" and no_trap:
+        reject_kernel_providers(program, getattr(checker, "native_providers", None))
     if target != "native":
         reject_foreign_features(program, target)
     foreign_objects = tuple(foreign_objects)
@@ -1777,11 +1940,18 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter.no_trap = no_trap
+    if no_trap: emitter.expr = emitter.site_expr
+    if profile == "freestanding" and target == "native" and no_trap:
+        reject_kernel_atomics(emitter.ir)
     with phase("emission"):
         source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
+    if profile == "freestanding" and target == "native":
+        return build_freestanding_native(emitter, source, manifest, compiler, output, optimize,
+                                         no_trap=no_trap), manifest
     if foreign or foreign_inputs:
         staging_parent = output.parent
         while not staging_parent.is_dir():

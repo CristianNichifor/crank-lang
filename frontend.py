@@ -240,6 +240,12 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
+WRAPPING_INTEGERS = frozenset({"i32", "i64", "u8", "u32", "usize"})
+ATOMIC_CELL_TYPES = WRAPPING_INTEGERS | {"bool", "u64"}
+ATOMIC_ORDERS = frozenset({"relaxed", "seq_cst", "acquire", "release", "acq_rel"})
+ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "seq_cst"})
+_ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
+_ATOMIC_ORDER_TYPE = re.compile(r"(^|_)Order$")
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
@@ -256,7 +262,7 @@ _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.st
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
-ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
+ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
@@ -264,6 +270,33 @@ BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
+# base:int and base:float operations, spelled qualified at the call site.
+INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right",
+                                   "int.wrapping_shift_left", "int.saturating_add", "int.saturating_sub", "int.saturating_mul",
+                                   "int.floor_div", "int.floor_rem", "int.checked_add", "int.checked_sub", "int.checked_mul"})
+def constant_integer(n):
+    """The exact value of an integer literal expression built from + - * and negation, else None."""
+    if n.kind == "literal": return n.value if type(n.value) is int else None
+    if n.kind == "prefix" and n.value == "-":
+        value = constant_integer(n.children[0])
+        return None if value is None else -value
+    if n.kind == "binary" and n.value in {"+", "-", "*"}:
+        a, b = (constant_integer(child) for child in n.children)
+        if a is None or b is None: return None
+        return a + b if n.value == "+" else a - b if n.value == "-" else a * b
+    return None
+# Return !T, failing with "integer overflow" where the exact result leaves the type.
+INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
+INT_UNARY_INTRINSICS = frozenset({"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"})
+# Take a type operand and fold to a constant in the checker, so no backend sees them.
+INT_TYPE_INTRINSICS = frozenset({"int.min_value", "int.max_value"})
+# The second operand is a count that must be in 0..width-1, or a divisor that must be nonzero.
+INT_COUNT_INTRINSICS = frozenset({"int.rotate_left", "int.rotate_right", "int.wrapping_shift_left"})
+INT_DIVISION_INTRINSICS = frozenset({"int.floor_div", "int.floor_rem"})
+TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
+FLOAT_INTRINSICS = frozenset({"float.sqrt"})
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS
+NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
@@ -332,11 +365,13 @@ _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"
 # ptr namespace to these intrinsic symbols; "@" keeps them out of source.
 PTR_INTRINSIC_PREFIX = "@ptr."
 PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset",
-                  "of", "of_mut")
+                  "of", "of_mut", "from_address", "read_volatile", "write_volatile")
 # Operations that access memory through a pointer and need lexical unsafe.
-PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset", "of", "of_mut"))
+PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset", "of", "of_mut", "from_address", "read_volatile", "write_volatile"))
 # Pointer sources over existing storage: ptr.of(ref place), ptr.of_mut(mut place).
 PTR_SOURCE_OPERATIONS = {"of": ("ref", "Ptr"), "of_mut": ("mut", "MutPtr")}
+# Device registers are integers; a volatile access is exactly one access of that width.
+VOLATILE_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"))
 # Target layout of plain scalars; identical on native64 and wasm32 because the
 # language fixes usize and isize at 64 bits.
 _SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
@@ -979,6 +1014,9 @@ class Parser:
                 continue
             if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
+                qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
+                if qualified in NUMERIC_INTRINSICS and tokens[self.pos].text == "(":
+                    n = Node("name", name, qualified); continue
                 if (tokens[self.pos].text == "{" and record and n.kind == "name"
                         and name.text[:1].isupper()):
                     # namespace.Record { ... }
@@ -1108,10 +1146,37 @@ class Checker:
                                             "Take fn main(host: Host) and bind with IO = stdio(host)."))
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
-            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be constructed here", node,
                       "Construct it through the declaring module's functions.")
+    @staticmethod
+    def private_code(declaration):
+        """A base:atomic cell's value is reachable only through its operations (E764)."""
+        return "E764" if declaration.attrs.get("base_atomic") else "E206"
+    def reject_cell_copy(self, source, ty):
+        """A copy of a cell would be a non-atomic read of it (E761); move or construct one instead."""
+        if source.kind not in {"name", "field", "index"} or not self.exposes_private(ty): return
+        hidden = self.exposes_private(ty)
+        if hidden.attrs.get("base_atomic"):
+            self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
+                      "Move it with move, or borrow it as a call argument.")
+    def check_atomic_orders(self, fn, params, args):
+        """Orderings are compile-time Order members valid for the operation (E762, E763)."""
+        operation = _ATOMIC_OPERATION_NAME.search(fn.value)
+        for p, arg in zip(params, args):
+            if not _ATOMIC_ORDER_TYPE.search(p.attrs["type"].name) or arg.kind == "variant": continue  # variant: already checked
+            member = arg.children[0] if arg.kind == "call" and len(arg.children) == 1 else None
+            if member is None or member.kind != "member" or member.children[0].kind != "name":
+                self.fail("E762", "An ordering must be written as a constant Order member, such as Order.seq_cst()", arg)
+            order = member.value
+            if order not in ATOMIC_ORDERS: continue  # the enum check reports an unknown member
+            if order not in ATOMIC_SAFE_ORDERS and not self.unsafe_depth:
+                self.fail("E763", f"Order.{order} requires unsafe; safe code uses Order.relaxed() or Order.seq_cst()", arg)
+            invalid = {"load": {"release", "acq_rel"}, "store": {"acquire", "acq_rel"}}.get(operation and operation.group(1), set())
+            if operation and operation.group(1) == "compare_exchange" and p.value == "failure": invalid = {"release", "acq_rel"}
+            if order in invalid:
+                self.fail("E763", f"Order.{order} is not valid for {operation.group(1)}", arg)
     def exposes_private(self, ty):
-        """True if comparing or printing ty would reveal another module's private fields."""
+        """The declaration whose private fields comparing or printing ty would reveal, else None."""
         seen, pending = set(), [ty]
         while pending:
             t = pending.pop()
@@ -1123,9 +1188,9 @@ class Checker:
                 self.nominal_declaration(t) if t.args and t.name in self.data.templates else None)
             if declaration is None: continue
             if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-                return True
+                return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
-        return False
+        return None
     def nominal_declaration(self, ty, node=None):
         if ty.name in RAW_POINTER_TYPES or ty.name == "CFn":
             return None  # one machine word with no declaration behind it
@@ -1136,8 +1201,22 @@ class Checker:
         if ty.name in self.generics:
             return None
         return self.records.get(ty.name)
+    def holds_atomic_cell(self, ty):
+        """True when ty is a base:atomic cell or storage containing one."""
+        try:
+            hidden = self.exposes_private(ty)
+        except Fault:
+            return False
+        return hidden is not None and bool(hidden.attrs.get("base_atomic"))
+    def reject_atomic_pointee(self, pointee, node, operation=None):
+        """A raw pointer never addresses a cell: its accesses would bypass base:atomic (E765)."""
+        if pointee is not None and not plain_pointee(pointee) and self.holds_atomic_cell(pointee):
+            source = f"ptr.{operation}" if operation else "A raw pointer"
+            self.fail("E765", f"{source} cannot address an atomic cell or storage containing one", node,
+                      "Borrow the cell (ref or mut) and use base:atomic operations on it.")
     def admitted_pointee(self, ty, node):
         pointee = ty.args[0] if len(ty.args) == 1 else None
+        self.reject_atomic_pointee(pointee, node)
         record = self.records.get(pointee.name) if pointee is not None else None
         if record is not None and record.attrs.get("c_layout") and not pointee.args:
             pass
@@ -1376,6 +1455,32 @@ class Checker:
         return all((declaration.kind == "enum" and field.attrs["type"] == VOID)
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
+    def typed_constant(self, n, want):
+        """Type a + - * expression over integer literals by its context, else None.
+
+        Without this the literals default to i32, so an i64 or u64 constant
+        expression fails as an i32 literal range error instead of E382."""
+        if (want is None or want.name not in _INTEGER_RANGES or is_id(want) or want.elem is not None
+                or n.kind != "binary" or n.value not in {"+", "-", "*"}):
+            return None
+        exact = constant_integer(n)
+        if exact is None: return None
+        low, high = _INTEGER_RANGES[want.name]
+        if not low <= exact <= high:
+            self.fail("E382", f"Constant {n.value} overflows {want} and always traps", n,
+                      f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
+        def resolve(node):
+            if node.kind == "prefix" and node.children[0].kind == "literal":
+                node.attrs["resolved"] = node.children[0].attrs["resolved"] = want
+                return
+            # Every intermediate is a sub-range of the checked operands only if it fits too.
+            value = constant_integer(node)
+            if not low <= value <= high:
+                self.fail("E382", f"Constant {node.value} overflows {want} and always traps", node)
+            node.attrs["resolved"] = want
+            for child in node.children: resolve(child)
+        resolve(n)
+        return want
     def expect_type(self, want, got, node):
         if want.name in RAW_POINTER_TYPES or want.name == "CFn":
             from c_interop import nullability_violation, pointer_converts
@@ -1527,6 +1632,10 @@ class Checker:
                         if n.attrs.get("callback"):
                             from c_interop import validate_callback
                             validate_callback(n, c_records)
+                        for typed in (*params, n):
+                            hidden = self.exposes_private(typed.attrs["type" if typed is not n else "return"])
+                            if hidden is not None and hidden.attrs.get("base_atomic"):
+                                self.fail("E768", "An atomic cell cannot cross the C ABI", typed)
                         validate_foreign_declaration(n, c_records)
                         if not n.attrs.get("callback"): continue
                     self.c_boundary = bool(n.attrs.get("callback"))
@@ -1677,7 +1786,7 @@ class Checker:
         missing = sorted(names - set(pattern))
         if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
         if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be destructured here", n)
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
@@ -1712,13 +1821,14 @@ class Checker:
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
                 self.check_alias_bind(n, init)
                 return
-            ty = self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
+            ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
             self.valid_type(want, n, allow_slice=True)
             if (want.name == "slice" or borrowed_type(want)) and n.attrs["mutable"]:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
+            self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
             if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
@@ -1729,12 +1839,14 @@ class Checker:
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
             self.expect_type(ty, self.expr(right), right)
+            self.reject_cell_copy(right, ty)
             if self.raw_derived_slice(right):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
                           "Copy the elements into owned storage inside the unsafe block.")
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
-            got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
+            got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
+                   or self.expr(n.children[0], readonly_slice=self.ret.name == "slice")) if n.children else VOID
             if n.children and self.raw_derived_slice(n.children[0]):
                 self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
                           "Copy the elements into owned storage inside the unsafe block.")
@@ -1929,7 +2041,7 @@ class Checker:
                 f = next((f for f in declaration.children if f.value == n.value), None)
                 if f:
                     if f.attrs.get("private") and not self.same_module(declaration):
-                        self.fail("E206", f"Field {n.value} of {self.display(declaration)} is private to its module", n,
+                        self.fail(self.private_code(declaration), f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
                     return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
@@ -2033,8 +2145,9 @@ class Checker:
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
             if n.value in {"==", "!="} and not self.in_capability_module() and any(self.capability_type(ty) for ty in (at, bt)):
                 self.fail("E141", "Host capabilities cannot be compared outside core.host", n)
-            if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
-                self.fail("E206", "Cannot compare values that expose another module's private fields", n)
+            hidden = self.exposes_private(at) or self.exposes_private(bt) if n.value in {"==", "!="} else None
+            if hidden:
+                self.fail(self.private_code(hidden), "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(
                     self.contains_owning_buffer(ty, include_bytebuf=True) for ty in (at, bt)):
                 self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
@@ -2054,6 +2167,13 @@ class Checker:
             if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
             if n.value in {"&", "|", "^", "<<", ">>", "%"} and at.name.startswith("f"):
                 self.fail("E103", "Operator requires integer operands", n)
+            if n.value in {"+", "-", "*"} and re.fullmatch(r"[iu](8|16|32|64)", at.name):
+                exact = constant_integer(n)
+                bits = int(at.name[1:])
+                low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if at.name[0] == "i" else (0, (1 << bits) - 1)
+                if exact is not None and not low <= exact <= high:
+                    self.fail("E382", f"Constant {n.value} overflows {at} and always traps", n,
+                              f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
     def check_ptr_operation(self, n, operation, args):
@@ -2068,11 +2188,14 @@ class Checker:
         if operation in PTR_UNSAFE_OPERATIONS: self.unsafe_operations += 1
         if operation == "offset": return self.check_ptr_offset(n, args)
         if operation in PTR_SOURCE_OPERATIONS: return self.check_ptr_source(n, operation, args)
+        if operation == "from_address": return self.check_ptr_from_address(n, args)
+        if operation in ("read_volatile", "write_volatile"): return self.check_ptr_volatile(n, operation, args)
         if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
         if len(args) != arity:
             self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
         if operation in ("null", "size_of", "align_of"):
             ty = type_operand(args[0])
+            self.reject_atomic_pointee(ty, args[0], operation)
             if not plain_pointee(ty):
                 self.fail("E370", f"ptr.{operation} cannot address {ty}", args[0],
                           "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
@@ -2217,6 +2340,67 @@ class Checker:
         write = Node("expr", token, None, [call])
         n.kind, n.value, n.children, n.attrs = "unsafe", None, [], {"body": [bind, write]}
         return True
+    def check_ptr_from_address(self, n, args):
+        """ptr.from_address(T, address) names device memory at a fixed address.
+
+        It is the only pointer source besides ptr.null. The allocation model
+        has no allocation there, so every hosted access through it traps
+        (R030); a native freestanding build accesses the address itself.
+        """
+        if len(args) != 2:
+            self.fail("E108", "ptr.from_address expects 2 arguments", n)
+        ty = type_operand(args[0])
+        self.reject_atomic_pointee(ty, args[0], "from_address")
+        if not plain_pointee(ty):
+            self.fail("E370", f"ptr.from_address cannot address {ty}", args[0],
+                      "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+        self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+        n.kind, n.value, n.children = "cast", None, [args[1]]
+        n.attrs = {"type": Ty("MutPtr", args=(ty,)), "raw_address": True, "device_address": True}
+        return self.expr(n)
+    def check_ptr_volatile(self, n, operation, args):
+        """Lower ptr.read_volatile/ptr.write_volatile (KERNEL-SUITABILITY.md 3.16).
+
+        The tree is the allocation model's access trap, with a divisor that
+        is zero for every address: no hosted pointer has an allocation, so
+        each access traps (R030) on the interpreter, Wasm and hosted native.
+        The "volatile_access" attribute lets a native freestanding build emit
+        one volatile access of the pointee's width instead.
+        """
+        import copy
+        write = operation == "write_volatile"
+        arity = 2 if write else 1
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {pointer}", args[0])
+        if write and pointer.name != "MutPtr":
+            self.fail("E103", f"ptr.{operation} expects a MutPtr, found {pointer}", args[0])
+        pointee = pointer.args[0]
+        if pointee.name not in VOLATILE_SCALARS:
+            self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
+                      "Volatile accesses read and write integer registers: i8-i64 or u8-u64.")
+        token = n.token
+        usize = Ty("usize")
+        def address():
+            return Node("cast", token, None, [copy.deepcopy(args[0])], {"type": usize, "raw_address": True})
+        one = Node("cast", token, None, [Node("literal", token, 1)], {"type": usize})
+        zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})
+        divisor = Node("binary", token, "-", [address(), address()], {})
+        if write:
+            self.expect_type(pointee, self.expr(args[1]), args[1])
+            value = Node("cast", token, None, [args[1]], {"type": usize})
+            ignored = Node("binary", token, "*", [value, Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})], {})
+            divisor = Node("binary", token, "+", [divisor, ignored], {})
+        access = Node("binary", token, "/", [one, divisor], {"raw_access_trap": "R030"})
+        if write:
+            n.kind, n.value = "call", None
+            n.children = [Node("name", token, "assert"), Node("binary", token, "==", [access, zero])]
+            n.attrs = {"volatile_access": "write"}
+        else:
+            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee, "volatile_access": "read"}
+        return self.expr(n)
     def check_ptr_access(self, n, operation, args):
         """Lower ptr.read/ptr.write to the access trap of the allocation model.
 
@@ -2344,6 +2528,15 @@ class Checker:
             if name == "arena":
                 if len(args) != 1: self.fail("E108", "arena expects a byte budget", n)
                 self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
+                return Ty("error", Ty("Arena"))
+            if name == "arena_from_address":
+                # The kernel's allocator hook: memory the embedder already owns
+                # (KERNEL-SUITABILITY.md 3.1, 3.2). Only a native freestanding
+                # build can reach it; hosted builds report allocation failure.
+                if not self.unsafe_depth:
+                    self.fail("E375", "arena_from_address requires lexical unsafe", n)
+                if len(args) != 2: self.fail("E108", "arena_from_address expects a base address and a byte count", n)
+                for arg in args: self.expect_type(Ty("usize"), self.expr(arg), arg)
                 return Ty("error", Ty("Arena"))
             if name == "arena_from_slice":
                 if len(args) != 1: self.fail("E108", "arena_from_slice expects one mutable fixed byte array", n)
@@ -2495,10 +2688,54 @@ class Checker:
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
+        if name in INT_TYPE_INTRINSICS:
+            operand = args[0] if len(args) == 1 else None
+            if operand is None or operand.kind != "name" or operand.value not in NUMERIC_INTRINSIC_INTEGERS:
+                self.fail("E380", f"{name} expects one integer type", operand or n,
+                          f"It accepts {', '.join(sorted(NUMERIC_INTRINSIC_INTEGERS))}.")
+            ty = Ty(operand.value)
+            bits = int(ty.name[1:])
+            signed = ty.name.startswith("i")
+            if name == "int.max_value":
+                n.kind, n.value, n.children = "literal", (1 << (bits - (1 if signed else 0))) - 1, []
+            elif signed:
+                literal = Node("literal", n.token, 1 << (bits - 1)); literal.attrs["resolved"] = ty
+                n.kind, n.value, n.children = "prefix", "-", [literal]
+            else:
+                n.kind, n.value, n.children = "literal", 0, []
+            n.attrs["resolved"] = ty
+            return ty
+        if name in NUMERIC_INTRINSICS:
+            arity = 2 if name in INT_BINARY_INTRINSICS else 1
+            if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
+            ty = self.value_expr(args[0])
+            domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else NUMERIC_INTRINSIC_INTEGERS
+            if ty.name not in domain:
+                self.fail("E380", f"{name} is not defined for {ty}", args[0],
+                          f"It accepts {', '.join(sorted(domain))}.")
+            for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+            if name in TRAPPING_NUMERIC_INTRINSICS:
+                operand = args[1]
+                constant = operand.value if operand.kind == "literal" and type(operand.value) is int else (
+                    -operand.children[0].value if operand.kind == "prefix" and operand.value == "-"
+                    and operand.children[0].kind == "literal" and type(operand.children[0].value) is int else None)
+                bits = int(ty.name[1:])
+                if constant is not None and name in INT_COUNT_INTRINSICS and not 0 <= constant < bits:
+                    self.fail("E382", f"{name} with count {constant} always traps", operand, f"The count must be in 0..{bits - 1}.")
+                if constant == 0 and name in INT_DIVISION_INTRINSICS:
+                    self.fail("E382", f"{name} by zero always traps", operand)
+            if name in INT_CHECKED_INTRINSICS: return Ty("error", ty)
+            return ty
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
             if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)
-            for arg in args: self.expect_type(Ty("u64"), self.value_expr(arg), arg)
+            first = self.value_expr(args[0])
+            if name == "wrapping_add" and (first.name in WRAPPING_INTEGERS or first.name in self.generics):
+                # Every integer width wraps modulo its own size (atomic.wrapping_add needs i32, u8, ...).
+                self.expect_type(first, self.value_expr(args[1]), args[1])
+                return first
+            self.expect_type(Ty("u64"), first, args[0])
+            self.expect_type(Ty("u64"), self.value_expr(args[1]), args[1])
             return Ty("u64")
         if name in {"load_u64_le", "load_u32_le"}:
             # An unaligned little-endian read; traps unless at + width <= bytes.len.
@@ -2513,8 +2750,9 @@ class Checker:
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
             if name in {"print", "assert_eq"}:
                 for arg, ty in zip(args, types):
-                    if self.exposes_private(ty):
-                        self.fail("E206", "Cannot print or compare values that expose another module's private fields", arg)
+                    hidden = self.exposes_private(ty)
+                    if hidden:
+                        self.fail(self.private_code(hidden), "Cannot print or compare values that expose another module's private fields", arg)
             if name == "print":
                 for arg, ty in zip(args, types):
                     if is_id(ty): self.fail("E249", "An Id is not a number: print id_index(id)", arg)
@@ -2547,6 +2785,7 @@ class Checker:
             self.fail("E112", "Capability call overlaps mutable iteration of a context field", n)
         params = fn.attrs["params"]
         if len(params) != len(args): self.fail("E108", f"{name} expects {len(params)} arguments, found {len(args)}", n)
+        if fn.attrs.get("base_atomic") and not self.same_module(fn): self.check_atomic_orders(fn, params, args)
         mapping, accesses = {}, []
         for p, arg in zip(params, args):
             if p.attrs["comptime"]:
@@ -2562,6 +2801,10 @@ class Checker:
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
                 self.valid_type(argument_type, arg)
+                if fn.attrs.get("base_atomic") and not self.same_module(fn) \
+                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics:
+                    self.fail("E760", f"atomic.Cell({argument_type}) is not allowed", arg,
+                              "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
                 if fn.attrs.get("bounds"):

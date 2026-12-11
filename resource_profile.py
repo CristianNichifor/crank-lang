@@ -5,12 +5,12 @@ import json
 
 from frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS,
-    BYTEBUF_INTRINSICS, Fault, Ty, expression_children,
+    BYTEBUF_INTRINSICS, Fault, Ty, expression_children, NUMERIC_INTRINSICS,
 )
 
 
 PROFILES = ("hosted", "freestanding")
-_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", 'load_u64_le', 'load_u32_le', "view"}
+_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", 'load_u64_le', 'load_u32_le', "view"} | NUMERIC_INTRINSICS
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
     "slab_reserve", "slab_push", "slab_clear",
@@ -25,8 +25,8 @@ WASM_PAGE_BYTES = 65536
 def validate_profile(profile, target):
     if profile not in PROFILES:
         raise ValueError(f"Unknown resource profile: {profile}")
-    if profile == "freestanding" and target != "wasm":
-        raise ValueError("The freestanding profile requires --target wasm")
+    if profile == "freestanding" and target not in {"wasm", "native"}:
+        raise ValueError("The freestanding profile requires --target wasm or --target native")
 
 
 def validate_wasm_memory_pages(pages, target):
@@ -142,7 +142,7 @@ def _prepare_fixed_regions(ir):
             node = stack.pop(); nodes.append(node)
             if node.kind == "call":
                 callee, _ = ir.call_parts(node)
-                found |= callee == "arena_from_slice"
+                found |= callee in {"arena_from_slice", "arena_from_address"}
                 if callee in ir.functions and callee not in reachable:
                     reachable.add(callee); pending.append(callee)
             stack.extend(reversed([*expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ())]))
@@ -172,10 +172,11 @@ def _prepare_fixed_regions(ir):
         if info.get('type') not in {Ty('Arena'), Ty('Allocator')}: reject(node, "unknown or System allocation authority")
         if info.get('kind') == 'parameter':
             if not info.get('mutable'): reject(node, "Arena authority parameter is not mutable")
-        elif info.get('kind') != 'local' or 'arena_backing_binding' not in info:
+        elif info.get('kind') != 'local' or ('arena_backing_binding' not in info
+                                             and not info.get('arena_device_region')):
             reject(node, "Arena authority is not proven to use fixed backing")
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
-        "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
+        "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
         "allocator_reserve", "allocator_bytebuf_with_capacity"}
     allowed |= BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}
     for name in pending:
@@ -260,15 +261,22 @@ class _Reader:
 _VALUE_TYPES = {0x7f, 0x7e, 0x7d, 0x7c}
 
 
-def _instructions(body):
+def _instructions(body, seen=None):
+    """Walk one function body; seen, when given, counts each opcode."""
     for _ in range(body.leb()):
         body.leb()  # Count of adjacent locals with this value type.
         if body.byte() not in _VALUE_TYPES:
             raise ValueError("unsupported Wasm local type")
 
-    depth = 1
+    depth, previous = 1, None
     while depth:
         opcode = body.byte()
+        if seen is not None:
+            seen[opcode] = seen.get(opcode, 0) + 1
+            if opcode == 0x00 and previous == 0x0f:
+                # Directly after return: a stack-typing filler no path executes.
+                seen["unreachable_after_return"] = seen.get("unreachable_after_return", 0) + 1
+            previous = opcode
         if opcode in (0x02, 0x03, 0x04):  # block, loop, if
             body.leb(33, signed=True)      # block type (including 0x40)
             depth += 1
@@ -290,7 +298,9 @@ def _instructions(body):
             if body.leb() != 0:
                 raise ValueError("unsupported Wasm memory index")
         elif opcode == 0x40:
-            raise ValueError("Wasm contains memory.grow")
+            if seen is None:
+                raise ValueError("Wasm contains memory.grow")
+            body.leb()
         elif opcode in (0x41, 0x42):
             body.leb(32 if opcode == 0x41 else 64, signed=True)
         elif opcode in (0x43, 0x44):
@@ -306,6 +316,14 @@ def _instructions(body):
             raise ValueError(f"unsupported Wasm opcode 0x{opcode:02x}")
     if body:
         raise ValueError("unexpected bytes after Wasm function end")
+
+
+def wasm_opcode_counts(binary):
+    """Executable opcode counts over every function body of a core Wasm module."""
+    code, seen = _Reader(_sections(binary).get(10, b"\0")), {}
+    for _ in range(code.leb()):
+        _instructions(_Reader(code.take(code.leb())), seen)
+    return seen
 
 
 def _sections(binary):

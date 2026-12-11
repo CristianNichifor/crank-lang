@@ -1,0 +1,9 @@
+// expect: E765
+import base.atomic.{Cell}
+fn first(target: Ptr(Cell(u32))) -> i32 {
+    return 0
+}
+
+fn main() -> i32 {
+    return 0
+}

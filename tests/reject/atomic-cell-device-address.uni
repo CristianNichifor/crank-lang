@@ -1,0 +1,10 @@
+// expect: E765
+import "base:ptr"
+import base.atomic.{Cell}
+
+fn main() -> i32 {
+    unsafe {
+        let counter = ptr.from_address(Cell(u32), 4096)
+    }
+    return 0
+}

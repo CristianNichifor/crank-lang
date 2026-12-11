@@ -7,6 +7,7 @@ import math
 import struct
 from frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
+    NUMERIC_INTRINSICS,
 )
 from backend_layouts import BackendLayouts
 from ownership import owns
@@ -18,6 +19,7 @@ class FunctionValue:
     name: str
 
 
+_WRAP_BITS = {"i32": 32, "u32": 32, "u8": 8, "i64": 64, "u64": 64, "usize": 64}
 # Raw pointer traps of the interpreter allocation model (UNSAFE-MODEL-DESIGN section 6).
 RAW_ACCESS_TRAPS = {"R030": "Access through a pointer with no allocation",
                     "R031": "Pointer offset is outside its allocation",
@@ -838,6 +840,51 @@ class Interpreter:
         self.transfer(owner, self.resource_scopes[-1])
         return result
 
+    def numeric_intrinsic(self, name, values, type_name, n):
+        """base:int and base:float operations on Python values."""
+        if name == "float.sqrt":
+            x = values[0]
+            root = math.nan if x < 0 or x != x else math.sqrt(x)
+            return struct.unpack("f", struct.pack("f", root))[0] if type_name == "f32" else root
+        bits = int(type_name[1:])
+        mask = (1 << bits) - 1
+        raw = values[0] & mask
+        signed = type_name.startswith("i")
+        low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name in {"int.checked_add", "int.checked_sub", "int.checked_mul"}:
+            a, b = values
+            exact = a + b if name == "int.checked_add" else a - b if name == "int.checked_sub" else a * b
+            return Result(exact) if low <= exact <= high else Result(error="integer overflow")
+        if name in {"int.saturating_add", "int.saturating_sub", "int.saturating_mul"}:
+            a, b = values
+            exact = a + b if name == "int.saturating_add" else a - b if name == "int.saturating_sub" else a * b
+            return min(max(exact, low), high)
+        if name in {"int.floor_div", "int.floor_rem"}:
+            a, b = values
+            if b == 0: raise Fault("R005", "Division by zero", n.token)
+            if name == "int.floor_rem": return a % b
+            if not low <= a // b <= high: raise Fault("R002", f"Integer overflow for {type_name}: {a // b}", n.token)
+            return a // b
+        if name in {"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"}:
+            if name == "int.byte_swap": result = int.from_bytes(raw.to_bytes(bits // 8, "little"), "big")
+            elif name == "int.count_ones": result = raw.bit_count()
+            elif name == "int.leading_zeros": result = bits - raw.bit_length()
+            else: result = bits if raw == 0 else (raw & -raw).bit_length() - 1
+        else:
+            b = values[1]
+            if name in {"int.rotate_left", "int.rotate_right"}:
+                if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
+                count = b if name == "int.rotate_left" else (bits - b) % bits
+                result = ((raw << count) | (raw >> (bits - count))) & mask
+            elif name == "int.wrapping_shift_left":
+                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                result = (raw << b) & mask
+            else:
+                a = values[0]
+                result = (a + b if name == "int.wrapping_add" else a - b if name == "int.wrapping_sub" else a * b) & mask
+        if type_name.startswith("i") and result >> (bits - 1): result -= 1 << bits
+        return result
+
     def call(self, n):
         if n.attrs.get("indirect"):
             fn = self.checker.functions[self.expr(n.children[0]).name]
@@ -871,6 +918,9 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
+        if name == "arena_from_address":
+            # The interpreter has no memory at a raw address.
+            return Result(error="allocation failed")
         if name in {"arena", "arena_from_slice"}:
             backing = self.ref(args[0].children[0]).get() if name == "arena_from_slice" else None
             budget = len(backing) if backing is not None else self.expr(args[0])
@@ -1107,9 +1157,14 @@ class Interpreter:
             if length: self.live+=1
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
+        if name in NUMERIC_INTRINSICS:
+            return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = [self.expr(arg) for arg in args]
-            return (a + b if name == "wrapping_add" else a * b) & 0xFFFFFFFFFFFFFFFF
+            width = _WRAP_BITS.get(self.resolve(n.attrs["resolved"]).name, 64) if name == "wrapping_add" else 64
+            value = (a + b if name == "wrapping_add" else a * b) & ((1 << width) - 1)
+            signed = name == "wrapping_add" and self.resolve(n.attrs["resolved"]).name.startswith("i")
+            return value - (1 << width) if signed and value >> (width - 1) else value
         if name in {"load_u64_le", "load_u32_le"}:
             source, at = [self.expr(arg) for arg in args]
             width = 8 if name == "load_u64_le" else 4

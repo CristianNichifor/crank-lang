@@ -6,7 +6,7 @@ resource effects. Unknown syntax and calls fail closed.
 """
 from collections import defaultdict, deque
 
-from frontend import Node, Ty, expression_children
+from frontend import Node, Ty, expression_children, NUMERIC_INTRINSICS, TRAPPING_NUMERIC_INTRINSICS
 from ownership import owns
 
 _KNOWN_NODES = frozenset({
@@ -18,7 +18,7 @@ _KNOWN_NODES = frozenset({
 })
 _IO = frozenset({'print', 'write_stdout', 'IO'})
 _STATE_OBSERVATION = frozenset({'identity_token', 'live_allocations'})
-_ALLOCATE = frozenset({'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'native_allocator',
+_ALLOCATE = frozenset({'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator',
                        'system_allocator', 'allocator_reserve',
                        'allocator_bytebuf_with_capacity', 'arena_reserve',
                        'buffer_push', 'buffer_grow', 'buffer_replace',
@@ -34,12 +34,12 @@ _ALLOCATOR_MUTATION = frozenset({'slab_push', 'slab_clear', 'allocator_reserve',
 _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
     'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'buffer', 'identity_token',
     'live_allocations', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
-    'arena', 'arena_from_slice', 'arena_reserve', 'arena_remaining', 'arena_reset',
+    'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
     'native_allocator', 'system_allocator', 'allocator_reserve',
     'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow',
     'buffer_replace', 'buffer_swap_remove', 'bytebuf_reserve',
     'bytebuf_append_slice', 'bytebuf_clear',
-}) | _IO
+}) | _IO | NUMERIC_INTRINSICS
 _FLAGS = ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',
           'may_allocator_mutation', 'may_foreign', 'may_unknown',
           'may_trap', 'may_diverge')
@@ -135,7 +135,7 @@ def compute_function_effects(ir):
                     if target in _RELEASE or target in _ALLOCATOR_MUTATION:
                         flags['may_release'] = True; reasons.add('release:' + target)
                     if target in _ALLOCATOR_MUTATION: flags['may_allocator_mutation'] = True; reasons.add('allocator-mutation:' + target)
-                    if target in {'fail', 'assert', 'assert_eq'}: flags['may_trap'] = True; reasons.add('may-trap:' + target)
+                    if target in {'fail', 'assert', 'assert_eq'} | TRAPPING_NUMERIC_INTRINSICS: flags['may_trap'] = True; reasons.add('may-trap:' + target)
         if getattr(ir, 'native_providers', {}) and flags['may_release']:
             _unknown(flags, reasons, 'provider-backed-cleanup-callback')
             flags['may_foreign'] = True

@@ -1,0 +1,28 @@
+import base.atomic.{Cell, Order, cell, load, store, swap, compare_exchange, wrapping_add}
+
+fn main() -> i32 {
+    mut flag = cell(bool, false)
+    store(bool, mut flag, true, Order.seq_cst())
+    assert(load(bool, flag, Order.relaxed()))
+    mut small = cell(u8, 3)
+    assert_eq(swap(u8, mut small, 7, Order.relaxed()), 3)
+    assert_eq(load(u8, small, Order.seq_cst()), 7)
+    mut count = cell(u64, 18446744073709551615)
+    assert_eq(wrapping_add(u64, mut count, 2, Order.relaxed()), 18446744073709551615)
+    assert_eq(load(u64, count, Order.relaxed()), 1)
+    mut small_count = cell(u8, 255)
+    assert_eq(wrapping_add(u8, mut small_count, 3, Order.relaxed()), 255)
+    assert_eq(load(u8, small_count, Order.relaxed()), 2)
+    mut signed = cell(i32, 2147483647)
+    assert_eq(wrapping_add(i32, mut signed, 1, Order.seq_cst()), 2147483647)
+    assert_eq(load(i32, signed, Order.relaxed()) + 2147483647, -1)
+    mut word = cell(i32, 5)
+    let missed = compare_exchange(i32, mut word, 4, 9, Order.seq_cst(), Order.relaxed())
+    assert(!missed.swapped)
+    assert_eq(missed.observed, 5)
+    let hit = compare_exchange(i32, mut word, 5, 9, Order.seq_cst(), Order.relaxed())
+    assert(hit.swapped)
+    assert_eq(load(i32, word, Order.seq_cst()), 9)
+    assert_eq(load(i32, word, Order.relaxed()), 9)
+    return 0
+}

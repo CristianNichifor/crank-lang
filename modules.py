@@ -8,9 +8,10 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
+_BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.uni").resolve()
 from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
+from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 
@@ -266,7 +267,7 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     local_is_file = target.is_file()
     if observe is not None:
         observe(target, local_is_file)
-    if not local_is_file and module_name.startswith("core."):
+    if not local_is_file and module_name.startswith(("core.", "base.")):
         target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
     return target
 
@@ -452,6 +453,9 @@ class ModuleLoader:
                 self._stamp_declaration_identities(program, identity)
         index = len(self.modules)
         for node in program.children: node.attrs["module_id"] = index
+        if Path(path).resolve() == _BASE_ATOMIC:
+            # Cell access outside the atomic operations is E764, not the generic E206.
+            for node in program.children: node.attrs["base_atomic"] = True
         decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}
         renamed = {
             name: f"@template_{index}_{name}" if node.attrs.get("type_params") else (
@@ -574,7 +578,7 @@ class ModuleLoader:
         known_methods = {method for methods in self.trait_table.values() for method in methods}
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
-            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in trait_methods:
+            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in NUMERIC_INTRINSICS and callee.value not in trait_methods:
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             for index in self.type_operands.get(name, ()):
                 if index < len(arguments):

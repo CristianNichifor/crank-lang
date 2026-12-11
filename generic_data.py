@@ -13,6 +13,11 @@ _MAX_STORAGE_DEPTH = 64
 _MAX_DISPLAY_LENGTH = 4096
 
 
+def _atomic_mark(declaration):
+    """Instances keep the base:atomic mark that selects E764 over E206."""
+    return {"base_atomic": True} if declaration.attrs.get("base_atomic") else {}
+
+
 class GenericData:
     def __init__(self, program):
         self.program = program
@@ -235,7 +240,7 @@ class GenericData:
         declaration = self.application(ty, node)
         fields = self.fields(declaration, ty.args, symbolic)
         return Node(declaration.kind, declaration.token, declaration.value, fields,
-                    {"module_id": declaration.attrs.get("module_id", 0)})
+                    {"module_id": declaration.attrs.get("module_id", 0), **_atomic_mark(declaration)})
 
     def resolve(self, ty, node, mapping, symbolic):
         if ty.name in ("Ptr", "MutPtr") and ty.name not in self.templates:
@@ -276,7 +281,8 @@ class GenericData:
         fields = self.fields(declaration, arguments, frozenset())
         self.concrete[instance.name] = Node(declaration.kind, declaration.token, instance.name,
                                             fields, {"display_name": display,
-                                                     "module_id": declaration.attrs.get("module_id", 0)})
+                                                     "module_id": declaration.attrs.get("module_id", 0),
+                                                     **_atomic_mark(declaration)})
         return instance
 
     def rewrite(self, node, symbolic=frozenset()):

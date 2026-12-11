@@ -15,11 +15,22 @@ typedef struct { uni_u64 size; uni_u32 next; uni_u32 state; } uni_domain_block;
 _Static_assert(sizeof(uni_domain_block)==16, "domain header must occupy 16 bytes");
 typedef struct { unsigned char *backing; uni_u64 budget, used, live; uni_u32 generation; } uni_arena_slot;
 UNI_RUNTIME_STORAGE uni_arena_slot uni_arenas[8];
+/* Every arena token is live and every allocation is released before its arena
+   is reset or destroyed: the checker proves both (arena provenance and owner
+   analysis), and these runtime checks back that proof. A no-trap object (the
+   kernel target) may hold no trap instruction, so there a failed check refuses
+   the operation instead: a lookup finds no slot, an allocation fails, and a
+   reset, destroy or release leaves memory as it was, never reusing it. */
+#ifdef UNI_NO_TRAP
+#define UNI_ARENA_CHECK(failed, refusal) do { if (failed) refusal; } while (0)
+#else
+#define UNI_ARENA_CHECK(failed, refusal) do { if (failed) uni_trap(); } while (0)
+#endif
 static uni_arena_slot *uni_arena_lookup(uni_u64 token) {
     uni_u32 index=(uni_u32)(token & 15);
-    if (!index || index>8 || token>0x7fffffffULL) uni_trap();
+    UNI_ARENA_CHECK(!index || index>8 || token>0x7fffffffULL, return 0);
     uni_arena_slot *slot=&uni_arenas[index-1];
-    if (!slot->backing || (slot->generation & UNI_ARENA_GENERATION_MAX)!=(uni_u32)(token>>4)) uni_trap();
+    UNI_ARENA_CHECK(!slot->backing || (slot->generation & UNI_ARENA_GENERATION_MAX)!=(uni_u32)(token>>4), return 0);
     return slot;
 }
 #ifndef UNI_REGION_ONLY
@@ -62,17 +73,17 @@ static void *uni_allocate(uni_u64 bytes) {
 static void uni_release(void *pointer) {
     if (!pointer) return;
     uni_domain_block *block=((uni_domain_block *)pointer)-1;
-    if (block->state&1) uni_trap();
+    UNI_ARENA_CHECK(block->state&1, return);
     uni_u32 token=block->state>>1;
     if (token) {
         uni_arena_slot *slot=uni_arena_lookup(token);
-        if (!slot->live) uni_trap();
+        UNI_ARENA_CHECK(!slot || !slot->live, return);
         --slot->live; block->state|=1; --uni_live_allocations;
         UNI_ALLOC_PROFILE_RELEASE(1,block->size);
         return;
     }
 #ifdef UNI_REGION_ONLY
-    uni_trap();
+    UNI_ARENA_CHECK(1, return);
 #else
     block->state=1; --uni_live_allocations;
     UNI_ALLOC_PROFILE_RELEASE(0,block->size);
@@ -113,7 +124,7 @@ static uni_u64 uni_arena_from_slice(unsigned char *backing, uni_u64 bytes) {
 }
 static void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
     uni_arena_slot *slot=uni_arena_lookup(token);
-    if (bytes>UNI_ALLOCATION_LIMIT) return 0;
+    if (!slot || bytes>UNI_ALLOCATION_LIMIT) return 0;
     uni_u64 payload=(bytes+15)&~15ULL;
     uni_u64 charge=16+payload;
     if (charge>slot->budget-slot->used) return 0;
@@ -146,22 +157,33 @@ static void *uni_allocate_like(void *original, uni_u64 bytes) {
 }
 static uni_u64 uni_arena_remaining(uni_u64 token) {
     uni_arena_slot *slot=uni_arena_lookup(token);
+    if (!slot) return 0;
     return slot->budget-slot->used;
 }
 static void uni_arena_scrub_region(uni_arena_slot *slot) {
-    if (!(slot->generation & UNI_ARENA_OWNED_BACKING) && slot->used)
+    if (!(slot->generation & UNI_ARENA_OWNED_BACKING) && slot->used) {
+#if defined(UNI_FREESTANDING) && !defined(__wasm__)
+        /* No libc memset in a native freestanding object; volatile keeps the
+           compiler from turning the loop back into a memset call. */
+        volatile unsigned char *bytes=slot->backing;
+        for (uni_u64 i=0; i<slot->used; ++i) bytes[i]=0;
+#else
         memset(slot->backing,0,(__SIZE_TYPE__)slot->used);
+#endif
+    }
 }
 static void uni_arena_reset(uni_u64 token) {
     uni_arena_slot *slot=uni_arena_lookup(token);
-    if (slot->live) uni_trap();
+    if (!slot) return;
+    UNI_ARENA_CHECK(slot->live, return);
     uni_arena_scrub_region(slot);
     slot->used=0;
 }
 static void uni_arena_destroy(uni_u64 token) {
     if (!token) return;
     uni_arena_slot *slot=uni_arena_lookup(token);
-    if (slot->live) uni_trap();
+    if (!slot) return;
+    UNI_ARENA_CHECK(slot->live, return);
     uni_arena_scrub_region(slot);
 #ifndef UNI_REGION_ONLY
     if (slot->generation & UNI_ARENA_OWNED_BACKING) uni_release(slot->backing);

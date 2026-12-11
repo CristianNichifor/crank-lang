@@ -6,7 +6,7 @@ only actual arena dependencies become lifetime edges in binding metadata.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from frontend import borrowed_type, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS
+from frontend import borrowed_type, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
 from ownership import owns
 
 SLAB = ('slab',)
@@ -469,8 +469,8 @@ class ArenaProvenance:
             self.found.allocates_from |= self.provider_atoms(source.attrs['resolved'], value)
             self.expr(args[2] if name == 'allocator_reserve' else args[1])
             return Value(prefix({SLAB: value.pv.get(ARENA, frozenset())}, SUCCESS))
-        if name in {'arena', 'arena_from_slice', 'native_allocator'}:
-            self.found.constructs |= frozenset({'fixed' if name == 'arena_from_slice' else 'native' if name == 'native_allocator' else 'hosted'})
+        if name in {'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator'}:
+            self.found.constructs |= frozenset({'fixed' if name in {'arena_from_slice', 'arena_from_address'} else 'native' if name == 'native_allocator' else 'hosted'})
             if self.enforce and not constructor: fail(node, 'arena must be immediately bound with try to a local Arena')
             if name != "native_allocator":
                 for arg in args: self.expr(arg)
@@ -567,7 +567,7 @@ class ArenaProvenance:
         if name == 'bytebuf_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
         known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token',
                  'read_stdin', 'write_stdout', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
-                 'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS
+                 'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
         return Value()
 
@@ -577,15 +577,18 @@ class ArenaProvenance:
             if node.kind == 'bind':
                 identity, ty, init = node.attrs['binding'], node.attrs['resolved'], node.children[0]
                 if ty.name in {'Arena', 'NativeAllocator'}:
-                    direct = not node.attrs.get('borrow_alias') and init.kind == 'prefix' and init.value == 'try' and init.children[0].kind == 'call' and init.children[0].children[0].value in ({'native_allocator'} if ty.name == 'NativeAllocator' else {'arena', 'arena_from_slice'}) and (ty.name != 'NativeAllocator' or node.attrs.get('mutable'))
+                    direct = not node.attrs.get('borrow_alias') and init.kind == 'prefix' and init.value == 'try' and init.children[0].kind == 'call' and init.children[0].children[0].value in ({'native_allocator'} if ty.name == 'NativeAllocator' else {'arena', 'arena_from_slice', 'arena_from_address'}) and (ty.name != 'NativeAllocator' or node.attrs.get('mutable'))
                     if self.enforce and not direct: fail(node, 'Arena must be directly constructed with try; aliases and copies are forbidden')
                     self.expr(init, constructor=direct)
                     self.local_arenas.add(identity)
                     call = init.children[0] if direct else None
-                    region = direct and call.children[0].value == 'arena_from_slice'
+                    region = direct and call.children[0].value in {'arena_from_slice', 'arena_from_address'}
                     self.info[identity]['arena_kind'] = 'region' if region else 'native' if ty.name == 'NativeAllocator' else 'hosted'
                     node.attrs['arena_kind'] = self.info[identity]['arena_kind']
-                    if region:
+                    if region and call.children[0].value == 'arena_from_address':
+                        # Memory the embedder owns: no Crank binding backs it.
+                        self.info[identity]['arena_device_region'] = True
+                    if region and call.children[0].value == 'arena_from_slice':
                         backing = call.children[1].children[0]
                         source = backing.attrs.get('binding')
                         source_node = self.nodes.get(source)
