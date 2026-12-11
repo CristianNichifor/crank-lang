@@ -25,8 +25,8 @@ Merged into `dev` today:
 - #132: benchmark programs bind `IO` from the host; `bench_changed.py` skips
   a workload the base cannot build.
 
-Open: #131 (draft) stores map keys in one buffer; #133 binds read-only
-buffer loops over plain records in place, which #131 needs.
+Merged later: #133 binds read-only
+buffer loops over plain records in place. Open: #131 (draft) stores map keys in one buffer; with #133 its borrowing row is still +3.0% on Direct Wasm (gate 1%).
 
 ## Competitor results, 2026-12-11 run
 
@@ -75,7 +75,7 @@ number says so.
 1. **Map.** #127 is merged (faster lookups, rehash moves only relocating
    entries, load 4). The shared key buffer is PR #131 (draft): it needs
    `get_key_ref` to return `![]u8` (#129, merged) and, for the borrowing
-   workload, the in-place buffer loops of PR #133 (open). Its own gate run
+   workload, the in-place buffer loops of #133 (merged). Its own gate run
    reached word-count medium 0.971 against C instructions, short of the 0.95
    target, and failed on compile wall time only. Seeded hash and a
    Swiss-table map are still branches (`perf/seeded-hash-2`,
