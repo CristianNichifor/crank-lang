@@ -1,8 +1,13 @@
 # Concurrency: structured tasks and cancellation (phase 4 design)
 
-Status: **proposal, nothing implemented.** No compiler, runtime or library
-code exists for anything below. Syntax, names and diagnostic numbers are
-proposed and are frozen only when a slice lands with its SPEC.md text. This
+Status: **partly implemented.** Slices C1 (structured tasks) and C2
+(cancellation tokens) and live task deadlines are on `dev`: SPEC.md
+"Structured tasks (slice C1)", "Cancellation tokens (slice C2)" and "Clocks
+and deadlines" (deadlines: #126); `crank build --threads N` runs spawns on native
+threads, and spawn arguments may be moved, viewed or lent
+(`tests/pass/task-spawn-arguments.crk`). Everything else from C3 onward is
+still a proposal: syntax, names and diagnostic numbers below are frozen only
+when a slice lands with its SPEC.md text. This
 document covers the phase 4 row of [the roadmap](../ROADMAP.md): "Structured
 tasks with cancellation on all four backends".
 
