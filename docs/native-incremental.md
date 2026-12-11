@@ -269,8 +269,9 @@ under the new count, cost word-count 1.6M instructions.
 Caveats: fmt-ints and core.format_digits are not on this branch; they were
 measured on a scratch merge of perf/fmt-digits whose header-inline rule was
 dropped. The code point for-in program needs the iteration branches and was
-not measured (untested). The benchmark gate has not run on this default
-(untested).
+not measured (untested). The benchmark gate ran on this default (bench_changed.py
+--base origin/dev --candidate HEAD --samples 1 --max-count-increase 1
+--exclude-suites config-arena, exit 0 on 2a0b674).
 
 `.native-cache/build.json` lists each unit, its object path and content key, and
 whether the latest object build reused it. A native unit contains every concrete
