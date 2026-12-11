@@ -1,0 +1,11 @@
+// expect: E713
+type Writer {
+    out: mut []u8,
+    at: usize,
+}
+fn make(out: mut []u8) -> Writer {
+    mut local = [2]u8 {0, 0}
+    out[0] = local[0]
+    return Writer {out: local[0..], at: 0}
+}
+fn main() -> i32 { return 0 }

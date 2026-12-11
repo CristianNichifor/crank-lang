@@ -3,11 +3,8 @@ type Writer {
     out: mut []u8,
     at: usize,
 }
-type Cursor {
-    text: []u8,
-    at: usize,
-}
-fn make(out: mut []u8) -> Writer {
+fn make(out: mut []u8, other: mut []u8) -> Writer {
+    other[0] = 1
     return Writer {out: out, at: 0}
 }
 fn main() -> i32 { return 0 }
