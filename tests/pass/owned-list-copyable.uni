@@ -50,3 +50,6 @@ fn main() -> !void {
     print(total)
     return
 }
+
+fn succeeded() -> !void { return }
+test "owned list copyable main succeeds" { assert(main() == succeeded()) }

@@ -1342,13 +1342,15 @@ class MemoryEmitter(FunctionEmitter):
 
     def borrow(self, n, target=None):
         source = n.attrs["resolved"]
-        if target is not None and source.elem != target.elem:
+        element = Ty("u8") if source.name == "str" else source.elem
+        if target is not None and element != target.elem:
             self.backend.fail(n, "view adaptation cannot change the backing element representation")
         if source.name == "slice":
             return self.expr(n)
-        if source.name not in {"array", "buffer"}:
-            self.backend.fail(n, "only array/buffer/slice storage can be borrowed")
-        target = Ty("slice", source.elem)
+        if source.name not in {"array", "buffer", "str"}:
+            self.backend.fail(n, "only array/buffer/slice/str storage can be borrowed")
+        # A str shares the data/len descriptor fields; its bytes are not copied.
+        target = Ty("slice", element)
         result = self.slot(target)
         # The result address is a frame constant, so it can precede the place.
         code = result + self.base_place(n)

@@ -10,9 +10,9 @@ export type Text {
 }
 
 // Validates, then takes the buffer. Invalid input drops the consumed buffer once.
-export fn from_bytes(bytes: Buffer(u8)) -> !Text {
-    try utf8.validate(bytes.view())
-    return Text { bytes: move bytes }
+export fn from_bytes(source: Buffer(u8)) -> !Text {
+    try utf8.validate(source.view())
+    return Text { bytes: move source }
 }
 
 // Validates before allocating; the source is only borrowed.
@@ -42,9 +42,9 @@ export(core) fn copy_valid(source: []u8) -> !Text {
 }
 
 export(core) fn copy_valid_in(a: mut Allocator, source: []u8) -> !Text {
-    mut bytes = try allocator_reserve(mut a, u8, source.len)
-    for byte in source { try buffer_push(mut bytes, byte) }
-    return Text { bytes: move bytes }
+    mut owned = try allocator_reserve(mut a, u8, source.len)
+    for byte in source { try buffer_push(mut owned, byte) }
+    return Text { bytes: move owned }
 }
 
 export fn len(text: mut Text) -> usize {
@@ -55,6 +55,11 @@ export fn len(text: mut Text) -> usize {
 // it cannot mutate the bytes or outlive the caller's owner.
 export fn as_bytes(text: ref Text) -> []u8 {
     return text.bytes.view()
+}
+
+// Borrow the UTF-8 bytes of a str without copying them; same as view(s).
+export fn bytes(s: str) -> []u8 {
+    return view(s)
 }
 
 export fn byte_at(text: mut Text, index: usize) -> !u8 {
@@ -83,8 +88,8 @@ fn mix(h: u64, word: u64) -> u64 {
 // into a lookup: eight bytes per step and then the last eight, which may
 // overlap the previous word; two u32 reads that may overlap for four to seven
 // bytes; the first, middle and last byte below that.
-export fn hash_bytes_unstable(bytes: []u8) -> u64 {
-    let n = bytes.len
+export fn hash_bytes_unstable(data: []u8) -> u64 {
+    let n = data.len
     mut h: u64 = 2611923443488327891 ^ n as u64
     mut word: u64 = 0
     if n >= 8 {
@@ -92,15 +97,15 @@ export fn hash_bytes_unstable(bytes: []u8) -> u64 {
         // i < last <= n - 8, so the wrapping step cannot wrap.
         mut i: u64 = 0
         while i < last as u64 {
-            h = mix(h, load_u64_le(bytes, i as usize))
+            h = mix(h, load_u64_le(data, i as usize))
             i = wrapping_add(i, 8)
         }
-        word = load_u64_le(bytes, last)
+        word = load_u64_le(data, last)
     } else {
         if n >= 4 {
-            word = (load_u32_le(bytes, n - 4) as u64 << 32) | load_u32_le(bytes, 0) as u64
+            word = (load_u32_le(data, n - 4) as u64 << 32) | load_u32_le(data, 0) as u64
         } else {
-            if n > 0 { word = (bytes[0] as u64 << 16) | (bytes[n / 2] as u64 << 8) | bytes[n - 1] as u64 }
+            if n > 0 { word = (data[0] as u64 << 16) | (data[n / 2] as u64 << 8) | data[n - 1] as u64 }
         }
     }
     // The second step brings the top bytes of the word down into the bucket bits.
@@ -112,8 +117,8 @@ export fn hash_unstable(text: mut Text) -> u64 {
 }
 
 export fn into_bytes(text: Text) -> Buffer(u8) {
-    let Text { bytes: bytes } = move text
-    return move bytes
+    let Text { bytes: owned } = move text
+    return move owned
 }
 
 // Read-only key-policy adapters. They borrow the owner without transferring its

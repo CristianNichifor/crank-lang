@@ -77,3 +77,6 @@ fn main() -> !void {
     print(total)
     return
 }
+
+fn succeeded() -> !void { return }
+test "storage legacy transitions main succeeds" { assert(main() == succeeded()) }

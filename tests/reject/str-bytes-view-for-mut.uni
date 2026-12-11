@@ -1,0 +1,5 @@
+// expect: E122
+fn main() {
+    let s = "abc"
+    for mut b in view(s) { b = 65 }
+}

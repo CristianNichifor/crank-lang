@@ -49,3 +49,6 @@ fn main() -> !void {
     assert_eq(live_allocations(), 0)
     return
 }
+
+fn succeeded() -> !void { return }
+test "selfhost lexer main succeeds" { assert(main() == succeeded()) }

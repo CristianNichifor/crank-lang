@@ -1,0 +1,6 @@
+// expect: E110
+extern "C" fn poke(b: mut []u8) -> i32;
+fn main() {
+    let s = "abc"
+    unsafe { print(poke(mut view(s))) }
+}

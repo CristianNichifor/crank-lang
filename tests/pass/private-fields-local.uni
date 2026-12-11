@@ -26,3 +26,6 @@ fn main() -> !void {
     print(private)
     return
 }
+
+fn succeeded() -> !void { return }
+test "private fields local main succeeds" { assert(main() == succeeded()) }

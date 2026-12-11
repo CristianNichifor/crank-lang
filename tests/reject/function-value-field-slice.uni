@@ -1,0 +1,3 @@
+// expect: E711
+type Reader { read: fn([]u8) -> u8 }
+fn main() {}

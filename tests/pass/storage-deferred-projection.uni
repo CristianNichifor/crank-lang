@@ -36,3 +36,6 @@ fn main() -> !void {
     print(items[0].n + items[1].n + items[2].n)
     return
 }
+
+fn succeeded() -> !void { return }
+test "storage deferred projection main succeeds" { assert(main() == succeeded()) }

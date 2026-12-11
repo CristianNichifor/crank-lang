@@ -50,3 +50,6 @@ fn main() -> !void {
     print(total)
     return
 }
+
+fn succeeded() -> !void { return }
+test "private fields main succeeds" { assert(main() == succeeded()) }

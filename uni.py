@@ -97,7 +97,8 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                     except Fault as e:
                         output.append(f"FAIL {node.attrs['test_name']}")
                         result["diagnostics"].append(e.diagnostic.render(source, name))
-                output.append(f"{passed}/{total} tests passed")
+                # A file without test blocks must say so instead of reporting 0/0.
+                output.append(f"{passed}/{total} tests passed" if total else f"no tests: {name} declares no test blocks")
                 result["ok"] = passed == total
             elif action == "check": output.append("Type and access checks passed.")
             elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))

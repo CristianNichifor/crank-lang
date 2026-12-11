@@ -70,3 +70,6 @@ fn main() -> !void {
     print(x + y + total + only + boxed + seen + (try early(false)))
     return
 }
+
+fn succeeded() -> !void { return }
+test "record destructure main succeeds" { assert(main() == succeeded()) }

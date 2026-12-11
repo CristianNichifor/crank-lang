@@ -5,3 +5,6 @@ fn main(host: Host) -> !void {
     }
     return
 }
+
+fn succeeded() -> !void { return }
+test "raw bytes main succeeds" { assert(main() == succeeded()) }

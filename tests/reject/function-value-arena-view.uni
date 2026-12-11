@@ -1,0 +1,10 @@
+// expect: E711
+fn first(xs: []u8) -> u8 { return xs[0] }
+fn main() -> !void {
+    mut space = try arena(64)
+    mut bytes = try arena_reserve(mut space, u8, 2)
+    try buffer_push(mut bytes, 7 as u8)
+    let f = first
+    print(f(view(bytes)))
+    return
+}

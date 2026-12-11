@@ -3418,8 +3418,12 @@ class Checker:
             self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0], readonly_slice=True),args[0])
             return Ty("error",VOID)
         if name == "view":
-            if len(args) != 1: self.fail("E108", "view expects one array, buffer, or view", n)
+            if len(args) != 1: self.fail("E108", "view expects one array, buffer, view, or str", n)
             ty = self.read_through(args[0], self.expr(args[0], readonly_slice=True), owning=True)
+            # A str view borrows the immutable UTF-8 bytes without copying them.
+            # Views are never writable through let bindings, and a str is not a
+            # mutable place, so no write can reach the read-only data.
+            if ty.name == "str": return Ty("slice", Ty("u8"))
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)

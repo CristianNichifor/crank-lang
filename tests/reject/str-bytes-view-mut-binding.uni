@@ -1,0 +1,6 @@
+// expect: E170
+fn main() {
+    let s = "abc"
+    mut v = view(s)
+    v[0] = 65
+}

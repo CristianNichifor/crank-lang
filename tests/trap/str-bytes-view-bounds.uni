@@ -1,0 +1,6 @@
+// expect: R004
+fn main() {
+    let s = "abc"
+    let v = view(s)
+    print(v[3])
+}
