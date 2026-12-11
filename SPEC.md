@@ -603,7 +603,9 @@ meaning `i < L`.
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`
   (directly or through a `let` bound to `s.len - i`) proves the fact inside
   the guarded region: the right operand of `and`, a `while` body, and the
-  code after `if c { ...; return }` with the comparison negated. Operands are
+  code after `if c { ...; return }` with the comparison negated. The
+  negated comparisons of `a` hold in the right operand of `a or b`, minus
+  facts whose index `b` may write. Operands are
   checked usize values, so a comparison that evaluated compares exact
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
