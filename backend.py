@@ -14,6 +14,7 @@ from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COU
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
+from loop_accumulators import bounded_accumulator_operations
 from backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
@@ -949,6 +950,10 @@ class CBackend(NativeBoundsFacts):
             elif id(n) in self.call_count_sums:
                 # Wrapping, so even the unreachable overflow stays defined.
                 result = f"({self.ctype(ty)})((uni_u64){a} + (uni_u64){b})"
+            elif id(n) in self.accumulator_operations:
+                # A bounded loop keeps the result inside its type (SPEC
+                # "Bounded-loop accumulators"), so the check cannot fail.
+                result = f"({self.ctype(ty)})({a} {n.value} {b})"
             elif self.no_trap and proven_operator(n, ty.name): result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
@@ -1117,6 +1122,7 @@ class CBackend(NativeBoundsFacts):
         return {name: plan for name, plan in found.items()
                 if (name[1] if isinstance(name, tuple) else name) not in spoiled}
     call_count_sums = frozenset()
+    accumulator_operations = frozenset()
     def arithmetic(self, op, a, b, ty):
         if self.wrapping_add and op == "+": return f"({a} + {b})"
         plan = plan_arithmetic(op, ty.name)
@@ -2271,6 +2277,7 @@ class CBackend(NativeBoundsFacts):
                                       if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
+                self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
                 self.internal_result = fn.value in self.internal_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:

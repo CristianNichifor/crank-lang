@@ -29,6 +29,7 @@ from wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forwa
 import wasm_inline
 from native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
 from call_count_sums import module_call_count_additions
+from loop_accumulators import module_bounded_accumulator_operations
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "write_host_file", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_host_file",
@@ -58,6 +59,7 @@ class DirectWasmBackend:
             raise ValueError("inline_numeric must be a bool")
         self.fuse_try_push = fuse_try_push
         self._call_count_sums = None
+        self._accumulator_operations = None
         # Internal switch (no CLI flag): False keeps every numeric operation as
         # a call to its out-of-line helper so tests can compare both lowerings.
         self.inline_numeric = inline_numeric
@@ -567,6 +569,11 @@ class DirectWasmBackend:
             self.module.define_function(index, (), bytes_equality_code())
         return self.helpers[key]
 
+    def accumulator_operations(self):
+        if self._accumulator_operations is None:
+            self._accumulator_operations = module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
+        return self._accumulator_operations
+
     def call_count_sums(self):
         if self._call_count_sums is None:
             self._call_count_sums = module_call_count_additions(self.ir.functions, self.ir.call_parts)
@@ -978,7 +985,7 @@ class FunctionEmitter:
                 width, signed = self.backend.type(ty, n), ty.name.startswith("i")
                 instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
                 return self.expr(left) + self.expr(right) + OP[f"{width}.{instruction}"]
-            if n.value in {"+", "-", "*"} and self.exact(n):
+            if n.value in {"+", "-", "*"} and (self.exact(n) or id(n) in self.backend.accumulator_operations()):
                 # The operand ranges keep the exact result inside the type,
                 # so the wrapping instruction cannot wrap.
                 width = self.backend.type(ty, n)
