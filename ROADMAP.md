@@ -96,6 +96,9 @@ number says so.
 
 ## Phases ahead
 
+What "complete" means before phase 6 starts, as a checklist with lanes and
+showcase programs: [docs/COMPLETENESS.md](docs/COMPLETENESS.md).
+
 Standing rule for every phase: each new feature ships with a benchmark
 program under the count gate and differential tests on all four backends
 (interpreter, native, Clang Wasm, Direct Wasm), and costs nothing when
