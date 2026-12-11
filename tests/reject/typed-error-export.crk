@@ -1,0 +1,3 @@
+// expect: E317
+error A { X }
+export fn f() -> A!i32 { return fail(A.X()) }

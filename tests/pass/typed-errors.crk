@@ -1,0 +1,53 @@
+error ParseError {
+    Empty = "empty input",
+    BadDigit,
+}
+
+error RangeError { TooLarge }
+
+fn digit(c: i32) -> ParseError!i32 {
+    if c < 48 { return fail(ParseError.BadDigit()) }
+    if c > 57 { return fail(ParseError.BadDigit()) }
+    return c - 48
+}
+
+fn two(a: i32, b: i32) -> ParseError!i32 {
+    if a == 0 { return fail(ParseError.Empty()) }
+    let x = try digit(a)
+    let y = try digit(b)
+    return x * 10 + y
+}
+
+fn bounded(a: i32, b: i32) -> RangeError!i32 {
+    let n = two(a, b) catch 0
+    if n > 50 { return fail(RangeError.TooLarge()) }
+    return n
+}
+
+fn checked(a: i32) -> ParseError!void {
+    let d = try digit(a)
+    if d > 9 { return fail(ParseError.BadDigit()) }
+    return
+}
+
+fn legacy(a: i32) -> !i32 {
+    if a == 0 { return fail("zero") }
+    return a
+}
+
+test "typed errors propagate and are caught" {
+    assert_eq(two(52, 50) catch -1, 42)
+    assert_eq(two(52, 5) catch -1, -1)
+    assert_eq(two(0, 50) catch -2, -2)
+    assert_eq(bounded(52, 50) catch -3, 42)
+    assert_eq(bounded(57, 57) catch -3, -3)
+    assert_eq(legacy(0) catch 7, 7)
+}
+
+fn main() -> i32 {
+    print(two(52, 50) catch -1)
+    print(two(52, 5) catch -1)
+    print(bounded(57, 57) catch -3)
+    checked(40) catch print(0)
+    return 0
+}

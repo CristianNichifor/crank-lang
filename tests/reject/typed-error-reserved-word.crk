@@ -1,0 +1,5 @@
+// expect: E002
+fn main() -> i32 {
+    let error = 1
+    return error
+}

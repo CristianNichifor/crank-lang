@@ -37,7 +37,14 @@ LIBRARY = {'identifier-intern': 'identifier-intern'}
 PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed'}
 
 
+# Error-result twins: the same parser with typed (E!T) and string (!T) errors.
+# The input is the number of rounds.
+TWINS = {'typed-errors': 'main.crk', 'typed-errors-string': 'string.crk'}
+
+
 def source_path(workload: str) -> Path:
+    if workload in TWINS:
+        return ROOT / 'benchmarks' / 'programs' / 'typed-errors' / TWINS[workload]
     if workload in PORT_SOURCES:
         return ROOT / 'benchmarks' / 'programs' / workload / 'main.crk'
     return ROOT / 'examples' / ({**WORKLOADS, **LIBRARY}[workload] + '.crk')
@@ -246,6 +253,28 @@ def word_count():
                        'vertical-tab': b'a\x0bb', 'form-feed': b'a\x0cb'}.items():
         cases.append(Case(name, wire, b'error\n', 1))
     return cases
+
+
+def typed_errors_output(rounds):
+    seed, total, failures = 1, 0, 0
+    for index in range(rounds):
+        seed = (seed * 75 + 74) % 65537
+        rest, value, failed = seed, 0, seed == 0
+        for k in range(5):
+            failed = failed or (index % 8 == 7 and k == 3)
+            value = value * 10 + rest % 10
+            rest //= 10
+        if failed or value == 100000: failures += 1
+        else: total = (total + value) % 1000003
+    return f'{total}\n{failures}\n'.encode()
+
+
+def typed_errors():
+    cases = [Case(name, f'{rounds}\n'.encode(), typed_errors_output(rounds))
+             for name, rounds in [*zip(SIZES, (2000, 20000, 200000)), ('tiny', 9)]]
+    cases.append(Case('no-newline', b'0000016', typed_errors_output(16)))
+    return cases + [Case(name, wire, b'error\n', 1) for name, wire in {
+        'empty-input': b'', 'zero': b'0', 'sign': b'+5', 'too-many-digits': b'10000000'}.items()]
 
 
 def hash_mix_output(n):
@@ -519,7 +548,8 @@ GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'binary-trees': binary_trees, 'word-count': word_count,
               'identifier-intern': identifier_intern, 'read-input': read_input, 'hash-mix': hash_mix,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
-              'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed}
+              'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
+              'typed-errors': typed_errors, 'typed-errors-string': typed_errors}
 
 
 # Two Crank frames per JSON level exhaust the tree-walking interpreter's
