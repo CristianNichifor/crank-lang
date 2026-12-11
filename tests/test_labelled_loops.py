@@ -1,0 +1,53 @@
+"""Labelled break and continue in emitted C: goto only where a labelled jump needs one."""
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend import CBackend
+from ir import lower
+from modules import compile_path
+
+ROOT = Path(__file__).resolve().parents[1]
+NESTED = """fn scan(values: []i32) -> i32 {
+    mut total = 0
+    LABEL for a in values {
+        for b in values {
+            if b > a { continue OUTER }
+            if a == 9 { break OUTER }
+            total += b
+        }
+    }
+    return total
+}
+fn main() {}
+"""
+
+
+def emitted_c(source):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "main.crk"
+        path.write_text(source)
+        _, checker, diagnostics, _ = compile_path(path)
+        assert not diagnostics, diagnostics
+        return CBackend(lower(checker)).generate()[0]
+
+
+class LabelledLoopEmissionTests(unittest.TestCase):
+    def test_outer_jumps_use_goto_labels(self):
+        source = emitted_c(NESTED.replace("LABEL", "outer:").replace("OUTER", "outer"))
+        self.assertEqual(len(re.findall(r"goto u_loop_continue_\d+;", source)), 1)
+        self.assertEqual(len(re.findall(r"goto u_loop_break_\d+;", source)), 1)
+        self.assertEqual(len(re.findall(r"u_loop_(?:break|continue)_\d+: ;", source)), 2)
+
+    def test_unlabelled_loops_emit_no_labels(self):
+        source = emitted_c(NESTED.replace("LABEL ", "").replace(" OUTER", ""))
+        self.assertNotIn("goto", source)
+        self.assertNotIn("u_loop_", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

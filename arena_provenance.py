@@ -24,6 +24,13 @@ def fail(node, message, code='E172'):
     raise Fault(code, message, node.token)
 
 
+def loop_target(loops, jump, outside):
+    """What `loops` records for the loop a break or continue leaves; `outside` when none encloses it."""
+    for label, value in reversed(loops):
+        if jump.value in {None, label}: return value
+    return outside
+
+
 def walk(node):
     pending = [node]
     while pending:
@@ -1002,7 +1009,8 @@ class ArenaCleanupVerifier:
     def finish_statement(self, active, inherited, node):
         self.cleanup({owner for owner in active - inherited if owner < 0}, active, node)
 
-    def block(self, body, active, parameters=(), loop_outer=None):
+    def block(self, body, active, parameters=(), loops=()):
+        """loops: (label, owners active before the loop) of each enclosing loop, innermost last."""
         local = set(parameters)
         for node in body:
             inherited = active.copy()
@@ -1026,12 +1034,12 @@ class ArenaCleanupVerifier:
                 self.cleanup(active.copy(), active.copy(), node)
                 return False
             if node.kind in {'break', 'continue'}:
-                self.cleanup(active - (loop_outer or set()), active, node)
+                self.cleanup(active - loop_target(loops, node, set()), active, node)
                 return False
             if node.kind == 'if':
                 yes, no = active.copy(), active.copy()
-                yes_falls = self.block(node.attrs['body'], yes, loop_outer=loop_outer)
-                no_falls = self.block(node.attrs['else'], no, loop_outer=loop_outer)
+                yes_falls = self.block(node.attrs['body'], yes, loops=loops)
+                no_falls = self.block(node.attrs['else'], no, loops=loops)
                 active.clear()
                 if yes_falls: active.update(yes)
                 if no_falls: active.update(no)
@@ -1042,10 +1050,10 @@ class ArenaCleanupVerifier:
                     # before entering the body; enclosing if/for temps stay live.
                     self.finish_statement(active, inherited, node)
                 after = active.copy()
-                self.block(node.attrs['body'], after, loop_outer=active.copy())
+                self.block(node.attrs['body'], after, loops=(*loops, (node.attrs.get('label'), active.copy())))
                 active.update(after)
             elif node.kind in {'with', 'unsafe'}:
-                if not self.block(node.attrs['body'], active, loop_outer=loop_outer): return False
+                if not self.block(node.attrs['body'], active, loops=loops): return False
             self.finish_statement(active, inherited, node)
         if body: self.cleanup(local, active, body[-1])
         return True
@@ -1111,7 +1119,8 @@ class RegionLoanVerifier:
             for identity in reversed(frame['owners']): state.pop(identity, None)
         return state
 
-    def block(self, body, active, frames, loop_start=None):
+    def block(self, body, active, frames, loops=()):
+        """loops: (label, frame count before the body) of each enclosing loop, innermost last."""
         frame = {'owners': [], 'defers': []}
         frames.append(frame)
         try:
@@ -1133,22 +1142,22 @@ class RegionLoanVerifier:
                     self.cleanup(active, frames)
                     return False
                 if node.kind in {'break', 'continue'}:
-                    self.cleanup(active, frames, 0 if loop_start is None else loop_start)
+                    self.cleanup(active, frames, loop_target(loops, node, 0))
                     return False
                 if node.kind == 'if':
                     yes, no = dict(active), dict(active)
-                    yes_falls = self.block(node.attrs['body'], yes, frames, loop_start)
-                    no_falls = self.block(node.attrs['else'], no, frames, loop_start)
+                    yes_falls = self.block(node.attrs['body'], yes, frames, loops)
+                    no_falls = self.block(node.attrs['else'], no, frames, loops)
                     active.clear()
                     if yes_falls: active.update(yes)
                     if no_falls: active.update(no)
                     if not (yes_falls or no_falls): return False
                 elif node.kind in {'for', 'while'}:
                     after = dict(active)
-                    self.block(node.attrs['body'], after, frames, len(frames))
+                    self.block(node.attrs['body'], after, frames, (*loops, (node.attrs.get('label'), len(frames))))
                     active.update(after)
                 elif node.kind in {'with', 'unsafe'}:
-                    if not self.block(node.attrs['body'], active, frames, loop_start): return False
+                    if not self.block(node.attrs['body'], active, frames, loops): return False
             state = self.cleanup(active, frames, len(frames)-1)
             active.clear(); active.update(state)
             return True

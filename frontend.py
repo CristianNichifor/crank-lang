@@ -268,6 +268,11 @@ _INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
 
 
+def _numeric_literal(node):
+    if node.kind == "prefix" and node.value == "-" and node.children: node = node.children[0]
+    return node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES
+
+
 def _integer_range(name):
     bits = 64 if name == "usize" else int(name[1:])
     low = -(1 << (bits - 1)) if name.startswith("i") else 0
@@ -1278,6 +1283,8 @@ class Parser:
         # and taking its token is what accept() did for each candidate.
         t = self.t
         text = t.text
+        if t.kind == "id" and self.tokens[self.pos + 1].text == ":":
+            return self.labelled_loop()
         if (text == "let" or text == "mut") and self.pattern_head_follows():
             if text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
             self.take(); return self.destructure(t)
@@ -1356,7 +1363,11 @@ class Parser:
             self.take()
             n = Node("defer", t, children=[self.expr()])
         elif text == "break" or text == "continue":
-            self.take(); n = Node(text, t)
+            self.take()
+            # A label names the loop to leave; it sits on the keyword's line.
+            label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line
+                     and self.t.text not in _FIXED_SPELLINGS else None)
+            n = Node(text, t, label)
         else:
             lhs = self.expr()
             if self.t.text in {"=", "+=", "-=", "*=", "/="}:
@@ -1364,6 +1375,14 @@ class Parser:
                 n = Node("assign", op, op.text, [lhs, self.expr()])
             else: n = Node("expr", t, children=[lhs])
         self.accept(";")
+        return n
+    def labelled_loop(self):
+        """label: while ... or label: for ...; break label and continue label name it."""
+        label = self.take(); self.expect(":")
+        if self.t.text not in {"while", "for"}:
+            raise Fault("E114", f"Label {label.text} must precede a while or for loop", label)
+        n = self.stmt()
+        n.attrs["label"] = label.text
         return n
     def pattern_head_follows(self):
         """True when let/mut starts Type {, Type(, namespace.Type { or namespace.Type(."""
@@ -1641,6 +1660,8 @@ class Checker:
         self.integer_params = set()
         self.assumptions = []
         self.loop = 0
+        # Labels of the enclosing loops, innermost last; None for an unlabelled loop.
+        self.loop_labels = []
         self.unsafe_depth = 0
         # Operations that need lexical unsafe, counted for W370 (unused unsafe).
         self.unsafe_operations = 0
@@ -1664,6 +1685,7 @@ class Checker:
         # Distinct type declarations by name (distinct_types.index); empty
         # unless the program declares one, so the hooks below cost one test.
         self.distinct = {}
+        self.inferred_calls = []
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
     def error_enum(self, ty, node):
         """The declaration behind the E of a typed union E!T; None for !T."""
@@ -2372,7 +2394,7 @@ class Checker:
         # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
-                self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
+                self.scopes = [{}]; self.caps = []; self.loop = 0; self.loop_labels = []; self.unsafe_depth = 0
                 self.previous_statement = None
                 self.active_iteration = {}; self.frozen_iteration = frozenset()
                 self._disjoint_iteration_names = set()
@@ -2860,10 +2882,13 @@ class Checker:
             self.check_literal_match(n)
         elif n.kind in {"if", "while"}:
             self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
-            if n.kind == "while": self.loop += 1
-            self.block(n.attrs["body"], n.attrs.get("iteration_root"))
-            if n.kind == "while": self.loop -= 1
-            else: self.block(n.attrs["else"])
+            if n.kind == "while":
+                self.enter_loop(n)
+                try: self.block(n.attrs["body"], n.attrs.get("iteration_root"))
+                finally: self.leave_loop()
+            else:
+                self.block(n.attrs["body"], n.attrs.get("iteration_root"))
+                self.block(n.attrs["else"])
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
@@ -2915,7 +2940,10 @@ class Checker:
             declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")))
             if self.index_sink is not None: self.index_declaration(n.value, declared, n)
             self.scopes.append(loop_scope)
-            self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
+            self.enter_loop(n)
+            try: self.block(n.attrs["body"])
+            finally: self.leave_loop()
+            self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "unsafe":
             if in_core_collection(n.token):
@@ -2933,6 +2961,15 @@ class Checker:
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
+            if n.value is not None and n.value not in self.loop_labels:
+                self.fail("E109", f"{n.kind} {n.value} names no enclosing loop", n)
+    def enter_loop(self, n):
+        label = n.attrs.get("label")
+        if label is not None and label in self.loop_labels:
+            self.fail("E113", f"Loop label {label} is already used by an enclosing loop", n)
+        self.loop += 1; self.loop_labels.append(label)
+    def leave_loop(self):
+        self.loop -= 1; self.loop_labels.pop()
     def owning_element(self, ty):
         # Symbolic nominal types must use the same elaborated storage classifier
         # as Buffer; their template name alone is not in concrete records yet.
@@ -3990,10 +4027,19 @@ class Checker:
         if cap and "context" in self.active_iteration:
             self.fail("E112", "Capability call overlaps mutable iteration of a context field", n)
         params = fn.attrs["params"]
-        if len(params) != len(args): self.fail("E108", f"{name} expects {len(params)} arguments, found {len(args)}", n)
-        if fn.attrs.get("base_atomic") and not self.same_module(fn): self.check_atomic_orders(fn, params, args)
+        unbound = None
+        if len(params) != len(args):
+            # G1.1: a call passes every comptime argument or none of them.
+            pairs = self.inference_pairs(fn, params, args)
+            if pairs is None: self.fail("E108", f"{name} expects {len(params)} arguments, found {len(args)}", n)
+            unbound, sources = {p.value for p in params if p.attrs["comptime"]}, {}
+            comptime_names = frozenset(unbound)
+        else: pairs = zip(params, args)
+        if fn.attrs.get("base_atomic") and not self.same_module(fn):
+            if unbound is None: self.check_atomic_orders(fn, params, args)
+            else: self.check_atomic_orders(fn, [p for p, _ in pairs], [a for _, a in pairs])
         mapping, accesses = {}, []
-        for p, arg in zip(params, args):
+        for p, arg in pairs:
             if p.attrs["comptime"]:
                 if p.attrs["type"] == _USIZE:
                     value = affine.expression(arg,self.integer_params)
@@ -4026,11 +4072,16 @@ class Checker:
             actual = arg.children[0] if explicit else arg
             if p.attrs["mutable"] != explicit:
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg)
-            want = self.substitute(p.attrs["type"], mapping)
+            generic = unbound is not None and self.mentions_unbound(p.attrs["type"], comptime_names)
+            pending = generic and self.mentions_unbound(p.attrs["type"], unbound)
+            want = p.attrs["type"] if pending else self.substitute(p.attrs["type"], mapping)
             readonly = p.attrs.get("readonly", False)
+            if pending and _numeric_literal(actual):
+                self.fail("E360", f"Comptime parameter {min(self.unbound_in(want, unbound))} of {self.function_display(name)} is not determined by the call's arguments", arg,
+                          "A numeric literal has no type of its own; write the comptime arguments.")
             if readonly:
                 got = self.read_through(actual, self.expr(actual, projection_base=True), owning=True)
-                if self.owns_value(want): self.borrow_place(actual)
+                if not pending and self.owns_value(want): self.borrow_place(actual)
             elif explicit:
                 # A call-scoped mut place may project through owning elements; the
                 # callee gets a borrowed reference and no owner can escape the call.
@@ -4044,6 +4095,15 @@ class Checker:
                 finally: self.pointer_operand -= 1
             else:
                 got = self.typed_constant(actual, want) or self.expr(actual, readonly_slice=want.name == "slice")
+            if generic and not _numeric_literal(actual):
+                self.infer_comptime(p.attrs["type"], got, mapping, unbound, sources, (p.value, got), name, arg, fn)
+            if pending:
+                missing = self.unbound_in(want, unbound)
+                if missing:
+                    self.fail("E360", f"Comptime parameter {min(missing)} of {self.function_display(name)} is not determined by the call's arguments", arg,
+                              f"Argument {p.value} has type {self.type_display(got)}, which does not match {want} exactly; write the comptime arguments.")
+                want = self.substitute(want, mapping)
+                if readonly and self.owns_value(want): self.borrow_place(actual)
             injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
             if injected:
                 if actual.kind != "name": self.fail("E172", "Allocator injection requires a direct mutable provider name", actual)
@@ -4080,6 +4140,7 @@ class Checker:
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
             if bounds: arg.attrs["subslice_span"] = True
             accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
+        if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
         constraints = fn.attrs.get("constraints", [])
         integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
         for condition in affine.constraints(constraints, integer_names):
@@ -4091,6 +4152,122 @@ class Checker:
                           f"Required: {declaration}. Supply valid arguments or strengthen the caller's where constraints.")
         if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
         return self.substitute(fn.attrs["return"], mapping)
+    def function_display(self, name):
+        return re.sub(r"\bm\d+__", "", name)
+    def type_display(self, ty):
+        return self.data.display_type(ty, self.current)
+    def inference_pairs(self, fn, params, args):
+        """Runtime (parameter, argument) pairs for a call that omits its whole comptime block.
+
+        Numeric literals bind nothing (G1.4), so they are checked after the arguments that can.
+        """
+        runtime = [p for p in params if not p.attrs["comptime"]]
+        if len(runtime) == len(params) or len(runtime) != len(args) or fn.attrs.get("foreign"): return None
+        pairs = list(zip(runtime, args))
+        return [x for x in pairs if not _numeric_literal(x[1])] + [x for x in pairs if _numeric_literal(x[1])]
+    def unbound_in(self, ty, unbound):
+        found, pending = set(), [ty]
+        while pending:
+            item = pending.pop()
+            if item.name in unbound: found.add(item.name)
+            elif "." in item.name and item.name.split(".", 1)[0] in unbound: found.add(item.name.split(".", 1)[0])
+            if isinstance(item.size, affine.Affine): found |= item.size.symbols & unbound
+            if item.elem is not None: pending.append(item.elem)
+            pending.extend(item.args)
+        return found
+    def mentions_unbound(self, ty, unbound):
+        return bool(self.unbound_in(ty, unbound))
+    def infer_comptime(self, declared, got, mapping, unbound, sources, source, name, arg, fn):
+        """G1.2-G1.5: bind comptime parameters by exact structural match; no conversion, no solving."""
+        def bind(parameter, value):
+            if parameter in unbound:
+                unbound.discard(parameter); mapping[parameter] = value; sources[parameter] = (source, value)
+                if isinstance(value, Ty): self.bind_inferred_type(fn, parameter, value, mapping, arg)
+            elif parameter in sources and mapping[parameter] != value:
+                (first, first_type), first_value = sources[parameter]
+                show = lambda v: self.type_display(v) if isinstance(v, Ty) else str(v)
+                self.fail("E361", f"Arguments {first} and {source[0]} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg,
+                          f"{first}: {show(first_type)} gives {parameter} = {show(first_value)}; "
+                          f"{source[0]}: {show(source[1])} gives {parameter} = {show(value)}.")
+        if declared.elem is None and not declared.args and declared.size is None:
+            if declared.name in unbound or declared.name in sources: bind(declared.name, got)
+            return
+        if declared.args:
+            if got.args and got.name == declared.name: arguments = got.args
+            else:
+                template, arguments = next((key for key, instance in self.data.instances.items() if instance == got), (None, ()))
+                if template != declared.name: return
+            if len(arguments) == len(declared.args):
+                for inner, actual in zip(declared.args, arguments):
+                    self.infer_comptime(inner, actual, mapping, unbound, sources, source, name, arg, fn)
+            return
+        if declared.name != got.name or got.elem is None: return
+        size = declared.size
+        if declared.name == "array":
+            if isinstance(size, affine.Affine) and size.constant == 0 and len(size.terms) == 1 and size.terms[0][1] == 1 \
+                    and (size.terms[0][0] in unbound or size.terms[0][0] in sources):
+                bind(size.terms[0][0], affine.as_affine(got.size))
+        elif size != got.size: return
+        self.infer_comptime(declared.elem, got.elem, mapping, unbound, sources, source, name, arg, fn)
+    def bind_inferred_type(self, fn, parameter, value, mapping, arg):
+        """The checks an explicit Type argument gets, run as soon as inference binds it,
+        so later arguments see the associated types (T.Item) it fixes."""
+        p = next(p for p in fn.attrs["params"] if p.value == parameter)
+        if p.attrs["type"] != _TYPE_TYPE: return
+        if fn.attrs.get("base_atomic") and not self.same_module(fn) \
+                and value.name not in ATOMIC_CELL_TYPES and value.name not in self.generics \
+                and value not in self.reported_cell_elements:
+            self.fail("E760", f"atomic.Cell({value}) is not allowed", arg,
+                      "A cell holds bool or an integer of at most 64 bits.")
+        if parameter == "Self" and value.name in self.generics:
+            for associated in fn.attrs.get("trait_types", ()):
+                mapping[associated] = Ty(f"{value.name}.{associated}")
+        if fn.attrs.get("bounds"):
+            from traits import bind_associated, check_bound
+            check_bound(self, fn, p, value, arg)
+            bind_associated(self, fn, parameter, value, mapping, arg)
+    def comptime_argument_node(self, value, token):
+        """The explicit comptime argument a user could have typed, or None when it has no spelling."""
+        if isinstance(value, affine.Affine):
+            node = Node("literal", token, value.constant) if value.constant or not value.terms else None
+            for symbol, coefficient in value.terms:
+                term = Node("name", token, symbol)
+                if coefficient != 1: term = Node("binary", token, "*", [Node("literal", token, coefficient), term])
+                node = term if node is None else Node("binary", token, "+", [node, term])
+            return node
+        if value.elem is None and not value.args:
+            return Node("name", token, value.name) if value.size is None else None
+        if value.args: head, inner = value.name, value.args
+        elif value.name == "buffer" and value.size in (None, "slab"): head, inner = "Slab" if value.size == "slab" else "Buffer", (value.elem,)
+        elif value.size == "id": head, inner = "Id", (value.elem,)
+        else: return None
+        children = [self.comptime_argument_node(item, token) for item in inner]
+        return None if None in children else Node("call", token, None, [Node("name", token, head), *children])
+    def rewrite_inferred_call(self, n, name, params, args, mapping, unbound):
+        """G1.7: rewrite a call that omitted its comptime block to the explicit form."""
+        if unbound:
+            self.fail("E360", f"Comptime parameter {min(unbound)} of {self.function_display(name)} is not determined by the call's arguments", n,
+                      "Only the types of the runtime arguments are consulted; write the comptime arguments.")
+        explicit = []
+        for p in params:
+            if not p.attrs["comptime"]: continue
+            value = mapping[p.value]
+            node = self.comptime_argument_node(value, n.token)
+            if node is None or isinstance(value, Ty) != (p.attrs["type"] == _TYPE_TYPE):
+                self.fail("E360", f"Comptime parameter {p.value} of {self.function_display(name)} would be {value}, which cannot be written as a comptime argument", n,
+                          "Only named types and explicit type applications are comptime type arguments.")
+            if isinstance(value, Ty):
+                if mentions_arena(value): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", n)
+                self.data.check_argument(value, self.generics, n)
+                self.valid_type(value, n)
+                node.attrs["comptime_type"] = value
+            explicit.append(node)
+        callee = n.children[0]
+        if callee.kind != "name": callee = Node("name", callee.token, name)
+        n.children[:] = [callee, *explicit, *args]
+        n.attrs.pop("force_ufcs", None)
+        shown = ", ".join(self.type_display(v) if isinstance(v, Ty) else str(v) for v in (mapping[p.value] for p in params if p.attrs["comptime"]))
+        self.inferred_calls.append((n.token, f"{self.function_display(name)}({shown}, ...)"))
     def bytebuf_call(self, name, args, node):
         arity = 2 if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_with_capacity_in"} else 1
         if len(args) != arity:

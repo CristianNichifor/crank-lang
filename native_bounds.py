@@ -27,7 +27,16 @@ class NativeBoundsFacts:
 
     def reset_bounds_facts(self, fn):
         memory = _analysis()
-        self.stable_views = memory.stable_view_bindings(fn, getattr(self, "address_taken", set()))
+        address_taken = getattr(self, "address_taken", set())
+        self.stable_views = memory.stable_view_bindings(fn, address_taken)
+        # A mutable slice parameter used only for its elements and .len keeps
+        # its descriptor for the whole call.
+        untouched = [p.attrs["binding"] for p in fn.attrs["params"]
+                     if p.attrs["type"].name == "slice" and p.attrs["mutable"] and not p.attrs.get("readonly")
+                     and p.attrs["binding"] not in address_taken
+                     and facts_rules.descriptor_untouched(fn, p.attrs["binding"])]
+        if untouched:
+            self.stable_views = {**self.stable_views, **{binding: None for binding in untouched}}
         self.proven = frozenset()
         self.remaining_views = {}
         self.operand_facts = {}
@@ -47,7 +56,10 @@ class NativeBoundsFacts:
         """Forget facts whose index `n` may write; returns the facts kept."""
         if self.proven:
             may_write = self.may_write_index
-            self.proven = frozenset(fact for fact in self.proven if not may_write(n, fact[1]))
+            address_taken = getattr(self, "address_taken", ())
+            # An upper bound survives a statement that only lowers its index.
+            self.proven = frozenset(fact for fact in self.proven
+                                    if facts_rules.fact_survives(fact, n, may_write, address_taken))
         if self.remaining_views:
             may_write = self.may_write_index
             self.remaining_views = {key: span for key, span in self.remaining_views.items()
@@ -71,7 +83,7 @@ class NativeBoundsFacts:
         if not learned:
             return frozenset()
         may_write = self.may_write_index
-        return frozenset(fact for fact in learned if not may_write(n, fact[1]))
+        return frozenset(fact for fact in learned if not facts_rules.fact_written(fact, n, may_write))
 
     def note_checked_read(self, n, base, index):
         """Record that the checked read `n` passed, when it runs on every path.
@@ -105,6 +117,9 @@ class NativeBoundsFacts:
         self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.remaining_views,
                                                         self.may_write_index)
         if self.stable_views:
+            length = facts_rules.length_fact(n, self.stable_views) or facts_rules.sum_fact(n, kept)
+            if length is not None and length[1] not in getattr(self, "address_taken", ()):
+                self.proven = self.proven | {length}
             alias = facts_rules.remaining_alias(n, self.stable_views)
             if alias is not None:
                 self.remaining_views = {**self.remaining_views, n.attrs["binding"]: alias}
@@ -114,11 +129,13 @@ class NativeBoundsFacts:
         if n.value not in {"and", "or"}:
             return
         left, right = n.children
+        # Facts the right operand may invalidate before its reads are dropped.
+        may_write = self.may_write_index
         if n.value == "and":
-            may_write = self.may_write_index
-            extra = frozenset(fact for fact in self.guard_facts(left) if not may_write(right, fact[1]))
+            extra = frozenset(fact for fact in self.guard_facts(left) if not facts_rules.fact_written(fact, right, may_write))
         else:
-            extra = self.refuted_facts(left, n)
+            extra = self.refuted_facts(left, n) | frozenset(
+                fact for fact in self.guard_facts(left, holds=False) if not facts_rules.fact_written(fact, right, may_write))
         if extra:
             self.operand_facts = {**self.operand_facts, id(right): extra}
 

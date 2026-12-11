@@ -39,12 +39,12 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "return" [expression]
              | "if" expression block ["else" (block | if-statement)]
              | "match" ["borrow"] expression "{" { match-arm [","] } "}"
-             | "while" expression block
-             | "for" ["mut"] identifier "in" expression block
+             | [identifier ":"] "while" expression block
+             | [identifier ":"] "for" ["mut"] identifier "in" expression block
              | "unsafe" block
              | "with" identifier "=" expression block
              | "defer" call
-             | "break" | "continue" | expression ;
+             | "break" [identifier] | "continue" [identifier] | expression ;
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")"] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
@@ -105,6 +105,24 @@ Forwarded symbolic arguments must be proven within the integer domain. Specializ
 reuses identical type/value argument tuples, including recursive calls. Exceeding
 a limit produces a diagnostic; these limits do not bound total source or build size.
 
+A call passes every comptime argument or none. With none, the checker infers the
+whole comptime block from the types of that call's runtime arguments and rewrites
+the call to the explicit form before specialization, so keys, budgets and every
+backend see the program as if the arguments had been written. Matching is exact
+and structural, left to right: a `Type` parameter binds where the declared type
+names it (`T`, `[]T`, `Box(T)`), a `usize` parameter only where it is a bare
+array length (`[N]T`, not `[N + 1]T`). Nothing is widened, viewed or borrowed to
+make a match, and nothing flows from the expected result type. A numeric literal
+binds nothing and is typed after the other arguments. E360 reports a parameter the
+arguments do not determine, or an inferred type with no spelling as a comptime
+argument; E361 reports two arguments that determine different values. Passing only
+part of the block stays E108. An inferred `Type` argument gets the same bound
+checks as a written one (E223), and once bound it fixes its associated types, so
+a later `fallback: T.Item` argument is checked against them. A function with a
+`for mut` over a comptime type takes its comptime arguments explicitly (E360).
+`crank check --explain-generics` prints each rewritten call. Data constructors
+and type positions are never inferred.
+
 `let` prevents mutation through that binding, including its fields/elements. A
 mutable parameter requires `mut` at the call site. Overlapping argument roots are
 rejected if one has exclusive access. Mutable iteration blocks the original
@@ -157,6 +175,32 @@ keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
 observed; an error return writes it back first.
+
+### Labelled loops
+
+`outer: while cond { ... }` and `outer: for x in xs { ... }` give a loop a
+label. `break outer` leaves the loop labelled `outer`; `continue outer` starts
+its next iteration (a `for` advances its index, a `while` tests its condition
+again). The label follows the keyword on the same line, as a bare `return` value
+does; a keyword there is not a label. Without a label, `break` and `continue` target the innermost loop, as
+before; a label may also name the innermost loop.
+
+A label is in scope in its loop's body only, and a function or closure body
+starts with no labels in scope, so a jump never leaves a function. Errors:
+
+- E106: `break` or `continue` outside any loop.
+- E109: the label names no enclosing loop of the same function, including a
+  sibling loop that has ended or a loop outside the closure being checked.
+- E113: a loop reuses the label of a loop that encloses it. Sibling loops may
+  share a label.
+- E114: a label precedes a statement other than `while` or `for`.
+- E307: the jump would leave a `task_scope` block.
+
+A labelled jump runs the same cleanup as an unlabelled one, for every scope it
+leaves: deferred calls in reverse order, then owners, innermost scope first.
+Emitted C uses `break`/`continue` for the innermost loop and a `goto` to a label
+placed only on loops that a labelled jump leaves; Direct Wasm branches to the
+target loop's block. Programs without labels emit the same code as before.
 
 ### String bytes
 
@@ -630,15 +674,20 @@ it names (`may_write`: assignment, `mut` lending, address capture), so a
 fact never survives a write it cannot see.
 
 Index proofs (Direct Wasm, `direct_wasm_memory.py`) record `(view, i, k)`,
-meaning `i + k < view.len`, for a usize local `i` and a cached stable view
-whose length cannot change in the function; or `(("limit", L), i, 0)`,
-meaning `i < L`.
+meaning `i + k < view.len` (`k = -1` for `i <= view.len`), for a usize
+local `i` and a cached stable view whose length cannot change in the
+function; `(("limit", L), i, 0)`, meaning `i < L`; or
+`(("lower", L), i, 0)`, meaning `i >= L`. A mutable slice parameter used
+only for element access and `.len` is a stable view: its elements may
+change, its descriptor cannot.
 
 - Dominating length tests (`bound_facts`): a condition `i < s.len`,
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`
   (directly or through a `let` bound to `s.len - i`) proves the fact inside
   the guarded region: the right operand of `and`, a `while` body, and the
-  code after `if c { ...; return }` with the comparison negated. Operands are
+  code after `if c { ...; return }` with the comparison negated. The
+  negated comparisons of `a` hold in the right operand of `a or b`, minus
+  facts whose index `b` may write. Operands are
   checked usize values, so a comparison that evaluated compares exact
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
@@ -663,7 +712,30 @@ meaning `i < L`.
   and the negated condition of an early-returning `if`. A `while` condition's
   facts enter the body only after the condition held in that iteration.
 - Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
-  cannot overflow, because the result is at most a length.
+  cannot overflow, because the result is at most a length; for a length
+  fact `k <= k' + 2` also holds, since every length stays below `2**63`.
+  `i += k` turns `(s, i, j)` into `(s, i, j - k)` while `j - k >= -1`.
+- While-loop invariants (Direct Wasm): a `while` without break or continue
+  whose condition cannot write `i` tests its condition only on entry and
+  at the end of its body, so `(s, i, min(a, b))` holds after the loop when
+  `(s, i, a)` holds on entry and `(s, i, b)` at the end of the body.
+  `while i < s.len { ...; i += 1 }` thus leaves `i <= s.len`.
+- Floors and descending indexes: `L < i`, `L <= i` (L ≥ 1) or `j + L < i`
+  with `j` a usize records `i >= L + 1` (`i >= L`) in the guarded region.
+  `mut i = s.len` or `i = s.len` records `(s, i, -1)`. `s[i - c]` with
+  `c >= 1` is then unchecked, with no subtraction check either, under
+  `i >= L` with `L >= c` and `(s, i, k)` with `k >= -c`. `i += k` keeps a
+  floor; `i -= k` lowers it by `k`.
+- Lowering writes: an upper fact (a length or limit fact, not a floor)
+  survives a statement whose only writes of `i` are checked usize
+  `i -= x`, since each either lowers `i` or traps. A loop that only counts
+  down therefore keeps `i <= s.len` from before the loop.
+- Remaining-length sums: `j + k < s.len - i` (or `<=`, directly or through a
+  `let` bound to `s.len - i`) records `(s, j, k, i)`, meaning
+  `j + i + k < s.len`, withdrawn when either `j` or `i` may be written; it
+  also proves what `(s, j, k)` proves. `x = i + j` or `let x = j + i` under
+  it records `(s, x, k)`, so `if count > s.len - at { return }` followed
+  by `mut end = at + count` gives `end <= s.len`.
 
 Slab brand proofs (all compiled backends; `origins.py` `Brands`, marked
 `proof="slab-brand"` on the IR index node, checked by `ir_verify.py`) record

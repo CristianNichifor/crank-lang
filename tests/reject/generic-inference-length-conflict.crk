@@ -1,0 +1,3 @@
+// expect: E361
+fn same(comptime N: usize, a: [N]i32, b: [N]i32) -> i32 { return a[0] + b[0] }
+fn main() { print(same([2]i32 {1, 2}, [3]i32 {1, 2, 3})) }
