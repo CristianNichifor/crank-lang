@@ -23,6 +23,19 @@ typedef unsigned int uni_u32;
 typedef long long uni_i64;
 typedef unsigned long long uni_u64;
 typedef struct { const char *data; uni_u64 len; } uni_str;
+/* A C object spans at most PTRDIFF_MAX bytes and every slice element takes at
+   least one byte, so a slice length never exceeds UNI_OBJECT_SIZE_MAX. Stating
+   it at function entry lets Clang prove offset + k cannot wrap once offset is
+   below the length, dropping those overflow branches. */
+#define UNI_OBJECT_SIZE_MAX 0x7fffffffffffffffULL
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_assume)
+#define UNI_ASSUME(x) __builtin_assume(x)
+#endif
+#endif
+#ifndef UNI_ASSUME
+#define UNI_ASSUME(x) ((void)0)
+#endif
 /* Internal (non-exported) calls return scalar error results without a result
    struct; the message travels through a side slot written only on failure.
    Native returns the value and the flag in two registers. wasm32 would return
@@ -337,6 +350,26 @@ static __attribute__((unused)) void uni_release(void *ptr) {
 }
 #endif
 #endif
+/* Grows a buffer, keeping its first used bytes; ptr stays valid on failure.
+   Plain native builds use realloc, which glibc serves with mremap for large
+   blocks: no copy and no page faults on pages already read. The Wasm and
+   profiled allocators have no resize, so they copy. */
+#if !defined(__wasm__) && !defined(UNI_ALLOC_PROFILE)
+static void *uni_reallocate(void *ptr, uni_u64 used, uni_u64 bytes) {
+    (void)used;
+    if (!ptr) return uni_allocate(bytes);
+    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
+    return realloc(ptr, (size_t)bytes);
+}
+#else
+static void *uni_reallocate(void *ptr, uni_u64 used, uni_u64 bytes) {
+    uni_u8 *fresh=uni_allocate(bytes);
+    if (!fresh) return 0;
+    for (uni_u64 i=0;i<used;++i) fresh[i]=((const uni_u8 *)ptr)[i];
+    uni_release(ptr);
+    return fresh;
+}
+#endif
 
 #ifdef __wasm__
 __attribute__((import_module("env"), import_name("read")))
@@ -364,7 +397,7 @@ static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 
 }
 #endif
 /* Native first slab covers typical inputs in one lazily mapped block, so
-   growth neither copies nor faults in pages the input never reaches. Wasm
+   growth rarely happens and never faults in pages the input never reaches. Wasm
    memory only grows, so it keeps the small first slab. */
 #ifdef __wasm__
 #define UNI_INPUT_FIRST_SLAB 4096ULL
@@ -387,10 +420,9 @@ static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 
                 uni_release(data); \
                 return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17}; \
             } \
-            uni_u8 *fresh=uni_allocate(next); \
+            uni_u8 *fresh=uni_reallocate(data,used,next); \
             if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; } \
-            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i]; \
-            uni_release(data); data=fresh; capacity=next; \
+            data=fresh; capacity=next; \
         } \
         int count=READ(data+used,(uni_u32)(capacity-used)); \
         if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; } \

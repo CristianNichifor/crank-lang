@@ -78,11 +78,12 @@ class ConfigProfileTests(unittest.TestCase):
                     self.assertEqual(counters['prior_entry_visits'], 0)
                     self.assertEqual(counters['key_comparisons'], 0)
                     if backend == 'unified':
-                        # Full slabs trigger growth before the next EOF read.
-                        self.assertEqual(counters['input_growth_copied_bytes'], sum(capacities[:-1]))
+                        # Full slabs trigger growth before the next EOF read; realloc
+                        # resizes in place, so nothing is copied and one free remains.
+                        self.assertEqual(counters['input_growth_copied_bytes'], 0)
                         self.assertEqual(counters['allocation_requested_bytes'], sum(capacities))
                         self.assertEqual(counters['allocation_successes'], len(capacities))
-                        self.assertEqual(counters['frees'], len(capacities))
+                        self.assertEqual(counters['frees'], 1)
                     else:
                         self.assertEqual(counters['allocation_requests'], 0)
                         self.assertEqual(counters['reallocation_requests'], len(capacities))

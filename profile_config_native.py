@@ -143,8 +143,11 @@ def count_edits(source, runtime, loop, key):
     )
     release = literal(source, "    if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }",
                       "native non-null release", runtime)
-    input_copy = literal(source, "            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];",
-                         "input growth byte copy", runtime)
+    grow = literal(
+        source, "    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;\n"
+        "    return realloc(ptr, (size_t)bytes);",
+        "native reallocation request", runtime,
+    )
     copies = matches(source, r"\bmemcpy(?=\()", 8, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
@@ -158,7 +161,15 @@ def count_edits(source, runtime, loop, key):
          " config_profile_allocation_successful_bytes += bytes; }"),
         (release.start(), release.end(),
          "    if (ptr) { ++config_profile_frees; free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }"),
-        add_before(source, input_copy, "config_profile_input_growth_copied_bytes += used;"),
+        # realloc moves or extends in place, as the C reference does; no counted copy.
+        (grow.start(), grow.end(),
+         "    ++config_profile_allocation_requests; config_profile_allocation_requested_bytes += bytes;\n"
+         "    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;\n"
+         "    ++config_profile_malloc_calls;\n"
+         "    void *p=realloc(ptr, (size_t)bytes);\n"
+         "    if (p) { ++config_profile_allocation_successes;"
+         " config_profile_allocation_successful_bytes += bytes; }\n"
+         "    return p;"),
         (visit_at, visit_at, loop["indent"] + "    ++config_profile_prior_entry_visits;\n"),
         add_before(source, key, "++config_profile_key_comparisons;"),
         *((copy.start(), copy.end(), "config_profile_memcpy") for copy in copies),
