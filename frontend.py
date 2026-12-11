@@ -2580,13 +2580,15 @@ class Checker:
         got = self.expr(source)
         self.expect_type(ty, got, source)
         pattern = n.attrs["pattern"]
+        # Privacy first: the field checks below name every field, private ones
+        # included, so they run only where the fields are visible.
+        if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         names = {f.value for f in declaration.children}
         for field, binding in pattern.items():
             if field not in names: self.fail("E107", f"Type {self.display(declaration)} has no field {field}", binding)
         missing = sorted(names - set(pattern))
         if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
-        if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
