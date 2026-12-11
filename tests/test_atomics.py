@@ -84,10 +84,10 @@ class OrderingLoweringTest(unittest.TestCase):
     def test_forbidden_orderings_fall_back_to_seq_cst(self):
         source = emitted_c(ORDERINGS)
         for line in source.splitlines():
-            if "atomic_load_explicit" in line:
+            if "__atomic_load_n" in line:
                 self.assertNotIn("__ATOMIC_RELEASE", line)
                 self.assertNotIn("__ATOMIC_ACQ_REL", line)
-            if "atomic_store_explicit" in line:
+            if "__atomic_store_n" in line:
                 self.assertNotIn("__ATOMIC_ACQUIRE", line)
 
 
