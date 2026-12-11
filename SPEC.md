@@ -791,6 +791,30 @@ Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
   pages, with no byte accounting), prints a note pointing to `--memory-limit`,
   and combining it with `--memory-limit` is a usage error.
 
+### Resource profiles
+
+`crank build --profile hosted|bounded|freestanding` selects the resource
+profile; `hosted` is the default.
+
+- `bounded` is the hosted allocator under a fixed total, on every build
+  target (`native`, `wasm` with either backend, `both`). It requires
+  `--memory-limit`; without one, or with `--wasm-memory-pages` in its place
+  (which fixes pages with no byte accounting), the build fails with E810. The
+  emitted code is byte-identical to a hosted build with the same
+  `--memory-limit`, so the bound and its failure behaviour are the ones in
+  "Memory limit". The interpreter applies the same bound through
+  `crank run|test --memory-limit`.
+- `freestanding` prohibits host I/O and system allocation (`--target wasm`
+  or `native`). A rejection is P001 and names the call chain from the entry
+  point to the offending call, e.g. `call chain: main -> middle -> leaf -> print`.
+- Evidence: a bounded or freestanding build writes `module.profile.json`
+  (format `unified.resource-profile.v1`). For `bounded` it names the
+  profile, the targets, the provider set (`system`), the bound in bytes with
+  what it covers per target (native: live heap bytes only, stack and static
+  data outside; Wasm: live heap bytes inside fixed linear memory, with the page
+  count), and the SHA-256 of each artifact. A hosted build removes a stale
+  evidence file from its output directory.
+
 ## Host capability tokens
 
 `core.host` holds the host capability tokens (stage 1 of

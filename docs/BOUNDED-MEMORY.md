@@ -74,3 +74,13 @@ live. Lexical allocator substitution needs a domain identity and a lifetime rule
 that survives returned owners, nested aggregates and deferred destruction. See
 [resource profiles](RESOURCE-PROFILES.md) and the
 [owning-buffer contract](OWNING-BUFFER-TEST-CONTRACT.md).
+
+## The bounded profile
+
+`crank build --profile bounded --memory-limit 64MiB` names this configuration
+as a profile on every target. It emits the same code as a hosted build with
+the same `--memory-limit` and adds `module.profile.json`, which records the
+bound, what it covers per target (the native bound is heap-only, the Wasm
+bound sits inside fixed linear memory), the provider set and the artifact
+hashes. Without `--memory-limit` it is rejected with E810 rather than built as
+hosted. See "Resource profiles" in [SPEC.md](../SPEC.md).

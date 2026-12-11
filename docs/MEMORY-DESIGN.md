@@ -231,8 +231,8 @@ How the bound is enforced:
 | Backend | Mechanism | State |
 | --- | --- | --- |
 | Clang Wasm, Direct Wasm | initial pages = maximum pages | exists (`backend.py:1786`, `direct_wasm.py:288`) |
-| Native C | live-byte counter in `uni_allocate` and its release; a request that would pass the limit returns null, which is already "allocation failed" | to build; compiled only under `bounded` |
-| Interpreter | the same counter on its allocation model | to build |
+| Native C | live-byte counter in `uni_allocate` and its release; a request that would pass the limit returns null, which is already "allocation failed" | exists; compiled only under `--memory-limit` (`c_memory_limit.py`) |
+| Interpreter | the same counter on its allocation model | exists (`runtime.py`) |
 
 `--memory-limit` is the one user-facing bound option (owner decision,
 2026-12-10). It takes a byte count with units, for example

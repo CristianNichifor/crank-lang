@@ -9,7 +9,7 @@ from frontend import (
 )
 
 
-PROFILES = ("hosted", "freestanding")
+PROFILES = ("hosted", "bounded", "freestanding")
 _PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits", "view",
                     "closure_env_address", "closure_env_read"} | NUMERIC_INTRINSICS
 _ALLOCATION_INTRINSICS = {
@@ -29,6 +29,24 @@ def validate_profile(profile, target):
         raise ValueError(f"Unknown resource profile: {profile}")
     if profile == "freestanding" and target not in {"wasm", "native"}:
         raise ValueError("The freestanding profile requires --target wasm or --target native")
+
+
+def validate_memory_bound(profile, memory_limit, wasm_memory_pages=None):
+    """E810: bounded is the hosted allocator under --memory-limit, so it needs one."""
+    if profile != "bounded":
+        return
+    if wasm_memory_pages is not None:
+        raise ValueError("E810 the bounded profile takes --memory-limit, not --wasm-memory-pages, "
+                         "which fixes pages with no byte accounting")
+    if memory_limit is None:
+        raise ValueError("E810 the bounded profile requires --memory-limit, e.g. --memory-limit 64MiB")
+    validate_memory_limit(memory_limit)
+
+
+def emitted_profile(profile):
+    """The profile the emitters see: bounded emits the hosted runtime, and the
+    --memory-limit accounting it requires is what bounds it."""
+    return "hosted" if profile == "bounded" else profile
 
 
 def validate_wasm_memory_pages(pages, target):
@@ -578,6 +596,39 @@ def write_profile_evidence(output, backend, reachability, binary, verified):
         "target": "wasm", "wasm_backend": backend, **reachability,
         "wasm": {**verified, **runtime, "sha256": sha256(binary).hexdigest()},
     }
+    artifact.write_text(json.dumps(evidence, indent=2) + "\n")
+    return artifact
+
+
+# What --memory-limit bounds on each target, recorded so the native bound,
+# which is weaker, is never read as equal to the Wasm one.
+BOUND_SCOPE = {
+    "native": "live heap bytes, each block rounded up to 16; stack and static data are outside the bound",
+    "wasm": "live heap bytes, each block rounded up to 16, inside fixed linear memory "
+            "(static data, stack and heap) of the recorded page count",
+}
+
+
+def write_bounded_evidence(output, *, target, memory_limit, artifacts, wasm_backend=None):
+    """module.profile.json of a bounded build: profile, providers, bound and artifact hashes."""
+    from pathlib import Path
+    output = Path(output)
+    hashes = {}
+    for path in artifacts:
+        path = Path(path)
+        if path.name not in {PROFILE_ARTIFACT, MEMORY_ARTIFACT} and path.is_file():
+            hashes[path.name] = sha256(path.read_bytes()).hexdigest()
+    targets = ["native", "wasm"] if target == "both" else [target]
+    bound = {"bytes": memory_limit, "covers": {name: BOUND_SCOPE[name] for name in targets}}
+    wasm = output / "module.wasm"
+    if "wasm" in targets and wasm.is_file():
+        bound["wasm_pages"] = wasm_initial_pages(wasm.read_bytes())
+    evidence = {
+        "format": "unified.resource-profile.v1", "profile": "bounded", "targets": targets,
+        **({"wasm_backend": wasm_backend} if wasm_backend is not None else {}),
+        "providers": ["system"], "memory_bound": bound, "artifacts": dict(sorted(hashes.items())),
+    }
+    artifact = output / PROFILE_ARTIFACT
     artifact.write_text(json.dumps(evidence, indent=2) + "\n")
     return artifact
 

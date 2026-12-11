@@ -1,7 +1,10 @@
-"""Resource profile diagnostics and base: enforcement (E740)."""
+"""The bounded resource profile, call-chain diagnostics and base: enforcement (E740)."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -13,10 +16,17 @@ from frontend import Fault
 from ir import lower
 from modules import compile_path
 import resource_profile
-from resource_profile import check_base_modules
+from resource_profile import check_base_modules, validate_memory_bound
 
-PROFILES = ROOT / "tests" / "fixtures" / "profiles"
+FIXTURES = ROOT / "tests" / "fixtures"
+PROFILES = FIXTURES / "profiles"
+NODE = shutil.which("node")
 CLANG = shutil.which("clang")
+# (crank build options, how to run the result) per backend that builds an artifact.
+BACKENDS = {
+    **({"native": ["--target", "native"], "wasm": ["--target", "wasm"]} if CLANG else {}),
+    "direct-wasm": ["--target", "wasm", "--wasm-backend", "direct"],
+}
 
 
 def checked(path):
@@ -30,6 +40,78 @@ class ResourceProfiles(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.directory = Path(temp.name)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, ROOT / "crank", *map(str, args)], capture_output=True, text=True,
+                              timeout=180, cwd=ROOT)
+
+    def execute(self, backend, out):
+        command = [out / "program"] if backend == "native" else [NODE, ROOT / "wasm-call.mjs", out, "__run"]
+        ran = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        return ran.returncode, [line for line in ran.stdout.splitlines() if not line.startswith("[")]
+
+    def test_bounded_is_hosted_under_the_limit_on_every_backend(self):
+        if not NODE:
+            self.skipTest("Node is required to run Wasm")
+        source = FIXTURES / "memory-limit.crk"
+        for backend, options in BACKENDS.items():
+            for limit, expected in (("4095", ["allocation failed", "again -1"]), ("4096", ["sum 8", "again 8"])):
+                with self.subTest(backend=backend, limit=limit):
+                    bounded = self.directory / f"{backend}-{limit}"
+                    run = self.cli("build", source, "-o", bounded, *options, "--profile", "bounded",
+                                   "--memory-limit", limit)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(self.execute(backend, bounded), (0, expected))
+                    emitted = "module.c" if backend == "native" else "module.wasm"
+                    evidence = json.loads((bounded / "module.profile.json").read_text())
+                    target = "native" if backend == "native" else "wasm"
+                    self.assertEqual((evidence["format"], evidence["profile"], evidence["targets"],
+                                      evidence["providers"]),
+                                     ("unified.resource-profile.v1", "bounded", [target], ["system"]))
+                    self.assertEqual(evidence["memory_bound"]["bytes"], int(limit))
+                    self.assertEqual(set(evidence["memory_bound"]["covers"]), {target})
+                    self.assertEqual(evidence["artifacts"][emitted],
+                                     hashlib.sha256((bounded / emitted).read_bytes()).hexdigest())
+                    if target == "wasm":
+                        memory = json.loads((bounded / "module.memory.json").read_text())
+                        self.assertEqual(evidence["memory_bound"]["wasm_pages"], memory["initial_pages"])
+                        self.assertEqual(evidence["wasm_backend"], "direct" if backend == "direct-wasm" else "clang")
+                    # Bounded adds evidence, never code: the same accounting is the bound.
+                    # Clang Wasm output depends on its directory, so the hosted
+                    # build goes in place, which also drops the stale evidence.
+                    code = (bounded / emitted).read_bytes()
+                    run = self.cli("build", source, "-o", bounded, *options, "--memory-limit", limit)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual((bounded / emitted).read_bytes(), code)
+                    self.assertFalse((bounded / "module.profile.json").exists())
+
+    @unittest.skipUnless(CLANG and NODE, "Clang and Node are required for --target both")
+    def test_both_targets_record_both_scopes(self):
+        out = self.directory / "both"
+        run = self.cli("build", FIXTURES / "memory-limit.crk", "-o", out, "--profile", "bounded",
+                       "--memory-limit", "4KiB")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        evidence = json.loads((out / "module.profile.json").read_text())
+        self.assertEqual(evidence["targets"], ["native", "wasm"])
+        self.assertIn("outside the bound", evidence["memory_bound"]["covers"]["native"])
+        self.assertIn("fixed linear memory", evidence["memory_bound"]["covers"]["wasm"])
+        self.assertTrue({"program", "module.wasm"} <= set(evidence["artifacts"]))
+
+    def test_bounded_without_a_byte_limit_is_e810(self):
+        out = self.directory / "out"
+        for options in ([], ["--target", "wasm", "--wasm-memory-pages", "8"]):
+            with self.subTest(options=options):
+                run = self.cli("build", FIXTURES / "memory-limit.crk", "-o", out, "--profile", "bounded", *options)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn("error: E810 the bounded profile", run.stderr)
+                self.assertFalse(out.exists())
+        ir = checked(FIXTURES / "memory-limit.crk")
+        with self.assertRaisesRegex(ValueError, "^E810"):
+            direct_build(ir, out, profile="bounded")
+        with self.assertRaisesRegex(ValueError, "^E810"):
+            clang_build(ir, out, target="native", profile="bounded")
+        validate_memory_bound("hosted", None)
+        validate_memory_bound("bounded", 4096)
 
     def test_freestanding_rejection_names_the_call_chain(self):
         ir = checked(PROFILES / "freestanding-chain.crk")

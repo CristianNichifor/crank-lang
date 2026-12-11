@@ -18,8 +18,9 @@ from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
-                              check_base_modules, has_wasm_evidence, prepare_freestanding, validate_profile,
-                              validate_wasm_memory_pages, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
+                              check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
+                              validate_memory_bound, validate_profile, validate_wasm_memory_pages,
+                              write_bounded_evidence, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
@@ -1206,6 +1207,9 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
            memory_limit=None, can_recompile=False, no_trap=False):
     validate_profile(profile, "wasm")
+    validate_memory_bound(profile, memory_limit, wasm_memory_pages)
+    bounded = profile == "bounded"
+    profile = emitted_profile(profile)
     from wasi_target import validate_wasi
     validate_wasi(wasi, "wasm", profile)
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
@@ -1247,7 +1251,10 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         artifacts.append(no_trap_wasm_evidence(output, binary))
     else:
         (output / NO_TRAP_ARTIFACT).unlink(missing_ok=True)
-    if profile == "hosted":
+    if bounded:
+        artifacts.append(write_bounded_evidence(output, target="wasm", memory_limit=memory_limit,
+                                                artifacts=artifacts, wasm_backend="direct"))
+    elif profile == "hosted":
         (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
     if wasm_memory_pages is None:
         (output / MEMORY_ARTIFACT).unlink(missing_ok=True)

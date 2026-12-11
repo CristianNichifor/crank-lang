@@ -31,9 +31,10 @@ from native_freestanding import (build_freestanding_native, literal_count, prove
 from c_memory_limit import apply_memory_limit
 from os_host import OS_HOST_C, uses_os_host
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
-                              check_base_modules, has_wasm_evidence, prepare_freestanding, validate_profile,
-                              validate_wasm_memory_pages, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
-                              wasm_initial_pages,
+                              check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
+                              validate_memory_bound, validate_profile, validate_wasm_memory_pages,
+                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
+                              wasm_initial_pages, write_bounded_evidence,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
@@ -2500,10 +2501,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    validate_profile(profile, target)
+    validate_memory_bound(profile, memory_limit, wasm_memory_pages)
+    bounded = profile == "bounded"
+    profile = emitted_profile(profile)
     from wasi_target import validate_wasi
     validate_wasi(wasi, target, profile)
     target_cpu_option(target_cpu, target, optimize)
-    validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
     validate_memory_limit(memory_limit)
     wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, target)
@@ -2603,6 +2607,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
+        if bounded:
+            artifacts.append(write_bounded_evidence(output, target=target, memory_limit=memory_limit,
+                                                    artifacts=artifacts))
         return artifacts, manifest
     output.mkdir(parents=True, exist_ok=True)
     preserve_previous = target in {"wasm", "both"} and has_wasm_evidence(output)
@@ -2620,9 +2627,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
                                      target, optimize, native_artifact, native_lto=native_lto,
                                      target_cpu=target_cpu, wasi=wasi)
+    if bounded:
+        artifacts.append(write_bounded_evidence(output, target=target, memory_limit=memory_limit,
+                                                artifacts=artifacts,
+                                                wasm_backend="clang" if target != "native" else None))
+    elif profile == "hosted":
+        (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
     if target in {"wasm", "both"}:
-        if profile == "hosted":
-            (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
         if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
     return artifacts, manifest

@@ -272,8 +272,9 @@ def main():
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     collection_arguments(s)
-    s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
-                   help="Freestanding requires --target wasm or native and prohibits host I/O and allocation")
+    s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"], default="hosted",
+                   help="Bounded is hosted under a required --memory-limit; freestanding requires "
+                        "--target wasm or native and prohibits host I/O and allocation")
     s.add_argument("--no-trap", action="store_true",
                    help="Reject every operation that could trap unless proven safe (E720)")
     s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
@@ -377,8 +378,9 @@ def main():
             # One-shot process: its trees live until exit, so collections only re-traverse them.
             import gc
             gc.disable()
-            from resource_profile import validate_profile, validate_wasm_memory_pages
+            from resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
+            validate_memory_bound(args.profile, args.memory_limit, args.wasm_memory_pages)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
             if args.wasm_memory_pages is not None:
                 if args.memory_limit is not None:
