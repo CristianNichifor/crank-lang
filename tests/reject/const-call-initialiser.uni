@@ -1,0 +1,4 @@
+// expect: E705
+fn seven() -> i32 { return 7 }
+const N: i32 = seven()
+fn main() {}

@@ -1,0 +1,6 @@
+// expect: E103
+const BIG: i64 = 1 << 40
+
+fn main() {
+    let narrow: i32 = BIG
+}

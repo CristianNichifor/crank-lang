@@ -10,7 +10,7 @@ No summary is published for provider-free programs. Verification recomputes
 from current lowered IR rather than trusting a stale dictionary/certificate.
 """
 from collections import defaultdict, deque
-from frontend import Ty, Node, expression_children
+from frontend import Ty, Node, expression_children, NUMERIC_INTRINSICS
 from ownership import owns
 
 FIELD = 'native_callback_effects'
@@ -18,11 +18,11 @@ FLAG = 'unknown_native_provider'
 # These operations neither allocate through nor release a native provider.
 # Future intrinsics are effectful until explicitly reviewed here.
 _NO_CALLBACK_INTRINSICS = frozenset({
-    'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'print', 'write_stdout',
+    'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'f64_to_bits', 'f32_to_bits', 'print', 'write_stdout',
     'identity_token', 'live_allocations', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
     'closure_env_address', 'closure_env_read',
     'arena_remaining', 'arena_reset', 'system_allocator',
-})
+}) | NUMERIC_INTRINSICS
 _KNOWN_NODES = frozenset({
     'bind', 'destructure', 'assign', 'drop', 'return', 'expr', 'expr_stmt',
     'if', 'while', 'for', 'break', 'continue', 'with', 'unsafe', 'defer',

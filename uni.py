@@ -247,6 +247,8 @@ def main():
                         "backend cache")
     s.add_argument("--wasm-fuse-try-push", action=argparse.BooleanOptionalAction, default=None,
                    help="Immediate try-push fusion; direct Wasm only, default on")
+    s.add_argument("--wasi", action="store_true",
+                   help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm and no --release")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
@@ -354,10 +356,20 @@ def main():
                 if args.target_cpu is not None:
                     raise ValueError("--target-cpu requires --release and --target native or both")
                 from direct_wasm import build
+
+                def recompile(implicit_modules):
+                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules)
+                    if diagnostics:
+                        raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
+                    return checker
+                if checker.printed_float_widths:
+                    # Known from checking: lower and emit once, with the formatter in.
+                    from direct_wasm import FLOAT_FORMATTER_MODULE
+                    checker = recompile((FLOAT_FORMATTER_MODULE,))
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
-                                     _owned_lowering=True)
+                                     _owned_lowering=True, wasi=args.wasi, recompile=recompile)
             else:
                 import backend
                 from backend import build
@@ -367,7 +379,7 @@ def main():
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
-                                     _owned_lowering=True, target_cpu=args.target_cpu)
+                                     _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

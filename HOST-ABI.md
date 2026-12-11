@@ -26,7 +26,7 @@ themselves; the low-level instance facade does not have manifest type informatio
 |---|---|---|
 | `write` | `(i32 pointer, i32 length) -> void` | Append UTF-8 diagnostic or print text, preserving NULs and an initial BOM. |
 | `integer` | `(i64 value, i32 unsigned) -> void` | Append signed or unsigned decimal text. |
-| `number` | `(f64 value, i32 precision) -> void` | Append the existing f32/f64 print representation; precision is 32 or 64. |
+| `number` | `(f64 value, i32 precision) -> void` | Append the shortest text that reads back to the same f32 or f64, laid out as `core/format_float` writes it (`0.1`, `100.0`, `1e+16`, `-0.0`, `inf`, `nan`); precision is 32 or 64. Modules from `uni.py build` format floats themselves and do not import it; Direct Wasm modules built by other drivers still do. |
 | `read` | `(i32 pointer, i32 capacity) -> i32` | Fill at most capacity bytes; return a count, zero for EOF, or a negative status for failure. |
 | `write_bytes` | `(i32 pointer, i32 length) -> i32` | Write all supplied bytes; return zero for success or nonzero for failure. |
 
@@ -72,6 +72,30 @@ The browser worker supplies preloaded UTF-8 input, accumulates output bytes up t
 64 KiB, and decodes once for display. It returns `stdoutBytes` as well as display
 text. The playground terminates execution after five seconds. These are playground
 limits, not language-level memory quotas or async semantics.
+
+## WASI preview 1 command modules
+
+`uni.py build FILE --target wasm --wasi` (either `--wasm-backend`) emits a WASI
+0.1 command module instead of a module for the private `env` host above. The
+hosted intrinsics map onto `wasi_snapshot_preview1` with no copy: `print` and
+`write_stdout` call `fd_write(1, ...)` until every byte is accepted, `read_stdin`
+calls `fd_read(0, ...)`, and the exported `_start` calls `uni_run` and passes its
+status to `proc_exit`. The module exports `memory`. Builds without `--wasi` are
+byte-identical to before.
+
+| Code | Meaning |
+| --- | --- |
+| E213 | Retired: `--wasi --wasm-backend direct` now compiles `core/format_float` into a module that prints floats |
+| E214 | `--wasi` without `--target wasm`, or with `--profile freestanding` |
+| E215 | a `--wasi` module still imports a non-WASI function |
+| E216 | `--wasi` without `main` |
+
+`python3 scripts/check_wasi.py` builds every `examples/*.uni` natively and with
+`--wasi` on both Wasm backends, runs each under Wasmtime (the pinned Python
+package, else the `wasmtime` CLI, else Node's `node:wasi` through
+`tools/wasi-run.mjs`) with the same stdin, and compares stdout and exit status.
+Program arguments and environment (`args_get`, `environ_get`) are not wired:
+the language has no intrinsic for them yet.
 
 ## Scope and future adapters
 

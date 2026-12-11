@@ -45,7 +45,11 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "with" identifier "=" expression block
              | "defer" call
              | "break" | "continue" | expression ;
-match-arm    = identifier "." identifier ["(" identifier ")"] block ;
+match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")"] block
+             | match-literal [".." "=" match-literal] block
+             | "_" block ;
+match-literal = ["-"] integer | "true" | "false" ;
+variant-pattern = identifier "." identifier ["(" identifier ")"] ;
 ```
 
 Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
@@ -251,6 +255,37 @@ cleanup against the current backing. Intervening growth is allowed; moving a roo
 with a pending deferred use is rejected. A shortened prefix can therefore trap at
 cleanup. See [operational contract](docs/OPERATIONAL-CONTRACT.md).
 
+## Constants and type aliases
+
+`const NAME: T = expression` declares an immutable module constant. `T` is an
+integer type or `bool`; the initialiser uses literals, other constants and
+arithmetic, folded by the compiler with checked semantics, so a constant never
+fails at run time and emits no initialiser code. A reference reads as a literal
+of that value with the declared type `T` (so `let x = BIG` has type `T`, and
+a use where another type is expected is E103), and an integer constant,
+local or imported, is usable as an array length. Constants and aliases are private to their module
+unless declared with `export`; an importer names them in a selective import
+like any other export. Errors: E705 initialiser or type
+not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
+E708 owning or capability type. A parameter, `let`, destructuring, `for` or
+match binding of the same name shadows a local or imported constant for the
+rest of its scope.
+
+A constant may also be a fixed-length array of an integer type or `bool`,
+written with an array initialiser: `const POW5: [4]u64 = [4]u64 { 1, 5, 25, 125 }`.
+Each element folds like a scalar constant. The table is read-only static data
+built once by the compiler (C `static const` storage natively and under Clang
+Wasm, a data segment in Direct Wasm, one shared tuple in the interpreter), so
+a reference never rebuilds it. `POW5[i]` is a load with the usual bounds rule:
+it traps when `i` is out of range and needs no check when the index is proven
+in range. A table can be copied into a local, passed as a read-only `[]T` view
+and exported; writing through it is E110, and using it where an integer
+constant is required (an array length, another constant's initialiser) is E705.
+
+`type Name = Existing` is a transparent alias: it introduces no new type
+identity and is substituted wherever it is named. A cyclic alias is E709.
+Distinct types stay records with one private field.
+
 ## Enums and exhaustive matching
 
 An enum declares one or more distinct variants, each with no payload or one typed
@@ -275,8 +310,18 @@ Constructors are `Message.Empty()` and `Message.Bytes(value)`. Unit constructors
 require empty parentheses; unit declarations and unit match patterns omit them.
 `match` is a statement and evaluates its scrutinee exactly once. Every variant of
 that enum must appear exactly once, qualified by its enum name. Missing, duplicate,
-and foreign variants are errors. There are no wildcard arms, guards, nested
-patterns, or match expressions. An exhaustive match whose every arm provably
+and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
+covers the variants not named (E700 when it is repeated or not last); a match
+without it stays exhaustive, so adding a variant is still an error there. A
+match on an integer or `bool` scrutinee takes literal arms and inclusive
+integer ranges (`48..=57`), tested in source order. Arms must have the
+scrutinee type, be non-empty, lie inside its range and not overlap (E701), and
+must cover the type unless `_` is present (E702). Other scrutinee types,
+including `str`, are rejected (E704). A payload pattern may itself be one
+variant pattern (`Token.Operator(Op.Neg)`); arms sharing an outer variant form
+one inner match, exhaustive over the inner enum unless `_` is present, whose
+body then also runs for the inner variants left out. Deeper nesting is E703.
+There are no guards or match expressions. An exhaustive match whose every arm provably
 returns satisfies the enclosing function's return requirement.
 
 An enum copies by value only if none of its payload types contains an owner.

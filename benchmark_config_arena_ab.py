@@ -168,7 +168,113 @@ def workload_calls(counts):
     return {name: calls for name, calls in counts['raw']['calls'].items() if name.startswith(WORKLOAD_MODULE)}
 
 
-def changed_sources(snapshots, trees=None):
+# A top-level helper of the host adapter (a float formatter, say) may also change
+# when only env entries the workload never imports can reach it. changed_sources()
+# names those entries; prepare() then refuses the run if either built module
+# imports one. Changed constants must be cheap to evaluate at module load.
+TOP_DECLARATION = re.compile(r'(?:export )?(?:async )?(?:function\*? |const |let )(\w+)')
+ENV_ENTRY = re.compile(r'    (?:async )?(\w+)\s*(?:[(:]|,?$)')
+ARROW = re.compile(r'(?:\w+|\([\w, ]*\)) =>')
+LOAD_CALL = re.compile(r'[\w$)\]]\s*\(|\bnew\b|\bawait\b|`')
+
+
+def top_blocks(lines):
+    """Top-level declarations: name -> (first, last) line index; None on a duplicate or unclosed one."""
+    blocks, index = {}, 0
+    while index < len(lines):
+        match = TOP_DECLARATION.match(lines[index])
+        first = index
+        index += 1
+        if not match:
+            continue
+        if lines[first].rstrip().endswith('{'):
+            while index < len(lines) and not lines[index].startswith('}'):
+                index += 1
+            if index == len(lines):
+                return None
+            index += 1
+        if match.group(1) in blocks:
+            return None
+        blocks[match.group(1)] = (first, index - 1)
+    return blocks
+
+
+def load_safe(block):
+    """A function, or a constant whose initializer calls nothing at module load."""
+    match = TOP_DECLARATION.match(block[0])
+    if 'function' in block[0][:match.end()]:
+        return True
+    initializer = block[0][match.end():]
+    if not initializer.startswith(' = '):
+        return False
+    initializer = initializer[3:]
+    if ARROW.match(initializer):
+        return True
+    return len(block) == 1 and initializer.endswith(';') and not LOAD_CALL.search(initializer)
+
+
+def uses(line, names):
+    return any(re.search(r'(?<![\w$.])' + re.escape(name) + r'(?![\w$])', line) for name in names)
+
+
+def helper_reach(base_text, candidate_text, others=()):
+    """Env entries that reach a changed top-level helper, or None when the change is not of that kind.
+
+    Outside the changed helpers and full-line comments the adapters must differ
+    only inside the env import object; a changed helper may be used only by env
+    entries and other changed or reaching helpers, never by any other line or
+    by the other shared host files (others).
+    """
+    texts = [base_text.splitlines(), candidate_text.splitlines()]
+    blocks = [top_blocks(lines) for lines in texts]
+    if None in blocks:
+        return None
+    body = [{name: lines[a:b + 1] for name, (a, b) in found.items()} for lines, found in zip(texts, blocks)]
+    holder = [next((name for name, block in found.items() if IMPORTS_OPEN in block), None) for found in body]
+    if None in holder or holder[0] != holder[1]:
+        return None
+    changed = {name for name in body[0].keys() | body[1].keys()
+               if name != holder[0] and body[0].get(name) != body[1].get(name)}
+    if not changed:
+        return None
+    if not all(load_safe(found[name]) for found in body for name in changed & found.keys()):
+        return None
+    reaching = set(changed)
+    while True:
+        grown = {name for found in body for name, block in found.items()
+                 if name != holder[0] and name not in reaching and uses('\n'.join(block), reaching)}
+        if not grown:
+            break
+        reaching |= grown
+    entries, skeletons = set(), []
+    for lines, found in zip(texts, blocks):
+        hidden = {index for name in reaching & found.keys() for index in range(found[name][0], found[name][1] + 1)}
+        skeleton, env, entry = [], False, None
+        for index, line in enumerate(lines):
+            if index in hidden or (not line.strip()) or line.startswith('//'):
+                continue
+            skeleton.append(line)
+            if line == IMPORTS_OPEN:
+                env = True
+                continue
+            if env and line == IMPORTS_CLOSE:
+                env, entry = False, None
+                continue
+            if env:
+                match = ENV_ENTRY.match(line)
+                entry = match.group(1) if match else entry
+            if uses(line, reaching):
+                if not env or entry is None:
+                    return None
+                entries.add('env.' + entry)
+        skeletons.append('\n'.join(skeleton) + '\n')
+    if any(uses(text, reaching) for text in others) or not imports_only_changed(*skeletons):
+        return None
+    return entries
+
+
+def changed_sources(snapshots, trees=None, unreached=None):
+    """Changed source names; unreached collects env imports the built workload must not import."""
     base, candidate = (snapshots[v]['sources'] for v in VARIANTS)
     for name in SHARED:
         if name in base and base[name] == candidate.get(name):
@@ -177,10 +283,24 @@ def changed_sources(snapshots, trees=None):
                  if name in base and name in candidate and trees is not None else None)
         if texts and name == IMPORTS_ONLY and imports_only_changed(*texts):
             continue
+        if texts and name == IMPORTS_ONLY and unreached is not None:
+            others = [(trees[v] / other).read_text() for v in VARIANTS for other in SHARED
+                      if other not in (IMPORTS_ONLY, WORKLOAD) and (trees[v] / other).exists()]
+            entries = helper_reach(*texts, others)
+            if entries is not None:
+                unreached.update(entries)
+                continue
         if texts and name == WORKLOAD and entry_only_changed(*texts):
             continue
         raise AssertionError('Workload or host adapter differs between trees: ' + name)
     return sorted(name for name in base.keys() | candidate.keys() if base.get(name) != candidate.get(name))
+
+
+def wasm_imports(tools, module):
+    """module.name of every import the built module declares."""
+    script = ("const fs = require('fs'); console.log(JSON.stringify(WebAssembly.Module.imports("
+              "new WebAssembly.Module(fs.readFileSync(process.argv[1]))).map(i => i.module + '.' + i.name)))")
+    return set(json.loads(run([tools['node'], '-e', script, str(module)]).stdout))
 
 
 def guest_args(tools, tree, module, expected, warmups, extra=()):
@@ -258,13 +378,21 @@ def prepare(dest, specs, tools, *, counts=True, input_name='large'):
               'snapshots': {}, 'commands': {}, 'verified_calls': {}, 'structural_counts': {}}
     for variant in VARIANTS:
         record['snapshots'][variant] = snapshot(specs[variant], source(dest, variant))
-    record['changed_sources'] = changed_sources(record['snapshots'], {v: source(dest, v) for v in VARIANTS})
+    unreached = set()
+    record['changed_sources'] = changed_sources(record['snapshots'], {v: source(dest, v) for v in VARIANTS},
+                                                unreached)
     for variant in VARIANTS:
         record['commands'][variant] = build_commands(dest, variant)
         for backend, command in record['commands'][variant].items():
             (dest / variant / backend).mkdir(parents=True, exist_ok=True)
             run(command, cwd=source(dest, variant))
     record['artifacts'] = artifact_pins(dest)
+    if unreached:
+        for variant in VARIANTS:
+            imported = wasm_imports(tools, artifact(dest, variant, 'direct-wasm')) & unreached
+            if imported:
+                raise AssertionError(f'{variant} workload imports a changed host helper: {sorted(imported)}')
+        record['unreached_host_imports'] = sorted(unreached)
     for variant in VARIANTS:
         record['verified_calls'][variant] = verify_variant(dest, variant, tools)
         if counts:

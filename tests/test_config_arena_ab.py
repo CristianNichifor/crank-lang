@@ -1,5 +1,6 @@
 """Paired config-arena A/B harness: schedule, shared hosts and guest trace checks."""
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +56,51 @@ class ScheduleTests(unittest.TestCase):
             (trees['candidate'] / 'wasm-runtime.mjs').write_text(base + 'extra\n')
             with self.assertRaises(AssertionError):
                 ab.changed_sources(snapshots, trees)
+
+    def test_host_adapter_may_change_a_helper_only_unimported_entries_reach(self):
+        base = ('function format(v) {\n  return String(v);\n}\n'
+                'function synchronous(r) {\n  return r;\n}\n\n'
+                'export async function instantiate(write) {\n  let memory;\n  const imports = {env: {\n'
+                '    write(p) { synchronous(write(p)); },\n    number(v) { synchronous(write(format(v))); },\n'
+                '  }};\n  return imports;\n}\n')
+        helper = ('// Shortest round trip.\nconst MASK = (1n << 64n) - 1n;\nconst low = v => v & MASK;\n'
+                  'let tables = null;\nfunction digits(v) {\n  return String(low(v));\n}\n')
+        candidate = helper + base.replace('return String(v);', 'return digits(v);')
+        self.assertEqual(ab.helper_reach(base, candidate), {'env.number'})
+        shorthand = candidate.replace('    number(v) { synchronous(write(format(v))); },\n', '    format,\n')
+        self.assertEqual(ab.helper_reach(base, shorthand), {'env.number', 'env.format'})
+        for changed in (candidate.replace('let memory;', 'let memory = format;'),
+                        candidate.replace('let tables = null;', 'let tables = build();'),
+                        candidate.replace('let tables = null;', 'let tables = new Map();'),
+                        candidate.replace('  return imports;', '  return imports.env;'),
+                        candidate + 'extra\n', base):
+            with self.subTest(changed=changed):
+                self.assertIsNone(ab.helper_reach(base, changed))
+        self.assertIsNone(ab.helper_reach(base, candidate, ["import {format} from './wasm-runtime.mjs';"]))
+        self.assertEqual(ab.helper_reach(base, candidate.replace('return r;', 'return digits(r);')),
+                         {'env.number', 'env.write'})
+        with tempfile.TemporaryDirectory() as folder:
+            trees = {v: Path(folder) / v for v in ab.VARIANTS}
+            for variant, text in zip(ab.VARIANTS, (base, candidate)):
+                trees[variant].mkdir()
+                (trees[variant] / 'wasm-runtime.mjs').write_text(text)
+            same = {name: 'x' for name in ab.SHARED}
+            snapshots = {'baseline': {'sources': dict(same)},
+                         'candidate': {'sources': {**same, 'wasm-runtime.mjs': 'y'}}}
+            with self.assertRaises(AssertionError):
+                ab.changed_sources(snapshots, trees)
+            unreached = set()
+            self.assertEqual(ab.changed_sources(snapshots, trees, unreached), ['wasm-runtime.mjs'])
+            self.assertEqual(unreached, {'env.number'})
+
+    @unittest.skipUnless(shutil.which('node'), 'needs node')
+    def test_wasm_imports_lists_the_module_import_section(self):
+        module = (b'\0asm\1\0\0\0' + bytes([1, 4, 1, 0x60, 0, 0, 2, 14, 1, 3]) + b'env'
+                  + bytes([6]) + b'number' + bytes([0, 0]))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'module.wasm'
+            path.write_bytes(module)
+            self.assertEqual(ab.wasm_imports({'node': shutil.which('node')}, path), {'env.number'})
 
     def test_workload_may_only_change_its_io_binding(self):
         base = ('import core.owned_list.{List}\n\nfn work() -> i32 {\n    return 1\n}\n\n'

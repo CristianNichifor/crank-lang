@@ -1,0 +1,10 @@
+// expect: E703
+enum Op { Neg, Pair(Op) }
+enum Token { Operator(Op), End }
+
+fn main() {
+    match Token.End() {
+        Token.Operator(Op.Pair(Op.Neg)) { print(1) }
+        _ { print(0) }
+    }
+}

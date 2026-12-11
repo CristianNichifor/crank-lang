@@ -40,7 +40,9 @@ def _operator_roles(root):
     while stack:
         v = stack.pop()
         if isinstance(v, Node):
-            if v.kind == "binary": binary.add(v.token.start)
+            # A match range arm lowers to comparisons that carry the arm's
+            # literal token, not an operator token; those are not spaced.
+            if v.kind == "binary" and v.token.text == v.value: binary.add(v.token.start)
             elif v.kind == "prefix" and v.token.text in {"-", "!"}: prefix.add(v.token.start)
             stack.extend(v.children)
             stack.extend(v.attrs.values())
@@ -50,10 +52,23 @@ def _operator_roles(root):
     return binary, prefix
 
 
-def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset()):
+def _range_marks(tokens):
+    """Return the start offsets of the ".." and "=" tokens that spell an inclusive range "..="."""
+    marks, previous = set(), None
+    for t in tokens:
+        if t.kind in {"space", "nl", "comment"}: continue
+        if t.text == "=" and previous is not None and previous.text == ".." and previous.end == t.start:
+            marks.update((previous.start, t.start))
+        previous = t
+    return marks
+
+
+def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset(), ranges=frozenset()):
     """The text between two tokens on one line."""
     a, b = prev.text, cur.text
     if cur.kind == "comment": return " "
+    # "..=" is one spelling: nothing on either side of it or inside it.
+    if prev.start in ranges or cur.start in ranges: return ""
     if prev.start in binary or cur.start in binary: return " "
     # A space after unary - or ! goes; before another operator it stays so
     # that the two never lex as one token (- > is not ->).
@@ -79,6 +94,7 @@ def format_source(source):
         binary, prefix = _operator_roles(tree)
     except RecursionError: return None
     if parser.diagnostics: return None
+    ranges = _range_marks(tokens)
     out, depth, blank = [], 0, False
     for line in _significant_lines(tokens):
         if not line:
@@ -91,7 +107,7 @@ def format_source(source):
         parts = [INDENT * max(depth - leading, 0)]
         prev = None
         for t, had_space in line:
-            if prev is not None: parts.append(_gap(prev, t, had_space, binary, prefix))
+            if prev is not None: parts.append(_gap(prev, t, had_space, binary, prefix, ranges))
             parts.append(t.text)
             if t.text in OPENERS: depth += 1
             elif t.text in CLOSERS: depth = max(depth - 1, 0)

@@ -8,7 +8,7 @@ pointer. Export wrappers in direct_wasm reset it after traps. Internal calls nev
 reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
-from frontend import Ty, VOID, BOOL
+from frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS
 from liveness import expression_children
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -960,7 +960,7 @@ class MemoryEmitter(FunctionEmitter):
         return code
 
     def base_place(self, n):
-        return self.place(n) if n.kind in {"name", "member", "index", "deref"} else self.expr(n)
+        return self.place(n) if n.kind in {"name", "member", "index", "deref", "static_table"} else self.expr(n)
 
     def name_storage(self, name):
         if name == "context":
@@ -982,6 +982,9 @@ class MemoryEmitter(FunctionEmitter):
     def place(self, n):
         if n.kind == "deref":
             return self.expr(n.children[0])
+        if n.kind == "static_table":
+            # Read-only data segment; the checker rejects writes through it.
+            return const(self.backend.intern_table(n.attrs["static_table"], n), "i32")
         if n.kind == "name":
             address = self.name_storage(n.value)
             if isinstance(address, int):
@@ -1207,6 +1210,20 @@ class MemoryEmitter(FunctionEmitter):
                     # The full slab propagates straight from the push, so no
                     # result is built for the id to be read back from.
                     return self.push_buffer(source, args[0].children[0], args[1], propagate=True, full="slab full")
+            if (source.kind == "call" and self.fn.attrs["return"].name == "error"
+                    and self.backend.ir.call_parts(source)[0] in INT_CHECKED_INTRINSICS):
+                # The overflow flag branches straight to the propagated failure; no result is built.
+                name, args = self.backend.ir.call_parts(source)
+                code, value, overflow = self.checked_arithmetic(name, args, ty)
+                code += overflow + OP["if"] + BLOCK_VOID
+                target = self.fn.attrs["return"]
+                if self.ires:
+                    code += self.ires_finish(self.ires_static("integer overflow", source), const(1, "i32"))
+                else:
+                    code += self.zero(local_get(0), target)
+                    code += self.write_static_failure(local_get(0), target, "integer overflow", source)
+                    code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+                return code + OP["end"] + local_get(value)
             if (self.backend.fuse_try_push and ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
                     and self.fn.attrs["return"].name == "error"):
                 name, args = self.backend.ir.call_parts(source)
@@ -1305,6 +1322,8 @@ class MemoryEmitter(FunctionEmitter):
             if n.value == "and":
                 return code + rhs + OP["else"] + const(0, "i32") + OP["end"]
             return code + const(1, "i32") + OP["else"] + rhs + OP["end"]
+        if k == "static_table":
+            return self.read(self.place(n), ty)
         if k == "name":
             storage = self.name_storage(n.value)
             if isinstance(storage, int):
@@ -2268,7 +2287,9 @@ class MemoryEmitter(FunctionEmitter):
         by_address = n.attrs["mutable"] or n.attrs.get("borrow_alias")
         fields = self.cached_slice(source) if not by_address else None
         if fields is None:
-            source_code = self.expr(source) if ty.name == "slice" else self.place(source) if by_address else self.expr(source)
+            # A static table never changes, so the loop reads it in place.
+            in_place = by_address or source.kind == "static_table"
+            source_code = self.expr(source) if ty.name == "slice" else self.place(source) if in_place else self.expr(source)
             code, base = self.reuse(source_code, ty)
             part, length = self.capture(self.length(local_get(base), ty), Ty("usize")); code += part
         else:

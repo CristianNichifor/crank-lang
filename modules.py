@@ -8,7 +8,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
+from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 
@@ -274,6 +274,8 @@ class ModuleLoader:
         self.stable_identities = stable_identities
         self.modules = {}
         self.core_only = {}
+        self.exported_constants = {}
+        self.exported_aliases = {}
         self.active = []
         self.units = []
         self.sources = {}
@@ -452,6 +454,10 @@ class ModuleLoader:
             for name, node in decls.items()
         }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
+        exported_constants = program.attrs.get("exported_constants", {})
+        for name in (*exported_constants, *program.attrs.get("exported_aliases", {})):
+            public[name] = f"@constant_{index}_{name}"
+        self.exported_constants[path] = exported_constants
         in_core = bundled_core(path)
         if in_core and Path(path).name == "host.uni":
             # Host tokens are affine without owning storage (ownership.affine).
@@ -471,7 +477,7 @@ class ModuleLoader:
                 self.enums.add(renamed[name])
         self.modules[path] = public
         self.active.append(path)
-        imported = {}
+        imported = {}; constant_imports = {}; alias_imports = {}
         # Namespace name -> (module spelling, exported symbols, core-only names).
         namespaces = {}
         for n in program.children:
@@ -494,10 +500,16 @@ class ModuleLoader:
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
                 if name in package_only:
                     self.error("E204", f"{name} is exported by {module_name} only to {scope}", n.token)
-                if name in imported or name in renamed: self.error("E104", f"Import conflicts with declaration {name}", n.token)
+                if name in imported or name in renamed or name in constant_imports or name in alias_imports:
+                    self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 if name in namespaces:
                     self.error("E293", f"Namespace {name} conflicts with another module symbol", n.token)
-                imported[name] = symbols[name]
+                resolved_target = Path(target).resolve()
+                if name in self.exported_constants.get(resolved_target, {}):
+                    constant_imports[name] = self.exported_constants[resolved_target][name]
+                elif name in self.exported_aliases.get(resolved_target, {}):
+                    alias_imports[name] = self.exported_aliases[resolved_target][name]
+                else: imported[name] = symbols[name]
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
             if namespace not in namespaces:
@@ -535,6 +547,8 @@ class ModuleLoader:
         trait_ids = tuple(sorted(trait_scope.values()))
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
+            if t.name in alias_imports and t.name not in parameters and t.elem is None and t.size is None and not t.args:
+                return alias_imports[t.name]
             if "." in t.name:
                 namespace, member = t.name.split(".", 1)
                 name = qualified(namespace, member, context.token)
@@ -549,6 +563,9 @@ class ModuleLoader:
             element = ty(t.elem, context, parameters, strict, argument)
             args = tuple(ty(arg, context, parameters, strict, argument=True) for arg in t.args)
             return Ty(name, element, t.size, args)
+        # An exported alias names its target in this module's spelling.
+        self.exported_aliases[path] = {name: ty(target, program, frozenset())
+                                       for name, target in program.attrs.get("exported_aliases", {}).items()}
         def check_applied_operand(operand, parameters):
             if operand.kind == "call":
                 head = operand.children[0]
@@ -561,7 +578,7 @@ class ModuleLoader:
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
             if (strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables
-                    and callee.value not in trait_methods):
+                    and callee.value not in NUMERIC_INTRINSICS and callee.value not in trait_methods):
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             for index in self.type_operands.get(name, ()):
                 if index < len(arguments):
@@ -657,6 +674,13 @@ class ModuleLoader:
             for key in ("params", "type_params", "body", "else", "arms"):
                 for c in n.attrs.get(key,[]): rewrite(c, parameters, strict)
             for c in n.attrs.get("fields",{}).values(): rewrite(c, parameters, strict)
+        # Imported constants become typed literals under the same scoping as
+        # module-local ones: a local binding of the same name hides them.
+        if constant_imports:
+            for n in program.children:
+                if n.kind == "import": continue
+                replace_constant_names(n, constant_imports,
+                                       lambda t, hidden, token=n.token: substitute_constant_sizes(t, constant_imports, token, hidden))
         # Import names are not runtime namespace objects. A local binding may not
         # shadow a module declaration/import; this keeps resolution unambiguous.
         for n in program.children:
@@ -723,12 +747,20 @@ class ModuleLoader:
             unit.attrs["params"] = []
             unit.children.insert(0, minted)
             return
-    def discover(self, path):
-        """Resolve and rewrite fresh module trees without running the checker."""
+    def discover(self, path, implicit_modules=()):
+        """Resolve and rewrite fresh module trees without running the checker.
+
+        implicit_modules names bundled core.* modules a backend compiles into
+        the program although no source imports them; their export maps land
+        in implicit_symbols.
+        """
         from compiler_profile import phase
         with phase("resolution"):
             self.visit(path,entry=True)
             self.adapt_entry()
+            self.implicit_symbols = {
+                name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix('.uni'))
+                for name in implicit_modules}
         token = self.units[0].token if self.units else Parser("").t
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
@@ -751,7 +783,7 @@ def compile_path(path, *, parse_cache=None):
     return ModuleLoader(parse_cache=parse_cache).load(path)
 
 
-def _compile_path_owned(path):
+def _compile_path_owned(path, implicit_modules=()):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
@@ -759,6 +791,7 @@ def _compile_path_owned(path):
     with owned lowering and then discard it.
     """
     loader = ModuleLoader()
-    program = loader.discover(path)
+    program = loader.discover(path, implicit_modules)
     checker, diagnostics = loader.check(program, _owned_generic_data=True)
+    checker.implicit_symbols = loader.implicit_symbols
     return checker, diagnostics, loader.sources

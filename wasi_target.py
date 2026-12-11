@@ -1,0 +1,235 @@
+"""WASI preview 1 (wasi_snapshot_preview1) host adapter for both Wasm backends.
+
+With --wasi the hosted intrinsics (stdout, stdin, exit status) are served by
+fd_write, fd_read and proc_exit instead of the private "env" host imports, and
+the module exports _start. Builds without --wasi are untouched.
+"""
+from wasm_binary import BLOCK_VOID, OP, call, const, local_get, local_set, memory_op
+
+WASI_MODULE = "wasi_snapshot_preview1"
+WASI_IMPORTS = {
+    "fd_write": (("i32", "i32", "i32", "i32"), "i32"),
+    "fd_read": (("i32", "i32", "i32", "i32"), "i32"),
+    "proc_exit": (("i32",), None),
+}
+
+
+def float_output_error():
+    return ValueError("E213 --wasi with --wasm-backend direct cannot print floating-point values yet; "
+                      "use --wasm-backend clang, print integers or bytes, or build without --wasi")
+
+
+def validate_wasi(wasi, target, profile):
+    if not wasi:
+        return
+    if target != "wasm":
+        raise ValueError("E214 --wasi requires --target wasm")
+    if profile != "hosted":
+        raise ValueError("E214 --wasi requires the hosted profile")
+
+
+def _leb(data, at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7f) << shift
+        if not byte & 0x80:
+            return value, at
+        shift += 7
+
+
+def wasm_imports(binary):
+    """[(module, name)] of every import in a version 1 module."""
+    at, found = 8, []
+    while at < len(binary):
+        section = binary[at]
+        size, at = _leb(binary, at + 1)
+        end = at + size
+        if section == 2:
+            count, cursor = _leb(binary, at)
+            for _ in range(count):
+                names = []
+                for _ in range(2):
+                    length, cursor = _leb(binary, cursor)
+                    names.append(binary[cursor:cursor + length].decode("utf-8"))
+                    cursor += length
+                kind = binary[cursor]
+                cursor += 1
+                if kind == 0:
+                    _, cursor = _leb(binary, cursor)
+                elif kind == 1:
+                    cursor += 1
+                    flag = binary[cursor]
+                    _, cursor = _leb(binary, cursor + 1)
+                    if flag & 1:
+                        _, cursor = _leb(binary, cursor)
+                elif kind == 2:
+                    flag = binary[cursor]
+                    _, cursor = _leb(binary, cursor + 1)
+                    if flag & 1:
+                        _, cursor = _leb(binary, cursor)
+                else:
+                    cursor += 2
+                found.append(tuple(names))
+        at = end
+    return found
+
+
+def verify_wasi_imports(binary):
+    """Reject a WASI module that still needs a private host import."""
+    for module, name in wasm_imports(binary):
+        if module != WASI_MODULE:
+            if (module, name) == ("env", "number"):
+                raise float_output_error()
+            raise ValueError(f"E215 --wasi module imports {module}.{name}, which no WASI host provides")
+
+
+# Clang Wasm: the private host declarations are replaced by C over WASI calls.
+C_WASI_WRITE = """__attribute__((import_module("wasi_snapshot_preview1"), import_name("fd_write")))
+extern int uni_wasi_fd_write(int, const void *, int, uni_u32 *);
+__attribute__((import_module("wasi_snapshot_preview1"), import_name("fd_read")))
+extern int uni_wasi_fd_read(int, const void *, int, uni_u32 *);
+__attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit")))
+extern _Noreturn void uni_wasi_proc_exit(int);
+typedef struct { const void *base; uni_u32 len; } uni_wasi_iovec;
+static int uni_wasi_write_all(const char *data, uni_u32 count) {
+    while (count) {
+        uni_wasi_iovec io = { data, count }; uni_u32 done = 0;
+        if (uni_wasi_fd_write(1, &io, 1, &done) || !done) return -1;
+        data += done; count -= done;
+    }
+    return 0;
+}
+static void uni_host_write(const char *data, uni_u32 count) { (void)uni_wasi_write_all(data, count); }
+"""
+C_WASI_INTEGER = """static void uni_host_integer(uni_i64 value, int is_unsigned) {
+    char digits[24]; int at = 24; int negative = !is_unsigned && value < 0;
+    uni_u64 magnitude = negative ? 0 - (uni_u64)value : (uni_u64)value;
+    do { digits[--at] = (char)('0' + magnitude % 10); magnitude /= 10; } while (magnitude);
+    if (negative) digits[--at] = '-';
+    uni_host_write(digits + at, (uni_u32)(24 - at));
+}
+"""
+C_WASI_IO = """static int uni_host_read(uni_u8 *data, uni_u32 capacity) {
+    uni_wasi_iovec io = { data, capacity }; uni_u32 done = 0;
+    if (uni_wasi_fd_read(0, &io, 1, &done)) return -1;
+    return (int)done;
+}
+static int uni_host_write_bytes(const uni_u8 *data, uni_u32 count) {
+    return uni_wasi_write_all((const char *)data, count);
+}
+"""
+C_WASI_START = """#ifdef __wasm__
+__attribute__((export_name("_start"))) void uni_wasi_start(void) { uni_wasi_proc_exit(uni_run()); }
+#endif
+"""
+
+_C_REPLACEMENTS = (
+    ('__attribute__((import_module("env"), import_name("write")))\nextern void uni_host_write(const char *, uni_u32);\n',
+     C_WASI_WRITE),
+    ('__attribute__((import_module("env"), import_name("integer")))\nextern void uni_host_integer(uni_i64, int);\n',
+     C_WASI_INTEGER),
+    ('__attribute__((import_module("env"), import_name("read")))\nextern int uni_host_read(uni_u8 *, uni_u32);\n'
+     '__attribute__((import_module("env"), import_name("write_bytes")))\n'
+     'extern int uni_host_write_bytes(const uni_u8 *, uni_u32);\n', C_WASI_IO),
+)
+
+
+def wasi_c_source(source, manifest):
+    """Rewrite emitted C so its Wasm build is a WASI command module."""
+    if "__run" not in manifest:
+        raise ValueError("E216 --wasi requires a main function")
+    for old, new in _C_REPLACEMENTS:
+        if source.count(old) != 1:
+            raise AssertionError(f"WASI adapter anchor not found once: {old.splitlines()[0]}")
+        source = source.replace(old, new)
+    return source + C_WASI_START
+
+
+# Direct Wasm: scratch layout inside one interned static block.
+_IOV, _DONE, _DIGITS_END, _SCRATCH = 0, 8, 40, 48
+
+
+def install_wasi_imports(backend):
+    backend.wasi_imports = {name: backend.module.import_function(WASI_MODULE, name, *signature)
+                            for name, signature in WASI_IMPORTS.items()}
+
+
+def _op(code):
+    return bytes([code])
+
+
+I32_EQZ, I32_ADD, I32_SUB, I64_EQZ, I64_LT_S, I64_SUB = 0x45, 0x6a, 0x6b, 0x50, 0x53, 0x7d
+I64_DIV_U, I64_REM_U, I32_WRAP_I64 = 0x80, 0x82, 0xa7
+
+
+def install_wasi_io(backend, needed, node):
+    """Define the private host functions over WASI; returns {name: function index}."""
+    # Float output never reaches here: direct_wasm_io compiles core/format_float in.
+    assert "number" not in needed
+    # WASI hosts reject an unaligned iovec or result pointer, and interned text has no alignment.
+    base, _ = backend.intern_string("\0" * (_SCRATCH + 8) + "uni-wasi-scratch", node)
+    base = (base + 7) & ~7
+    imports = backend.wasi_imports
+    write_all = backend.module.declare_function(("i32", "i32"), "i32")
+    # write_all(data, count) -> 0 or -1: fd_write until every byte is accepted.
+    code = (OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+            + local_get(1) + _op(I32_EQZ) + OP["br_if"] + b"\x01"
+            + const(base + _IOV, "i32") + local_get(0) + memory_op("i32.store")
+            + const(base + _IOV, "i32") + local_get(1) + memory_op("i32.store", offset=4)
+            + const(1, "i32") + const(base + _IOV, "i32") + const(1, "i32") + const(base + _DONE, "i32")
+            + call(imports["fd_write"])
+            + OP["if"] + BLOCK_VOID + const(-1, "i32") + OP["return"] + OP["end"]
+            + const(base + _DONE, "i32") + memory_op("i32.load") + local_set(2)
+            + local_get(2) + _op(I32_EQZ)
+            + OP["if"] + BLOCK_VOID + const(-1, "i32") + OP["return"] + OP["end"]
+            + local_get(0) + local_get(2) + _op(I32_ADD) + local_set(0)
+            + local_get(1) + local_get(2) + _op(I32_SUB) + local_set(1)
+            + OP["br"] + b"\x00" + OP["end"] + OP["end"] + const(0, "i32"))
+    backend.module.define_function(write_all, ("i32",), code)
+    functions = {}
+    if "write" in needed or "integer" in needed:
+        write = backend.module.declare_function(("i32", "i32"), None)
+        backend.module.define_function(write, (), local_get(0) + local_get(1) + call(write_all) + OP["drop"])
+        functions["write"] = write
+    if "write_bytes" in needed:
+        functions["write_bytes"] = write_all
+    if "read" in needed:
+        read = backend.module.declare_function(("i32", "i32"), "i32")
+        code = (const(base + _IOV, "i32") + local_get(0) + memory_op("i32.store")
+                + const(base + _IOV, "i32") + local_get(1) + memory_op("i32.store", offset=4)
+                + const(0, "i32") + const(base + _IOV, "i32") + const(1, "i32") + const(base + _DONE, "i32")
+                + call(imports["fd_read"])
+                + OP["if"] + BLOCK_VOID + const(-1, "i32") + OP["return"] + OP["end"]
+                + const(base + _DONE, "i32") + memory_op("i32.load"))
+        backend.module.define_function(read, (), code)
+        functions["read"] = read
+    if "integer" in needed:
+        integer = backend.module.declare_function(("i64", "i32"), None)
+        # params: value(0) is_unsigned(1); locals: at(2) magnitude(3) negative(4)
+        code = (local_get(0) + local_set(3)
+                + local_get(1) + _op(I32_EQZ) + local_get(0) + const(0, "i64") + _op(I64_LT_S)
+                + bytes([0x71]) + local_set(4)  # i32.and
+                + local_get(4) + OP["if"] + BLOCK_VOID
+                + const(0, "i64") + local_get(0) + _op(I64_SUB) + local_set(3) + OP["end"]
+                + const(base + _DIGITS_END, "i32") + local_set(2)
+                + OP["loop"] + BLOCK_VOID
+                + local_get(2) + const(1, "i32") + _op(I32_SUB) + local_set(2)
+                + local_get(2) + local_get(3) + const(10, "i64") + _op(I64_REM_U) + _op(I32_WRAP_I64)
+                + const(48, "i32") + _op(I32_ADD) + memory_op("i32.store8")
+                + local_get(3) + const(10, "i64") + _op(I64_DIV_U) + local_set(3)
+                + local_get(3) + _op(I64_EQZ) + _op(I32_EQZ) + OP["br_if"] + b"\x00" + OP["end"]
+                + local_get(4) + OP["if"] + BLOCK_VOID
+                + local_get(2) + const(1, "i32") + _op(I32_SUB) + local_set(2)
+                + local_get(2) + const(45, "i32") + memory_op("i32.store8") + OP["end"]
+                + local_get(2) + const(base + _DIGITS_END, "i32") + local_get(2) + _op(I32_SUB)
+                + call(functions["write"]))
+        backend.module.define_function(integer, ("i32", "i64", "i32"), code)
+        functions["integer"] = integer
+    return functions
+
+
+def define_wasi_start(backend, run_index):
+    start = backend.module.declare_function((), None, export="_start")
+    backend.module.define_function(start, (), call(run_index) + call(backend.wasi_imports["proc_exit"]))

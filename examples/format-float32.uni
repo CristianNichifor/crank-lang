@@ -1,0 +1,23 @@
+module tests.format_float32_driver
+
+import core.format_float.{append_f32_bits}
+
+fn render() -> !void using IO {
+    let input = try read_stdin()
+    mut out = try buffer_reserve(u8, input.len / 4 * 24 + 64)
+    mut at: usize = 0
+    while at + 4 <= input.len {
+        try append_f32_bits(mut out, load_u32_le(input[0..input.len], at))
+        try buffer_push(mut out, 10 as u8)
+        at += 4
+    }
+    try write_stdout(out)
+    return
+}
+
+fn main() -> !void {
+    with IO = IO {} {
+        try render()
+    }
+    return
+}

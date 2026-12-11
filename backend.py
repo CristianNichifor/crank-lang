@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, static_tables
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -28,6 +28,9 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               write_profile_evidence)
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
+# Marks a helper set whose bodies need __multi3 on wasm32. It lives in the
+# helper set so a reused cached body brings it along with its other helpers.
+WIDE_MULTIPLY = ("__multi3", "")
 WASM_MULTI3 = r"""#ifdef __wasm__
 /* Clang folds the checked 64-bit product test into a 128-bit multiply that
    wasm32 lowers to compiler-rt's __multi3, which this freestanding link lacks. */
@@ -309,7 +312,7 @@ class CBackend:
         raw_deref = n.kind == "deref" and self.ty(n).name == "array" and self.ty(n).elem == Ty("u8")
         raw_name = n.kind == "name" and n.attrs.get("binding") in getattr(self,"raw_arrays",{})
         if raw_deref or raw_name: return self.expr(n)
-        if n.kind in {"name", "member", "index", "deref"}:
+        if n.kind in {"name", "member", "index", "deref", "static_table"}:
             return self.place(n)
         return self.expr(n)
     def capture_place(self, value, ty, prefix, *, readonly=False):
@@ -319,6 +322,9 @@ class CBackend:
     def place(self, n):
         if n.kind == "deref":
             return f"(*{self.expr(n.children[0])})"
+        if n.kind == "static_table":
+            # Read-only data: callers only read through this place.
+            return n.attrs["static_table"].symbol
         if n.kind == "name":
             raw = self.byte_storage(n)
             if raw is not None: return self.raw_array_lvalue(n, raw)
@@ -384,6 +390,15 @@ class CBackend:
         if target.name == "slice" and source.name in {"array", "slice", "buffer"}:
             return f"({self.ctype(target)}){{({value}).data, {self.length(value, source)}}}"
         return value
+    def static_table_definitions(self):
+        """Module constant arrays as static const storage, one per table."""
+        roots = [*self.ir.functions.values(), *self.ir.tests]
+        lines = []
+        for table in static_tables(roots):
+            elem = table.ty.elem
+            items = ", ".join(str(int(v)) if elem == BOOL else self.numeric_literal(v, elem) for v in table.values)
+            lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {{.data={{{items}}}}};")
+        return "\n".join(lines) + ("\n" if lines else "")
     def numeric_literal(self,value,ty):
         if ty.name.startswith("f"): text=repr(float(value))
         elif value == -(1<<63): text="(-9223372036854775807LL - 1LL)"
@@ -504,6 +519,8 @@ class CBackend:
             elif type(n.value) is bool: value = str(int(n.value))
             else: value = self.numeric_literal(n.value,ty)
             return self.temporary(ty, value)
+        if k == "static_table":
+            return self.temporary(ty, self.place(n))
         if k == "name":
             raw = self.byte_storage(n)
             if raw is not None:
@@ -758,6 +775,83 @@ class CBackend:
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
+    def numeric_intrinsic(self, name, values, ty):
+        """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
+        if name == "float.sqrt":
+            # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
+            return self.temporary(ty, f"__builtin_elementwise_sqrt({values[0]})")
+        if name == "int.add_carry":
+            # Two overflow flags fold to one carry: an add and adc, no call.
+            element = CTYPES[self.ir.records[ty.name].children[0].attrs["type"].name]
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{{ {element} sum; _Bool first = __builtin_add_overflow({values[0]}, {values[1]}, &sum); "
+                      f"{result}.f_carry = first | __builtin_add_overflow(sum, ({element})({values[2]}), &{result}.f_value); }}")
+            return result
+        if name == "int.mul_wide":
+            element = self.ir.records[ty.name].children[0].attrs["type"].name
+            wide, bits = ("unsigned __int128", 64) if element == "u64" else ("uni_u64", 32)
+            if element == "u64": self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{{ {wide} product = ({wide}){values[0]} * {values[1]}; {result}.f_low = ({CTYPES[element]})product; "
+                      f"{result}.f_high = ({CTYPES[element]})(product >> {bits}); }}")
+            return result
+        if name.startswith("int.checked_"):
+            # The overflow flag feeds the error result directly: one jo/jc branch, no call.
+            operation = name.removeprefix("int.checked_")
+            if operation == "mul" and ty.elem.name in {"i64", "u64"}: self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"if (__builtin_{operation}_overflow({values[0]}, {values[1]}, &{result}.value)) "
+                      f"{{ {result}.failed=1; {result}.error={self.text('integer overflow')}; }}")
+            return result
+        bits = int(ty.name[1:])
+        ctype, unsigned = self.ctype(ty), f"uni_u{bits}"
+        a = f"({unsigned})({values[0]})"
+        suffix = "ll" if bits == 64 else ""
+        if name == "int.count_ones": return self.temporary(ty, f"({ctype})__builtin_popcount{suffix}({a})")
+        if name in {"int.leading_zeros", "int.trailing_zeros"}:
+            builtin = "__builtin_clz" if name == "int.leading_zeros" else "__builtin_ctz"
+            word = self.temporary(Ty(f"u{bits}"), a)
+            return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}) : {bits})")
+        if name == "int.byte_swap": return self.temporary(ty, f"({ctype})__builtin_bswap{bits}({a})")
+        maximum = f"({ctype})(({unsigned})~({unsigned})0{' >> 1' if ty.name.startswith('i') else ''})"
+        if name.startswith("int.saturating_"):
+            x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
+            operation = name.removeprefix("int.saturating_")
+            if ty.name.startswith("u"): clamp = "0" if operation == "sub" else maximum
+            else:
+                negative = f"({x} < 0) != ({y} < 0)" if operation == "mul" else f"{x} < 0"
+                clamp = f"({negative}) ? ({ctype})(-{maximum} - 1) : {maximum}"
+            if operation == "mul" and bits == 64: self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, "0")
+            self.line(f"if (__builtin_{operation}_overflow({x}, {y}, &{result})) {result} = {clamp};")
+            return result
+        if name in {"int.floor_div", "int.floor_rem"}:
+            x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
+            self.line(f"if ({y} == 0) uni_trap();")
+            if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
+            if name == "int.floor_div":
+                self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) uni_trap();")
+                quotient = self.temporary(ty, f"{x} / {y}")
+                self.line(f"if ({x} % {y} != 0 && (({x} ^ {y}) < 0)) {quotient} -= 1;")
+                return quotient
+            # MIN % -1 is 0 here as with %, and must not reach the hardware remainder.
+            remainder = self.temporary(ty, f"{y} == -1 ? 0 : {x} % {y}")
+            self.line(f"if ({remainder} != 0 && (({remainder} ^ {y}) < 0)) {remainder} += {y};")
+            return remainder
+        b = f"({unsigned})({values[1]})"
+        if name == "int.wrapping_shift_left":
+            count = self.temporary(Ty(f"u{bits}"), b)
+            self.line(f"if ({count} >= {bits}) uni_trap();")
+            return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
+        if name in {"int.rotate_left", "int.rotate_right"}:
+            count = self.temporary(Ty(f"u{bits}"), b)
+            self.line(f"if ({count} >= {bits}) uni_trap();")
+            direction = "left" if name == "int.rotate_left" else "right"
+            return self.temporary(ty, f"({ctype})__builtin_rotate{direction}{bits}({a}, {count})")
+        op = {"int.wrapping_add": "+", "int.wrapping_sub": "-", "int.wrapping_mul": "*"}[name]
+        # Promote through uni_u64 so a 32-bit product never becomes signed int arithmetic.
+        return self.temporary(ty, f"({ctype})({unsigned})((uni_u64){a} {op} (uni_u64){b})")
+
     def call(self, n):
         ty = self.ty(n)
         if n.attrs.get("indirect"):
@@ -893,9 +987,16 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
             return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+        if name in {"f64_to_bits", "f32_to_bits"}:
+            (value,) = self.eager(args)
+            source = self.ctype(self.ty(args[0]))
+            word = self.temporary(ty, "0")
+            self.line(f"{{ {source} uni_bits_source = {value}; __builtin_memcpy(&{word}, &uni_bits_source, sizeof(uni_bits_source)); }}")
+            return word
         if name in {"load_u64_le", "load_u32_le"}:
             width = 8 if name == "load_u64_le" else 4
             source, at = self.eager(args)
@@ -1395,7 +1496,9 @@ class CBackend:
                 # backing storage, including a descriptor returned by a helper.
                 value = self.expr(source)
             else:
-                value = raw if raw is not None else self.place(source) if n.attrs["mutable"] or alias else self.expr(source)
+                # A static table never changes, so the loop reads it in place.
+                in_place = n.attrs["mutable"] or alias or source.kind == "static_table"
+                value = raw if raw is not None else self.place(source) if in_place else self.expr(source)
             if alias:
                 value = self.capture_place(value, ty, "collection", readonly=not n.attrs["mutable"])
             length = self.length(value, ty)
@@ -1454,9 +1557,10 @@ class CBackend:
         return "\n".join(lines)
     def helper_source(self):
         lines = []
-        if any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in self.helpers):
+        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY)
+        if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
             lines.append(WASM_MULTI3)
-        for ty, operator in sorted(self.helpers):
+        for ty, operator in arithmetic:
             plan = plan_arithmetic(operator, ty)
             op, c = plan.kind.value, CTYPES[ty]
             checks = {check.kind: check for check in plan.checks}
@@ -1671,7 +1775,13 @@ class CBackend:
             header += "\n".join(prototypes.values()) + "\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
-        prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        tables = self.static_table_definitions()
+        support="\n".join(v[1] for v in self.types.values())+"\n"+tables+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        prints_floats = "uni_float(" in support or any("uni_float(" in body for body in bodies)
+        # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
+        # multiply, which on wasm32 calls __multi3.
+        if prints_floats and WASM_MULTI3 not in support: support = WASM_MULTI3+"\n"+support
+        prelude=include_float_formatter(header, prints_floats)+"\n"+support
         # Native units are split per source module. A function referenced only
         # inside its own unit keeps static linkage so Clang can inline and drop
         # it; one referenced from another unit, the shared prelude or the entry
@@ -1721,6 +1831,20 @@ class CBackend:
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
+FLOAT_FORMATTER_MARKER = "/* UNI_FLOAT_FORMATTER:"
+
+
+def include_float_formatter(header, prints_floats):
+    """Put the Ryu tables and formatter into the runtime only for a program that prints a float."""
+    start = header.index(FLOAT_FORMATTER_MARKER)
+    end = header.index("\n", start) + 1
+    if not prints_floats:
+        return header[:start] + header[end:]
+    root = Path(__file__).parent
+    formatter = (root / "c_pow5_tables.h").read_text() + (root / "c_float_ryu.h").read_text()
+    return header[:start] + formatter + header[end:]
+
+
 def target_cpu_option(target_cpu, target, optimize):
     """Clang flag selecting an opt-in native CPU for release builds, or none."""
     if target_cpu is None:
@@ -1747,9 +1871,11 @@ TASK_THUNK_END = "#endif /* uni task thunks */"
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None, wasi=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    from wasi_target import validate_wasi
+    validate_wasi(wasi, target, profile)
     target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
@@ -1800,6 +1926,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     with phase("emission"):
         source,manifest=emitter.generate()
+    if wasi:
+        from wasi_target import wasi_c_source
+        source = wasi_c_source(source, manifest)
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
@@ -1829,14 +1958,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
-                                      target_cpu=target_cpu)
+                                      target_cpu=target_cpu, wasi=wasi)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
                                      target, optimize, native_artifact, native_lto=native_lto,
-                                     target_cpu=target_cpu)
+                                     target_cpu=target_cpu, wasi=wasi)
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
@@ -1910,7 +2039,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, wasi=False):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -2041,6 +2170,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                 raise ValueError(f"Wasm memory budget of {wasm_memory_pages} pages cannot fit static data "
                                  f"and the reserved stack.\n{detail.strip()}") from error
             raise
+        if wasi:
+            from wasi_target import verify_wasi_imports
+            verify_wasi_imports(dest.read_bytes())
         artifacts.append(dest)
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()

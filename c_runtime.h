@@ -170,17 +170,22 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
     else uni_r.value = (V)uni_i; uni_r; })
 #endif
 
+/* UNI_FLOAT_FORMATTER: the C backend puts c_pow5_tables.h and c_float_ryu.h here when the program prints a float. */
 
 #ifdef __wasm__
 #ifndef UNI_FREESTANDING
 __attribute__((import_module("env"), import_name("write")))
 extern void uni_host_write(const char *, uni_u32);
-__attribute__((import_module("env"), import_name("number")))
-extern void uni_host_number(double, int);
 __attribute__((import_module("env"), import_name("integer")))
 extern void uni_host_integer(uni_i64, int);
 static void uni_write(uni_str s) { uni_host_write(s.data, (uni_u32)s.len); }
-static void uni_float(double x, int precision) { uni_host_number(x, precision); }
+/* Floats format in the module, as natively, so no host formatter decides their text. */
+#ifdef UNI_PRINTS_FLOATS
+static void uni_float(double x, int precision) {
+    char text[48];
+    uni_host_write(text, (uni_u32)uni_format_float(text, x, precision));
+}
+#endif
 static void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
 #endif
 void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
@@ -238,11 +243,12 @@ static void uni_alloc_profile_release(int domain, uni_u64 bytes) {
 }
 #endif
 static void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
+#ifdef UNI_PRINTS_FLOATS
 static void uni_float(double x, int precision) {
-    // printf gives a NaN its sign bit; every backend prints a NaN as "nan".
-    if (x != x) { fputs("nan", stdout); return; }
-    printf(precision == 32 ? "%.9g" : "%.17g", x);
+    char text[48];
+    fwrite(text, 1, (size_t)uni_format_float(text, x, precision), stdout);
 }
+#endif
 static void uni_integer(uni_i64 x, int is_unsigned) {
     if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
 }

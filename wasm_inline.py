@@ -191,14 +191,15 @@ def _expansion(body, mapping, forwarded=None):
     return b"".join(parts)
 
 
-def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES):
+def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=()):
     """Expand calls in place in {function index: Function}.
 
     keep holds the functions something outside functions refers to (exports,
     wrappers); they are never treated as having a single call site. Calls to
     indices outside functions are left alone. Returns (expanded, unreferenced):
     the functions expanded somewhere and those keep no longer reaches through
-    calls, which the caller may drop from the module."""
+    calls, which the caller may drop from the module. A function in compact
+    is expanded only at a single call site, never copied into several."""
     keep = set(keep) & set(functions)
     bodies, pools, expanded = {}, {}, set()
 
@@ -232,6 +233,8 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
         for index in alive:
             decoded = body(index)
             if decoded is None or index in decoded.calls:
+                continue
+            if index in compact and (sites[index] != 1 or index in keep):
                 continue
             if decoded.loops:
                 # Hot only: see the module docstring.
