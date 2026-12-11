@@ -26,19 +26,19 @@ typedef struct { uint64_t size; uint32_t next, state; } uni_provider_block;
 _Static_assert(sizeof(uni_provider_block) == 16, "provider header must occupy 16 bytes");
 typedef enum { UNI_PROVIDER_KIND_SYSTEM, UNI_PROVIDER_KIND_ARENA,
     UNI_PROVIDER_KIND_NATIVE } uni_provider_authority_kind;
-static inline void uni_provider_trap(void) { abort(); }
+static __attribute__((unused)) inline void uni_provider_trap(void) { abort(); }
 /* All host entry adapters and foreign-call adapters must call this guard. */
-static inline void uni_provider_entry_guard(const uni_provider_runtime *runtime) {
+static __attribute__((unused)) inline void uni_provider_entry_guard(const uni_provider_runtime *runtime) {
     if (runtime->provider_active || runtime->foreign_active) uni_provider_trap();
 }
-static inline uni_provider_authority_kind uni_provider_kind(uint64_t authority) {
+static __attribute__((unused)) inline uni_provider_authority_kind uni_provider_kind(uint64_t authority) {
     uint64_t token = authority & ~UNI_PROVIDER_AUTHORITY_TAG;
     if (!authority) return UNI_PROVIDER_KIND_SYSTEM;
     if (!token || token > UINT32_C(0x7fffffff) || !(token & 15) ||
         (token & 15) > 8 || !(token >> 4)) uni_provider_trap();
     return authority & UNI_PROVIDER_AUTHORITY_TAG ? UNI_PROVIDER_KIND_NATIVE : UNI_PROVIDER_KIND_ARENA;
 }
-static inline uni_provider_slot *uni_provider_lookup(uni_provider_runtime *runtime, uint64_t authority) {
+static __attribute__((unused)) inline uni_provider_slot *uni_provider_lookup(uni_provider_runtime *runtime, uint64_t authority) {
     uni_provider_entry_guard(runtime);
     if (uni_provider_kind(authority) != UNI_PROVIDER_KIND_NATIVE) uni_provider_trap();
     uint32_t token = (uint32_t)authority;
@@ -46,11 +46,11 @@ static inline uni_provider_slot *uni_provider_lookup(uni_provider_runtime *runti
     if (slot->phase != UNI_PROVIDER_OPEN || slot->generation != token >> 4) uni_provider_trap();
     return slot;
 }
-static inline void uni_provider_clear(uni_provider_slot *slot) {
+static __attribute__((unused)) inline void uni_provider_clear(uni_provider_slot *slot) {
     slot->descriptor = NULL; slot->state = NULL; slot->live = 0;
     slot->phase = slot->generation == UNI_PROVIDER_GENERATION_MAX ? UNI_PROVIDER_RETIRED : UNI_PROVIDER_FREE;
 }
-static inline uint64_t uni_provider_open(uni_provider_runtime *runtime, const uni_allocator_provider_v1 *descriptor) {
+static __attribute__((unused)) inline uint64_t uni_provider_open(uni_provider_runtime *runtime, const uni_allocator_provider_v1 *descriptor) {
     uni_provider_entry_guard(runtime);
     if (!descriptor || descriptor->abi_version != UNI_ALLOCATOR_PROVIDER_ABI_VERSION ||
         descriptor->struct_size != sizeof(*descriptor) || !descriptor->open ||
@@ -76,7 +76,7 @@ static inline uint64_t uni_provider_open(uni_provider_runtime *runtime, const un
 }
 /* Logical zero is a real 16-byte physical allocation. Only the requested
    initialized byte prefix is zeroed; typed initialization remains a caller job. */
-static inline void *uni_provider_allocate(uni_provider_runtime *runtime, uint64_t authority,
+static __attribute__((unused)) inline void *uni_provider_allocate(uni_provider_runtime *runtime, uint64_t authority,
                                          uint64_t bytes, uint64_t initialized_bytes) {
     uni_provider_slot *slot = uni_provider_lookup(runtime, authority);
     if (initialized_bytes > bytes) uni_provider_trap();
@@ -98,7 +98,7 @@ static inline void *uni_provider_allocate(uni_provider_runtime *runtime, uint64_
 }
 /* Only readable live pointers from this instance are admissible. Header tags
    cannot validate dangling pointers or prove absence of storage reuse. */
-static inline uint64_t uni_provider_allocation_authority(const void *payload) {
+static __attribute__((unused)) inline uint64_t uni_provider_allocation_authority(const void *payload) {
     if (!payload) uni_provider_trap();
     const uni_provider_block *block = (const uni_provider_block *)payload-1;
     if (block->next != 1 || (block->state & 1)) uni_provider_trap();
@@ -106,7 +106,7 @@ static inline uint64_t uni_provider_allocation_authority(const void *payload) {
     if (uni_provider_kind(authority) != UNI_PROVIDER_KIND_NATIVE) uni_provider_trap();
     return authority;
 }
-static inline void uni_provider_release(uni_provider_runtime *runtime, void *payload) {
+static __attribute__((unused)) inline void uni_provider_release(uni_provider_runtime *runtime, void *payload) {
     uni_provider_entry_guard(runtime);
     if (!payload) return;
     uint64_t authority = uni_provider_allocation_authority(payload);
@@ -127,7 +127,7 @@ static inline void uni_provider_release(uni_provider_runtime *runtime, void *pay
 }
 /* Slab relocation moves exactly initialized_bytes. Caller has validated typed
    ownership; this primitive never clones or drops nested children. */
-static inline int uni_provider_grow(uni_provider_runtime *runtime, void **owner,
+static __attribute__((unused)) inline int uni_provider_grow(uni_provider_runtime *runtime, void **owner,
                                     uint64_t bytes, uint64_t initialized_bytes) {
     uni_provider_entry_guard(runtime);
     if (!owner || !*owner) uni_provider_trap();
@@ -143,7 +143,7 @@ static inline int uni_provider_grow(uni_provider_runtime *runtime, void **owner,
     uni_provider_release(runtime, previous);
     return 1;
 }
-static inline void uni_provider_close(uni_provider_runtime *runtime, uint64_t *owner) {
+static __attribute__((unused)) inline void uni_provider_close(uni_provider_runtime *runtime, uint64_t *owner) {
     uni_provider_entry_guard(runtime);
     if (!owner) uni_provider_trap();
     if (!*owner) return;

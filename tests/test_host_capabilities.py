@@ -24,7 +24,19 @@ REJECTED = {
     'host-export-parameter': 'E143',
     'host-export-result': 'E144',
     'host-io-fields-forged': 'E103',
+    'host-stderr-direct': 'E204',
+    'host-stream-handle-private': 'E204',
+    'host-files-direct': 'E204',
+    'host-files-forged': 'E141',
 }
+STREAMS = ROOT / 'tests/fixtures/host-streams.uni'
+DENIED = ROOT / 'tests/exit/host-stream-denied.uni'
+BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
+FILES = ROOT / 'tests/fixtures/host-files.uni'
+FILES_DENIED = ROOT / 'tests/exit/host-files-denied.uni'
+FILE_READ = ROOT / 'tests/fixtures/host-file-read.uni'
+FILE_BACKENDS = BACKENDS
+READ_ARENA = ROOT / 'tests/fixtures/host-read-arena.uni'
 
 
 class HostCapabilityTests(unittest.TestCase):
@@ -36,6 +48,91 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, b'rw 1 0 0 1\nhost io\n')
                 self.assertNotIn(b'W140', run.stderr)
+
+    def test_streams_read_and_write_on_all_backends(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, STREAMS],
+                                     input=b'a\x00b', capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertEqual(run.stdout, b'a\x00bout\n')
+                self.assertTrue(run.stderr.startswith(b'err\n'), run.stderr)
+
+    def test_missing_write_right_fails_on_all_backends(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, DENIED],
+                                     capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'stream is not writable\n')
+
+    def test_files_write_read_back_and_missing_file(self):
+        for backend in FILE_BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                target = Path(folder) / 'out.txt'
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILES],
+                                     input=str(target).encode(), capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'hello\nfile open failed\n')
+                self.assertEqual(target.read_bytes(), b'hello\n')
+
+    def test_file_read_error_matches_on_all_backends(self):
+        # A directory opens on every host but its read fails with EISDIR.
+        for backend in FILE_BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILE_READ],
+                                     input=folder.encode(), capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'input read failed\n')
+
+    def test_reads_land_in_the_arena_without_waste(self):
+        # Each read charges 16 header bytes plus the length rounded up to 16,
+        # exactly as allocator_reserve would; a read that does not fit fails
+        # and gives everything back. An empty file still takes its header.
+        for size in (100, 0, 48):
+            for backend in FILE_BACKENDS:
+                with self.subTest(backend=backend, size=size), tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / 'in.bin'
+                    source.write_bytes(b'x' * size)
+                    path = str(source).encode()
+                    run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, READ_ARENA],
+                                         input=path, capture_output=True, timeout=300)
+                    charge = lambda count: 16 + (count + 15) // 16 * 16
+                    fits = charge(size) <= 64
+                    expected = f'{charge(len(path))} {len(path)} 3\n{charge(size)} {size}\n'.encode() + b'x' * size
+                    expected += f'{size} {charge(size)} 4\n'.encode() if fits else b'0 0 3\n'
+                    again = charge(size) * 2 <= 64
+                    self.assertEqual(run.stdout, expected + (b'' if again else b'allocation failed\n'))
+                    self.assertEqual(run.returncode, 0 if again else 1, run.stderr.decode())
+
+    def test_wasm_host_without_files_reports_unavailable(self):
+        # The browser worker passes no io.files; core.fs must say so plainly.
+        script = ("import {readFile} from 'node:fs/promises';"
+                  "const [runtime, wasm] = process.argv.slice(1);"
+                  "const {instantiate} = await import(runtime);"
+                  "const input = new TextEncoder().encode('/tmp'); let offset = 0;"
+                  "const out = v => { process.stdout.write(v); return 0; };"
+                  "const instance = await instantiate(await readFile(wasm), t => process.stdout.write(t), {"
+                  "read(t) { const n = Math.min(t.length, input.length - offset);"
+                  " t.set(input.subarray(offset, offset + n)); offset += n; return n; },"
+                  "write: out, error: out});"
+                  "process.exitCode = instance.exports.uni_run();")
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                subprocess.run([sys.executable, ROOT / 'uni.py', 'build', '--target', 'wasm', '--wasm-backend', backend,
+                                '-o', folder, FILE_READ], check=True, capture_output=True, timeout=300)
+                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-runtime.mjs').as_uri(),
+                                      str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'files are not available\n')
+
+    def test_files_missing_write_right_fails(self):
+        for backend in FILE_BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILES_DENIED],
+                                     capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'files are not writable\n')
 
     def test_forging_and_duplication_are_rejected(self):
         for name, code in REJECTED.items():
@@ -77,6 +174,19 @@ class HostCapabilityTests(unittest.TestCase):
         literals = list({id(n): n for n in literals}.values())
         self.assertEqual([sorted(n.attrs['capability_fields']) for n in literals], [['input', 'output']])
         self.assertEqual([n.attrs['fields'] for n in literals], [{}])
+
+    def test_native_units_inline_host_functions(self):
+        # core.host functions live in the shared header as static inline, so
+        # Clang folds mint and stdio into main instead of calling another unit.
+        from backend import CBackend
+        from ir import lower
+        _, checker, diagnostics, _ = compile_path(FIXTURE)
+        self.assertEqual(diagnostics, [])
+        backend = CBackend(lower(checker))
+        backend.generate()
+        self.assertFalse([name for name in backend.native_modules if name.endswith('core/host.uni')])
+        mint = backend.function_symbols['m1__mint']
+        self.assertIn('static inline', backend.native_header.split(mint + '(void)\n')[0].rsplit('\n', 1)[-1])
 
     def test_stdio_binding_has_no_warning(self):
         _, checker, diagnostics, _ = compile_path(FIXTURE)

@@ -280,7 +280,7 @@ def probe_clang_wasm(tree, work):
     return timed, static
 
 
-PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count')
+PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct'), 'clang': ('--release',)}
 # Runs inside the measured tree, so each arm uses its own inputs, oracle,
@@ -296,6 +296,8 @@ profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
 result = {}
 for workload in sys.argv[6].split(','):
+    if workload not in programs.GENERATORS:  # added after this tree
+        continue
     cases = {case.name: case for case in programs.GENERATORS[workload]()}
     for engine, flags in engines.items():
         out = work / f'{workload}-{engine}'
@@ -390,6 +392,8 @@ def gap(workload, size, case, out, c_program):
     return found
 
 for workload in sys.argv[4].split(','):
+    if workload not in programs.GENERATORS:  # added after this tree
+        continue
     cases = {case.name: case for case in programs.GENERATORS[workload]()}
     out = work / f'{workload}-native'
     if not (out / 'program').exists():
@@ -702,7 +706,8 @@ def main(argv=None):
         args.markdown.write_text(render_markdown(report, regressions))
     for item in regressions:
         print(f"count regression: {item['suite']} {item['key']} {item['base']} -> {item['candidate']}")
-    wrong = any(not item['same'] for item in evidence if 'result' in item['key'])
+    # A workload new in the candidate has no base result to differ from.
+    wrong = any(not item['same'] for item in evidence if 'result' in item['key'] and item['base'] is not None)
     return 1 if wrong or regressions else 0
 
 

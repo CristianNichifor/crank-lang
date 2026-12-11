@@ -1,0 +1,61 @@
+module examples.identifier_intern
+import core.text_intern.{new, intern, count, symbol_bytes}
+
+// Interns every identifier ([A-Za-z_][A-Za-z0-9_]*) of an ASCII source text
+// with core.text_intern. Other printable bytes, tabs and line breaks separate
+// identifiers, and so do digits outside an identifier. Prints the
+// identifier total, distinct identifiers, their total bytes (read back through
+// symbol_bytes) and the sum of all ids, which depends only on first-seen order.
+fn letter(byte: u8) -> bool {
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == 95
+}
+
+fn digit(byte: u8) -> bool { return byte >= 48 and byte <= 57 }
+
+fn allowed(byte: u8) -> bool {
+    return (byte >= 32 and byte <= 126) or byte == 10 or byte == 9 or byte == 13
+}
+
+fn scan(data: []u8) -> !void {
+    mut heap = system_allocator()
+    mut table = try new(mut heap, 1024, 8192)
+    mut identifiers: u64 = 0
+    mut checksum: u64 = 0
+    mut pos: usize = 0
+    while pos < data.len {
+        let byte = data[pos]
+        if letter(byte) {
+            let start = pos
+            pos += 1
+            while pos < data.len and (letter(data[pos]) or digit(data[pos])) { pos += 1 }
+            let id = try intern(mut table, data[start..pos])
+            identifiers += 1
+            checksum += id as u64
+        } else {
+            if !allowed(byte) { return fail("error") }
+            pos += 1
+        }
+    }
+    mut total: u64 = 0
+    mut id: usize = 0
+    while id < count(table) {
+        total += symbol_bytes(table, id as u32).len as u64
+        id += 1
+    }
+    print("identifiers", identifiers, "distinct", count(table), "bytes", total, "checksum", checksum)
+    return
+}
+
+fn run() -> !i32 using IO {
+    let input = try read_stdin()
+    try scan(input)
+    return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = run() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}

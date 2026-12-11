@@ -23,6 +23,9 @@ COUNTERS = (
 C_TOKENS = re.compile(r'''/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]''')
 RETURN = r"^ *return (?:UNI_IPACK\([^,\n]+, )?u_v_\d+\)?;$"
 ENTRY = "int main(void) { return uni_run(); }"
+# The backend marks private functions and unread parameters unused for -Wunused.
+UNUSED_ATTRIBUTE = r"__attribute__\(\(unused\)\)"
+UNUSED = rf"(?:{UNUSED_ATTRIBUTE} )?"
 
 
 def matches(source, pattern, count, label, region=None):
@@ -52,7 +55,8 @@ def block_end(source, start):
 
 
 def function_region(source, symbol):
-    header = matches(source, rf"^static (?:inline )?(?:\w+|UNI_IRES\(\w+\)) {re.escape(symbol)}\([^()\n]*\)\n\{{",
+    header = matches(source, rf"^static (?:inline )?{UNUSED}(?:\w+|UNI_IRES\(\w+\)) {re.escape(symbol)}"
+                     rf"\((?:[^()\n]|{UNUSED_ATTRIBUTE})*\)\n\{{",
                      1, f"definition of {symbol}")[0]
     return header.end(), block_end(source, header.end() - 1) - 1
 
@@ -89,6 +93,9 @@ def add_before(source, anchor, statement):
     if start and source[start - 1] != "\n":
         raise ValueError("Expected a complete generated C line")
     indent = re.match(" *", anchor[0])[0]
+    # Inside a multi-line macro, the inserted line must continue it.
+    if source[start:source.index("\n", start)].endswith("\\"):
+        statement += " \\"
     return start, start, indent + statement + "\n"
 
 
