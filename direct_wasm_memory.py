@@ -566,7 +566,9 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(n.children[0]) if n.attrs["tag"] == niche else const(-1, "i32")
 
     def can_promote(self, binding, ty):
-        return not binding.attrs.get("readonly") and ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
+        # A reference is an address: like a scalar, it lives in a local.
+        return (not binding.attrs.get("readonly") and (ty.name in SCALARS or ty.name == "ref")
+                and binding.attrs["binding"] not in self.address_taken)
 
     def local(self, ty):
         index = self.param_count + len(self.locals)
