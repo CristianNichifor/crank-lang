@@ -265,7 +265,7 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E807 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
 | E808 | warning: a `value.method()` call; call the function by its qualified name (`--deprecations`) |
 
-E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E808 collection imports; E300-E309 is the `task_scope` concurrency proposal.
+E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 
 ## Slices
 
