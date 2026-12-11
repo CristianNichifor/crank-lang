@@ -8,14 +8,30 @@ concurrency:
   group: correctness-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    name: detect docs-only change
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.docs.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Detect docs-only change
+        id: docs
+        run: bash scripts/ci_docs_only.sh
   units-x64:
     name: units (x64 shard ${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4]
+    needs: changes
     uses: ./.github/workflows/correctness-phase.yml
     with:
+      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
       arch: x64
       machine: x86_64
       phase: units
@@ -27,8 +43,10 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
+    needs: changes
     uses: ./.github/workflows/correctness-phase.yml
     with:
+      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
       arch: x64
       machine: x86_64
       phase: corpus
@@ -36,8 +54,10 @@ jobs:
       shard-count: 4
   wasmtime-x64:
     name: Wasmtime (x64)
+    needs: changes
     uses: ./.github/workflows/correctness-phase.yml
     with:
+      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
       arch: x64
       machine: x86_64
       phase: wasmtime
@@ -47,8 +67,10 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4]
+    needs: changes
     uses: ./.github/workflows/correctness-phase.yml
     with:
+      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
       arch: arm64
       machine: aarch64
       phase: units
@@ -60,8 +82,10 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
+    needs: changes
     uses: ./.github/workflows/correctness-phase.yml
     with:
+      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
       arch: arm64
       machine: aarch64
       phase: corpus
@@ -69,8 +93,10 @@ jobs:
       shard-count: 4
   wasmtime-arm64:
     name: Wasmtime (arm64)
+    needs: changes
     uses: ./.github/workflows/correctness-phase.yml
     with:
+      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
       arch: arm64
       machine: aarch64
       phase: wasmtime
@@ -133,56 +159,72 @@ jobs:
   correctness-x64:
     name: correctness (x64)
     if: ${{ always() }}
-    needs: [units-x64, corpus-x64, wasmtime-x64]
+    needs: [changes, units-x64, corpus-x64, wasmtime-x64]
+    env:
+      DOCS_ONLY: ${{ needs.changes.outputs.docs-only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: env.DOCS_ONLY != 'true'
         with:
           persist-credentials: false
           ref: "${{ github.sha }}"
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        if: env.DOCS_ONLY != 'true'
         with:
           python-version: '3.14.0'
       - name: Install pinned Wasmtime for schedule inspection
+        if: env.DOCS_ONLY != 'true'
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_requirements.txt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: env.DOCS_ONLY != 'true'
         with:
           pattern: "correctness-*-x64-${{ github.run_id }}-${{ github.run_attempt }}"
           path: outputs/ci/x64
           merge-multiple: false
       - name: Validate x64 phase receipts
         run: |
+          test "${{ needs.changes.result }}" = success
           test "${{ needs.units-x64.result }}" = success
           test "${{ needs.corpus-x64.result }}" = success
           test "${{ needs.wasmtime-x64.result }}" = success
+          if [[ $DOCS_ONLY == true ]]; then echo "Docs-only pull request; no phase receipts to aggregate."; exit 0; fi
           python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 5 --corpus-shards 4
   correctness-arm64:
     name: correctness (arm64)
     if: ${{ always() }}
-    needs: [units-arm64, corpus-arm64, wasmtime-arm64]
+    needs: [changes, units-arm64, corpus-arm64, wasmtime-arm64]
+    env:
+      DOCS_ONLY: ${{ needs.changes.outputs.docs-only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: env.DOCS_ONLY != 'true'
         with:
           persist-credentials: false
           ref: "${{ github.sha }}"
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        if: env.DOCS_ONLY != 'true'
         with:
           python-version: '3.14.0'
       - name: Install pinned Wasmtime for schedule inspection
+        if: env.DOCS_ONLY != 'true'
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_requirements.txt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: env.DOCS_ONLY != 'true'
         with:
           pattern: "correctness-*-arm64-${{ github.run_id }}-${{ github.run_attempt }}"
           path: outputs/ci/arm64
           merge-multiple: false
       - name: Validate arm64 phase receipts
         run: |
+          test "${{ needs.changes.result }}" = success
           test "${{ needs.units-arm64.result }}" = success
           test "${{ needs.corpus-arm64.result }}" = success
           test "${{ needs.wasmtime-arm64.result }}" = success
+          if [[ $DOCS_ONLY == true ]]; then echo "Docs-only pull request; no phase receipts to aggregate."; exit 0; fi
           python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 5 --corpus-shards 4

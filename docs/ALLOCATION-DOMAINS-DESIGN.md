@@ -1,5 +1,7 @@
 # Allocation domains: implementation boundary
 
+> **Superseded** by [MEMORY-DESIGN.md](MEMORY-DESIGN.md) (2026-12-10), which is the design authority for allocators, memory bounds, profiles and the failure model.
+
 Status: the bounded hosted flat-buffer slice is implemented and gated
 (1,084/1,084 conformance checks); see [the API and limits](ARENAS.md). Full allocator-capability
 and nested-library integration remain unimplemented. This document records the remaining
