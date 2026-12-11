@@ -10,6 +10,7 @@ trap instruction.
 
 import json
 import re
+import platform
 import subprocess
 from pathlib import Path
 
@@ -111,6 +112,9 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
     command = [compiler, "-std=gnu11", "-O2" if optimize else "-O1", "-ffreestanding", "-fno-builtin",
                "-nostdlib", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
                "-Wno-unused-function", "-c", str(cfile), "-o", str(obj)]
+    if platform.machine().lower() in {"aarch64", "arm64"}:
+        # Outline atomics call libgcc helpers (__aarch64_ldadd4_acq_rel), which a freestanding object may not reach.
+        command.insert(-3, "-mno-outline-atomics")
     subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)
     undefined = subprocess.run(["nm", "-u", str(obj)], check=True, capture_output=True, text=True).stdout.split()
     undefined = sorted(set(word for word in undefined if word != "U"))
