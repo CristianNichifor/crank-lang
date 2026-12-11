@@ -1,0 +1,231 @@
+module core.format
+
+// Writer over caller scratch (docs/TEXT-FORMAT-DESIGN.md slice F2). The
+// writer borrows its scratch from a parameter of the function that builds
+// it (stored views, SPEC.md), so it lives in that call and is never
+// returned:
+//     mut w = format.Writer {out: scratch, used: 0}
+//     try format.decimal_u64(mut w, value)
+// Every write is !void and is tried at its call; the writer keeps no sticky
+// error. A write that does not fit fails with "format: buffer full" and
+// leaves used and the accepted bytes unchanged. Nothing here allocates;
+// drain_to_bytebuf is the only call that can grow memory, and it grows the
+// caller's ByteBuf.
+import "core:format_digits"
+import "core:bytebuf"
+import "core:text" as texts
+
+export type Writer {
+    out: mut []u8,
+    used: usize,
+}
+
+export enum Align { Left, Right, Center }
+
+// width counts Unicode scalar values; fill is one ASCII byte.
+export type Padding {
+    width: usize,
+    align: Align,
+    fill: u8,
+}
+
+fn buffer_full() -> !void { return fail("format: buffer full") }
+
+fn room(w: mut Writer) -> usize { return w.out.len - w.used }
+
+export fn byte(w: mut Writer, value: u8) -> !void {
+    if w.used >= w.out.len { return buffer_full() }
+    w.out[w.used] = value
+    w.used += 1
+    return
+}
+
+fn fill_bytes(out: mut []u8, value: u8, count: usize) {
+    mut index: usize = 0
+    while index < count {
+        out[index] = value
+        index += 1
+    }
+}
+
+fn copy_bytes(out: mut []u8, data: []u8) {
+    mut index: usize = 0
+    for item in data {
+        out[index] = item
+        index += 1
+    }
+}
+
+export fn repeat(w: mut Writer, value: u8, count: usize) -> !void {
+    if count > room(mut w) { return buffer_full() }
+    let at = w.used
+    fill_bytes(mut w.out[at..], value, count)
+    w.used = at + count
+    return
+}
+
+export fn bytes(w: mut Writer, data: []u8) -> !void {
+    if data.len > room(mut w) { return buffer_full() }
+    let at = w.used
+    copy_bytes(mut w.out[at..], data)
+    w.used = at + data.len
+    return
+}
+
+// A str is UTF-8 by construction and a Text is validated when it is built,
+// so neither is checked again.
+export fn text(w: mut Writer, value: str) -> !void {
+    return bytes(mut w, view(value))
+}
+
+export fn owned_text(w: mut Writer, value: ref texts.Text) -> !void {
+    return bytes(mut w, texts.as_bytes(value))
+}
+
+// Fails with "format: invalid scalar value" for surrogates and values above
+// U+10FFFF, writing nothing.
+export fn scalar(w: mut Writer, value: u32) -> !void {
+    let at = w.used
+    w.used = at + try format_digits.scalar_utf8(mut w.out, at, value)
+    return
+}
+
+fn put_true(out: mut []u8) {
+    out[0] = 116
+    out[1] = 114
+    out[2] = 117
+    out[3] = 101
+}
+
+fn put_false(out: mut []u8) {
+    out[0] = 102
+    out[1] = 97
+    out[2] = 108
+    out[3] = 115
+    out[4] = 101
+}
+
+export fn boolean(w: mut Writer, value: bool) -> !void {
+    let at = w.used
+    if value {
+        if 4 > room(mut w) { return buffer_full() }
+        put_true(mut w.out[at..])
+        w.used = at + 4
+        return
+    }
+    if 5 > room(mut w) { return buffer_full() }
+    put_false(mut w.out[at..])
+    w.used = at + 5
+    return
+}
+
+export fn decimal_u64(w: mut Writer, value: u64) -> !void {
+    let at = w.used
+    w.used = at + try format_digits.decimal_u64(mut w.out, at, value)
+    return
+}
+
+export fn decimal_i64(w: mut Writer, value: i64) -> !void {
+    let at = w.used
+    w.used = at + try format_digits.decimal_i64(mut w.out, at, value)
+    return
+}
+
+// Radix 16, 8 and 2 print the bits with no sign and no prefix.
+export fn hex_lower_u64(w: mut Writer, value: u64) -> !void {
+    let at = w.used
+    w.used = at + try format_digits.hex_lower_u64(mut w.out, at, value)
+    return
+}
+
+export fn hex_upper_u64(w: mut Writer, value: u64) -> !void {
+    let at = w.used
+    w.used = at + try format_digits.hex_upper_u64(mut w.out, at, value)
+    return
+}
+
+export fn octal_u64(w: mut Writer, value: u64) -> !void {
+    let at = w.used
+    w.used = at + try format_digits.octal_u64(mut w.out, at, value)
+    return
+}
+
+export fn binary_u64(w: mut Writer, value: u64) -> !void {
+    let at = w.used
+    w.used = at + try format_digits.binary_u64(mut w.out, at, value)
+    return
+}
+
+fn fill_not_ascii() -> !void { return fail("format: fill is not ASCII") }
+
+// Unicode scalar values in UTF-8 bytes: every byte that is not a
+// continuation byte (10xxxxxx).
+fn scalar_count(data: []u8) -> usize {
+    mut count: usize = 0
+    for item in data {
+        if (item & 192) != 128 { count += 1 }
+    }
+    return count
+}
+
+// Writes data, which must be UTF-8, padded to padding.width scalar values.
+// A value already as wide is written whole. The whole result is checked
+// against the room left first, so a failure writes nothing.
+export fn padded_text(w: mut Writer, data: []u8, padding: Padding) -> !void {
+    if padding.fill >= 128 { return fill_not_ascii() }
+    let scalars = scalar_count(data)
+    mut pad: usize = 0
+    if padding.width > scalars { pad = padding.width - scalars }
+    if pad > room(mut w) or data.len > room(mut w) - pad { return buffer_full() }
+    mut before: usize = 0
+    match padding.align {
+        Align.Left { before = 0 }
+        Align.Right { before = pad }
+        Align.Center { before = pad / 2 }
+    }
+    let at = w.used
+    fill_bytes(mut w.out[at..], padding.fill, before)
+    copy_bytes(mut w.out[at + before..], data)
+    fill_bytes(mut w.out[at + before + data.len..], padding.fill, pad - before)
+    w.used = at + pad + data.len
+    return
+}
+
+export fn padded_u64(w: mut Writer, value: u64, padding: Padding) -> !void {
+    mut digits = [20]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    let count = try format_digits.decimal_u64(mut digits, 0, value)
+    return padded_text(mut w, digits[0..count], padding)
+}
+
+export fn padded_i64(w: mut Writer, value: i64, padding: Padding) -> !void {
+    mut digits = [20]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    let count = try format_digits.decimal_i64(mut digits, 0, value)
+    return padded_text(mut w, digits[0..count], padding)
+}
+
+// At least digits decimal digits, with leading zeros; a minus sign comes
+// before the zeros and does not count.
+export fn zero_padded_i64(w: mut Writer, value: i64, digits: usize) -> !void {
+    mut scratch = [20]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    let count = try format_digits.decimal_i64(mut scratch, 0, value)
+    mut sign: usize = 0
+    if value < 0 { sign = 1 }
+    let shown = count - sign
+    mut zeros: usize = 0
+    if digits > shown { zeros = digits - shown }
+    if zeros > room(mut w) or count > room(mut w) - zeros { return buffer_full() }
+    let at = w.used
+    if sign == 1 { w.out[at] = 45 }
+    fill_bytes(mut w.out[at + sign..], 48, zeros)
+    copy_bytes(mut w.out[at + sign + zeros..], scratch[sign..count])
+    w.used = at + zeros + count
+    return
+}
+
+// Appends the accepted bytes to target and empties the scratch. Growth fails
+// with the ByteBuf's own error, and then the scratch is left as it was.
+export fn drain_to_bytebuf(w: mut Writer, target: mut ByteBuf) -> !void {
+    try bytebuf.append_slice(mut target, w.out[0..w.used])
+    w.used = 0
+    return
+}

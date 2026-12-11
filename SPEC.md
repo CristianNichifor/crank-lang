@@ -1394,6 +1394,28 @@ performs no normalization or BOM removal and reports no byte offset. It does not
 introduce a Text type or guarantee validity after later mutation of the backing.
 See the [library and echo protocol](docs/UTF8.md).
 
+## Format writer library
+
+`core.format` writes values as bytes into caller scratch without allocation
+(slice F2 of [text formatting](docs/TEXT-FORMAT-DESIGN.md)). `Writer` is a
+stored-view record `{out: mut []u8, used: usize}` built from a scratch
+parameter, so it cannot outlive or be returned past that scratch. Writes are
+`byte`, `bytes`, `repeat`, `text` (`str`), `owned_text` (`Text`),
+`scalar` (UTF-8 of one Unicode scalar value), `boolean`, `decimal_u64`,
+`decimal_i64`, `hex_lower_u64`, `hex_upper_u64`, `octal_u64` and
+`binary_u64` (bits, no sign or prefix), `padded_text`, `padded_u64`,
+`padded_i64` and `zero_padded_i64`. Every write is `!void`; one that does not
+fit fails with `format: buffer full` and leaves `used` and the accepted bytes
+unchanged, and the writer keeps no error state. `scalar` fails with
+`format: invalid scalar value` for surrogates and values above U+10FFFF.
+`Padding {width, align, fill}` counts width in Unicode scalar values (bytes that
+are not `10xxxxxx`), aligns `Left`, `Right` or `Center` (extra fill on the
+right), writes wider values whole, and fails with `format: fill is not ASCII`
+for a fill byte of 128 or above. `drain_to_bytebuf` appends the accepted bytes
+to a `ByteBuf` and empties the scratch; growth fails with the `ByteBuf`'s
+error and leaves the scratch unchanged. A program that does not import the
+module emits no code from it.
+
 ## Configuration reference library
 
 `core.config.parse(input: []u8) -> !ParseResult` demonstrates library composition
