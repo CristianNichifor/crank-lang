@@ -340,9 +340,12 @@ Uses E709 for a cyclic alias. No other code.
    argument: `let now = try clock.monotonic_now(host.clock)`.
 3. Module placement: `core:time`, `core:random`, `core:env`, `core:net`,
    `core:process`. Nothing in `base:` touches the host.
-4. Seeded hashing (ROADMAP.md:46) takes its seed from `host.random` once,   in `main`, and passes it to the map constructor. No hidden global seed.
+4. Seeded hashing (ROADMAP.md:46) takes its seed from `host.random` once,
+   in `main`, and passes it to the map constructor. No hidden global seed.
 5. Network is not designed here; it waits for concurrency (blocking sockets
-   without tasks would be redesigned at once).Codes come from the capability range E140-E149 (E145-E149 are free), owned
+   without tasks would be redesigned at once).
+
+Codes come from the capability range E140-E149 (E145-E149 are free), owned
 by `docs/design-stdlib`; this document takes none.
 
 ### 4.6 Traps, stack depth and diagnostics at run time (E750-E751)

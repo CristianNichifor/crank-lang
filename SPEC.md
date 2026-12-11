@@ -297,7 +297,8 @@ unless declared with `export`; an importer names them in a selective import
 like any other export. Errors: E705 initialiser or type
 not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
 E708 owning or capability type. A parameter, `let`, destructuring, `for` or
-match binding of the same name shadows a local or imported constant for therest of its scope.
+match binding of the same name shadows a local or imported constant for the
+rest of its scope.
 
 A constant may also be a fixed-length array of an integer type or `bool`,
 written with an array initialiser: `const POW5: [4]u64 = [4]u64 { 1, 5, 25, 125 }`.
@@ -599,7 +600,8 @@ that the id indexing `s[id]` was minted by the slab place `s`.
 - Brands: a brand is a slab named by a parameter or an owning local and its
   fields; a slab reached any other way (alias, view, container element) has
   no brand and its ids are rejected. A local's brand is the union over every
-  value it is ever given, so a branch merge of two slabs is rejected (E240).  An id parameter is bound to the one slab parameter it is used with, a
+  value it is ever given, so a branch merge of two slabs is rejected (E240).
+  An id parameter is bound to the one slab parameter it is used with, a
   result to the slab parameters it comes from, and each call checks the
   actual arguments against that summary; summaries reach a fixed point over
   recursion. An id whose source the analysis does not model is rejected.
@@ -904,7 +906,8 @@ Supported types include bool, void results, and all numeric scalar types, preser
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
 assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; integer division
-by zero, invalid shifts, and invalid casts trap under the ordinary language rules.Float division is IEEE 754 and never traps.
+by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
+Float division is IEEE 754 and never traps.
 
 Stage 2 adds fixed arrays, records, non-owning enums, exhaustive matching,
 structural equality, mutable parameters, slice views/ranges, inferred-origin view
@@ -1203,7 +1206,8 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
   further escaping closures.
 - An `own fn` is an owner: a plain use that would copy it is E160 (write
   `move f`, `ref f`, or pass it to a `ref` parameter), and it can be
-  captured only with `move`.- Drop: the environment drops its `move` captures exactly once, in capture
+  captured only with `move`.
+- Drop: the environment drops its `move` captures exactly once, in capture
   order, when the last owner of the value goes out of scope.
 
 Lowering is done on the checked source tree, so every backend sees ordinary
@@ -1502,7 +1506,8 @@ A generic impl declares its type parameters as a function does:
 type constructor (a generic record or enum, or `Buffer`) applied to each impl
 parameter once, so two impls never overlap and lookup needs no solver. Each
 method is a generic function over the impl parameters, specialised per use like
-any other, and an unused impl or bounded function emits no code. A typeimplements the trait only when the impl's own bounds hold for its arguments.
+any other, and an unused impl or bounded function emits no code. A type
+implements the trait only when the impl's own bounds hold for its arguments.
 
 Dispatch is static. Each impl method is an ordinary function named
 `Trait__Type__method`, and every trait call is rewritten to a direct call to

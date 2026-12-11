@@ -296,7 +296,9 @@ private C-emission handoff. Inspectable `compile()` snapshots and public IR
 verification remain intact. Dependency fallback propagation now uses a reverse
 call-graph worklist; this bounds that propagation step, not total dependency
 summary construction, whose transitive closures remain explicit. These changes
-need frozen paired measurements before claiming a cold-build speedup.Session requests now materialize final dependency summaries only for staged
+need frozen paired measurements before claiming a cold-build speedup.
+
+Session requests now materialize final dependency summaries only for staged
 reuse candidates. All functions still contribute checked facts, direct edges,
 identity checks and fallback propagation. The public summary API remains
 complete. Native-only reuse gating consumes the Lowerer's existing source
@@ -319,7 +321,8 @@ Both paths preserve specialization order and remap generated names.
 
 The production session also skips source body checking for unchanged,
 certified call-free scalar functions with nongeneric signatures. Admission
-requires the intrinsic-only nominal namespace, no generic-data rewrite, and nonative-only source evidence. Source declaration, signature and global checks
+requires the intrinsic-only nominal namespace, no generic-data rewrite, and no
+native-only source evidence. Source declaration, signature and global checks
 remain fresh. An admitted body still thaws once, and lowering consumes that
 same root before it would copy the source function. This removes a body-check
 visit on eligible hits.
@@ -594,4 +597,6 @@ after the full sanitizer gate. Hashed collections remain a route out of quadrati
 duplicate lookup; Wasm allocator profiling remains a separate experiment.
 Introduce an owned Text type only with enforceable construction and mutation rules.
 Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
-provenance and domain lifetime checks. Reflection and application libraries shouldfollow these foundations rather than become compiler-specific services.
+provenance and domain lifetime checks. Reflection and application libraries should
+provenance and domain lifetime checks. Reflection and application libraries should
+follow these foundations rather than become compiler-specific services.
