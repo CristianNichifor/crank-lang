@@ -1815,13 +1815,15 @@ class Checker:
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
             self.valid_type(ty.elem, node)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
+            match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
+            if match is not None:
+                self.wide_record(match[1], Ty(match[2]))
+                return
             if "." in ty.name:
                 owner, associated = ty.name.split(".", 1)
                 self.fail("E392", f"{owner} has no associated type {associated}", node,
                           f"Bound {owner} by a trait that declares type {associated}.")
-            match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
-            if match is None: self.fail("E102", f"Unknown type {ty}", node)
-            self.wide_record(match[1], Ty(match[2]))
+            self.fail("E102", f"Unknown type {ty}", node)
     def wide_record(self, kind, element):
         """Inject int.Carry(T) or int.Wide(T) the first time it is used, so other programs are unchanged."""
         name = f"int.{kind}({element})"

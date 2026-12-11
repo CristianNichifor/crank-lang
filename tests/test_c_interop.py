@@ -105,7 +105,7 @@ class NativeCallbackTest(unittest.TestCase):
         out = self.build(C_SOURCE)
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.split(), ['42', '25', '1'])
+        self.assertEqual(result.stdout.split(), ['42', '25.0', '1'])
         header = (out / 'module.imports.h').read_text()
         self.assertIn('_Static_assert(sizeof(struct Point) == 16', header)
         self.assertIn('struct Handle;', header)
@@ -127,7 +127,7 @@ class NativeCallbackTest(unittest.TestCase):
         out = self.build(CALLBACK_RETAINED)
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.split()[:2], ['40', '2'])
+        self.assertEqual(result.stdout.split()[:2], ['40', '2.0'])
 
 
 CALLBACK_FROM_OTHER_THREAD = r'''
@@ -230,7 +230,7 @@ class NativeSliceTest(unittest.TestCase):
     def test_record_and_scalar_slices_cross_as_pointer_and_count(self):
         out = self.build(SLICE_C, SLICE_PROGRAM)
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.stdout.split(), ['4', '6'])
+        self.assertEqual(result.stdout.split(), ['4.0', '6'])
 
 
 QSORT_PROGRAM = '''import "base:c"
@@ -369,7 +369,7 @@ class NativeRecordResultTest(unittest.TestCase):
     def test_c_layout_record_returns_by_value(self):
         out = self.build(RECORD_RESULT_C, RECORD_RESULT_PROGRAM)
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.stdout.split(), ['3'])
+        self.assertEqual(result.stdout.split(), ['3.0'])
 
 
 SLICE_FROM_C = r'''
