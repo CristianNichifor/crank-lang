@@ -147,15 +147,42 @@ WORKLOAD = 'examples/config-arena-report.uni'
 WORKLOAD_MODULE = 'examples.config-arena-report.'
 ENTRY_LINE = re.compile(r'(?:'
                         r'import [\w.]+(?:\.\{[\w, ]*\})?'
+                        r'|import "[^"]*"'
                         r'|fn main\((?:\w+: Host)?\) -> !?\w+ \{'
                         r'|with IO = (?:IO \{\}|(?:[\w.]+\.)?stdio\(\w+\)) \{'
                         r')?')
 
 
+NAMESPACE_IMPORT = re.compile(r'^\s*import "[^"]*?(\w+)"', re.MULTILINE)
+SELECTIVE_IMPORT = re.compile(r'^\s*import [\w.]*?(\w+)\.\{([\w, ]*)\}', re.MULTILINE)
+
+
+def unqualified(text, selective):
+    """text without the `namespace.` qualifier of every name that `selective` imports from that namespace."""
+    for namespace in NAMESPACE_IMPORT.findall(text):
+        names = selective.get(namespace, ())
+        if names:
+            text = re.sub(rf'(?<![\w.]){re.escape(namespace)}\.({"|".join(map(re.escape, names))})\b', r'\1', text)
+    return text
+
+
+def normalised(base_text, candidate_text):
+    """Both workloads with module qualifiers removed from names the other copy imports selectively."""
+    selective = {}
+    for text in (base_text, candidate_text):
+        for module, names in SELECTIVE_IMPORT.findall(text):
+            selective.setdefault(module, set()).update(name for name in re.split(r'[, ]+', names) if name)
+    return unqualified(base_text, selective), unqualified(candidate_text, selective)
+
+
 def entry_only_changed(base_text, candidate_text):
-    """True when the two workloads differ only in import, main signature or IO binding lines."""
+    """True when the two workloads differ only in import, main signature or IO binding lines.
+
+    A `namespace.name` qualifier is dropped first when the namespace is imported by qualified
+    path and `name` is selectively imported from it by either copy, so a rewrite from
+    selective to qualified imports compares equal while any other edit still differs."""
     import difflib
-    base, candidate = base_text.splitlines(), candidate_text.splitlines()
+    base, candidate = (text.splitlines() for text in normalised(base_text, candidate_text))
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, candidate, autojunk=False).get_opcodes():
         if tag != 'equal' and not all(ENTRY_LINE.fullmatch(line.strip())
                                       for line in base[i1:i2] + candidate[j1:j2]):
