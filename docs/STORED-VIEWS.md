@@ -1,4 +1,4 @@
-# Stored views, slices 1 and 2
+# Stored views, slices 1 to 3
 
 Status: implemented on `feat/stored-views`. Extends D2 section 4
 (`docs/HANDLES-DESIGN.md` on `docs/design-handles`), which allowed only
@@ -22,7 +22,10 @@ pinned by `origins.py` (slice 2, below).
 
 - A record field may be a view: `text: []u8` (read-only) or
   `out: mut []u8` (elements writable). Such a record is *view-carrying*.
-  Views of owning elements, arrays of views and generic records keep E120.
+  Views of owning elements, arrays of views and enum payloads keep E120.
+  A generic record may hold `items: []T` (slice 3): each instance is an
+  ordinary record, so the field, origin and escape checks run per instance
+  and `[]T` over an owning `T` is E120 at the instance.
 - A view field is initialised from a slice binding `s`, `s[a..b]` or
   `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
   name is a value copy, so it is E714). A `mut []T` field needs mutable
@@ -40,8 +43,8 @@ pinned by `origins.py` (slice 2, below).
   overlapping `mut` argument.
 - Mutable subslices: `mut out[a..b]` and `mut out[a..]` are `mut []T`
   arguments when `out` is mutable. `x[a..]` means `x[a..x.len]` and needs
-  a side-effect-free base. Two subslices of one root in one call are E112:
-  disjointness is not proven.
+  a side-effect-free base. Two subslices of one root in one call are E112
+  unless proven disjoint (slice 3, below).
 
 ## Slice 2: local sources and returned records
 
@@ -57,9 +60,23 @@ pinned by `origins.py` (slice 2, below).
   record whose views all borrow read-only slice parameters; the result's
   origins are those arguments at the call site, as for ref- and
   slice-returning functions. A record built over a local is E713 when
-  returned, and a record type with a `mut []T` field is never a return type
-  (E713): a caller-side writable alias would need exclusivity across the
-  call boundary that is not modelled yet.
+  returned. A record type with a `mut []T` field is a return type only of a
+  function with exactly one `mut` parameter, a `mut []T` (slice 3): the
+  caller's exclusive argument becomes the record's writable source, pinned
+  (E715) and aliased (E112) at the call site like a local source. Read-only
+  view fields may still borrow read-only slice parameters.
+
+## Slice 3: disjoint subslices
+
+`f(mut a[0..k], mut a[k..])` and `f(mut a[0..2], a[2..4])` pass two ranges of
+one named base together. The proof is syntactic: each bound is an integer
+literal, an immutable name, or `a.len`, so no argument evaluated between them
+can change it, and one range's end is the other's start (the same name, or
+literals in order). Slicing traps unless `start <= end <= len`, so the ranges
+are disjoint whenever both exist. The checker marks the later argument and
+`origins.py` excludes roots held only by proven subslices from its read and
+write checks for that argument. Mutable bounds, unrelated names and overlapping
+literals stay E112.
 
 ## Lowering and cost
 
@@ -79,7 +96,6 @@ pencilled E713-E714 for run-time traps; that design must renumber.
 
 ## Later slices
 
-Generic records with view fields (still E120: the origin and field checks
-key on non-generic record declarations; instances need the same checks per
-instance), returning records with `mut` view fields, disjoint-subslice
-proofs.
+Disjointness beyond equal or ordered bounds (affine facts such as
+`a[0..k]`, `a[k + 1..]`), returning mut view records from functions with
+several mutable parameters, and views of views.
