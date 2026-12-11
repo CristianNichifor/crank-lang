@@ -29,7 +29,7 @@ export type ParseResult {
 
 type State {
     pos: usize
-    failed: bool
+    // 0 until a parse error is rejected; the failing function returns at once.
     error_code: u8
     error_token: usize
     nodes: List(Node)
@@ -55,15 +55,7 @@ fn take(tokens: []Token, state: mut State) -> usize {
 }
 
 fn is_text(source: []u8, tokens: []Token, index: usize, expected: u64) -> bool {
-    let token = tokens[index]
-    if token.end - token.start > 7 { return false }
-    mut packed: u64 = (token.end - token.start) as u64 * 72057594037927936
-    mut offset: usize = 0
-    while offset < token.end - token.start and offset < 7 {
-        packed = packed | ((source[token.start + offset] as u64) << ((offset * 8) as u64))
-        offset += 1
-    }
-    return packed == expected
+    return tokens[index].text_code == expected
 }
 
 fn is_keypolicy(source: []u8, tokens: []Token, index: usize) -> bool {
@@ -91,40 +83,36 @@ fn is_comptime(source: []u8, tokens: []Token, index: usize) -> bool {
     source[token.start + 7] == 101
 }
 
-fn mark_error(state: mut State, code: u8, token_index: usize) {
-    if !state.failed {
-        state.failed = true
-        state.error_code = code
-        state.error_token = token_index
-    }
+fn reject(state: mut State, code: u8, token_index: usize) -> !void {
+    state.error_code = code
+    state.error_token = token_index
+    return fail("parse error")
 }
 
-fn expect(source: []u8, tokens: []Token, state: mut State, expected: u64) -> usize {
+fn expect(source: []u8, tokens: []Token, state: mut State, expected: u64) -> !void {
     let index = current(tokens, mut state)
-    if !is_text(source, tokens, index, expected) {
-        mark_error(mut state, 2, index)
-        return index
-    }
-    return take(tokens, mut state)
+    if !is_text(source, tokens, index, expected) { try reject(mut state, 2, index) }
+    take(tokens, mut state)
+    return
 }
 
-fn identifier(tokens: []Token, state: mut State) -> usize {
+fn identifier(tokens: []Token, state: mut State) -> !usize {
     let index = current(tokens, mut state)
     if tokens[index].kind != 5 {
-        mark_error(mut state, 2, index)
+        try reject(mut state, 2, index)
         return index
     }
     return take(tokens, mut state)
 }
 
-fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state: mut State) -> u8 {
+fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state: mut State) -> !u8 {
     let token = tokens[index]
     if is_unsupported_type_start(source, tokens, index) {
-        mark_error(mut state, 9, index)
+        try reject(mut state, 9, index)
         return 0
     }
     if token.kind != 5 {
-        mark_error(mut state, 2, index)
+        try reject(mut state, 2, index)
         return 0
     }
     if is_text(source, tokens, index, 216172782117073769) { return 1 }
@@ -138,14 +126,14 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
     if is_text(source, tokens, index, 288230377970954082) { return 9 }
     if is_text(source, tokens, index, 216172782121284723) { return 10 }
     if is_return and is_text(source, tokens, index, 288230377836343158) { return 11 }
-    mark_error(mut state, 9, index)
+    try reject(mut state, 9, index)
     return 0
 }
 
 fn append_node(state: mut State, kind: u8, token_index: usize, aux_token_index: usize,
     value_code: usize, value_type: u8, first_child: usize, child_count: usize) -> !usize {
     if len(Node, mut state.nodes) >= 65536 {
-        mark_error(mut state, 4, token_index)
+        try reject(mut state, 4, token_index)
         return 0
     }
     let index = len(Node, mut state.nodes)
@@ -156,15 +144,14 @@ fn append_node(state: mut State, kind: u8, token_index: usize, aux_token_index: 
 }
 
 fn append_edge(state: mut State, child: usize, token_index: usize) -> !void {
-    if len(usize, mut state.edges) >= 65536 { mark_error(mut state, 4, token_index); return }
+    if len(usize, mut state.edges) >= 65536 { try reject(mut state, 4, token_index) }
     try push(usize, mut state.edges, child)
     return
 }
 
 fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: usize) -> !usize {
-    if state.failed { return 0 }
     let token_index = current(tokens, mut state)
-    if depth >= 24 { mark_error(mut state, 3, token_index); return 0 }
+    if depth >= 24 { try reject(mut state, 3, token_index); return 0 }
     let token = tokens[token_index]
     mut left: usize = 0
     mut left_kind: u8 = 0
@@ -194,17 +181,17 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     } else if is_text(source, tokens, token_index, 72057594037927976) {
         take(tokens, mut state)
         left = try expr(source, tokens, mut state, 0, depth + 1)
-        expect(source, tokens, mut state, 72057594037927977)
+        try expect(source, tokens, mut state, 72057594037927977)
         let node_view = as_slice(Node, state.nodes)
         if left < node_view.len { left_kind = node_view[left].kind }
     } else if token.kind == 4 or is_text(source, tokens, token_index, 216172782121742964) or
     is_text(source, tokens, token_index, 216172782121416045) or is_text(source, tokens, token_index, 288230377853972333) or
     is_text(source, tokens, token_index, 216172782120494450) {
-        mark_error(mut state, 9, token_index)
+        try reject(mut state, 9, token_index)
         return 0
     } else if token.kind == 6 {
-        if is_text(source, tokens, token_index, 72057594037927979) { mark_error(mut state, 9, token_index) }
-        else { mark_error(mut state, 2, token_index) }
+        if is_text(source, tokens, token_index, 72057594037927979) { try reject(mut state, 9, token_index) }
+        try reject(mut state, 2, token_index)
         return 0
     } else if token.kind == 5 {
         take(tokens, mut state)
@@ -215,21 +202,20 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     } else {
         mut error_code: u8 = 2
         if token.kind == 7 { error_code = 1 }
-        mark_error(mut state, error_code, token_index)
+        try reject(mut state, error_code, token_index)
         return 0
     }
-    while !state.failed {
+    while true {
         let next = current(tokens, mut state)
         let text = tokens[next]
         if is_text(source, tokens, next, 72057594037927976) and 14 >= minimum {
-            if left_kind != 8 { mark_error(mut state, 9, next); return left }
+            if left_kind != 8 { try reject(mut state, 9, next) }
             let open = take(tokens, mut state)
             mut args = try with_capacity(usize, 0)
-            while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
+            while !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
                 if len(usize, mut args) >= 256 {
                     let at_limit = current(tokens, mut state)
-                    mark_error(mut state, 4, at_limit)
-                    break
+                    try reject(mut state, 4, at_limit)
                 }
                 let arg = try expr(source, tokens, mut state, 0, depth + 1)
                 try push(usize, mut args, arg)
@@ -239,7 +225,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
                     if is_text(source, tokens, current(tokens, mut state), 72057594037927977) { break }
                 } else { break }
             }
-            expect(source, tokens, mut state, 72057594037927977)
+            try expect(source, tokens, mut state, 72057594037927977)
             let first = len(usize, mut state.edges)
             try append_edge(mut state, left, open)
             for arg in as_slice(usize, args) { try append_edge(mut state, arg, open) }
@@ -252,8 +238,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
         is_text(source, tokens, next, 72057594037928030) or is_text(source, tokens, next, 72057594037927974) or
         is_text(source, tokens, next, 144115188075871292) or is_text(source, tokens, next, 144115188075871806) or
         is_text(source, tokens, next, 360288418534809955) {
-            mark_error(mut state, 9, next)
-            return left
+            try reject(mut state, 9, next)
         }
         mut precedence: i32 = -1
         if is_text(source, tokens, next, 144115188075885167) { precedence = 2 }
@@ -276,25 +261,126 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     return left
 }
 
+// A braced statement list: node 15, one child per statement.
+fn block(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !usize {
+    let open = current(tokens, mut state)
+    if depth >= 24 { try reject(mut state, 3, open); return 0 }
+    try expect(source, tokens, mut state, 72057594037928059)
+    mut items = try with_capacity(usize, 0)
+    while !is_text(source, tokens, current(tokens, mut state), 72057594037928061) and
+    tokens[current(tokens, mut state)].kind != 8 {
+        let item = try statement(source, tokens, mut state, depth + 1)
+        try push(usize, mut items, item)
+    }
+    try expect(source, tokens, mut state, 72057594037928061)
+    let first = len(usize, mut state.edges)
+    for item in as_slice(usize, items) { try append_edge(mut state, item, open) }
+    return try append_node(mut state, 15, open, open, 0, 0, first, len(usize, mut items))
+}
+
+fn skip_semicolon(source: []u8, tokens: []Token, state: mut State) {
+    let semi = current(tokens, mut state)
+    if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
+}
+
+// 'continue' is eight bytes, past the lexer's packed text codes.
+fn spelled_continue(source: []u8, tokens: []Token, index: usize) -> bool {
+    let token = tokens[index]
+    if token.kind != 5 or token.end - token.start != 8 { return false }
+    let s = token.start
+    return source[s] == 99 and source[s + 1] == 111 and source[s + 2] == 110 and source[s + 3] == 116 and
+    source[s + 4] == 105 and source[s + 5] == 110 and source[s + 6] == 117 and source[s + 7] == 101
+}
+
+// Assignment operator codes: 1 '=', 2 '+=', 3 '-=', 4 '*=', 5 '/='; 0 for none.
+fn assignment_operator(source: []u8, tokens: []Token, index: usize) -> usize {
+    if is_text(source, tokens, index, 72057594037927997) { return 1 }
+    if is_text(source, tokens, index, 144115188075871531) { return 2 }
+    if is_text(source, tokens, index, 144115188075871533) { return 3 }
+    if is_text(source, tokens, index, 144115188075871530) { return 4 }
+    if is_text(source, tokens, index, 144115188075871535) { return 5 }
+    return 0
+}
+
+// Node kinds of the S2 statements: 12 assign (token: operator, value_code:
+// operator code, children: target, value), 13 if (children: condition, then
+// block, optional else block; 'else if' is an else block holding one if),
+// 14 while (condition, block), 15 block, 17 break, 18 continue. Kind 16
+// is kept for for (S3, over arrays and slices). A let node (4) has value_code 1 when it is a mut binding.
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !usize {
     let start = current(tokens, mut state)
-    if depth >= 24 { mark_error(mut state, 3, start); return 0 }
-    if tokens[start].kind == 5 and is_text(source, tokens, start, 216172782121411948) {
+    if depth >= 24 { try reject(mut state, 3, start); return 0 }
+    if tokens[start].kind == 5 and is_text(source, tokens, start, 144115188075882089) {
         take(tokens, mut state)
-        let name_index = identifier(tokens, mut state)
+        let condition = try expr(source, tokens, mut state, 0, depth + 1)
+        let body = try block(source, tokens, mut state, depth + 1)
+        mut count: usize = 2
+        mut other: usize = 0
+        if is_text(source, tokens, current(tokens, mut state), 288230377853774949) {
+            let else_token = take(tokens, mut state)
+            if is_text(source, tokens, current(tokens, mut state), 144115188075882089) {
+                let nested = try statement(source, tokens, mut state, depth + 1)
+                let nested_first = len(usize, mut state.edges)
+                try append_edge(mut state, nested, else_token)
+                other = try append_node(mut state, 15, else_token, else_token, 0, 0, nested_first, 1)
+            } else {
+                other = try block(source, tokens, mut state, depth + 1)
+            }
+            count = 3
+        }
+        let first = len(usize, mut state.edges)
+        try append_edge(mut state, condition, start)
+        try append_edge(mut state, body, start)
+        if count == 3 { try append_edge(mut state, other, start) }
+        let node = try append_node(mut state, 13, start, start, 0, 0, first, count)
+        skip_semicolon(source, tokens, mut state)
+        return node
+    }
+    if tokens[start].kind == 5 and is_text(source, tokens, start, 360288405800183927) {
+        take(tokens, mut state)
+        let condition = try expr(source, tokens, mut state, 0, depth + 1)
+        let body = try block(source, tokens, mut state, depth + 1)
+        let first = len(usize, mut state.edges)
+        try append_edge(mut state, condition, start)
+        try append_edge(mut state, body, start)
+        let node = try append_node(mut state, 14, start, start, 0, 0, first, 2)
+        skip_semicolon(source, tokens, mut state)
+        return node
+    }
+    if tokens[start].kind == 5 and is_text(source, tokens, start, 216172782121283430) {
+        // for iterates arrays and slices (S3); the language has no ranges.
+        try reject(mut state, 9, start)
+        return 0
+    }
+    if tokens[start].kind == 5 and (is_text(source, tokens, start, 360288431385178722) or
+        spelled_continue(source, tokens, start)) {
+        take(tokens, mut state)
+        mut kind: u8 = 17
+        if spelled_continue(source, tokens, start) { kind = 18 }
+        let first = len(usize, mut state.edges)
+        let node = try append_node(mut state, kind, start, start, 0, 0, first, 0)
+        skip_semicolon(source, tokens, mut state)
+        return node
+    }
+    if tokens[start].kind == 5 and (is_text(source, tokens, start, 216172782121411948) or
+        is_text(source, tokens, start, 216172782121416045)) {
+        mut mutable: usize = 0
+        if is_text(source, tokens, start, 216172782121416045) { mutable = 1 }
+        take(tokens, mut state)
+        let name_index = try identifier(tokens, mut state)
         mut declared: u8 = 0
         let colon = current(tokens, mut state)
         if is_text(source, tokens, colon, 72057594037927994) {
             take(tokens, mut state)
             let typ = current(tokens, mut state)
-            declared = type_code(source, tokens, typ, false, mut state)
+            declared = try type_code(source, tokens, typ, false, mut state)
             take(tokens, mut state)
         }
-        expect(source, tokens, mut state, 72057594037927997)
+        try expect(source, tokens, mut state, 72057594037927997)
         let value = try expr(source, tokens, mut state, 0, depth + 1)
         let first = len(usize, mut state.edges)
         try append_edge(mut state, value, start)
-        let node = try append_node(mut state, 4, name_index, name_index, 0, declared, first, 1)
+        let node = try append_node(mut state, 4, name_index, name_index, mutable, declared, first, 1)
         let semi = current(tokens, mut state)
         if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
         return node
@@ -316,22 +402,30 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
         return node
     }
     // Assignment and every other statement family are outside this first parser.
-    if is_text(source, tokens, start, 216172782121416045) or is_text(source, tokens, start, 144115188075882089) or
-    is_text(source, tokens, start, 360288405800183927) or is_text(source, tokens, start, 216172782121283430) or
-    is_text(source, tokens, start, 360288418534809965) or is_text(source, tokens, start, 360288461517120868) or
+    if is_text(source, tokens, start, 360288418534809965) or is_text(source, tokens, start, 360288461517120868) or
     is_text(source, tokens, start, 288230377904171383) or is_text(source, tokens, start, 432457054623592053) {
-        mark_error(mut state, 9, start)
+        try reject(mut state, 9, start)
         return 0
     }
     let expression_start = tokens[start].kind == 3 or tokens[start].kind == 4 or tokens[start].kind == 5 or
     is_text(source, tokens, start, 72057594037927976) or is_text(source, tokens, start, 72057594037927979) or
     is_text(source, tokens, start, 72057594037927981) or is_text(source, tokens, start, 72057594037927969)
     if expression_start {
-        let expression = try expr(source, tokens, mut state, 0, depth + 1)
-        if !state.failed { mark_error(mut state, 9, start) }
-        return expression
+        let target = try expr(source, tokens, mut state, 0, depth + 1)
+        let operator_token = current(tokens, mut state)
+        let operator = assignment_operator(source, tokens, operator_token)
+        // Expression statements other than assignments are outside the subset.
+        if operator == 0 { try reject(mut state, 9, start); return 0 }
+        take(tokens, mut state)
+        let value = try expr(source, tokens, mut state, 0, depth + 1)
+        let first = len(usize, mut state.edges)
+        try append_edge(mut state, target, operator_token)
+        try append_edge(mut state, value, operator_token)
+        let node = try append_node(mut state, 12, operator_token, operator_token, operator, 0, first, 2)
+        skip_semicolon(source, tokens, mut state)
+        return node
     }
-    mark_error(mut state, 9, start)
+    try reject(mut state, 9, start)
     return 0
 }
 
@@ -339,7 +433,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
     let first_token = current(tokens, mut state)
     mut roots = try with_capacity(usize, 0)
     mut count: usize = 0
-    while !state.failed and tokens[current(tokens, mut state)].kind != 8 {
+    while tokens[current(tokens, mut state)].kind != 8 {
         let start = current(tokens, mut state)
         if tokens[start].kind != 5 or !is_text(source, tokens, start, 144115188075884134) {
             mut unsupported: bool = false
@@ -348,31 +442,26 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
             is_text(source, tokens, start, 288230378105431412) or is_text(source, tokens, start, 432457080727957357) or
             is_text(source, tokens, start, 432473599072300393) or is_text(source, tokens, start, 537186632704356195) or
             is_keypolicy(source, tokens, start) { unsupported = true }
-            if unsupported { mark_error(mut state, 9, start) }
-            else { mark_error(mut state, 2, start) }
-            break
+            if unsupported { try reject(mut state, 9, start) }
+            try reject(mut state, 2, start)
         }
         let keyword = take(tokens, mut state)
-        let name = identifier(tokens, mut state)
-        expect(source, tokens, mut state, 72057594037927976)
+        let name = try identifier(tokens, mut state)
+        try expect(source, tokens, mut state, 72057594037927976)
         mut param_nodes = try with_capacity(usize, 0)
         mut body_nodes = try with_capacity(usize, 0)
         mut params: usize = 0
-        while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
+        while !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
             if params >= 256 {
                 let at_limit = current(tokens, mut state)
-                mark_error(mut state, 4, at_limit)
-                break
+                try reject(mut state, 4, at_limit)
             }
             let param_start = current(tokens, mut state)
-            if is_comptime(source, tokens, param_start) {
-                mark_error(mut state, 9, param_start)
-                break
-            }
-            let param_name = identifier(tokens, mut state)
-            expect(source, tokens, mut state, 72057594037927994)
+            if is_comptime(source, tokens, param_start) { try reject(mut state, 9, param_start) }
+            let param_name = try identifier(tokens, mut state)
+            try expect(source, tokens, mut state, 72057594037927994)
             let type_index = current(tokens, mut state)
-            let code = type_code(source, tokens, type_index, false, mut state)
+            let code = try type_code(source, tokens, type_index, false, mut state)
             take(tokens, mut state)
             let edge_pos = len(usize, mut state.edges)
             let node = try append_node(mut state, 3, param_name, param_name, 0, code, edge_pos, 0)
@@ -383,23 +472,23 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
                 if is_text(source, tokens, current(tokens, mut state), 72057594037927977) { break }
             } else { break }
         }
-        expect(source, tokens, mut state, 72057594037927977)
+        try expect(source, tokens, mut state, 72057594037927977)
         mut return_code: u8 = 11
         if is_text(source, tokens, current(tokens, mut state), 144115188075871789) {
             take(tokens, mut state)
             let return_type = current(tokens, mut state)
-            return_code = type_code(source, tokens, return_type, true, mut state)
+            return_code = try type_code(source, tokens, return_type, true, mut state)
             take(tokens, mut state)
         }
         let body_start = current(tokens, mut state)
-        if is_text(source, tokens, body_start, 360288414423675765) { mark_error(mut state, 9, body_start) }
-        expect(source, tokens, mut state, 72057594037928059)
-        while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037928061) and
+        if is_text(source, tokens, body_start, 360288414423675765) { try reject(mut state, 9, body_start) }
+        try expect(source, tokens, mut state, 72057594037928059)
+        while !is_text(source, tokens, current(tokens, mut state), 72057594037928061) and
         tokens[current(tokens, mut state)].kind != 8 {
             let statement_node = try statement(source, tokens, mut state, 0)
-            if !state.failed { try push(usize, mut body_nodes, statement_node) }
+            try push(usize, mut body_nodes, statement_node)
         }
-        expect(source, tokens, mut state, 72057594037928061)
+        try expect(source, tokens, mut state, 72057594037928061)
         let body_count = len(usize, mut body_nodes)
         let params_first = len(usize, mut state.edges)
         for param in as_slice(usize, param_nodes) { try append_edge(mut state, param, keyword) }
@@ -409,11 +498,10 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
         try push(usize, mut roots, fn_node)
         count += 1
     }
-    if !state.failed and count == 0 and tokens[current(tokens, mut state)].kind == 8 {
+    if count == 0 {
         let empty_token = current(tokens, mut state)
-        mark_error(mut state, 2, empty_token)
+        try reject(mut state, 2, empty_token)
     }
-    if state.failed { return 0 }
     let first = len(usize, mut state.edges)
     for root in as_slice(usize, roots) { try append_edge(mut state, root, first_token) }
     let program = try append_node(mut state, 1, first_token, first_token, 0, 0, first, count)
@@ -421,10 +509,10 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
 }
 
 fn finish(state: State, root: usize) -> ParseResult {
-    let okay = !state.failed
+    let okay = state.error_code == 0
     let error_code = state.error_code
     let error_token = state.error_token
-    let State { pos: old_pos, failed: old_failed, error_code: old_code,
+    let State { pos: old_pos, error_code: old_code,
         error_token: old_token, nodes: nodes, edges: edges } = move state
     return ParseResult { ok: okay, error_code: error_code, error_token: error_token,
         error_span_direct: false, error_start: 0, error_end: 0, error_line: 0, error_col: 0,
@@ -451,22 +539,24 @@ export fn parse(source: []u8) -> !ParseResult {
     }
     let scanned = try lex(source)
     let token_view = as_slice(Token, scanned)
-    mut state = State { pos: 0, failed: false, error_code: 0, error_token: 0,
+    mut state = State { pos: 0, error_code: 0, error_token: 0,
         nodes: try with_capacity(Node, 32), edges: try with_capacity(usize, 64) }
     for token in token_view {
-        if state.failed { break }
         if token.kind == 7 {
-            let token_index = state.pos
             // Preserve lexer error precedence over parser errors.
-            mark_error(mut state, 1, token_index)
+            state.error_code = 1
+            state.error_token = state.pos
             break
         }
         state.pos += 1
     }
     state.pos = 0
     mut root: usize = 0
-    if !state.failed {
-        root = try parse_impl(source, token_view, mut state)
+    if state.error_code == 0 {
+        let attempt = parse_impl(source, token_view, mut state)
+        // A rejected parse is a result; any other failure (allocation) propagates.
+        if state.error_code == 0 { root = try attempt }
+        else { root = attempt catch 0 }
     }
     return finish(move state, root)
 }

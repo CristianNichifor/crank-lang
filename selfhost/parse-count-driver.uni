@@ -1,0 +1,29 @@
+module selfhost.parse_count_driver
+
+import parser.{Node, ParseResult, parse}
+import core.owned_list.{len}
+
+// Parses stdin like parser-driver.uni but prints only the header line, so
+// native parse cost can be measured without the per-node text output.
+fn drive() -> !void using IO {
+    let source = try read_stdin()
+    mut result = try parse(source.view())
+    if result.ok {
+        let root = result.root
+        let node_count = len(Node, mut result.nodes)
+        let edge_count = len(usize, mut result.edges)
+        print("OK", root, node_count, edge_count)
+    } else {
+        print("ERR", result.error_code, result.error_token)
+    }
+    return
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let outcome = drive()
+        assert_eq(live_allocations(), 0)
+        try outcome
+    }
+    return 0
+}
