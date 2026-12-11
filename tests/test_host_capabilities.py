@@ -21,6 +21,7 @@ REJECTED = {
     'host-capability-rights-private': 'E206',
     'host-capability-stored': 'E144',
     'host-main-signature': 'E143',
+    'host-test-signature': 'E143',
     'host-export-parameter': 'E143',
     'host-export-result': 'E144',
     'host-io-fields-forged': 'E141',
@@ -39,6 +40,7 @@ FILES_DENIED = ROOT / 'tests/exit/host-files-denied.uni'
 FILE_READ = ROOT / 'tests/fixtures/host-file-read.uni'
 FILE_BACKENDS = BACKENDS
 READ_ARENA = ROOT / 'tests/fixtures/host-read-arena.uni'
+TEST_BLOCK = ROOT / 'tests/fixtures/host-test-block.uni'
 
 
 class HostCapabilityTests(unittest.TestCase):
@@ -135,6 +137,15 @@ class HostCapabilityTests(unittest.TestCase):
                                      capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'files are not writable\n')
+
+    def test_test_blocks_receive_a_host_on_all_backends(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'test', '--backend', backend, TEST_BLOCK],
+                                     capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertIn(b'printed from a test\n', run.stdout)
+                self.assertEqual(run.stdout.count(b'PASS'), 2, run.stdout.decode())
 
     def test_forging_and_duplication_are_rejected(self):
         for name, code in REJECTED.items():

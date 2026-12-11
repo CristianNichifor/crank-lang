@@ -296,6 +296,7 @@ def main():
     s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
+    sub.add_parser("lsp", help="Language server on stdio: diagnostics, navigation, hover, rename, completion and formatting")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
     s.add_argument("--port", type=int, default=8765)
     s = sub.add_parser("fmt", help="Rewrite files in the canonical layout")
@@ -323,6 +324,9 @@ def main():
             return fix_imports(args.paths, check=args.check)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
+        if args.command == "lsp":
+            from lsp_server import serve
+            return serve()
         if args.command == "playground":
             from playground import serve
             serve(args.port); return 0

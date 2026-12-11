@@ -307,6 +307,9 @@ class ModuleLoader:
         self._scalar_call_bodies = set()
     def resolve_import(self, importer, module_name):
         return resolve_import(importer, module_name, named=self.named_collections)
+    def read_source(self, path):
+        """Source text for a resolved module path; editors overlay unsaved buffers."""
+        return path.read_text()
     def named_collections(self):
         """Named roots of this build, read on the first import that needs them."""
         if self._named_collections is None:
@@ -427,7 +430,7 @@ class ModuleLoader:
         if path in self.modules: return self.modules[path]
         if path in self.inline_sources: source = self.inline_sources[path]
         elif not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
-        else: source = path.read_text()
+        else: source = self.read_source(path)
         self.sources[str(path)] = source
         from compiler_profile import phase
         with phase("parse"):
@@ -772,17 +775,19 @@ class ModuleLoader:
         self.active.pop()
         return public
     def adapt_entry(self):
-        """Mint the Host token: main(host: Host) becomes main() with a minted local.
+        """Mint the Host token: main(host: Host) becomes main() with a minted local,
+        and a root test "name" (host: Host) block gets its own minted test Host.
 
-        Root-module exports whose first parameter is host: Host get the same
-        adapter. It is the only caller of core.host.mint outside core.*, so every
-        backend sees an ordinary record value and no token exists without an entry.
+        Root-module exports whose first parameter is host: Host and root
+        test "name" (host: Host) blocks get the same adapter. It is the only
+        caller of core.host.mint outside core.*, so every backend sees an
+        ordinary record value and no token exists without an entry.
         """
         host = getattr(self, "host_symbols", {})
         for unit in self.units:
-            if unit.kind != "fn" or unit.attrs.get("module_id", 0) != 0:
+            if unit.attrs.get("module_id", 0) != 0:
                 continue
-            if unit.value == "main":
+            if unit.kind == "fn" and unit.value == "main":
                 params = unit.attrs["params"]
                 if not params: continue
                 p = params[0]
@@ -790,7 +795,15 @@ class ModuleLoader:
                         or p.attrs.get("comptime")):
                     self.error("E143", "main takes no parameters or exactly (host: Host) from core.host", p.token,
                                "Declare fn main() or fn main(host: Host).")
-            elif unit.attrs.get("export"):
+            elif unit.kind == "test":
+                params = unit.attrs.get("params", [])
+                if not params: continue
+                p = params[0]
+                if (len(params) != 1 or "Host" not in host or p.attrs["type"] != Ty(host["Host"])
+                        or p.attrs.get("comptime")):
+                    self.error("E143", "A test takes no parameters or exactly (host: Host) from core.host", p.token,
+                               'Declare test "name" { } or test "name" (host: Host) { }.')
+            elif unit.kind == "fn" and unit.attrs.get("export"):
                 # Root exports are entered by the host too: a leading host: Host
                 # is minted here and is not part of the exported signature.
                 params = unit.attrs["params"]
@@ -828,10 +841,11 @@ class ModuleLoader:
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
         return program
-    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False):
+    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None):
         from compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
+        checker.index_sink = index_sink
         checker.source_inputs = dict(self.sources)
         with phase("checking"):
             diagnostics=checker.check()

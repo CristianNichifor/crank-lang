@@ -1,0 +1,170 @@
+"""os.args / os.env: interpreter, native, Clang Wasm, Direct Wasm and --wasi agree."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from check_wasi import wasi_command  # noqa: E402
+
+PROGRAM = """import core.host.{Host, stdio}
+fn unset() -> !Buffer(u8) { return fail("environment variable not set") }
+fn show(host: ref Host) -> !void using IO {
+    mut system = system_allocator()
+    let args = try os.args(host, mut system)
+    print("args", args.len)
+    try write_stdout(args)
+    mut space = try arena(256)
+    let value = try os.env(host, mut space, "UNI_OS_TEST")
+    print("env", value.len)
+    try write_stdout(value)
+    print("")
+    let key = [3]u8 {85, 78, 73}
+    if os.env(host, mut system, key) == unset() { print("missing") }
+    return
+}
+fn main(host: Host) -> !void {
+    with IO = stdio(host) { try show(host) }
+    assert_eq(live_allocations(), 0)
+    return
+}
+"""
+ARGS = ("a", "b c", "")
+VALUE = b"h\xc3\xa9llo".decode()
+ENV = (("UNI_OS_TEST", VALUE),)
+EXPECTED = b"args 7\na\x00b c\x00\x00env 6\nh\xc3\xa9llo\nmissing\n"
+# The env-import runner collects text and byte output in program order.
+ENV_RUNNER = """
+import {instantiate} from %s;
+import {readFileSync} from 'node:fs';
+const [path, env, ...args] = process.argv.slice(1);
+const out = [];
+const instance = await instantiate(readFileSync(path), text => out.push(Buffer.from(text)),
+  {args, env: JSON.parse(env), write: view => { out.push(Buffer.from(view)); return 0; }});
+const status = instance.exports.uni_run();
+process.stdout.write(Buffer.concat(out));
+process.exitCode = status;
+"""
+
+
+RACE_PROGRAM = """import core.host.{Host, stdio}
+fn failed() -> !void { return fail("host query failed") }
+fn show(host: ref Host) -> !void using IO {
+    mut space = try arena(256)
+    let value = try os.env(host, mut space, "RACE")
+    try write_stdout(value)
+    print("")
+    return
+}
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
+        if show(host) == failed() { print("host query failed") }
+    }
+    assert_eq(live_allocations(), 0)
+    return
+}
+"""
+# The env value is read once to size and once to fill; answers comes from a list
+# (the last repeats) or, with "grow", lengthens on every read.
+RACE_RUNNER = """
+import {instantiate} from %s;
+import {readFileSync} from 'node:fs';
+const [path, mode] = process.argv.slice(1);
+const answers = ['ab', 'abc'];
+let reads = 0;
+const env = {};
+Object.defineProperty(env, 'RACE', {enumerable: true, get() {
+  reads += 1;
+  return mode === 'grow' ? 'x'.repeat(reads) : answers[Math.min(reads - 1, answers.length - 1)];
+}});
+const out = [];
+const instance = await instantiate(readFileSync(path), text => out.push(Buffer.from(text)),
+  {env, write: view => { out.push(Buffer.from(view)); return 0; }});
+const status = instance.exports.uni_run();
+process.stdout.write(Buffer.concat(out));
+process.exitCode = status;
+"""
+
+
+def build(source, out, *extra):
+    return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(out), *extra],
+                          capture_output=True, text=True, timeout=300)
+
+
+class OsHost(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.scratch = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.scratch.name)
+        cls.source = cls.dir / "os.uni"
+        cls.source.write_text(PROGRAM)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.scratch.cleanup()
+
+    def test_interpreter(self):
+        env = {**os.environ, "UNI_OS_TEST": VALUE}
+        result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", str(self.source)],
+                                capture_output=True, env=env, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The interpreter host has no program arguments.
+        self.assertTrue(result.stdout.startswith(b"args 0\nenv 6\nh\xc3\xa9llo\nmissing\n"), result.stdout)
+
+    def test_native(self):
+        self.assertEqual(build(self.source, self.dir / "native", "--target", "native").returncode, 0)
+        run = subprocess.run([str(self.dir / "native" / "program"), *ARGS], capture_output=True,
+                             env={**os.environ, **dict(ENV)})
+        self.assertEqual((run.returncode, run.stdout), (0, EXPECTED))
+
+    def test_wasm_env_imports(self):
+        for backend in ("clang", "direct"):
+            with self.subTest(backend=backend):
+                out = self.dir / backend
+                result = build(self.source, out, "--target", "wasm", "--wasm-backend", backend)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                runner = ENV_RUNNER % json.dumps((ROOT / "wasm-runtime.mjs").as_uri())
+                run = subprocess.run(["node", "--input-type=module", "-e", runner, str(out / "module.wasm"),
+                                      json.dumps(dict(ENV)), *ARGS], capture_output=True)
+                self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
+
+    def test_wasm_host_answer_change_is_resized(self):
+        source = self.dir / "race.uni"
+        source.write_text(RACE_PROGRAM)
+        runner = RACE_RUNNER % json.dumps((ROOT / "wasm-runtime.mjs").as_uri())
+        for backend in ("clang", "direct"):
+            out = self.dir / f"race-{backend}"
+            result = build(source, out, "--target", "wasm", "--wasm-backend", backend)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for mode, expected in (("settle", b"abc\n"), ("grow", b"host query failed\n")):
+                with self.subTest(backend=backend, mode=mode):
+                    run = subprocess.run(["node", "--input-type=module", "-e", runner, str(out / "module.wasm"), mode],
+                                         capture_output=True)
+                    self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
+
+    def test_wasi(self):
+        for backend in ("clang", "direct"):
+            with self.subTest(backend=backend):
+                out = self.dir / ("wasi-" + backend)
+                result = build(self.source, out, "--target", "wasm", "--wasi", "--wasm-backend", backend)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run = subprocess.run(wasi_command(out / "module.wasm", ARGS, ENV), capture_output=True)
+                self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
+
+    def test_requires_host_capability(self):
+        source = self.dir / "nohost.uni"
+        source.write_text("fn main() -> !void {\n    mut system = system_allocator()\n    let a = try os.args(1, mut system)\n    return\n}\n")
+        result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "check", str(source)],
+                                capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("E140", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
