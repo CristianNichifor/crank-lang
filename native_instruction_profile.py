@@ -321,8 +321,10 @@ def crank_symbols(ir_json):
     """Emitted C symbol -> Crank function name, from a native build's module.ir.json."""
     functions = json.loads(Path(ir_json).read_text())['functions']
     names = {}
-    for index, function in enumerate(functions):
-        names[f'u_function_{index}'] = function['value']
+    from native_build import internal_function_symbol
+    for function in functions:
+        symbol = internal_function_symbol(function['value'], function.get('specialization_identity'))
+        names[symbol] = function['value']
         names[f'uni_{function["value"]}'] = function['value']
     return names
 

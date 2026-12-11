@@ -1,0 +1,9 @@
+// expect: E103
+fn work(cancel: task.Cancel) -> !i64 {
+    try task.check(cancel)
+    return 1
+}
+fn main() -> !void {
+    print(try work(1 as task.Cancel))
+    return
+}

@@ -1,0 +1,2 @@
+const HIDDEN: i32 = 4
+export fn f() -> i32 { return HIDDEN }

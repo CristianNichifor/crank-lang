@@ -1,0 +1,13 @@
+import shapes.{LIMIT, FLAG, Wide, Spot, Point, hidden_twice}
+
+fn grow(value: Wide) -> Wide { return value + LIMIT }
+
+fn main() {
+    let limit = LIMIT
+    assert_eq(limit, 8589934592)
+    let spot: Spot = Point { x: 3, y: 4 }
+    mut flag = false
+    if FLAG { flag = true }
+    assert(flag)
+    print(grow(1) - limit + (spot.x * spot.y + hidden_twice()) as i64)
+}

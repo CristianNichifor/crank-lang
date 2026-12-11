@@ -56,6 +56,12 @@ def verify_ir(ir):
             target = ty.elem if ty.name == 'ref' else ty.elem.elem if borrowed_type(ty) else None
             if target is None or mentions_ref(target) or target.name in {'slice', 'error'}:
                 fail('nested or stored borrowed-result type', node)
+        if ty.name == 'fn' and ty.size is None:
+            for part in (ty.elem, *ty.args):
+                concrete(part, node)
+            concrete_types.add(ty)
+            concrete_objects[id(ty)] = ty
+            return
         if ty.args or ty.name == 'Type':
             fail('unlowered compile-time type ' + str(ty), node)
         if ty.name in {'array', 'slice', 'buffer', 'error', 'ref'}:

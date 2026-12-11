@@ -1,7 +1,7 @@
 # Incremental native object builds
 
-Native builds compile one C translation unit per source module to a real object
-with `clang -c`. They also compile a runtime-state unit and, when needed, an entry
+Debug and LTO native builds compile one C translation unit per source module to
+a real object with `clang -c`. They also compile a runtime-state unit and, when needed, an entry
 unit. The same PIC objects link into `program` and `module.so`. The public scalar
 ABI and artifact selection options are unchanged. `module.c` remains the complete,
 inspectable monolithic source used by the Clang Wasm backend and profiling tools.
@@ -11,12 +11,49 @@ build with the same output directory reuses matching objects. It still parses,
 checks, lowers and emits the complete source program, resolves system includes,
 validates cache contents and links requested binaries. This is native object
 reuse, not incremental frontend checking or incremental linking.
-Separate object builds default to no LTO, so runtime optimization opportunities
-can differ from historical monolithic native builds.
 
-Use `--native-lto thin` with `--release` to request ThinLTO cross-module
-optimization, or `--native-lto full` for full LTO. Both require `ld.lld` on PATH.
-The API accepts `native_lto="none"|"thin"|"full"`; `none` is the default.
+## Unit rule
+
+One rule decides how native code is split, by build mode:
+
+| build                    | units                        | cross-module inlining |
+|--------------------------|------------------------------|-----------------------|
+| `--release` (`--native-lto auto`), `ld.lld` on PATH | per-module objects, cached ThinLTO backends | the ThinLTO link |
+| `--release` (`auto`) without `ld.lld`, or `--native-lto none` | one unit: the whole `module.c` | Clang, within the unit |
+| `--release --native-lto thin` | per-module objects, cached ThinLTO backends | the ThinLTO link |
+| `--release --native-lto full` | per-module objects           | the full LTO link     |
+| debug (`-O0`)            | per-module objects           | none (`-O0` inlines nothing) |
+
+Clang inlines only within a unit, so per-module release objects left every call
+into another module (core.map increment, core.text hashing, code point cursor
+methods, digit kernels) a real call. A release build therefore compiles the
+complete program once; it gives up object reuse, which matters for edit-build
+loops that use debug builds. There is no header-inline rule: copying small
+cross-unit functions into the shared header as `static inline` helps only
+optimizing per-module builds, which no longer exist without LTO, and `-O0`
+does not inline them. Functions that grow a buffer (they call `buffer_grow`)
+are `noinline` so an inlined slow path does not push its caller's hit path
+over Clang's inline budget.
+
+Measured against both header-inline alternatives (user-space instructions,
+`uni.py build FILE --target native --release --native-artifact exe`, then
+`python3 native_instruction_profile.py --json PROGRAM`):
+
+| program                       | per-module | leaves <= 200 lines | closures <= 256 lines | one unit |
+|-------------------------------|-----------:|--------------------:|----------------------:|---------:|
+| code point for-in, 1e6 rounds | 2,900,242,646 | 1,254,242,571 | 1,196,242,595 | 1,162,241,458 |
+| code point hand loop          | 1,257,242,614 | 1,200,242,569 | 1,200,242,606 | 1,170,241,461 |
+| fmt-ints, 100000 rounds       | 45,050,993 | 43,365,037 | 41,161,092 | 41,061,090 |
+
+
+`uni.py build --release` defaults to `--native-lto auto`: ThinLTO with the
+persistent backend cache when `ld.lld` is on PATH, else one C unit. The
+detection runs once per process (`native_build.release_thinlto_linker`).
+`auto` resolves to `none` for debug and Wasm-only builds, so it never fails.
+Use `--native-lto thin` or `full` to require LTO (both fail without
+`ld.lld`), or `none` to force one unit. The API accepts
+`native_lto="auto"|"none"|"thin"|"full"`; its default stays `none`, so
+library callers keep the unit they asked for.
 LTO is an explicit compilation/link choice, not a measured speed guarantee.
 It can add link work on every rebuild even when module objects are reused.
 Debug builds retain `-O0 -g` unless `--release` is supplied; checked arithmetic,
@@ -25,8 +62,216 @@ are unchanged. LTO applies only to native outputs in mixed-target builds.
 Wasm-only builds reject a native LTO request. LTO caches contain LLVM bitcode
 objects; the mode, resolved LLD path and linker binary content participate in
 cache identity and are recorded in `.native-cache/build.json`. Changing LTO
-mode or linker invalidates reuse. The linker still executes on every build;
-there is no separate persistent ThinLTO link cache.
+mode or linker invalidates reuse. The linker still executes on every build.
+ThinLTO links also use LLD's persistent backend cache (see below); full LTO has
+no backend cache, since it optimizes the merged program as one module.
+
+## Release builds with both inlining and reuse
+
+A one-unit release build inlines across modules but recompiles the whole
+program after any edit. Per-module objects reuse unchanged modules but, without
+LTO, call across modules through real frames. Three ways to have both were
+considered.
+
+### ThinLTO with a persistent backend cache (implemented)
+
+`--release --native-lto thin` compiles each module to a ThinLTO bitcode object,
+reused through the object cache above. The link runs the thin link (merge the
+module summaries, decide which functions each module imports, resolve symbols)
+and then one optimization and code generation backend job per module. Each
+ThinLTO link passes LLD `--thinlto-cache-dir=OUTPUT/.native-cache/thinlto`.
+LLD keys each backend job on the module's bitcode hash, the hashes of every
+function it imports and of the modules they come from, symbol resolutions and
+linkage after internalization, the LTO configuration (optimization level, CPU,
+options) and the LLVM version, and reuses the native object of a matching job.
+
+After an edit, therefore:
+
+- the edited module's object is recompiled to bitcode (front end and the
+  pre-link pipeline only, the cheaper half of `-O3`);
+- the thin link runs in full; it reads summaries, not bodies, and is linear
+  in the number of modules;
+- backend jobs rerun for the edited module and for every module that imports
+  a function from it; every other module's native code comes from the cache.
+
+Cross-module inlining comes from function import: a callee in another module
+is copied into the caller's backend job as `available_externally` and offered
+to the normal `-O3` inliner. Two things differ from one unit: the import limit
+(`-import-instr-limit`, 100 IR instructions by default, decaying through call
+chains), and the inline cost, since an imported function is not static and gets
+no single-use bonus. The second one mattered for word-count; see single-call
+functions below.
+
+The cache options are not part of object cache keys: the path differs between
+direct and staged builds and changes no object. Staged builds (mixed native and
+Wasm with retained Wasm evidence, foreign objects, session builds) seed the
+staging cache with hard links to the persistent entries, let LLD write new
+entries in staging, and merge them into the persistent cache only when the
+whole build succeeds, so a failed build still leaves the output directory
+unchanged. LLD prunes the cache while linking: entries unused for 168 hours go
+and the directory stays under 1 GiB. Backend jobs run at most
+`UNI_NATIVE_JOBS` at a time per link (`--thinlto-jobs`), the bound object
+compiles use. A profile records the number of backend
+jobs that were not reused as `native_thinlto_backends_compiled`.
+
+Smoke check, not a benchmark (`examples/map-words.uni`,
+`uni.py build ... --target native --release --native-lto thin --native-artifact exe -o DIR`
+run twice): the first build left 6 `llvmcache-*` entries, the second build
+added none and took 0.40 s wall against 2.04 s for the first (`time`, one run
+each, warm disk). `python3 native_instruction_profile.py --json DIR/program`
+reported 320,260 instructions for the ThinLTO program and 321,588 for the
+one-unit program; this example is dominated by start-up and says nothing about
+hot-loop inlining. The code point and fmt-ints programs in the table above are
+the comparison still to run (untested).
+
+Edit-loop check, also one run per step, not a benchmark:
+
+```sh
+python3 scripts/release_incremental_compare.py examples/compiler-workload/main.uni \
+    examples/compiler-workload/evaluator.uni \
+    --replace "digest * 131 + value" "digest * 137 + value" -o SCRATCH/compare
+```
+
+| mode        | clean build | unchanged rebuild | body edit rebuild | instructions |
+|-------------|------------:|------------------:|------------------:|-------------:|
+| one unit    | 2.488 s | 0.642 s | 2.413 s | 385,900 |
+| thin cached | 1.305 s | 0.597 s | 0.824 s | 389,401 |
+| one unit, after single-call marking    | 1.917 s | 0.488 s | 1.851 s | 385,899 |
+| thin cached, after single-call marking | 1.309 s | 0.512 s | 1.175 s | 389,044 |
+
+Before single-call marking (below) LLD reran 1 of the 10 backend jobs after
+the body edit; after it, 2 of 11, because `evaluate` has one call site and is
+now inlined into `main`, whose backend job imports it. Wall times of the two
+runs of the same mode differ by up to 25 %, so only the ordering is a result. The clean ThinLTO
+build is faster because module objects and backend jobs run in parallel while
+the one unit compiles serially. The 0.9 % instruction difference is on a
+start-up dominated run and needs the hot-loop programs before any conclusion.
+Internal C symbols were numbered by position (`u_function_<index>`, and
+specializations by creation order), so an edit that added a function renamed
+every later symbol, changed the common header and rebuilt every module object
+and every backend job (10 of 10 in the same check, adding a private function
+`release_probe` to the evaluator). Symbols are now named by the function, or
+for a specialization by its function and compile-time arguments
+(`native_build.internal_function_symbol`); the same edit then reran 2 of the
+10 backend jobs (the evaluator and `main`, which inlines its single-call
+`evaluate`). Shared function signatures were also all in the common header, so
+adding or changing a function another module calls recompiled every object;
+each unit now declares the shared functions it defines or calls, and the
+common header keeps the layouts, helpers and the declarations the prelude
+itself names. When the common header does change, the backend cache does not
+help: every module's debug info records the header's name and MD5 checksum,
+so its bitcode, and with it the backend key, changes too.
+
+### Single-call functions across units (implemented)
+
+The first ThinLTO word-count build ran more instructions than one unit.
+`-Rpass=inline` on the one-unit source shows why: every function there is
+`static inline` and core.map `increment` has a single call site, so Clang
+adds its last-call-to-static bonus (cost about -13,600 against threshold 325)
+and inlines it whatever its size. In split units `increment` is external;
+ThinLTO imports it as `available_externally`, which gets no such bonus, and
+the remark is "too costly to inline (cost=1000, threshold=45)". Raising the
+import limit (`-import-instr-limit` 100 to 3000) changed nothing; raising
+`-inline-threshold` and `-inline-cold-callsite-threshold` globally to 1100
+did close the gap, but for every call in the program.
+
+The emitter therefore marks the shared functions that have exactly one call
+site in the IR (not self-recursive, not a `noinline` growth path) with
+`UNI_SINGLE_CALL`, which is `__attribute__((always_inline))` when the
+compiler optimizes (`__OPTIMIZE__`) and empty at `-O0`. Only split units use
+it; the one-unit source keeps `static inline` and is unchanged.
+
+word-count, 400,000 words of 1,500 distinct (`examples/word-count.uni`, input
+of 100 lines of 4,000 generated words), user-space instructions from
+`python3 native_instruction_profile.py --json --input FILE PROGRAM`, one run
+each:
+
+| build                                         | instructions |
+|-----------------------------------------------|-------------:|
+| `--release` (one unit)                        | 69,682,899 |
+| `--release --native-lto full`                 | 68,819,975 |
+| `--release --native-lto thin`, before marking | 71,801,044 |
+| `--release --native-lto thin`, after marking  | 67,523,512 |
+
+This is one program and one run per build; the code point and fmt-ints
+programs and the benchmark gate are still to run (untested).
+
+### Call-graph-driven `available_externally` bodies (not implemented)
+
+The emitter knows the call graph. For each module it could emit, beside its
+own functions, a copy of each cross-module callee it actually calls, marked so
+the copy is used only for inlining: in C, `extern inline` under C99 rules
+(GNU `__attribute__((gnu_inline))`) gives exactly LLVM's
+`available_externally`. There is no line limit: the inliner decides, as in
+one unit. Costs:
+
+- the copy is part of the caller's source, so editing a callee's body changes
+  every caller module's key and recompiles them all at `-O3`, front end
+  included; ThinLTO reruns only their backend jobs from cached bitcode;
+- copies must close over what the callee calls in turn (transitively, or the
+  inliner stops at the first non-copied level), and over the types and
+  helpers it needs, which already live in the common header;
+- every importing module parses and optimizes the copied bodies again, so
+  clean release builds get slower roughly in proportion to fan-in;
+- a hand-written import policy duplicates what the ThinLTO thin link already
+  computes from summaries, with profile-free heuristics of our own.
+
+It works without LLD and keeps plain `.o` files; that is its only advantage.
+Expected outcome: code equal to one unit, edits to widely used library
+functions as slow as today's one-unit rebuild.
+
+### A function-level cache inside one unit (not implemented)
+
+Keep one translation unit but reuse per-function work. Clang has no such
+cache: optimization is module-wide (inlining changes callers, interprocedural
+passes see every function), so a cached optimized function is valid only if
+everything it inlined and every fact derived from its callers is unchanged.
+Building that means implementing a summary-and-import scheme inside our own
+emitter, which is ThinLTO again without LLVM's keys. Reusing only the
+front end (caching emitted C per function, which the semantic session already
+does) saves the cheap part; the `-O3` pipeline over the whole unit remains.
+Expected outcome: little saving for large engineering cost.
+
+### Recommendation
+
+ThinLTO with the persistent cache, plus single-call marking, gives one-unit
+inlining within the import limit and reuses both object compilation and
+backend code generation for unchanged modules. It requires LLD, which the release CI already pins. Once the
+code point and fmt-ints programs confirm instruction counts within noise of
+one unit, `--release` could select ThinLTO by default when LLD is present,
+leaving one unit for toolchains without it.
+
+### Default ThinLTO for `--release` (implemented)
+
+`--release` now selects ThinLTO when `ld.lld` is present (see the LTO note
+above). User-space instructions, `uni.py build FILE --target native --release
+--native-artifact exe --native-lto none|auto`, then
+`python3 native_instruction_profile.py --json [--input FILE] PROGRAM`, one
+run each (word-count repeated twice: within 2,000 instructions):
+
+| program | one unit | ThinLTO before | ThinLTO after reachable single calls |
+|---------|---------:|---------------:|-------------------------------------:|
+| word-count, `benchmark_programs` medium input (100,000 words) | 29,851,409 | 30,433,437 | 30,509,345 |
+| fmt-ints, 100000 rounds | 37,605,880 | 42,058,055 | 38,691,947 |
+| code point hand loop, 1e6 rounds | 1,170,241,411 | 1,170,241,611 | 1,170,241,593 |
+
+ThinLTO stays above one unit: +2.2 % on word-count and +2.9 % on fmt-ints;
+the code point loop is equal. The fmt-ints gap was 11.8 % because
+`decimal_u64` stayed a call: `decimal_i64`, exported by
+core.format_digits but never called, also calls it, so it had two call sites
+and no `UNI_SINGLE_CALL` mark, while one unit drops the dead caller and
+inlines. Single-call counting now starts from reachable functions (entry
+exports, `main`, tests, native-shared functions and functions used as
+values). Bodies over `SINGLE_CALL_INLINE_NODES` (120 IR nodes) stay
+unmarked: forcing core.text `validate` (129 nodes), which became single-call
+under the new count, cost word-count 1.6M instructions.
+
+Caveats: fmt-ints and core.format_digits are not on this branch; they were
+measured on a scratch merge of perf/fmt-digits whose header-inline rule was
+dropped. The code point for-in program needs the iteration branches and was
+not measured (untested). The benchmark gate ran on this default (bench_changed.py
+--base origin/dev --candidate HEAD --samples 1 --max-count-increase 1
+--exclude-suites config-arena, exit 0 on 2a0b674).
 
 `.native-cache/build.json` lists each unit, its object path and content key, and
 whether the latest object build reused it. A native unit contains every concrete
@@ -44,11 +289,14 @@ resolved contents of included headers, including system headers. Include paths
 are resolved afresh each build so a newly shadowed header also invalidates reuse.
 The compiler identity probe and include scan still run in full on every build;
 they run concurrently because neither depends on the other.
-The emitted common header includes all concrete signatures, layouts, access
-helpers and checked-operation helpers. Changing it conservatively invalidates
-every object. A body-only edit that leaves this common header unchanged rebuilds
+The emitted common header includes all layouts, access helpers,
+checked-operation helpers and the declarations of functions the runtime prelude
+names; each unit declares the other shared functions it defines or calls.
+Changing the common header conservatively invalidates every object. A body-only edit that leaves this common header unchanged rebuilds
 only its source module. Temporary names restart per function so earlier function
-body edits do not renumber temporaries in otherwise unchanged modules.
+body edits do not renumber temporaries in otherwise unchanged modules, and
+internal function symbols are derived from function names (see above), so
+adding a function does not rename functions in other modules.
 
 Units missing from the cache compile concurrently, at most `UNI_NATIVE_JOBS`
 at a time. When the variable is unset the bound is the number of CPUs available
@@ -79,9 +327,8 @@ requested artifacts. Linked artifacts are not reused: the system linker also
 reads startup objects, libraries and linker scripts found by search, and resolves
 shared-library dependencies through paths it does not report, so an unchanged
 link cannot be proven without running it. Shared header invalidation is
-deliberately conservative; adding a helper, changing an aggregate layout or
-changing monomorphization order may rebuild modules whose own source bodies did
-not change.
+deliberately conservative; adding a helper or changing an aggregate layout may
+rebuild modules whose own source bodies did not change.
 
 Focused validation:
 

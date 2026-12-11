@@ -1,0 +1,32 @@
+// Value size: an own fn whose signature has a 256-byte environment, moved
+// through a function every round. The inline lowering copied the largest
+// environment on each move; the arena lowering copies the code word and handle.
+// Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/moves.uni --function moves
+fn pass(f: own fn(i64) -> i64) -> own fn(i64) -> i64 {
+    return move f
+}
+
+fn hop(f: own fn(i64) -> i64, n: i64, acc: i64) -> i64 {
+    if n == 0 {
+        return acc
+    }
+    let value = f(n)
+    return hop(pass(move f), n - 1, (acc + value) % 1000003)
+}
+
+fn move_rounds(rounds: i64) -> !i64 {
+    mut space = try arena(1024)
+    let weights = [32]i64 {1, 8, 15, 22, 29, 36, 43, 50, 57, 64, 71, 78, 85, 92, 99, 106, 113, 120, 127, 134, 141, 148, 155, 162, 169, 176, 183, 190, 197, 204, 211, 218}
+    let small: i64 = 3
+    let f = try closure_in(mut space, fn [copy weights](x: i64) -> i64 { return x + weights[(x % 32) as usize] })
+    let g = try closure_in(mut space, fn [copy small](x: i64) -> i64 { return x * small })
+    return hop(move f, rounds, 0) + g(1)
+}
+
+export fn moves(rounds: i64) -> i64 {
+    return move_rounds(rounds) catch -1
+}
+
+fn main() {
+    print("checksum", moves(40 as i64))
+}

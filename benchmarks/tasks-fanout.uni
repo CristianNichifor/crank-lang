@@ -1,0 +1,29 @@
+// Slice C1 cost probe: two spawns and two joins per round under the
+// sequential executor. Compare with tasks-fanout-direct.uni.
+fn work(n: u64) -> !u64 {
+    if n == 4000000000 { return fail("unreachable input") }
+    return n % 1000 + 7
+}
+
+fn fanout(rounds: u64) -> !u64 {
+    mut sum: u64 = 0
+    mut round: u64 = 0
+    while round < rounds {
+        try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+            let a = try spawn tasks, work(round)
+            let b = try spawn tasks, work(round + 1)
+            sum += try task.join(move a)
+            sum += try task.join(move b)
+        }
+        round += 1
+    }
+    return sum
+}
+
+export fn verify(rounds: u64) -> u64 {
+    return fanout(rounds) catch 0
+}
+
+fn main() {
+    print(verify(1000))
+}

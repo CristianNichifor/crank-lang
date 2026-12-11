@@ -33,7 +33,7 @@ WORKLOADS = {**SOURCES, **STANDARD}
 LIBRARY = {'identifier-intern': 'identifier-intern'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees', 'read-input'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input'}
 
 
 def source_path(workload: str) -> Path:
@@ -247,6 +247,27 @@ def word_count():
     return cases
 
 
+def hash_mix_output(n):
+    """The B1 oracle: FNV-1a and an xxhash-style round at u32 and u64 over bytes 0, 1, 2, ..."""
+    m64, m32 = (1 << 64) - 1, (1 << 32) - 1
+    fnv64, fnv32, h64, h32 = 14695981039346656037, 2166136261, 0, 0
+    for i in range(n):
+        byte = i & 255
+        fnv64 = ((fnv64 ^ byte) * 1099511628211) & m64
+        fnv32 = ((fnv32 ^ byte) * 16777619) & m32
+        x = (h64 + i * 14029467366897019727) & m64
+        h64 = ((((x << 31) | (x >> 33)) & m64) * 11400714785074694791) & m64
+        y = (h32 + (i & m32) * 2246822519) & m32
+        h32 = ((((y << 13) | (y >> 19)) & m32) * 2654435761) & m32
+    return f'{fnv64} {fnv32} {h64} {h32}\n'.encode()
+
+
+def hash_mix():
+    cases = [Case(name, f'{n}\n'.encode(), hash_mix_output(n))
+             for name, n in [*zip(SIZES, (10000, 200000, 2000000)), ('tiny', 3), ('zero', 0)]]
+    return cases + count_failures(9, b'100000001')
+
+
 def identifier_intern_case(name, wire):
     ids, checksum, total = {}, 0, 0
     pos = 0
@@ -308,7 +329,7 @@ def read_input():
 
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'binary-trees': binary_trees, 'word-count': word_count,
-              'identifier-intern': identifier_intern, 'read-input': read_input}
+              'identifier-intern': identifier_intern, 'read-input': read_input, 'hash-mix': hash_mix}
 
 
 def interpreted(workload, case):

@@ -1,0 +1,15 @@
+// Escaping closures taking a read-only view parameter.
+fn main() -> !void {
+    mut space = try arena(256)
+    let base: u8 = 1
+    let total = try closure_in(mut space, fn [copy base](bytes: []u8) -> u64 {
+            mut sum: u64 = 0
+            for b in bytes {
+                sum += (b + base) as u64
+            }
+            return sum
+    })
+    let data = [3]u8 {1, 2, 3}
+    print("total", total(data.view()))
+    return
+}

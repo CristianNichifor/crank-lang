@@ -1,0 +1,758 @@
+"""Escaping closures (docs/CLOSURES-DESIGN.md section 3.4, 3.5).
+
+`try closure_in(arena, fn [copy k, move buf](x: i32) -> i32 { ... })` gives an
+`own fn(i32) -> i32`: an owning callable whose environment is charged to the
+named arena, so creation is fallible and `try` sits on the creating line.
+
+Lowering is done once on the source tree so that every backend (interpreter,
+native, Clang Wasm, Direct Wasm) sees only ordinary records, enums, arena
+buffers, matches and direct calls. The value is the design's {code, env}
+pair: the enum tag is the code word and the payload is a handle to the
+environment, which lives in the arena:
+
+- every `own fn(P...) -> R` signature becomes an enum `ClosureFn_k` whose
+  variants are the closure literals created at that signature, each holding
+  a `Buffer(ClosureEnv_n)` reserved from the arena, so the value's size does
+  not depend on any environment;
+- each literal's environment is a record `ClosureEnv_n` of its captures and
+  its body is lifted to `closure_body_n(captures..., params...)`;
+- `closure_in(arena, literal)` becomes `closure_make_n(mut arena, captures...)`,
+  which reserves the environment in the arena (the fallible step), stores
+  the captures there and builds the variant;
+- a call `f(x)` through an `own fn` local becomes
+  `closure_call_k(f, x)`, a match over the code word whose arms call the
+  lifted bodies directly;
+- devirtualisation: a whole-program flow pass (`literal_sets`) finds the
+  literals that can reach each call site through bindings, moves, returns and
+  `own fn` parameters. One literal, or a few (DIRECT_LITERALS), call
+  `closure_call_k_only_...`, whose arms for those literals call the body
+  directly and whose other arms are unreachable and defer to the full
+  dispatcher out of line, so the small dispatcher inlines at the site.
+
+Drop of the environment is the enum's own drop: `move` captures are owned
+fields of the arena-resident record and drop exactly once, in field (capture-list)
+order, when the value's last owner goes out of scope.
+
+The checker runs twice only when the program creates an escaping closure: a
+probe pass types the original program (own fn values typed as such, capture
+types recorded), then the rewritten program is checked with the full
+ownership rules. Programs without `closure_in` take the single-pass path and
+compile to byte-identical output.
+"""
+from frontend import Node, Parser, Ty, VOID, clone_ast
+
+INTRINSIC = "closure_in"
+# A site reached by at most this many literals gets a dispatcher that calls
+# those bodies directly; above it the full dispatcher is used: a match on the
+# enum tag, or for two-word signatures an indirect call through the code word.
+DIRECT_LITERALS = 4
+
+# Scalars a two-word own fn may pass and capture. The code word is a function
+# value, which takes only scalars and EnvPtr (E711); the environment is left
+# in the arena with nothing to drop, so captures must not own anything.
+_TWO_WORD_SCALARS = frozenset({"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64", "bool"})
+
+
+def _scalar(ty):
+    return isinstance(ty, Ty) and ty.name in _TWO_WORD_SCALARS and ty.elem is None and not ty.args
+
+
+def _plain_capture(ty):
+    """A capture the environment can hold without a drop: a scalar or a fixed
+    array of them. It is read through closure_env_read, never passed through
+    the code word, so it need not be a function-value scalar."""
+    if _scalar(ty):
+        return True
+    return (isinstance(ty, Ty) and ty.name == "array" and type(ty.size) is int
+            and _plain_capture(ty.elem))
+
+
+ESCAPING_MODES = frozenset({"copy", "move"})
+
+
+def is_own_function_type(ty):
+    return ty is not None and ty.name == "fn" and ty.size == "own"
+
+
+def own_function_type(params, result):
+    """own fn(P...) -> R: an owning, escaping callable (code + environment)."""
+    return Ty("fn", result, "own", tuple(params))
+
+
+def nodes(roots):
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node):
+            continue
+        yield node
+        stack.extend(node.children)
+        for value in node.attrs.values():
+            if isinstance(value, Node): stack.append(value)
+            elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
+
+
+def _is_creation(node):
+    return (node.kind == "call" and node.children and node.children[0].kind == "name"
+            and node.children[0].value == INTRINSIC)
+
+
+def uses_escaping(program):
+    """True when the program creates an escaping closure or names own fn."""
+    for node in nodes(program.children):
+        if _is_creation(node):
+            return True
+        for value in node.attrs.values():
+            if isinstance(value, Ty) and _mentions_own(value):
+                return True
+    return False
+
+
+def _mentions_own(ty):
+    if ty is None or not isinstance(ty, Ty):
+        return False
+    return is_own_function_type(ty) or _mentions_own(ty.elem) or any(_mentions_own(a) for a in ty.args)
+
+
+def tag(program):
+    """Give each creation and each candidate call a stable id shared by clones."""
+    number = 0
+    for node in nodes(program.children):
+        if node.kind == "call":
+            node.attrs["escaping_id"] = number
+            number += 1
+
+
+def check_two_pass(checker):
+    """Probe-check the program, rewrite own fn away, and check the result."""
+    from frontend import Checker
+    tag(checker.program)
+    pristine = clone_ast(checker.program)
+    probe = Checker(checker.program)
+    probe.escaping_probe = True
+    probe.escaping_records = {"creations": {}, "calls": {}}
+    diagnostics = probe.check() or arena_origins(probe) or implicit_copies(probe)
+    if diagnostics:
+        checker.__dict__.update(probe.__dict__)
+        return diagnostics
+    probe.escaping_records["sites"] = literal_sets(probe)
+    rewritten = rewrite(pristine, probe.escaping_records)
+    final = Checker(rewritten)
+    final.escaping_done = True
+    diagnostics = final.check()
+    keep = {key: value for key, value in checker.__dict__.items() if key not in final.__dict__}
+    checker.__dict__.update(final.__dict__)
+    checker.__dict__.update(keep)
+    return diagnostics
+
+
+# ----------------------------------------------------------------- probe pass
+
+def check_creation(checker, n):
+    """Type `closure_in(arena, literal)` in the probe pass; return !own fn."""
+    callee, *args = n.children
+    if len(args) != 2 or args[1].kind != "closure":
+        checker.fail("E231", "closure_in takes an arena and a closure literal", n,
+                     "Write try closure_in(mut space, fn [copy k](x: i32) -> i32 { ... }).")
+    place, literal = args
+    target = place.children[0] if place.kind == "prefix" and place.value == "mut" else place
+    got = checker.expr(target)
+    if got != Ty("Arena"):
+        checker.fail("E231", f"An escaping closure needs an Arena, found {got}", place,
+                     "Escaping environments are arena-backed in this slice; pass the arena that owns them.")
+    captures = []
+    seen = set()
+    for capture in literal.attrs["captures"]:
+        mode = capture.attrs["mode"]
+        if capture.value in seen:
+            checker.fail("E235", f"Duplicate capture {capture.value}", capture)
+        seen.add(capture.value)
+        if not any(capture.value in scope for scope in checker.scopes):
+            checker.fail("E235", f"Capture {capture.value} is not a local of the enclosing function", capture,
+                         "Only enclosing locals and parameters can be captured.")
+        if mode not in ESCAPING_MODES:
+            checker.fail("E232", f"An escaping closure cannot capture with {mode}", capture,
+                         "Escaping closures own their environment: capture with copy or move.")
+        ty = checker.lookup(capture.value, capture).ty
+        # An own fn is an owner even while the probe types it as plain data.
+        owner = checker.owns_value(ty) or _mentions_own(ty)
+        if mode == "copy" and owner:
+            checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture, "Capture it with move.")
+        if mode == "move" and _mentions_signature(ty, literal):
+            checker.fail("E232", f"A closure cannot own {capture.value}, a closure of its own signature", capture,
+                         "The environment would contain itself; call it before creating this closure or pass it as an argument.")
+        if mode == "move" and not owner:
+            checker.fail("E232", f"move capture of {capture.value} needs an owner", capture, "Capture it with copy.")
+        captures.append((capture.value, mode, ty))
+    params = literal.attrs["params"]
+    declared = seen | {p.value for p in params}
+    for p in params:
+        if p.value in seen:
+            checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)
+    declared |= {m.value for m in nodes(literal.children) if m.kind in {"bind", "for"} and isinstance(m.value, str)}
+    for m in nodes(literal.children):
+        if m.kind == "name" and m.value not in declared and any(m.value in scope for scope in checker.scopes):
+            checker.fail("E229", f"Closure uses {m.value} without capturing it", m,
+                         f"Add it to the capture list, e.g. [copy {m.value}].")
+    _check_body(checker, literal, captures)
+    for value, mode, ty in captures:
+        if mode == "move":
+            # The environment takes the owner; the probe consumes it like a move argument.
+            checker.expr(Node("prefix", literal.token, "move", [Node("name", literal.token, value)]))
+    ty = own_function_type(tuple(p.attrs["type"] for p in params), literal.attrs["return"])
+    checker.escaping_records["creations"][n.attrs["escaping_id"]] = {
+        "captures": captures, "type": ty}
+    return Ty("error", ty)
+
+
+def _check_body(checker, literal, captures):
+    """Type the body as the lifted function will see it, so calls through own
+    fn values and nested creations inside it are recorded for the rewrite."""
+    from frontend import Binding, Fault
+    saved = (checker.scopes, checker.ret, checker.loop, getattr(checker, "active_iteration", None))
+    scope = {}
+    for name, mode, ty in captures:
+        scope[name] = Binding(ty, False, mode == "move" and checker.owns_value(ty))
+    for p in literal.attrs["params"]:
+        checker.valid_type(p.attrs["type"], p, True)
+        scope[p.value] = Binding(p.attrs["type"], False, False)
+    checker.scopes = [scope]
+    checker.ret = literal.attrs["return"]
+    checker.loop = 0
+    if saved[3] is not None:
+        checker.active_iteration = type(saved[3])()
+    try:
+        checker.block(literal.children)
+        if checker.ret != VOID and not checker.returns(literal.children):
+            checker.fail("E105", f"Closure may finish without returning {checker.ret}", literal)
+    finally:
+        checker.scopes, checker.ret, checker.loop = saved[0], saved[1], saved[2]
+        if saved[3] is not None:
+            checker.active_iteration = saved[3]
+
+
+def _mentions_signature(ty, literal):
+    want = own_function_type(tuple(p.attrs["type"] for p in literal.attrs["params"]), literal.attrs["return"])
+    stack = [ty]
+    while stack:
+        current = stack.pop()
+        if not isinstance(current, Ty):
+            continue
+        if current == want:
+            return True
+        stack.append(current.elem)
+        stack.extend(current.args)
+    return False
+
+
+def check_own_call(checker, n, ty):
+    """Type `f(x)` through an own fn local in the probe pass."""
+    args = n.children[1:]
+    if len(args) != len(ty.args):
+        checker.fail("E108", f"{n.children[0].value} expects {len(ty.args)} arguments, found {len(args)}", n)
+    for want, arg in zip(ty.args, args):
+        checker.expect_type(want, checker.expr(arg), arg)
+    checker.escaping_records["calls"][n.attrs["escaping_id"]] = ty
+    return ty.elem
+
+
+def _position(node):
+    return (node.token.line, node.token.col)
+
+
+def _arena_names(expression):
+    """Names passed as Arena arguments inside an expression: the value's origin."""
+    names = set()
+    for node in nodes([expression]):
+        if node.kind == "call":
+            for arg in node.children[1:]:
+                target = arg.children[0] if arg.kind == "prefix" and arg.value == "mut" and arg.children else arg
+                if target.kind == "name" and target.attrs.get("resolved") == Ty("Arena"):
+                    names.add(target.value)
+    return names
+
+
+def _yields_own(expression):
+    ty = expression.attrs.get("resolved")
+    if ty is not None and ty.name == "error":
+        ty = ty.elem
+    return is_own_function_type(ty)
+
+
+def arena_origins(probe):
+    """E230: a closure is used after the arena holding its environment is reset.
+
+    The origin of an own fn local is every arena named in its initialiser
+    (closure_in's arena, or an Arena argument of the call that returned it).
+    Within one function, in source order, a call through the local after
+    arena_reset of one of its origins is rejected. Branches are approximated
+    by source order, which only ever rejects more. A loop that holds both the
+    call and the reset, but not the binding, reaches the call again after the
+    reset whatever their order, so that pair is rejected too.
+    """
+    from frontend import Fault
+    diagnostics = []
+    for fn in probe.program.children:
+        if fn.kind not in {"fn", "test"}:
+            continue
+        origins, binds, resets, uses = {}, {}, [], []
+        loops = [{id(n) for n in nodes([loop])} for loop in nodes(fn.children) if loop.kind in {"while", "for"}]
+        for node in nodes(fn.children):
+            if node.kind == "bind" and node.children and isinstance(node.value, str):
+                init = node.children[0]
+                if _yields_own(init) or any(_yields_own(n) for n in nodes([init]) if n.kind == "call"):
+                    origins[node.value] = _arena_names(init)
+                    binds[node.value] = id(node)
+            elif node.kind == "call" and node.children and node.children[0].kind == "name":
+                head = node.children[0]
+                if head.value == "arena_reset" and len(node.children) > 1:
+                    arg = node.children[1]
+                    target = arg.children[0] if arg.kind == "prefix" and arg.children else arg
+                    if target.kind == "name":
+                        resets.append((_position(node), target.value, id(node)))
+                elif is_own_function_type(head.attrs.get("resolved")):
+                    uses.append((_position(node), head.value, node))
+        for where, name, node in uses:
+            for reset_at, space, reset in resets:
+                repeated = any(id(node) in loop and reset in loop and binds.get(name) not in loop for loop in loops)
+                if (reset_at < where or repeated) and space in origins.get(name, ()):
+                    diagnostics.append(Fault("E230", f"Closure {name} is used after its arena {space} was reset",
+                                             node.token).diagnostic)
+                    break
+    return diagnostics
+
+
+def implicit_copies(probe):
+    """E160: an own fn is an owner, so a plain use that would copy it is rejected.
+
+    Allowed: calling it, `move f`, `ref f`, and passing it to a read-only
+    `ref` parameter. The rewritten value holds an arena buffer and so is an
+    owner for the final check too; reporting here keeps the diagnostic on
+    the source name rather than on the synthesised enum.
+    """
+    from frontend import Fault
+    diagnostics = []
+    for fn in probe.program.children:
+        if fn.kind not in {"fn", "test"}:
+            continue
+        allowed = set()
+        for node in nodes(fn.children):
+            if node.kind == "call" and node.children:
+                head = node.children[0]
+                allowed.add(id(head))
+                declaration = probe.functions.get(head.value) if head.kind == "name" else None
+                if declaration is not None and declaration.kind == "fn":
+                    for param, arg in zip(declaration.attrs.get("params", ()), node.children[1:]):
+                        if param.attrs.get("readonly"):
+                            allowed.add(id(arg))
+            elif node.kind == "prefix" and node.value in {"move", "ref"} and node.children:
+                allowed.add(id(node.children[0]))
+        for node in nodes(fn.children):
+            if (node.kind == "name" and id(node) not in allowed
+                    and is_own_function_type(node.attrs.get("resolved"))):
+                diagnostics.append(Fault("E160", f"Using {node.value} would copy an owning closure",
+                                         node.token, f"Write move {node.value} or ref {node.value}.").diagnostic)
+    return diagnostics
+
+
+# ------------------------------------------------------------ literal flow
+
+def _walk(roots, into_closures):
+    """Nodes in source order; closure literal bodies only when asked."""
+    for node in roots:
+        if not isinstance(node, Node):
+            continue
+        yield node
+        if node.kind == "closure" and not into_closures:
+            continue
+        yield from _walk(node.children, into_closures)
+        for value in node.attrs.values():
+            if isinstance(value, Node): yield from _walk([value], into_closures)
+            elif isinstance(value, list): yield from _walk([v for v in value if isinstance(v, Node)], into_closures)
+
+
+def _union(a, b):
+    return None if a is None or b is None else a | b
+
+
+def literal_sets(probe):
+    """Whole-program flow of closure literals into own fn call sites.
+
+    Returns {call escaping_id: frozenset of creation escaping_ids, or None when
+    unknown}. Values flow through let bindings, moves, returns of named
+    functions and own fn parameters of named functions (the union over every
+    call site) and record fields; anything else (buffers, assigned locals,
+    captures, calls inside closure bodies) is unknown and keeps the full
+    dispatcher. Record fields are keyed by record
+    type and field name: every record literal and field assignment of that
+    key joins its set. A wrong set only costs speed, never behaviour: the
+    arms a narrowed dispatcher leaves out defer to the full dispatcher.
+    """
+    records = probe.escaping_records
+    creations, calls = records["creations"], records["calls"]
+    fns = {fn.value: fn for fn in probe.program.children if fn.kind == "fn"}
+
+    def own_param(fn, index):
+        params = fn.attrs.get("params", ())
+        return index < len(params) and _mentions_own(params[index].attrs.get("type"))
+
+    returns = {name: frozenset() for name, fn in fns.items() if _mentions_own(fn.attrs.get("return"))}
+    params = {(name, i): frozenset() for name, fn in fns.items()
+              for i in range(len(fn.attrs.get("params", ()))) if own_param(fn, i)}
+
+    def record_key(expr):
+        ty = expr.attrs.get("resolved")
+        while isinstance(ty, Ty) and ty.name == "ref" and ty.elem is not None:
+            ty = ty.elem
+        return ty.name if isinstance(ty, Ty) else None
+
+    fields = {}
+    for fn in fns.values():
+        for n in _walk(fn.children, True):
+            if n.kind == "record":
+                for field in n.attrs.get("fields", {}):
+                    fields[(n.value, field)] = frozenset()
+            elif n.kind == "assign" and n.children and n.children[0].kind == "member":
+                fields[(record_key(n.children[0].children[0]), n.children[0].value)] = frozenset()
+
+    def value(expr, env):
+        while expr.kind == "prefix" and expr.value in {"try", "move", "ref", "borrow"} and expr.children:
+            expr = expr.children[0]
+        if expr.kind == "call" and expr.attrs.get("escaping_id") in creations:
+            return frozenset({expr.attrs["escaping_id"]})
+        if expr.kind == "call" and expr.children and expr.children[0].kind == "name":
+            return returns.get(expr.children[0].value)
+        if expr.kind == "name":
+            return env.get(expr.value)
+        if expr.kind == "member" and expr.children:
+            return fields.get((record_key(expr.children[0]), expr.value))
+        return None
+
+    def environment(name, fn):
+        env = {p.value: params[(name, i)] for i, p in enumerate(fn.attrs.get("params", ())) if (name, i) in params}
+        assigned = {n.children[0].value for n in _walk(fn.children, False)
+                    if n.kind == "assign" and n.children and n.children[0].kind == "name"}
+        for n in _walk(fn.children, False):
+            if n.kind == "bind" and n.children and isinstance(n.value, str):
+                got = None if n.value in assigned else value(n.children[0], env)
+                env[n.value] = _union(env[n.value], got) if n.value in env else got
+        return env
+
+    for _ in range(64):
+        changed = False
+        for name, fn in fns.items():
+            env = environment(name, fn)
+            nested = {id(m) for c in _walk(fn.children, True) if c.kind == "closure"
+                      for m in _walk(c.children, True)}
+            if name in returns:
+                ret = returns[name]
+                for n in _walk(fn.children, False):
+                    if n.kind == "return" and n.children:
+                        ret = _union(ret, value(n.children[0], env))
+                if ret != returns[name]:
+                    returns[name], changed = ret, True
+            for n in _walk(fn.children, True):
+                stores = []
+                if n.kind == "record":
+                    stores = [((n.value, field), expr) for field, expr in n.attrs.get("fields", {}).items()]
+                elif n.kind == "assign" and n.children and n.children[0].kind == "member":
+                    target = n.children[0]
+                    stores = [((record_key(target.children[0]), target.value), n.children[1])]
+                for key, expr in stores:
+                    got = _union(fields[key], value(expr, {} if id(n) in nested else env))
+                    if got != fields[key]:
+                        fields[key], changed = got, True
+                if not (n.kind == "call" and n.children and n.children[0].kind == "name"
+                        and n.children[0].value in fns):
+                    continue
+                inside = id(n) in nested
+                callee = n.children[0].value
+                for i, arg in enumerate(n.children[1:]):
+                    if (callee, i) not in params:
+                        continue
+                    got = _union(params[(callee, i)], None if inside else value(arg, env))
+                    if got != params[(callee, i)]:
+                        params[(callee, i)], changed = got, True
+        if not changed:
+            break
+    else:
+        return {}
+    sites = {}
+    for name, fn in fns.items():
+        env = environment(name, fn)
+        for n in _walk(fn.children, False):
+            if n.kind == "call" and n.attrs.get("escaping_id") in calls and n.children[0].kind == "name":
+                sites[n.attrs["escaping_id"]] = env.get(n.children[0].value)
+    return sites
+
+
+# --------------------------------------------------------------------- rewrite
+
+def _spell(ty):
+    """Source spelling of a type for synthesised declarations."""
+    if is_own_function_type(ty):
+        raise ValueError("own fn must be renamed before spelling")
+    return str(ty)
+
+
+class _Rewriter:
+    def __init__(self, program, records):
+        self.program = program
+        self.records = records
+        self.signatures = {}      # own fn Ty -> enum name
+        self.variants = {}        # enum name -> [(variant, env, captures)]
+        self.decls = []
+        self.numbers = {}         # creation escaping_id -> literal number
+        self.partial = {}         # enum name -> {tuple of literal numbers}
+        self.two_word = set()     # own fn Ty lowered to {code, env}
+
+    def enum_for(self, ty):
+        if ty not in self.signatures:
+            name = f"ClosureFn_{len(self.signatures)}"
+            self.signatures[ty] = name
+            self.variants[name] = []
+        return self.signatures[ty]
+
+    def rename(self, ty):
+        if not isinstance(ty, Ty):
+            return ty
+        if is_own_function_type(ty):
+            return Ty(self.enum_for(Ty(ty.name, ty.elem, ty.size, ty.args)))
+        elem = self.rename(ty.elem) if isinstance(ty.elem, Ty) else ty.elem
+        args = tuple(self.rename(a) for a in ty.args)
+        if elem is ty.elem and args == ty.args:
+            return ty
+        return Ty(ty.name, elem, ty.size, args)
+
+    def rename_attrs(self):
+        for node in nodes(self.program.children):
+            for key, value in list(node.attrs.items()):
+                if isinstance(value, Ty):
+                    node.attrs[key] = self.rename(value)
+
+    def run(self):
+        creations = []
+        calls = []
+        for node in nodes(self.program.children):
+            if node.kind == "call" and node.attrs.get("escaping_id") in self.records["creations"]:
+                creations.append(node)
+            elif node.kind == "call" and node.attrs.get("escaping_id") in self.records["calls"]:
+                calls.append(node)
+        self.two_word = self.two_word_signatures()
+        for number, node in enumerate(sorted(creations, key=lambda n: n.attrs["escaping_id"])):
+            self.creation(node, number)
+        for node in calls:
+            self.call(node)
+        for node in nodes(self.program.children):
+            node.attrs.pop("escaping_id", None)
+        self.rename_attrs()
+        self.emit_enums()
+        for node in self.decls:
+            self.program.children.append(node)
+        return self.program
+
+    def two_word_signatures(self):
+        """Signatures lowered to the record {code: fn(EnvPtr, P...) -> R, env: EnvPtr}.
+
+        Every parameter and the result must be a scalar, and every capture of
+        every literal a scalar or fixed array of them: the code word is a
+        function value, and the
+        environment stays in its arena without a drop (arena reset reclaims it;
+        E230 rejects a call after the reset). Other signatures keep the enum of
+        environment buffers.
+        """
+        eligible = {}
+        for record in self.records["creations"].values():
+            ty = record["type"]
+            key = Ty(ty.name, ty.elem, ty.size, ty.args)
+            fits = (all(_scalar(p) for p in ty.args) and (ty.elem == VOID or _scalar(ty.elem))
+                    and all(_plain_capture(cty) for _, _, cty in record["captures"]))
+            eligible[key] = eligible.get(key, True) and fits
+        return {ty for ty, fits in eligible.items() if fits}
+
+    def creation(self, node, number):
+        record = self.records["creations"][node.attrs["escaping_id"]]
+        ty, captures = record["type"], record["captures"]
+        enum = self.enum_for(ty)
+        _, place, literal = node.children
+        token = node.token
+        env = f"ClosureEnv_{number}"
+        variant = f"Closure_{number}"
+        body = f"closure_body_{number}"
+        self.variants[enum].append((variant, env, captures, number))
+        # The lifted body: owned captures are borrowed from the environment.
+        params = [Node("param", token, name, attrs=_param_attrs(self.rename(cty), mode == "move"))
+                  for name, mode, cty in captures]
+        params += [Node("param", p.token, p.value, attrs=_param_attrs(self.rename(p.attrs["type"]), False))
+                   for p in literal.attrs["params"]]
+        self.decls.append(Node("fn", literal.token, body, literal.children,
+                               {"params": params, "return": self.rename(literal.attrs["return"]),
+                                "using": None, "constraints": [], "closure": True}))
+        fields = "\n".join(f"    {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
+        self.decls.extend(_parse(f"type {env} {{\n{fields}\n}}\n"))
+        capture_params = "".join(f", {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
+        values = ", ".join(f"{name}: {'move ' if mode == 'move' else ''}{name}" for name, mode, _ in captures)
+        if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
+            self.two_word_creation(ty, enum, env, captures, number)
+        else: self.decls.extend(_parse(
+            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
+            f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
+            f"    try buffer_push(mut environment, {env}{{{values}}})\n"
+            f"    return {enum}.{variant}(move environment)\n"
+            f"}}\n"))
+        self.numbers[node.attrs["escaping_id"]] = number
+        arguments = [place if place.kind == "prefix" and place.value == "mut"
+                     else Node("prefix", place.token, "mut", [place])]
+        for name, mode, _ in captures:
+            value = Node("name", token, name)
+            arguments.append(Node("prefix", token, "move", [value]) if mode == "move" else value)
+        node.children = [Node("name", node.children[0].token, f"closure_make_{number}"), *arguments]
+        node.attrs.pop("escaping_id", None)
+
+    def two_word_creation(self, ty, enum, env, captures, number):
+        """closure_make_n for a two-word signature and the adapter its code word names.
+
+        closure_entry_n(env, args...) reads the captures through the EnvPtr and
+        calls the lifted body; its address is the code word. The environment
+        buffer is dropped at the end of closure_make_n, but its bytes stay in
+        the arena that charged them until arena_reset, which E230 orders after
+        every call through the value.
+        """
+        capture_params = "".join(f", {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
+        values = ", ".join(f"{name}: {name}" for name, _, _ in captures)
+        params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
+        forwarded = [f"a{i}" for i in range(len(ty.args))]
+        result = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
+        pieces = [f"closure_env_read(env, {env}).{name}" for name, _, _ in captures] + forwarded
+        call = f"closure_body_{number}({', '.join(pieces)})"
+        self.decls.extend(_parse(
+            f"fn closure_entry_{number}(env: EnvPtr{params}){result} {{\n"
+            f"    {'return ' if ty.elem != VOID else ''}{call}\n"
+            f"}}\n"))
+        self.decls.extend(_parse(
+            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
+            f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
+            f"    try buffer_push(mut environment, {env}{{{values}}})\n"
+            f"    return {enum}{{code: closure_entry_{number}, env: closure_env_address(environment)}}\n"
+            f"}}\n"))
+
+    def call(self, node):
+        ty = self.records["calls"][node.attrs["escaping_id"]]
+        enum = self.enum_for(ty)
+        head = node.children[0]
+        index = enum[len('ClosureFn_'):]
+        target = f"closure_call_{index}"
+        known = self.records.get("sites", {}).get(node.attrs["escaping_id"])
+        if known:
+            literals = tuple(sorted(self.numbers[c] for c in known if c in self.numbers))
+            every = {number for _, _, _, number in self.variants[enum]}
+            # The enum dispatcher already calls every body directly, so it needs
+            # a narrowed copy only for a strict subset; the two-word dispatcher
+            # is an indirect call, so every small set gets the compare chain.
+            two_word = Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word
+            narrower = set(literals) <= every if two_word else set(literals) < every
+            if literals and len(literals) == len(known) and narrower and len(literals) <= DIRECT_LITERALS:
+                self.partial.setdefault(enum, set()).add(literals)
+                target = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
+        node.children = [Node("name", head.token, target),
+                         Node("name", head.token, head.value), *node.children[1:]]
+        node.attrs.pop("escaping_id", None)
+
+    def emit_enums(self):
+        for ty, enum in self.signatures.items():
+            variants = self.variants[enum]
+            if not variants:
+                # A signature named but never created still needs a type; it has no values.
+                self.decls.extend(_parse(f"enum {enum} {{\n    Unreachable\n}}\n"))
+                continue
+            if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
+                self.emit_two_word(ty, enum, variants)
+                continue
+            listing = "\n".join(f"    {variant}(Buffer({env}))" for variant, env, _, _ in variants)
+            self.decls.extend(_parse(f"enum {enum} {{\n{listing}\n}}\n"))
+            index = enum[len("ClosureFn_"):]
+            params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
+            forwarded = ", ".join(f"a{i}" for i in range(len(ty.args)))
+            result = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
+            arms = []
+            for variant, env, captures, number in variants:
+                pieces = [f"environment[0].{name}" for name, _, _ in captures]
+                if forwarded: pieces.append(forwarded)
+                call = f"closure_body_{number}({', '.join(pieces)})"
+                arms.append(f"        {enum}.{variant}(environment) {{ return {call} }}"
+                            if ty.elem != VOID else
+                            f"        {enum}.{variant}(environment) {{ {call} }}")
+            self.decls.extend(_parse(
+                f"fn closure_call_{index}(f: ref {enum}{params}){result} {{\n"
+                f"    match borrow f {{\n" + "\n".join(arms) + "\n    }\n}\n"))
+            # Devirtualised dispatchers: arms for the literals the flow analysis
+            # proved can reach a site call the lifted body directly; every other
+            # arm is unreachable there and defers to the full dispatcher out of
+            # line, so the dispatcher stays small enough to inline.
+            for literals in sorted(self.partial.get(enum, ())):
+                partial_arms = []
+                for (variant, env, captures, number), arm in zip(variants, arms):
+                    if number in literals:
+                        partial_arms.append(arm)
+                        continue
+                    fallback = f"closure_call_{index}(f{', ' + forwarded if forwarded else ''})"
+                    partial_arms.append(f"        {enum}.{variant}(environment) {{ return {fallback} }}"
+                                        if ty.elem != VOID else
+                                        f"        {enum}.{variant}(environment) {{ {fallback} }}")
+                name = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
+                self.decls.extend(_parse(
+                    f"fn {name}(f: ref {enum}{params}){result} {{\n"
+                    f"    match borrow f {{\n" + "\n".join(partial_arms) + "\n    }\n}\n"))
+
+    def emit_two_word(self, ty, enum, variants):
+        """The {code, env} record, its indirect dispatcher and the devirtualised ones.
+
+        The full dispatcher is a real indirect call through the code word
+        (call_indirect on Wasm, a C function pointer, the callable in the
+        interpreter). A site reached by at most DIRECT_LITERALS literals
+        compares the code word with each literal's adapter and calls it
+        directly, so one literal is a compare plus an inlinable call; any
+        other code word falls back to the indirect call.
+        """
+        index = enum[len("ClosureFn_"):]
+        code_params = ", ".join(["EnvPtr"] + [_spell(self.rename(p)) for p in ty.args])
+        returns = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
+        self.decls.extend(_parse(f"type {enum} {{\n    code: fn({code_params}){returns}\n    env: EnvPtr\n}}\n"))
+        params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
+        forwarded = "".join(f", a{i}" for i in range(len(ty.args)))
+        keyword = "return " if ty.elem != VOID else ""
+        self.decls.extend(_parse(
+            f"fn closure_call_{index}(f: ref {enum}{params}){returns} {{\n"
+            f"    let code = f.code\n"
+            f"    {keyword}code(f.env{forwarded})\n"
+            f"}}\n"))
+        for literals in sorted(self.partial.get(enum, ())):
+            tests = "".join(
+                f"    if f.code == closure_entry_{number} {{ {keyword}closure_entry_{number}(f.env{forwarded}) }}\n"
+                if ty.elem != VOID else
+                f"    if f.code == closure_entry_{number} {{\n        closure_entry_{number}(f.env{forwarded})\n        return\n    }}\n"
+                for number in literals)
+            name = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
+            self.decls.extend(_parse(
+                f"fn {name}(f: ref {enum}{params}){returns} {{\n{tests}"
+                f"    {keyword}closure_call_{index}(f{forwarded})\n"
+                f"}}\n"))
+
+
+def _param_attrs(ty, readonly):
+    attrs = {"type": ty, "mutable": False, "comptime": False}
+    if readonly:
+        attrs["readonly"] = True
+    return attrs
+
+
+def _parse(text):
+    parser = Parser(text, internal=True)
+    program = parser.program()
+    if parser.diagnostics:
+        raise ValueError(f"synthesised closure declaration does not parse: {parser.diagnostics[0]}\n{text}")
+    return program.children
+
+
+def rewrite(program, records):
+    return _Rewriter(program, records).run()

@@ -10,11 +10,13 @@ from wasm_binary import local_get, OP
 from wasm_abi import SCALARS
 
 ROOT = Path(__file__).resolve().parents[1]
+# fn and EnvPtr are function-value words, not values a program compares structurally.
+COMPARABLE = {name: value for name, value in SCALARS.items() if name not in {"fn", "EnvPtr"}}
 
 
 class StructuralEqualityCodegenTests(unittest.TestCase):
     def test_numeric_helpers_are_exact_inline_equivalent(self):
-        for name, value_type in SCALARS.items():
+        for name, value_type in COMPARABLE.items():
             with self.subTest(name=name):
                 helper = comparison('==', 'i32' if name == 'bool' else name)
                 self.assertEqual(helper.locals, ())
@@ -23,7 +25,7 @@ class StructuralEqualityCodegenTests(unittest.TestCase):
                 self.assertEqual(helper.code, local_get(0) + local_get(1) + OP[value_type + '.eq'])
 
     def test_structural_leaves_do_not_request_comparison_helpers(self):
-        for name in SCALARS:
+        for name in COMPARABLE:
             with self.subTest(name=name):
                 source = f'export fn equal(a: {name}, b: {name}) -> bool {{ return [1]{name} {{a}} == [1]{name} {{b}} }}'
                 _, _, checker, diagnostics = compile_source(source)

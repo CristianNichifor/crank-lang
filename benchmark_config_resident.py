@@ -137,7 +137,8 @@ def build_variant(snapshot, wrapper, output, lto):
     emitter.native_shared_functions = {"resident_evaluate"}
     source, _ = emitter.generate()
     adapter, abi = adapter_source(emitter)
-    emitter.native_entry = adapter
+    # Old snapshots declare every shared function in the header; newer ones per unit.
+    emitter.native_entry = getattr(emitter, "declare_shared_for", lambda text: "")(adapter) + adapter
     output.mkdir(parents=True, exist_ok=True)
     (output / "module.c").write_text(source)
     (output / "resident_adapter.c").write_text(adapter)

@@ -1,0 +1,42 @@
+// Slice C2: task.Cancel tokens, task.check and task.never_cancelled.
+fn checksum(n: i64, cancel: task.Cancel) -> !i64 {
+    try task.check(cancel)
+    return n * 3
+}
+fn fails(n: i64) -> !i64 {
+    if n > 1 { return fail("input too large") }
+    return n
+}
+fn observe(input: i64) -> !i64 {
+    mut seen: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let cancel = task.cancel_token(tasks)
+        let a = try spawn tasks, checksum(1, cancel)
+        let b = try spawn tasks, fails(input)
+        seen = try task.join(move a)
+        let c = try spawn tasks, checksum(5, cancel)
+        try task.check(cancel)
+        seen = seen + 100
+    }
+    return seen
+}
+fn joined_all() -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let cancel = task.cancel_token(tasks)
+        let a = try spawn tasks, checksum(2, cancel)
+        let b = try spawn tasks, checksum(4, cancel)
+        try task.check(cancel)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+fn main() -> !void {
+    print(try checksum(7, task.never_cancelled()))
+    let quiet = task.never_cancelled()
+    try task.check(quiet)
+    print(try observe(1))
+    print(observe(2) catch -1)
+    print(try joined_all())
+    return
+}
