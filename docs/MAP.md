@@ -21,7 +21,9 @@ ordering guarantee.
 | `take(V, mut m, key) -> !V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
 | `remove(V, mut m, key) -> bool` | Any `V`. Removes the entry and drops both its key and value. Returns `true` when removed or `false` when absent. |
 
-`add`, `set` and `update` validate UTF-8 before looking up a key. `contains`,
+`add`, `set` and `update` reject an invalid key with `invalid UTF-8`; `add` and
+`set` validate only a key they are about to insert, since an invalid key equals
+no stored key. `contains`,
 `get`, `take` and `remove` compare bytes without validating, so an invalid key
 is absent. `update`, `take` and `remove` allocate nothing and retain the
 existing capacity. `take` and `remove` decrement the count on success.
@@ -34,7 +36,7 @@ its integer limit, insertion returns `map too large`. Every error leaves the
 
 The hash is [`hash_bytes_unstable`](TEXT.md): unstable, non-cryptographic, no
 collision resistance, and a fixed default seed. A bucket is `hash & (buckets - 1)`. Each operation costs O(chain length). The table
-doubles when `count >= 2 * buckets` (up to 1048576 buckets), which bounds the
+doubles when `count >= 4 * buckets` (`2 * buckets` for the `_in` inserts) (up to 1048576 buckets), which bounds the
 *average* chain only; keys that share a bucket make every operation O(n) and n
 inserts O(n^2). Correctness never depends on the hash. The example generates
 keys that collide for every table size up to 64 to show this.
@@ -43,7 +45,8 @@ keys that collide for every table size up to 64 to show this.
 
 Growth doubles in place, with three passes. Passes 1 and 2 only reserve
 capacity (outer buffer at most `2 * buckets`, each target bucket the exact count
-it will receive, one scratch buffer for the longest bucket). Buckets at an index
+it will receive). Pass 3 moves only the entries whose new hash bit is set, each
+once, into its target bucket. Buckets at an index
 at or above the active count are empty and unreachable. Pass 3 moves whole
 owners into capacity already held and then publishes the new bucket count with
 one store; a violated obligation there **traps** (no unwinding), never returns an
