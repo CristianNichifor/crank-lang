@@ -307,6 +307,9 @@ class ModuleLoader:
         self._scalar_call_bodies = set()
     def resolve_import(self, importer, module_name):
         return resolve_import(importer, module_name, named=self.named_collections)
+    def read_source(self, path):
+        """Source text for a resolved module path; editors overlay unsaved buffers."""
+        return path.read_text()
     def named_collections(self):
         """Named roots of this build, read on the first import that needs them."""
         if self._named_collections is None:
@@ -427,7 +430,7 @@ class ModuleLoader:
         if path in self.modules: return self.modules[path]
         if path in self.inline_sources: source = self.inline_sources[path]
         elif not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
-        else: source = path.read_text()
+        else: source = self.read_source(path)
         self.sources[str(path)] = source
         from compiler_profile import phase
         with phase("parse"):
@@ -828,10 +831,11 @@ class ModuleLoader:
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
         return program
-    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False):
+    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None):
         from compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
+        checker.index_sink = index_sink
         checker.source_inputs = dict(self.sources)
         with phase("checking"):
             diagnostics=checker.check()

@@ -1,0 +1,412 @@
+import sys
+import tempfile
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from benchmark_lsp import BROKEN, CLEAN, Client, copy_workload
+from lsp_server import LineIndex, Server, uri_from_path
+
+
+class LanguageServerTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.workload = copy_workload(self.directory.name)
+        self.main = (self.workload / "main.uni").resolve()
+        self.uri = uri_from_path(self.main)
+        self.client = Client()
+
+    def tearDown(self):
+        if self.client.process.poll() is None:
+            self.client.process.kill()
+            self.client.process.wait()
+        self.client.process.stdin.close()
+        self.client.process.stdout.close()
+        self.directory.cleanup()
+
+    def open(self, text):
+        reply = self.client.request("initialize", {"processId": None, "capabilities": {}})
+        self.assertTrue(reply["result"]["capabilities"]["definitionProvider"])
+        self.client.notify("textDocument/didOpen", {"textDocument": {
+            "uri": self.uri, "languageId": "crank", "version": 1, "text": text}})
+        return self.client.diagnostics_for(self.uri)
+
+    def change(self, version, text):
+        self.client.notify("textDocument/didChange", {"textDocument": {"uri": self.uri, "version": version},
+                                                     "contentChanges": [{"text": text}]})
+        return self.client.diagnostics_for(self.uri)
+
+    def test_unsaved_edits_publish_and_clear_checker_diagnostics(self):
+        clean = self.main.read_text()
+        self.assertEqual(self.open(clean), [])
+        broken = self.change(2, clean.replace(CLEAN, BROKEN))
+        self.assertEqual(len(broken), 1)
+        line = clean.split("\n").index(CLEAN)
+        self.assertEqual(broken[0]["range"]["start"]["line"], line)
+        self.assertRegex(broken[0]["code"], r"^E\d+$")
+        self.assertEqual(self.main.read_text(), clean)  # the overlay never writes the file
+        self.assertEqual(self.change(3, clean), [])
+        self.client.notify("textDocument/didSave", {"textDocument": {"uri": self.uri}})
+        self.assertEqual(self.client.diagnostics_for(self.uri), [])
+        self.assertEqual(self.client.close(), 0)
+
+    def test_syntax_error_reports_one_diagnostic(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        found = self.change(2, clean.replace(CLEAN, CLEAN.replace("{ return", "{ return )")))
+        self.assertEqual(len(found), 1)
+
+    def test_definition_of_local_and_imported_functions(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        lines = clean.split("\n")
+        call_line = next(i for i, text in enumerate(lines) if "lexical_stage(data) catch 1" in text)
+        column = lines[call_line].index("lexical_stage(data)") + 2
+        local = self.client.request("textDocument/definition", {
+            "textDocument": {"uri": self.uri}, "position": {"line": call_line, "character": column}})["result"]
+        self.assertEqual(local[0]["uri"], self.uri)
+        declared = local[0]["range"]["start"]
+        self.assertTrue(lines[declared["line"]][declared["character"]:].startswith("lexical_stage("))
+        self.assertIn("fn ", lines[declared["line"]])
+        line = lines.index(CLEAN)
+        imported = self.client.request("textDocument/definition", {
+            "textDocument": {"uri": self.uri},
+            "position": {"line": line, "character": CLEAN.index("evaluate(") + 1}})["result"]
+        evaluator = (self.workload / "evaluator.uni").resolve()
+        self.assertEqual(imported[0]["uri"], uri_from_path(evaluator))
+        start = imported[0]["range"]["start"]
+        self.assertTrue(evaluator.read_text().split("\n")[start["line"]][start["character"]:].startswith("evaluate"))
+
+
+    def position_of(self, lines, needle, offset=0, occurrence=0):
+        found = [(i, text.index(needle)) for i, text in enumerate(lines) if needle in text][occurrence]
+        return {"line": found[0], "character": found[1] + offset}
+
+    def test_hover_shows_parameter_type_and_function_signature(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        lines = clean.split("\n")
+        call = self.position_of(lines, "lexical_stage(data) catch 1", 2)
+        hover = self.client.request("textDocument/hover", {
+            "textDocument": {"uri": self.uri}, "position": call})["result"]
+        self.assertIn("fn lexical_stage(data: []u8)", hover["contents"]["value"])
+        argument = self.position_of(lines, "lexical_stage(data) catch 1", len("lexical_stage(") + 1)
+        hover = self.client.request("textDocument/hover", {
+            "textDocument": {"uri": self.uri}, "position": argument})["result"]
+        self.assertIn("data: []u8", hover["contents"]["value"])
+
+    def test_definition_of_a_parameter_is_its_binding(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        lines = clean.split("\n")
+        use = self.position_of(lines, "lexical_stage(data) catch 1", len("lexical_stage(") + 1)
+        found = self.client.request("textDocument/definition", {
+            "textDocument": {"uri": self.uri}, "position": use})["result"]
+        start = found[0]["range"]["start"]
+        self.assertEqual(start["line"], use["line"])
+        self.assertTrue(lines[start["line"]][start["character"]:].startswith("data:"))
+
+    def test_document_symbols_list_top_level_functions(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        symbols = self.client.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": self.uri}})["result"]
+        names = {symbol["name"]: symbol for symbol in symbols}
+        self.assertIn("pipeline", names)
+        self.assertEqual(names["pipeline"]["kind"], 12)
+        selection = names["pipeline"]["selectionRange"]["start"]
+        self.assertTrue(clean.split("\n")[selection["line"]][selection["character"]:].startswith("pipeline"))
+
+    def test_formatting_returns_the_formatter_output(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        messy = clean.replace("fn pipeline(data: []u8)", "fn pipeline( data:[]u8 )", 1)
+        self.change(2, messy)
+        edits = self.client.request("textDocument/formatting", {
+            "textDocument": {"uri": self.uri}, "options": {"tabSize": 4, "insertSpaces": True}})["result"]
+        from source_formatter import format_source
+        self.assertEqual(edits[0]["newText"], format_source(messy))
+
+    def test_utf16_positions_count_astral_characters_twice(self):
+        lines = LineIndex('let s = "\U0001F600"; x\n')
+        offset = lines.source.index("x")
+        self.assertEqual(lines.position(offset, "utf-16"), {"line": 0, "character": offset + 1})
+        self.assertEqual(lines.position(offset, "utf-32"), {"line": 0, "character": offset})
+        self.assertEqual(lines.offset({"line": 0, "character": offset + 1}, "utf-16"), offset)
+
+
+    def test_incremental_change_edits_the_buffer_in_utf16_units(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        line = clean.split("\n").index(CLEAN)
+        column = CLEAN.index("{ return") + len("{ return")
+        edit = {"range": {"start": {"line": line, "character": column},
+                          "end": {"line": line, "character": column}}, "text": " )"}
+        self.client.notify("textDocument/didChange", {"textDocument": {"uri": self.uri, "version": 2},
+                                                     "contentChanges": [edit]})
+        self.assertEqual(len(self.client.diagnostics_for(self.uri)), 1)
+        undo = {"range": {"start": {"line": line, "character": column},
+                          "end": {"line": line, "character": column + 2}}, "text": ""}
+        self.client.notify("textDocument/didChange", {"textDocument": {"uri": self.uri, "version": 3},
+                                                     "contentChanges": [undo]})
+        self.assertEqual(self.client.diagnostics_for(self.uri), [])
+
+    def test_references_include_declaration_and_calls(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        lines = clean.split("\n")
+        call = self.position_of(lines, "lexical_stage(data) catch 1", 2)
+        found = self.client.request("textDocument/references", {
+            "textDocument": {"uri": self.uri}, "position": call,
+            "context": {"includeDeclaration": True}})["result"]
+        starts = [(item["range"]["start"]["line"], item["range"]["start"]["character"]) for item in found]
+        self.assertIn((call["line"], call["character"] - 2), starts)
+        self.assertTrue(any("fn lexical_stage" in lines[line] for line, _ in starts))
+
+
+    def test_rename_edits_every_use_and_refuses_a_clash(self):
+        clean = self.main.read_text()
+        self.open(clean)
+        lines = clean.split("\n")
+        use = self.position_of(lines, "mut data, byte", len("mut ") + 1)
+        reply = self.client.request("textDocument/rename", {
+            "textDocument": {"uri": self.uri}, "position": use, "newName": "sink"})["result"]
+        edits = reply["changes"][self.uri]
+        self.assertGreaterEqual(len(edits), 2)
+        self.assertTrue(all(edit["newText"] == "sink" for edit in edits))
+        clash = self.client.request("textDocument/rename", {
+            "textDocument": {"uri": self.uri}, "position": use, "newName": "bytes"})
+        self.assertIn("error", clash)
+
+
+
+class InProcessTests(unittest.TestCase):
+    SHADOWED = "fn main() -> void {\n    let x: i32 = 1\n    if true {\n        let y: i32 = 2\n        print(x + y)\n    }\n}\n"
+
+    def test_rename_refuses_capture_by_an_inner_binding(self):
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            path = (Path(directory) / "main.uni").resolve()
+            path.write_text(self.SHADOWED)
+            server = Server(io.BytesIO())
+            server.handle({"method": "initialize", "params": {"capabilities": {}}})
+            uri = uri_from_path(path)
+            server.handle({"method": "textDocument/didOpen",
+                           "params": {"textDocument": {"uri": uri, "text": self.SHADOWED}}})
+            use = {"textDocument": {"uri": uri}, "position": {"line": 4, "character": 14}}
+            self.assertEqual(len(server.rename({**use, "newName": "z"})["changes"][uri]), 2)
+            with self.assertRaisesRegex(ValueError, "which binding"):
+                server.rename({**use, "newName": "y"})
+
+
+    CALLS = "fn add(a: i32, b: i32) -> i32 { return a + b }\nfn main() -> void {\n    let total: i32 = 1\n    print(add(totl, 2))\n}\n"
+
+    def serve_text(self, directory, text):
+        import io
+        path = (Path(directory) / "main.uni").resolve()
+        path.write_text(text)
+        output = io.BytesIO()
+        server = Server(output)
+        server.handle({"method": "initialize", "params": {"capabilities": {}}})
+        uri = uri_from_path(path)
+        server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "text": text}}})
+        return server, uri, output
+
+    def test_quick_fix_replaces_a_misspelled_name(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, output = self.serve_text(directory, self.CALLS)
+            raw = output.getvalue().decode()
+            diagnostics = json.loads(raw[raw.index("{"):])["params"]["diagnostics"]
+            actions = server.code_actions({"textDocument": {"uri": uri}, "context": {"diagnostics": diagnostics}})
+            self.assertEqual(actions[0]["edit"]["changes"][uri][0]["newText"], "total")
+
+    def test_signature_help_survives_an_unclosed_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixed = self.CALLS.replace("totl", "total")
+            server, uri, _ = self.serve_text(directory, fixed)
+            broken = fixed.replace("print(add(total, 2))", "print(add(total, ")
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri}, "contentChanges": [{"text": broken}]}})
+            line = broken.split("\n")[3]
+            help = server.signature_help({"textDocument": {"uri": uri},
+                                          "position": {"line": 3, "character": len(line)}})
+            self.assertEqual(help["signatures"][0]["label"], "fn add(a: i32, b: i32) -> i32")
+            self.assertEqual(help["activeParameter"], 1)
+
+    def test_completion_offers_locals_and_declarations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixed = self.CALLS.replace("totl", "total")
+            server, uri, _ = self.serve_text(directory, fixed)
+            line = fixed.split("\n")[3]
+            reply = server.completion({"textDocument": {"uri": uri},
+                                       "position": {"line": 3, "character": line.index("total") + 2}})
+            self.assertEqual([item["label"] for item in reply["items"]], ["total"])
+            reply = server.completion({"textDocument": {"uri": uri},
+                                       "position": {"line": 3, "character": line.index("add")}})
+            self.assertEqual({item["label"] for item in reply["items"]}, {"add", "main", "total"})
+
+
+    POINT = ("type Point { x: i32, y: i32 }\nfn norm(p: Point) -> i32 { return p.x + p.y }\n"
+             "fn main() -> void {\n    let p: Point = Point { x: 1, y: 2 }\n    print(norm(p))\n}\n")
+
+    def test_hover_and_definition_of_a_type_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, self.POINT)
+            column = self.POINT.split("\n")[1].index("Point") + 1
+            at = {"textDocument": {"uri": uri}, "position": {"line": 1, "character": column}}
+            self.assertIn("type Point { x: i32, y: i32 }", server.hover(at)["contents"]["value"])
+            self.assertEqual(server.definition(at)[0]["range"]["start"], {"line": 0, "character": 5})
+
+    def test_workspace_symbols_and_folding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, self.POINT)
+            names = {symbol["name"] for symbol in server.workspace_symbols({"query": "o"})}
+            self.assertEqual(names, {"Point", "norm"})
+            self.assertEqual(server.folding_ranges({"textDocument": {"uri": uri}}),
+                             [{"startLine": 2, "endLine": 4}])
+
+    def test_semantic_tokens_classify_resolved_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, self.POINT)
+            data = server.semantic_tokens({"textDocument": {"uri": uri}})["data"]
+            lines, decoded, line, column = self.POINT.split("\n"), [], 0, 0
+            for index in range(0, len(data), 5):
+                delta_line, delta_column, length, kind, modifiers = data[index:index + 5]
+                line += delta_line
+                column = column + delta_column if delta_line == 0 else delta_column
+                decoded.append((lines[line][column:column + length], kind, modifiers))
+            self.assertIn(("Point", 3, 1), decoded)
+            self.assertIn(("norm", 0, 0), decoded)
+            self.assertIn(("x", 2, 0), decoded)
+
+
+    def test_rename_from_an_imported_module_edits_its_importer(self):
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            workload = copy_workload(directory)
+            main, evaluator = (workload / "main.uni").resolve(), (workload / "evaluator.uni").resolve()
+            server = Server(io.BytesIO())
+            server.handle({"method": "initialize", "params": {"capabilities": {}}})
+            for path in (main, evaluator):
+                server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {
+                    "uri": uri_from_path(path), "text": path.read_text()}}})
+            lines = evaluator.read_text().split("\n")
+            line = next(i for i, text in enumerate(lines) if "fn evaluate(" in text)
+            reply = server.rename({"textDocument": {"uri": uri_from_path(evaluator)},
+                                   "position": {"line": line, "character": lines[line].index("evaluate") + 1},
+                                   "newName": "evaluate_all"})
+            self.assertEqual(len(reply["changes"][uri_from_path(evaluator)]), 1)
+            self.assertEqual(len(reply["changes"][uri_from_path(main)]), 2)   # import list and call
+
+
+    def test_field_definition_and_rename_cover_constructions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, self.POINT)
+            lines = self.POINT.split("\n")
+            use = {"textDocument": {"uri": uri}, "position": {"line": 1, "character": lines[1].index("p.x") + 2}}
+            self.assertEqual(server.definition(use)[0]["range"]["start"], {"line": 0, "character": 13})
+            edits = server.rename({**use, "newName": "left"})["changes"][uri]
+            starts = sorted((edit["range"]["start"]["line"], edit["range"]["start"]["character"]) for edit in edits)
+            self.assertEqual(starts, [(0, 13), (1, lines[1].index("p.x") + 2), (3, lines[3].index("x: 1"))])
+
+
+    SHAPES = ("enum Shape { Dot, Size(i32) }\nfn area(s: Shape) -> i32 {\n    match s {\n"
+              "        Shape.Dot { return 0 }\n        Shape.Size(n) { return n }\n    }\n}\n"
+              "fn main() -> void {\n    print(area(Shape.Size(3)))\n}\n")
+
+    def test_variant_rename_edits_arms_and_constructors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, self.SHAPES)
+            lines = self.SHAPES.split("\n")
+            declared = {"textDocument": {"uri": uri}, "position": {"line": 0, "character": lines[0].index("Size") + 1}}
+            edits = server.rename({**declared, "newName": "Scale"})["changes"][uri]
+            starts = sorted((edit["range"]["start"]["line"], edit["range"]["start"]["character"]) for edit in edits)
+            self.assertEqual(starts, [(0, lines[0].index("Size")), (4, lines[4].index("Size")),
+                                      (8, lines[8].index("Size"))])
+
+
+    def test_inlay_hints_show_only_inferred_binding_types(self):
+        text = "fn main() -> void {\n    let total = 1 + 2\n    let named: i32 = 3\n    print(total + named)\n}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            hints = server.inlay_hints({"textDocument": {"uri": uri}, "range": {
+                "start": {"line": 0, "character": 0}, "end": {"line": 5, "character": 0}}})
+            self.assertEqual([(hint["position"], hint["label"]) for hint in hints],
+                             [({"line": 1, "character": 13}, ": i32")])
+
+
+    def test_type_rename_edits_annotations_returns_and_constructions(self):
+        text = ("type Point { x: i32, y: i32 }\nfn origin() -> Point { return Point { x: 0, y: 0 } }\n"
+                "fn main() -> void {\n    let p: Point = origin()\n    print(p.x)\n}\n")
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            declared = {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 6}}
+            edits = server.rename({**declared, "newName": "Spot"})["changes"][uri]
+            starts = sorted((edit["range"]["start"]["line"], edit["range"]["start"]["character"]) for edit in edits)
+            self.assertEqual(starts, [(0, 5), (1, 15), (1, 30), (3, 11)])
+
+
+    def test_completion_skips_bindings_of_closed_blocks(self):
+        text = ("fn main() -> void {\n    if true {\n        let inner: i32 = 1\n        print(inner)\n    }\n"
+                "    for item in [2]i32 {1, 2} { print(item) }\n    let outer: i32 = 2\n    print(outer)\n}\n")
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            reply = server.completion({"textDocument": {"uri": uri}, "position": {"line": 7, "character": 10}})
+            labels = {item["label"] for item in reply["items"]}
+            self.assertIn("outer", labels)
+            self.assertNotIn("inner", labels)
+            self.assertNotIn("item", labels)
+            reply = server.completion({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 14}})
+            self.assertIn("inner", {item["label"] for item in reply["items"]})
+
+    def test_completion_offers_members_of_a_qualified_import(self):
+        text = 'import "core:views" as v\nfn main() -> void {\n    v.\n}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            reply = server.completion({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 6}})
+            labels = {item["label"] for item in reply["items"]}
+            self.assertIn("take", labels)
+            reply = server.completion({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 4}})
+            self.assertNotIn("take", {item["label"] for item in (reply or {"items": []})["items"]})
+
+
+    def test_references_scan_unopened_project_files(self):
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            workload = copy_workload(directory)
+            main, evaluator = (workload / "main.uni").resolve(), (workload / "evaluator.uni").resolve()
+            server = Server(io.BytesIO())
+            server.handle({"method": "initialize", "params": {"capabilities": {}, "rootUri": uri_from_path(workload)}})
+            server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": uri_from_path(evaluator), "text": evaluator.read_text()}}})
+            lines = evaluator.read_text().split("\n")
+            line = next(i for i, text in enumerate(lines) if "fn evaluate(" in text)
+            found = server.references({"textDocument": {"uri": uri_from_path(evaluator)},
+                                       "position": {"line": line, "character": lines[line].index("evaluate") + 1},
+                                       "context": {"includeDeclaration": True}})
+            self.assertIn(uri_from_path(main), {location["uri"] for location in found})
+            self.assertNotIn(str(main), server.analyses)   # scanned files stay out of the open state
+
+
+    def test_rename_edits_unopened_importers(self):
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            workload = copy_workload(directory)
+            main, evaluator = (workload / "main.uni").resolve(), (workload / "evaluator.uni").resolve()
+            server = Server(io.BytesIO())
+            server.handle({"method": "initialize", "params": {"capabilities": {}, "rootUri": uri_from_path(workload)}})
+            server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": uri_from_path(evaluator), "text": evaluator.read_text()}}})
+            lines = evaluator.read_text().split("\n")
+            line = next(i for i, text in enumerate(lines) if "fn evaluate(" in text)
+            reply = server.rename({"textDocument": {"uri": uri_from_path(evaluator)},
+                                   "position": {"line": line, "character": lines[line].index("evaluate") + 1},
+                                   "newName": "evaluate_all"})
+            self.assertEqual(len(reply["changes"][uri_from_path(main)]), 2)   # import list and call
+
+
+if __name__ == "__main__":
+    unittest.main()

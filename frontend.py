@@ -1552,6 +1552,8 @@ class Binding:
     borrowed_alias: bool = False
     alias_mutable: bool = False
     view_sources: frozenset = frozenset()
+    # The declaring node, recorded only for an index sink (editor tooling).
+    site: object = field(default=None, compare=False, repr=False)
 
 class Checker:
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
@@ -1597,7 +1599,33 @@ class Checker:
         self.instances = set()
         self.active_iteration = set()
         self.frozen_iteration = frozenset()
+        # Editor tooling may set an object with definition(token, name, ty),
+        # reference(token, name, site, ty), initializer(token, name, field, ty)
+        # annotation(token, name, declarations) and
+        # return_annotation(token, name, declarations); the compiler never does.
+        self.index_sink = None
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def index_declaration(self, name, binding, site):
+        """Report a binding's declaring node to the index sink.
+
+        Call sites store the binding themselves and call this only behind
+        `if self.index_sink is not None`, so a compile without a sink pays one
+        attribute test per binding and no call.
+        """
+        binding.site = site
+        self.index_sink.definition(site.token, name, binding.ty)
+        self.index_sink.annotation(site.token, name, self.nominal_declarations(binding.ty))
+    def nominal_declarations(self, ty):
+        """The record and enum declarations a type names, including inside elements and arguments."""
+        found, pending = [], [ty]
+        while pending:
+            t = pending.pop()
+            if t is None: continue
+            declaration = self.records.get(t.name)
+            if declaration is not None and declaration.kind in {"type", "enum"}: found.append(declaration)
+            if t.elem is not None: pending.append(t.elem)
+            pending.extend(t.args)
+        return found
     def view_record(self, ty):
         """A record with a []T field: it borrows from the parameters it was built from."""
         if not isinstance(ty, Ty) or ty.args or ty.name not in self.records: return False
@@ -2207,6 +2235,8 @@ class Checker:
                     view_field = (n.kind == "type" and f.attrs["type"].name == "slice"
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
+                    if self.index_sink is not None and n.kind == "type":
+                        self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))
                     if self.view_record(f.attrs["type"]):
                         inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
                         self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", f)
@@ -2314,9 +2344,12 @@ class Checker:
                         if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
                                 and not self.readonly_view_record(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
-                        self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
+                        declared = self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
+                        if self.index_sink is not None: self.index_declaration(p.value, declared, p)
                     self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
+                    if self.index_sink is not None and n.kind == "fn":
+                        self.index_sink.return_annotation(n.token, n.value, self.nominal_declarations(self.ret))
                     if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
                         for p in params:
                             if self.capability_type(p.attrs["type"]):
@@ -2516,7 +2549,8 @@ class Checker:
         if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
         n.children[0] = place
         n.attrs.update({"resolved": ty, "borrow_alias": True, "alias_mutable": True})
-        self.scopes[-1][n.value] = Binding(ty, True, True, True)
+        declared = self.scopes[-1][n.value] = Binding(ty, True, True, True)
+        if self.index_sink is not None: self.index_declaration(n.value, declared, n)
     def check_destructure(self, n):
         from ownership import owns
         ty = n.attrs["type"]
@@ -2552,7 +2586,8 @@ class Checker:
             binding.attrs.update({"field": field.value, "resolved": fty, "type": fty, "mutable": False})
             bindings.append(binding)
         for binding in bindings:
-            self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
+            declared = self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
+            if self.index_sink is not None: self.index_declaration(binding.value, declared, binding)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def raw_derived_slice(self, node):
         """A c.slice_from view, directly or through a local bound to one (E371)."""
@@ -2590,7 +2625,8 @@ class Checker:
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             sources = self.view_sources(init) if self.view_record(want) else frozenset()
-            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            if self.index_sink is not None: self.index_declaration(n.value, bound, n)
             if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
@@ -2643,10 +2679,16 @@ class Checker:
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
+                if self.index_sink is not None:
+                    self.index_sink.reference(arm.token, declaration.value, declaration, None)
+                    self.index_sink.reference(arm.token, arm.value, declaration.children[tag-1], ty)
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
                 if binding in self.integer_params or binding in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})
-                scope = {} if binding in {None,"_"} else {binding:Binding(payload,False,borrowed)}
+                scope = {}
+                if binding not in {None,"_"}:
+                    declared = scope[binding] = Binding(payload,False,borrowed)
+                    if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"): self.block(n.attrs["else"])
             missing = set() if n.attrs.get("wildcard") else set(variants)-seen
@@ -2672,7 +2714,18 @@ class Checker:
                 self.fail('E122', 'Borrowed iteration requires storable owning elements', n)
             if ty.name in {'slice', 'array'} and borrowed and n.attrs['mutable']:
                 self.fail('E172', 'Views of owning elements cannot be iterated mutably', n)
-            if borrowed:
+            # A read-only loop over a buffer of plain records binds each element
+            # in place, as for owning elements, instead of copying it out: the
+            # buffer is borrowed for the loop, so it cannot change under the alias,
+            # and ref x.field keeps the buffer's origin.
+            # A generic record element (Entry(V)) is a record on every
+            # specialization: owning ones alias already, plain ones alias here.
+            in_place = (ty.name == 'buffer' and not n.attrs['mutable'] and not borrowed
+                        and ((ty.elem.name in self.records and self.plain_value(ty.elem))
+                             or (bool(ty.elem.args) and self.buffer_element_kind(ty.elem) == 'dependent')))
+            if in_place:
+                n.attrs["in_place"] = True
+            if borrowed or in_place:
                 if ty.name != 'slice': self.borrow_place(source)
                 n.attrs["borrow_alias"] = True
                 if n.attrs["mutable"]: n.attrs["alias_mutable"] = True
@@ -2685,10 +2738,13 @@ class Checker:
             if n.attrs["mutable"]: self.mutable(source, owning_ok=True)
             root = self.root(source)
             old_iteration = self.active_iteration.copy()
-            if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed)) and root:
+            if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed and not in_place)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
                 self.active_iteration.add(root)
-            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed, bool(n.attrs.get("alias_mutable")))})
+            loop_scope = {}
+            declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")))
+            if self.index_sink is not None: self.index_declaration(n.value, declared, n)
+            self.scopes.append(loop_scope)
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "unsafe":
@@ -2743,6 +2799,8 @@ class Checker:
     def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
         n.attrs["resolved"] = ty
+        if self.index_sink is not None and n.kind == "member":
+            self.index_sink.reference(n.token, n.value, None, ty)
         if not projection_base:
             self.check_projection(n, ty, readonly_slice)
         return ty
@@ -2776,6 +2834,8 @@ class Checker:
             if n.value in self.functions and not any(n.value in scope for scope in self.scopes):
                 return self.function_value(n)
             binding = self.lookup(n.value, n)
+            if self.index_sink is not None:
+                self.index_sink.reference(n.token, n.value, binding.site, binding.ty)
             if binding.borrowed_alias:
                 n.attrs["borrowed_projection"] = True
                 if binding.alias_mutable: n.attrs["alias_mut"] = True
@@ -2796,12 +2856,16 @@ class Checker:
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
             self.check_private_construction(decl, n)
+            if self.index_sink is not None:
+                self.index_sink.reference(n.token, n.value, decl, None)
             if decl.kind == "context" and decl.attrs.get("intrinsic") and self.in_capability_module():
                 return self.io_literal(n, ty)
             fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
+            if self.index_sink is not None:
+                for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"])
             sources = set()
             for f in decl.children:
                 if decl.kind != "type" or f.attrs["type"].name != "slice": continue
@@ -2837,6 +2901,8 @@ class Checker:
                             and n.attrs.get("place_module") != declaration.attrs.get("module_id", 0)):
                         self.fail(self.private_code(declaration), f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
+                    if self.index_sink is not None:
+                        self.index_sink.reference(n.token, n.value, f, f.attrs["type"])
                     return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
         if k == "slice":
@@ -3268,10 +3334,13 @@ class Checker:
             owner = target.value
             owner_type = target.attrs.get("applied_type", Ty(owner))
             declaration = self.nominal_declaration(owner_type, n)
+            if declaration and declaration.kind == "enum" and self.index_sink is not None:
+                self.index_sink.reference(target.token, owner, declaration, None)
             if declaration and declaration.kind == "enum":
                 variant = next(((i+1,v) for i,v in enumerate(declaration.children) if v.value == callee.value),None)
                 if variant is None: self.fail("E190", f"Unknown variant {owner}.{callee.value}",n)
                 tag,v = variant; payload = v.attrs["type"]; args = n.children[1:]
+                if self.index_sink is not None: self.index_sink.reference(callee.token, callee.value, v, owner_type)
                 if len(args) != (0 if payload == VOID else 1): self.fail("E190", "Variant constructor has the wrong payload arity",n)
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
@@ -3655,6 +3724,8 @@ class Checker:
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
+        if self.index_sink is not None:
+            self.index_sink.reference(n.children[0].token, name, fn, None)
         if fn.attrs.get("instance_checked"):
             from traits import instance_call
             name, fn, args = instance_call(self, n, fn, args)
