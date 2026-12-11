@@ -48,7 +48,21 @@ fn write_decimal(out: mut []u8, value: u64, end_index: usize) {
 export fn decimal_u64(out: mut []u8, at: usize, value: u64) -> !usize {
     let count = decimal_length(value)
     if at > out.len or count > out.len - at { return buffer_full() }
-    write_decimal(mut out, value, at + count)
+    // write_decimal by position, kept inline: the guard above bounds end by
+    // out.len and "end > at + 1" keeps end >= 2, so no store needs a check.
+    mut rest = value
+    mut end = at + count
+    while end > at + 1 {
+        let pair = rest % 100
+        rest = rest / 100
+        out[end - 1] = 48 + (pair % 10) as u8
+        out[end - 2] = 48 + (pair / 10) as u8
+        end -= 2
+    }
+    while end > at {
+        out[end - 1] = 48 + rest as u8
+        end -= 1
+    }
     return count
 }
 
