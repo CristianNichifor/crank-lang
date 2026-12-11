@@ -25,7 +25,7 @@ RETURN = r"^ *return (?:UNI_IPACK\([^,\n]+, )?u_v_\d+\)?;$"
 ENTRY = "int main(void) { return uni_run(); }"
 # The backend marks private functions and unread parameters unused for -Wunused.
 UNUSED_ATTRIBUTE = r"__attribute__\(\(unused\)\)"
-UNUSED = rf"(?:{UNUSED_ATTRIBUTE} )?"
+UNUSED = r"(?:__attribute__\(\(\w+\)\) )*"
 
 
 def matches(source, pattern, count, label, region=None):
@@ -138,10 +138,10 @@ def call_lines(source, symbol, count, region):
 def count_edits(source, runtime, loop, key):
     allocate = literal(
         source, "    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;\n"
-        "    void *p=malloc((size_t)bytes);\n    if (p) ++uni_live_allocations;",
+        "    void *p=malloc((size_t)bytes);\n    if (p) UNI_COUNT_UP(uni_live_allocations);",
         "native allocation request and success", runtime,
     )
-    release = literal(source, "    if (ptr) { free(ptr); --uni_live_allocations; }",
+    release = literal(source, "    if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }",
                       "native non-null release", runtime)
     input_copy = literal(source, "            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];",
                          "input growth byte copy", runtime)
@@ -157,7 +157,7 @@ def count_edits(source, runtime, loop, key):
          "\n    if (p) { ++config_profile_allocation_successes;"
          " config_profile_allocation_successful_bytes += bytes; }"),
         (release.start(), release.end(),
-         "    if (ptr) { ++config_profile_frees; free(ptr); --uni_live_allocations; }"),
+         "    if (ptr) { ++config_profile_frees; free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }"),
         add_before(source, input_copy, "config_profile_input_growth_copied_bytes += used;"),
         (visit_at, visit_at, loop["indent"] + "    ++config_profile_prior_entry_visits;\n"),
         add_before(source, key, "++config_profile_key_comparisons;"),
@@ -252,7 +252,12 @@ def diagnostic_header(mode):
 
 
 def derive_sources(emitter, source):
-    runtime = literal(source, (ROOT / "c_runtime.h").read_text(), "embedded C runtime").span()
+    # The backend splices the float formatter into the runtime only for programs that print floats.
+    from backend import include_float_formatter
+    header = (ROOT / "c_runtime.h").read_text()
+    text = next((candidate for candidate in (include_float_formatter(header, False), include_float_formatter(header, True))
+                 if candidate in source), header)
+    runtime = literal(source, text, "embedded C runtime").span()
     entry = literal(source, ENTRY, "native main wrapper", (runtime[1], len(source)))
     parse = function_region(source, function_symbol(emitter, "core/config.uni", "parse"))
     loop, end, key, returns = duplicate_region(source, parse)

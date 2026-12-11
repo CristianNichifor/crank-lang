@@ -1,0 +1,4 @@
+// expect: E236
+fn main() {
+    let p: EnvPtr = closure_env_address(42)
+}

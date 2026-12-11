@@ -1,0 +1,6 @@
+// expect: E235
+fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }
+fn main() {
+    let items = [2]i32 {1, 2}
+    each(items[0..2], fn [copy each](x: i32) { print(x) })
+}

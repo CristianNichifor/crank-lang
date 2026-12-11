@@ -1,0 +1,27 @@
+// Escaping closures stored in a record field, moved into a callee and dropped.
+type Handler {
+    id: i32
+    run: own fn(i32) -> i32
+}
+
+fn consume(f: own fn(i32) -> i32) -> i32 {
+    return f(1)
+}
+
+fn exercise() -> !i32 {
+    mut space = try arena(256)
+    let base: i32 = 100
+    let f = try closure_in(mut space, fn [copy base](x: i32) -> i32 { return base + x })
+    let g = try closure_in(mut space, fn [copy base](x: i32) -> i32 { return base - x })
+    let h = Handler {id: 1, run: move g}
+    print("consume", consume(move f))
+    let run = ref h.run
+    print("field", run(7))
+    return h.id
+}
+
+fn main() -> !void {
+    print("id", try exercise())
+    print("live", live_allocations())
+    return
+}

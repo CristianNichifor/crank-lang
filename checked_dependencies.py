@@ -6,7 +6,7 @@ identity is producer-stamped; missing or ambiguous identity data fails closed.
 from dataclasses import dataclass
 
 from affine import Affine
-from frontend import Node, NUMBERS, RESERVED_DECLARATIONS, TYPES, Ty, VOID
+from frontend import Node, NUMBERS, NUMERIC_INTRINSICS, RESERVED_DECLARATIONS, TYPES, Ty, VOID
 
 
 @dataclass(frozen=True, slots=True)
@@ -470,6 +470,10 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback, t
 def _function_calls(nodes, ir, fallback):
     direct = []
     for node in nodes:
+        if node.kind == 'function_ref':
+            # Taking a value depends on the function's signature like a call does.
+            direct.append(('function', node.value))
+            continue
         if node.kind != 'call':
             continue
         name = node.attrs.get('callee')
@@ -478,7 +482,7 @@ def _function_calls(nodes, ir, fallback):
             continue
         if name in ir.functions or name in ir.foreign_functions:
             direct.append(('function', name))
-        elif name in RESERVED_DECLARATIONS:
+        elif name in RESERVED_DECLARATIONS or name in NUMERIC_INTRINSICS:
             direct.append(('builtin', name))
         else:
             fallback.add('unresolved call target: ' + name)

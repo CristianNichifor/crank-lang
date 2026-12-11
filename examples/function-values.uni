@@ -1,0 +1,42 @@
+// Non-capturing function values: pass, store and call a named function.
+type Step {
+    name: i32
+    apply: fn(i32) -> i32
+}
+
+fn double(x: i32) -> i32 {
+    return x * 2
+}
+
+fn increment(x: i32) -> i32 {
+    return x + 1
+}
+
+fn positive(x: i64) -> bool {
+    return x > 0
+}
+
+fn apply_twice(f: fn(i32) -> i32, x: i32) -> i32 {
+    return f(f(x))
+}
+
+fn choose(up: bool) -> fn(i32) -> i32 {
+    if up {
+        return increment
+    }
+    return double
+}
+
+fn main() {
+    print("twice double", apply_twice(double, 3))
+    print("twice increment", apply_twice(increment, 3))
+    let step = Step {name: 1, apply: double}
+    let g = step.apply
+    print("stored", g(21))
+    mut h = choose(true)
+    print("chosen", h(9))
+    h = choose(false)
+    print("rechosen", h(9))
+    let check: fn(i64) -> bool = positive
+    print("check", check(5 as i64), check(-5 as i64))
+}

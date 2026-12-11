@@ -1,0 +1,42 @@
+// Spawn arguments: owned (moved), read-only view, ref and mut lend.
+type Point { x: i64, y: i64 }
+
+fn consume(data: Buffer(u8)) -> !i64 {
+    return (data[0] as i64) + (data[1] as i64)
+}
+fn view_sum(data: []u8) -> !i64 {
+    return (data[0] as i64) * 10
+}
+fn point_sum(point: ref Point) -> !i64 {
+    return point.x + point.y
+}
+fn bump(total: mut i64, n: i64) -> !void {
+    total += n
+    return
+}
+fn gate(n: i64) -> !i64 {
+    if n < 0 { return fail("negative gate") }
+    return n
+}
+
+fn spawned(start: i64) -> !i64 {
+    mut owned = try buffer_fill(2, 3 as u8)
+    owned[1] = 4 as u8
+    let viewed = try buffer_fill(1, 5 as u8)
+    let point = Point {x: 6, y: 7}
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let g = try spawn tasks, gate(start)
+        let a = try spawn tasks, consume(move owned)
+        let b = try spawn tasks, view_sum(viewed)
+        let c = try spawn tasks, point_sum(point)
+        let d = try spawn tasks, bump(mut total, 1000)
+        total += try task.join(move g) + try task.join(move a) + try task.join(move b) + try task.join(move c)
+    }
+    return total
+}
+
+fn main() {
+    print("arguments", spawned(1) catch -1)
+    print("arguments", spawned(-1) catch -1)
+}

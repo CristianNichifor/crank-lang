@@ -1,0 +1,8 @@
+export const LIMIT: i64 = 1 << 33
+export const FLAG: bool = true
+const HIDDEN: i32 = 4
+export type Wide = i64
+export type Point { x: i32, y: i32 }
+export type Spot = Point
+
+export fn hidden_twice() -> i32 { return HIDDEN * 2 }

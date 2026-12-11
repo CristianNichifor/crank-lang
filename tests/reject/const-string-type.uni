@@ -1,0 +1,3 @@
+// expect: E705
+const NAME: str = "x"
+fn main() {}

@@ -1,0 +1,7 @@
+// expect: E229
+fn main() -> !void {
+    mut space = try arena(64)
+    let k: i32 = 3
+    let f = try closure_in(mut space, fn [](x: i32) -> i32 { return x + k })
+    return
+}

@@ -1,0 +1,35 @@
+enum Op { Neg, Not, Add }
+enum Token { Number(i32), Operator(Op), End }
+
+fn classify(token: Token) -> i32 {
+    mut out: i32 = 0
+    match token {
+        Token.Number(value) { out = value }
+        Token.Operator(Op.Neg) { out = -1 }
+        Token.Operator(Op.Not) { out = -2 }
+        _ { out = -9 }
+    }
+    return out
+}
+
+fn covered(token: Token) -> i32 {
+    mut out: i32 = 0
+    match token {
+        Token.Operator(Op.Neg) { out = 1 }
+        Token.Operator(Op.Not) { out = 2 }
+        Token.Operator(Op.Add) { out = 3 }
+        Token.Number(value) { out = value * 10 }
+        Token.End { out = 0 }
+    }
+    return out
+}
+
+fn main() {
+    assert_eq(classify(Token.Number(7)), 7)
+    assert_eq(classify(Token.Operator(Op.Neg())), -1)
+    assert_eq(classify(Token.Operator(Op.Not())), -2)
+    assert_eq(classify(Token.Operator(Op.Add())), -9)
+    assert_eq(classify(Token.End()), -9)
+    assert_eq(covered(Token.Operator(Op.Add())) + covered(Token.Number(4)), 43)
+    print(classify(Token.Operator(Op.Add())) * 100 + covered(Token.Operator(Op.Not())))
+}

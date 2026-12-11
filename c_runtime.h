@@ -5,6 +5,17 @@
 #ifndef UNI_RUNTIME_INIT
 #define UNI_RUNTIME_INIT(...) __VA_ARGS__
 #endif
+/* Marks a function shared between native units that has exactly one call site
+   in the program. One unit inlines such a function whatever its size, because
+   it is static with a single use; across units (ThinLTO) it is external, so
+   optimizing builds ask for the same inlining explicitly. -O0 keeps calls. */
+#ifndef UNI_SINGLE_CALL
+#ifdef __OPTIMIZE__
+#define UNI_SINGLE_CALL __attribute__((always_inline))
+#else
+#define UNI_SINGLE_CALL
+#endif
+#endif
 typedef signed char uni_i8;
 typedef unsigned char uni_u8;
 typedef int uni_i32;
@@ -18,7 +29,118 @@ typedef struct { const char *data; uni_u64 len; } uni_str;
    that pair through memory, so it returns one i64: a payload of at most 32
    bits carries the flag in bit 32, a wider one raises a flag the caller
    clears. A successful return stores nothing either way. */
-__attribute__((weak, visibility("hidden"))) uni_str uni_ires_error;
+#if !defined(UNI_THREADS) || defined(__wasm__)
+#undef UNI_THREADS
+#define UNI_THREADS 0
+#endif
+#if UNI_THREADS
+#define UNI_THREAD_LOCAL _Thread_local
+/* Process-wide counters a pool worker may change while the caller runs
+   another task: relaxed atomics, since only the count matters, never the
+   order. The system heap itself is malloc, whose per-thread caches already
+   make a worker's allocation contention-free. */
+#define UNI_COUNT_UP(x) __atomic_add_fetch(&(x), 1, __ATOMIC_RELAXED)
+#define UNI_COUNT_DOWN(x) __atomic_sub_fetch(&(x), 1, __ATOMIC_RELAXED)
+#define UNI_COUNT_ADD(x, n) __atomic_add_fetch(&(x), (n), __ATOMIC_RELAXED)
+#define UNI_COUNT_SUB(x, n) __atomic_sub_fetch(&(x), (n), __ATOMIC_RELAXED)
+#else
+#define UNI_THREAD_LOCAL
+#define UNI_COUNT_UP(x) (++(x))
+#define UNI_COUNT_DOWN(x) (--(x))
+#define UNI_COUNT_ADD(x, n) ((x) += (n))
+#define UNI_COUNT_SUB(x, n) ((x) -= (n))
+#endif
+__attribute__((weak, visibility("hidden"))) UNI_THREAD_LOCAL uni_str uni_ires_error;
+#if UNI_THREADS
+/* Strategy B of docs/CONCURRENCY-DESIGN.md for effect-free scalar tasks: a
+   fixed pool of UNI_THREADS - 1 workers plus the caller, one bounded FIFO run
+   queue, caller-runs when the queue is full. A waiter takes its own task back
+   if no worker has started it, so nested scopes cannot deadlock. The task
+   state is read and written only under the lock, so a frame is never touched
+   after its waiter returns. */
+#include <pthread.h>
+typedef struct uni_task { void (*run)(struct uni_task *); int state; } uni_task;
+#define UNI_TASK_QUEUE 256
+/* One pool per program: every C unit includes this header, so the state is a
+   weak hidden definition the linker merges into one, and only the first submit
+   anywhere starts the workers. The functions stay static; they reach the
+   same state from any unit. */
+struct uni_pool_state {
+    pthread_mutex_t lock; pthread_cond_t work, done;
+    uni_task *queue[UNI_TASK_QUEUE]; unsigned head, count; int started;
+};
+__attribute__((weak, visibility("hidden"))) struct uni_pool_state uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static void *uni_pool_worker(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&uni_pool.lock);
+    for (;;) {
+        while (!uni_pool.count) pthread_cond_wait(&uni_pool.work, &uni_pool.lock);
+        uni_task *task = uni_pool.queue[uni_pool.head];
+        uni_pool.head = (uni_pool.head + 1) % UNI_TASK_QUEUE; uni_pool.count--;
+        if (!task) continue;
+        task->state = 1;
+        pthread_mutex_unlock(&uni_pool.lock);
+        task->run(task);
+        pthread_mutex_lock(&uni_pool.lock);
+        task->state = 2;
+        pthread_cond_broadcast(&uni_pool.done);
+    }
+    return 0;
+}
+/* Runs a batch of consecutive spawns and returns when every one has ended:
+   one lock and one broadcast submit all but the first, the caller runs the
+   first, then takes back in one pass the tasks no worker has started. */
+static void uni_task_group(uni_task **tasks, unsigned n) {
+    if (UNI_THREADS < 2 || n < 2) {
+        for (unsigned i = 0; i < n; i++) tasks[i]->run(tasks[i]);
+        return;
+    }
+    unsigned queued = 0;
+    pthread_mutex_lock(&uni_pool.lock);
+    if (!uni_pool.started) {
+        uni_pool.started = 1;
+        for (int i = 0; i < UNI_THREADS - 1; i++) {
+            pthread_t thread;
+            if (!pthread_create(&thread, 0, uni_pool_worker, 0)) pthread_detach(thread);
+        }
+    }
+    for (unsigned i = 1; i < n && uni_pool.count < UNI_TASK_QUEUE; i++, queued++) {
+        uni_pool.queue[(uni_pool.head + uni_pool.count) % UNI_TASK_QUEUE] = tasks[i];
+        uni_pool.count++;
+    }
+    if (queued == 1) pthread_cond_signal(&uni_pool.work);
+    else if (queued) pthread_cond_broadcast(&uni_pool.work);
+    pthread_mutex_unlock(&uni_pool.lock);
+    tasks[0]->run(tasks[0]);
+    for (unsigned i = 1 + queued; i < n; i++) tasks[i]->run(tasks[i]);
+    if (!queued) return;
+    /* Take back one unstarted task at a time, last queued first (workers pop from the head): a
+       short first task must not let the caller claim the whole batch before a worker wakes. */
+    for (uni_task *finished = 0;;) {
+        uni_task *mine = 0;
+        pthread_mutex_lock(&uni_pool.lock);
+        if (finished) finished->state = 2;
+        for (unsigned i = queued; i >= 1 && !mine; i--) {
+            if (tasks[i]->state) continue;
+            for (unsigned j = 0; j < uni_pool.count; j++) {
+                unsigned slot = (uni_pool.head + j) % UNI_TASK_QUEUE;
+                if (uni_pool.queue[slot] == tasks[i]) { uni_pool.queue[slot] = 0; break; }
+            }
+            tasks[i]->state = 1;
+            mine = tasks[i];
+        }
+        if (!mine) {
+            for (unsigned i = 1; i <= queued; i++)
+                while (tasks[i]->state != 2) pthread_cond_wait(&uni_pool.done, &uni_pool.lock);
+            pthread_mutex_unlock(&uni_pool.lock);
+            return;
+        }
+        pthread_mutex_unlock(&uni_pool.lock);
+        mine->run(mine);
+        finished = mine;
+    }
+}
+#endif
 #ifndef __wasm__
 typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 #define UNI_IRES(T) uni_ires
@@ -48,17 +170,22 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
     else uni_r.value = (V)uni_i; uni_r; })
 #endif
 
+/* UNI_FLOAT_FORMATTER: the C backend puts c_pow5_tables.h and c_float_ryu.h here when the program prints a float. */
 
 #ifdef __wasm__
 #ifndef UNI_FREESTANDING
 __attribute__((import_module("env"), import_name("write")))
 extern void uni_host_write(const char *, uni_u32);
-__attribute__((import_module("env"), import_name("number")))
-extern void uni_host_number(double, int);
 __attribute__((import_module("env"), import_name("integer")))
 extern void uni_host_integer(uni_i64, int);
 static __attribute__((unused)) void uni_write(uni_str s) { uni_host_write(s.data, (uni_u32)s.len); }
-static __attribute__((unused)) void uni_float(double x, int precision) { uni_host_number(x, precision); }
+/* Floats format in the module, as natively, so no host formatter decides their text. */
+#ifdef UNI_PRINTS_FLOATS
+static __attribute__((unused)) void uni_float(double x, int precision) {
+    char text[48];
+    uni_host_write(text, (uni_u32)uni_format_float(text, x, precision));
+}
+#endif
 static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
 #endif
 void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
@@ -90,23 +217,38 @@ static __attribute__((unused)) void uni_alloc_profile_dump(void) {
         uni_alloc_profile_peak,uni_alloc_profile_live);
     if (path) fclose(f);
 }
+/* A threaded build serialises the profile with a spin lock: the peak needs
+   the live total and the maximum updated together. */
+#if UNI_THREADS
+static volatile char uni_alloc_profile_busy;
+#define UNI_ALLOC_PROFILE_LOCK() while (__atomic_test_and_set(&uni_alloc_profile_busy, __ATOMIC_ACQUIRE)) {}
+#define UNI_ALLOC_PROFILE_UNLOCK() __atomic_clear(&uni_alloc_profile_busy, __ATOMIC_RELEASE)
+#else
+#define UNI_ALLOC_PROFILE_LOCK()
+#define UNI_ALLOC_PROFILE_UNLOCK()
+#endif
 static __attribute__((unused)) void uni_alloc_profile_allocate(int domain, uni_u64 bytes) {
     static int registered;
+    UNI_ALLOC_PROFILE_LOCK();
     if (!registered) { registered=1; atexit(uni_alloc_profile_dump); }
     ++uni_alloc_profile_counts[domain][0]; uni_alloc_profile_counts[domain][1]+=bytes;
     uni_alloc_profile_live+=bytes;
     if (uni_alloc_profile_live>uni_alloc_profile_peak) uni_alloc_profile_peak=uni_alloc_profile_live;
+    UNI_ALLOC_PROFILE_UNLOCK();
 }
 static __attribute__((unused)) void uni_alloc_profile_release(int domain, uni_u64 bytes) {
+    UNI_ALLOC_PROFILE_LOCK();
     ++uni_alloc_profile_counts[domain][2]; uni_alloc_profile_live-=bytes;
+    UNI_ALLOC_PROFILE_UNLOCK();
 }
 #endif
 static __attribute__((unused)) void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
+#ifdef UNI_PRINTS_FLOATS
 static __attribute__((unused)) void uni_float(double x, int precision) {
-    // printf gives a NaN its sign bit; every backend prints a NaN as "nan".
-    if (x != x) { fputs("nan", stdout); return; }
-    printf(precision == 32 ? "%.9g" : "%.17g", x);
+    char text[48];
+    fwrite(text, 1, (size_t)uni_format_float(text, x, precision), stdout);
 }
+#endif
 static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) {
     if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
 }
@@ -117,11 +259,13 @@ static __attribute__((unused)) void uni_trap(void) { __builtin_trap(); }
 /* Output printed before a trap stays observable, as in Wasm and the interpreter. */
 static __attribute__((unused)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }
 #endif
-/* Single-threaded runtime identity namespace; tokens never recycle. */
+/* Runtime identity namespace; tokens never recycle. A threaded build counts
+   atomically, and the wrap to 0 is the exhaustion trap. */
 UNI_RUNTIME_STORAGE uni_u64 uni_identity_counter UNI_RUNTIME_INIT(= 0);
 static __attribute__((unused)) uni_u64 uni_identity_token(void) {
-    if (uni_identity_counter == ~0ULL) uni_trap();
-    return ++uni_identity_counter;
+    uni_u64 token = UNI_COUNT_UP(uni_identity_counter);
+    if (!token) uni_trap();
+    return token;
 }
 static __attribute__((unused)) int uni_str_eq(uni_str a, uni_str b) {
     if (a.len != b.len) return 0;
@@ -173,23 +317,23 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
     uni_u64 *p=malloc((size_t)bytes+16);
     if (!p) return 0;
-    p[0]=bytes; ++uni_live_allocations; uni_alloc_profile_allocate(0,bytes);
+    p[0]=bytes; UNI_COUNT_UP(uni_live_allocations); uni_alloc_profile_allocate(0,bytes);
     return p+2;
 }
 static __attribute__((unused)) void uni_release(void *ptr) {
     if (!ptr) return;
     uni_u64 *p=((uni_u64 *)ptr)-2;
-    uni_alloc_profile_release(0,p[0]); free(p); --uni_live_allocations;
+    uni_alloc_profile_release(0,p[0]); free(p); UNI_COUNT_DOWN(uni_live_allocations);
 }
 #else
 static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
     void *p=malloc((size_t)bytes);
-    if (p) ++uni_live_allocations;
+    if (p) UNI_COUNT_UP(uni_live_allocations);
     return p;
 }
 static __attribute__((unused)) void uni_release(void *ptr) {
-    if (ptr) { free(ptr); --uni_live_allocations; }
+    if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }
 }
 #endif
 #endif

@@ -1,0 +1,22 @@
+// Escaping closures with a move capture: the environment owns the buffer and drops it.
+fn make_lookup(space: mut Arena) -> !own fn(i32) -> i32 {
+    mut table = try buffer_reserve(i32, 2)
+    try buffer_push(mut table, 5)
+    try buffer_push(mut table, 7)
+    return try closure_in(mut space, fn [move table](i: i32) -> i32 {
+            return table[i as usize]
+    })
+}
+
+fn exercise() -> !i32 {
+    mut space = try arena(256)
+    let lookup = try make_lookup(mut space)
+    print("live", live_allocations())
+    return lookup(0) + lookup(1)
+}
+
+fn main() -> !void {
+    print("sum", try exercise())
+    print("after", live_allocations())
+    return
+}

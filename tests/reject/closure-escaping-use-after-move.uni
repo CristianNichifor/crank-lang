@@ -1,0 +1,8 @@
+// expect: E160
+fn main() -> !void {
+    mut space = try arena(64)
+    let items = try buffer_reserve(i32, 2)
+    let f = try closure_in(mut space, fn [move items](x: i32) -> i32 { return x })
+    print(buffer_capacity(items))
+    return
+}

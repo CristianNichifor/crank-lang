@@ -1,0 +1,4 @@
+// expect: E709
+type Left = Right
+type Right = Left
+fn main() {}

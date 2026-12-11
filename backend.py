@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, static_tables
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -32,6 +32,9 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               write_profile_evidence)
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
+# Marks a helper set whose bodies need __multi3 on wasm32. It lives in the
+# helper set so a reused cached body brings it along with its other helpers.
+WIDE_MULTIPLY = ("__multi3", "")
 WASM_MULTI3 = r"""#ifdef __wasm__
 /* Clang folds the checked 64-bit product test into a 128-bit multiply that
    wasm32 lowers to compiler-rt's __multi3, which this freestanding link lacks. */
@@ -46,6 +49,9 @@ __int128 __multi3(__int128 a, __int128 b) {
     return (__int128)(((unsigned __int128)hi << 64) | lo);
 }
 #endif"""
+# Largest single-call function (IR nodes, arena_provenance.walk) marked
+# UNI_SINGLE_CALL; see CBackend.single_call_functions.
+SINGLE_CALL_INLINE_NODES = 120
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 
@@ -112,8 +118,13 @@ class CBackend:
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
         self.native_shared_functions = set()
-        self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
-                                 for i, name in enumerate(self.ir.functions)}
+        from native_build import internal_function_symbol
+        self.function_symbols = {
+            name: "uni_" + name if name in external
+            else internal_function_symbol(name, fn.attrs.get("specialization_identity"))
+            for name, fn in self.ir.functions.items()}
+        if len(set(self.function_symbols.values())) != len(self.function_symbols):
+            raise ValueError("Two functions map to one C symbol")
         integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
         self.internal_results = {
             name for name, fn in self.ir.functions.items()
@@ -150,6 +161,10 @@ class CBackend:
         return name
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
+        if isinstance(rep, Pointer) and rep.pointee.name == "fn" and rep.pointee.size is None:
+            signature = rep.pointee
+            params = ", ".join(self.ctype(p) for p in signature.args) or "void"
+            return f"{self.ctype(signature.elem)} (*{name})({params})"
         if isinstance(rep, Reference): return f"{self.ctype(rep.ty)} {name}"
         if isinstance(rep, Pointer):
             pointee = "char" if rep.pointee.name == "char" else self.ctype(rep.pointee)
@@ -241,9 +256,65 @@ class CBackend:
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
         linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
+        if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def single_call_functions(self):
+        # Functions with exactly one call site in the IR, not calling
+        # themselves and not kept out of line as growth paths. One unit
+        # inlines them through Clang's single-use static bonus; split units
+        # mark them UNI_SINGLE_CALL to keep that inlining under ThinLTO.
+        # Only call sites in functions the program can reach count: a library
+        # export no one calls (core.format_digits.decimal_i64) is dead in one
+        # unit, so its call does not cost the callee the single-use bonus there,
+        # and must not cost it the UNI_SINGLE_CALL mark here.
+        if "_single_call" not in self.__dict__:
+            from arena_provenance import walk
+            functions = self.ir.functions
+            calls, referenced_values = {}, set()
+            for caller in functions.values():
+                for node in walk(caller):
+                    if node.kind == "call":
+                        callee = self.ir.call_parts(node)[0]
+                        if callee in functions:
+                            calls.setdefault(caller.value, []).append(callee)
+                    elif node is not caller and isinstance(node.value, str) and node.value in functions:
+                        referenced_values.add(node.value)
+            roots = (set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
+                     | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
+            reachable, pending = set(roots), list(roots)
+            while pending:
+                for callee in calls.get(pending.pop(), ()):
+                    if callee not in reachable:
+                        reachable.add(callee)
+                        pending.append(callee)
+            counts, recursive = {}, set()
+            for caller in reachable:
+                for callee in calls.get(caller, ()):
+                    counts[callee] = counts.get(callee, 0) + 1
+                    if callee == caller:
+                        recursive.add(callee)
+            # Forced inlining of a large single-call body grows its caller
+            # past what Clang's own single-use bonus would accept: word-count's
+            # core.text validate (129 IR nodes) cost 1.6M instructions when
+            # marked, while fmt-ints' decimal_u64 (84 nodes) saved 3.4M.
+            self._single_call = {name for name, count in counts.items()
+                                 if count == 1 and name not in recursive
+                                 and not self.grows_storage(functions[name])
+                                 and sum(1 for _ in walk(functions[name])) <= SINGLE_CALL_INLINE_NODES}
+        return self._single_call
+    def grows_storage(self, fn):
+        # A function that calls buffer_grow is a growth slow path (map insert,
+        # rehash). Inlined, it swells every caller past Clang's inline budget,
+        # so the caller's hit path (core.map increment) keeps a full frame
+        # and out-of-line hash and compare calls. Growth is amortized, so the
+        # extra call costs little.
+        cache = self.__dict__.setdefault("_grows_storage", {})
+        if fn.value not in cache:
+            from arena_provenance import walk
+            cache[fn.value] = any(n.kind == "call" and self.ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
+        return cache[fn.value]
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
@@ -272,7 +343,7 @@ class CBackend:
         raw_deref = n.kind == "deref" and self.ty(n).name == "array" and self.ty(n).elem == Ty("u8")
         raw_name = n.kind == "name" and n.attrs.get("binding") in getattr(self,"raw_arrays",{})
         if raw_deref or raw_name: return self.expr(n)
-        if n.kind in {"name", "member", "index", "deref"}:
+        if n.kind in {"name", "member", "index", "deref", "static_table"}:
             return self.place(n)
         return self.expr(n)
     def capture_place(self, value, ty, prefix, *, readonly=False):
@@ -282,6 +353,9 @@ class CBackend:
     def place(self, n):
         if n.kind == "deref":
             return f"(*{self.expr(n.children[0])})"
+        if n.kind == "static_table":
+            # Read-only data: callers only read through this place.
+            return n.attrs["static_table"].symbol
         if n.kind == "name":
             raw = self.byte_storage(n)
             if raw is not None: return self.raw_array_lvalue(n, raw)
@@ -347,6 +421,15 @@ class CBackend:
         if target.name == "slice" and source.name in {"array", "slice", "buffer"}:
             return f"({self.ctype(target)}){{({value}).data, {self.length(value, source)}}}"
         return value
+    def static_table_definitions(self):
+        """Module constant arrays as static const storage, one per table."""
+        roots = [*self.ir.functions.values(), *self.ir.tests]
+        lines = []
+        for table in static_tables(roots):
+            elem = table.ty.elem
+            items = ", ".join(str(int(v)) if elem == BOOL else self.numeric_literal(v, elem) for v in table.values)
+            lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {{.data={{{items}}}}};")
+        return "\n".join(lines) + ("\n" if lines else "")
     def numeric_literal(self,value,ty):
         if ty.name.startswith("f"): text=repr(float(value))
         elif value == -(1<<63): text="(-9223372036854775807LL - 1LL)"
@@ -460,11 +543,15 @@ class CBackend:
                 return value
             place = self.place(n)
             return place if owns(ty,self.ir.records) else self.temporary(ty,place)
+        if k == "function_ref":
+            return self.temporary(ty, self.function_symbols[n.value])
         if k == "literal":
             if type(n.value) is str: value = self.text(n.value)
             elif type(n.value) is bool: value = str(int(n.value))
             else: value = self.numeric_literal(n.value,ty)
             return self.temporary(ty, value)
+        if k == "static_table":
+            return self.temporary(ty, self.place(n))
         if k == "name":
             raw = self.byte_storage(n)
             if raw is not None:
@@ -719,9 +806,91 @@ class CBackend:
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
+    def numeric_intrinsic(self, name, values, ty):
+        """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
+        if name == "float.sqrt":
+            # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
+            return self.temporary(ty, f"__builtin_elementwise_sqrt({values[0]})")
+        if name == "int.add_carry":
+            # Two overflow flags fold to one carry: an add and adc, no call.
+            element = CTYPES[self.ir.records[ty.name].children[0].attrs["type"].name]
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{{ {element} sum; _Bool first = __builtin_add_overflow({values[0]}, {values[1]}, &sum); "
+                      f"{result}.f_carry = first | __builtin_add_overflow(sum, ({element})({values[2]}), &{result}.f_value); }}")
+            return result
+        if name == "int.mul_wide":
+            element = self.ir.records[ty.name].children[0].attrs["type"].name
+            wide, bits = ("unsigned __int128", 64) if element == "u64" else ("uni_u64", 32)
+            if element == "u64": self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{{ {wide} product = ({wide}){values[0]} * {values[1]}; {result}.f_low = ({CTYPES[element]})product; "
+                      f"{result}.f_high = ({CTYPES[element]})(product >> {bits}); }}")
+            return result
+        if name.startswith("int.checked_"):
+            # The overflow flag feeds the error result directly: one jo/jc branch, no call.
+            operation = name.removeprefix("int.checked_")
+            if operation == "mul" and ty.elem.name in {"i64", "u64"}: self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"if (__builtin_{operation}_overflow({values[0]}, {values[1]}, &{result}.value)) "
+                      f"{{ {result}.failed=1; {result}.error={self.text('integer overflow')}; }}")
+            return result
+        bits = int(ty.name[1:])
+        ctype, unsigned = self.ctype(ty), f"uni_u{bits}"
+        a = f"({unsigned})({values[0]})"
+        suffix = "ll" if bits == 64 else ""
+        if name == "int.count_ones": return self.temporary(ty, f"({ctype})__builtin_popcount{suffix}({a})")
+        if name in {"int.leading_zeros", "int.trailing_zeros"}:
+            builtin = "__builtin_clz" if name == "int.leading_zeros" else "__builtin_ctz"
+            word = self.temporary(Ty(f"u{bits}"), a)
+            return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}) : {bits})")
+        if name == "int.byte_swap": return self.temporary(ty, f"({ctype})__builtin_bswap{bits}({a})")
+        maximum = f"({ctype})(({unsigned})~({unsigned})0{' >> 1' if ty.name.startswith('i') else ''})"
+        if name.startswith("int.saturating_"):
+            x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
+            operation = name.removeprefix("int.saturating_")
+            if ty.name.startswith("u"): clamp = "0" if operation == "sub" else maximum
+            else:
+                negative = f"({x} < 0) != ({y} < 0)" if operation == "mul" else f"{x} < 0"
+                clamp = f"({negative}) ? ({ctype})(-{maximum} - 1) : {maximum}"
+            if operation == "mul" and bits == 64: self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, "0")
+            self.line(f"if (__builtin_{operation}_overflow({x}, {y}, &{result})) {result} = {clamp};")
+            return result
+        if name in {"int.floor_div", "int.floor_rem"}:
+            x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
+            self.line(f"if ({y} == 0) uni_trap();")
+            if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
+            if name == "int.floor_div":
+                self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) uni_trap();")
+                quotient = self.temporary(ty, f"{x} / {y}")
+                self.line(f"if ({x} % {y} != 0 && (({x} ^ {y}) < 0)) {quotient} -= 1;")
+                return quotient
+            # MIN % -1 is 0 here as with %, and must not reach the hardware remainder.
+            remainder = self.temporary(ty, f"{y} == -1 ? 0 : {x} % {y}")
+            self.line(f"if ({remainder} != 0 && (({remainder} ^ {y}) < 0)) {remainder} += {y};")
+            return remainder
+        b = f"({unsigned})({values[1]})"
+        if name == "int.wrapping_shift_left":
+            count = self.temporary(Ty(f"u{bits}"), b)
+            self.line(f"if ({count} >= {bits}) uni_trap();")
+            return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
+        if name in {"int.rotate_left", "int.rotate_right"}:
+            count = self.temporary(Ty(f"u{bits}"), b)
+            self.line(f"if ({count} >= {bits}) uni_trap();")
+            direction = "left" if name == "int.rotate_left" else "right"
+            return self.temporary(ty, f"({ctype})__builtin_rotate{direction}{bits}({a}, {count})")
+        op = {"int.wrapping_add": "+", "int.wrapping_sub": "-", "int.wrapping_mul": "*"}[name]
+        # Promote through uni_u64 so a 32-bit product never becomes signed int arithmetic.
+        return self.temporary(ty, f"({ctype})({unsigned})((uni_u64){a} {op} (uni_u64){b})")
+
     def call(self, n):
-        name, args = self.ir.call_parts(n)
         ty = self.ty(n)
+        if n.attrs.get("indirect"):
+            callee, *args = n.children
+            target = self.expr(callee)
+            values = [self.adapt(self.expr(arg), self.ty(arg), want) for arg, want in zip(args, self.ty(callee).args)]
+            return self.temporary(ty, f"{target}({', '.join(values)})")
+        name, args = self.ir.call_parts(n)
         if name == "view": return self.borrow(args[0])
         if name == "read_stdin":
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
@@ -833,6 +1002,12 @@ class CBackend:
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
+        if name == "closure_env_address":
+            buffer = self.base_place(args[0])
+            return self.temporary(ty, f"(void *)({buffer}).data")
+        if name == "closure_env_read":
+            # void * converts to the environment record pointer implicitly.
+            return self.temporary(ty, f"(void *)({self.expr(args[0])})")
         if name in {"buffer_reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
         if name == "slab_push":
@@ -872,9 +1047,16 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
             return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+        if name in {"f64_to_bits", "f32_to_bits"}:
+            (value,) = self.eager(args)
+            source = self.ctype(self.ty(args[0]))
+            word = self.temporary(ty, "0")
+            self.line(f"{{ {source} uni_bits_source = {value}; __builtin_memcpy(&{word}, &uni_bits_source, sizeof(uni_bits_source)); }}")
+            return word
         if name in {"load_u64_le", "load_u32_le"}:
             width = 8 if name == "load_u64_le" else 4
             source, at = self.eager(args)
@@ -1223,6 +1405,58 @@ class CBackend:
         for owner in scope.release_temporaries(start):
             self.destroy(owner.value, owner.ty)
 
+    def task_spawn(self, n):
+        """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
+
+        Its callee makes no observable effect (task_forms.parallel_safe): it may allocate from the
+        system heap and return an owned value, so the result is the same on any thread. A read-only
+        parameter, such as a ref capture of a closure specialisation, travels as a const pointer into
+        the caller's frame, which outlives the task. The frame lives in the caller's block, which waits for
+        the task before any statement that can leave it (the task_wait attribute)."""
+        call = n.children[0]
+        name, args = self.ir.call_parts(call)
+        fn = self.ir.functions[name]
+        ty = n.attrs["resolved"]
+        params = [p.attrs["type"] for p in fn.attrs["params"]]
+        readonly = [bool(p.attrs.get("readonly")) for p in fn.attrs["params"]]
+        values = [self.readonly_address(arg, param) if by_address else self.adapt(self.expr(arg), self.ty(arg), param)
+                  for arg, param, by_address in zip(args, params, readonly)]
+        local = self.fresh(n.value)
+        frame = self.fresh("task_frame")
+        key = sha256(f"{self.lines[0]}|{frame}".encode()).hexdigest()[:12]
+        symbol = self.function_symbols[name]
+        fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else f" {self.ctype(param)} a{i};"
+                         for i, (param, by_address) in enumerate(zip(params, readonly)))
+        forwarded = ", ".join(f"f->a{i}" for i in range(len(params)))
+        self.lines.insert(0, "\n".join([
+            "#if UNI_THREADS",
+            f"typedef struct {{ uni_task task;{fields} {self.ctype(ty)} result; }} uni_task_frame_{key};",
+            f"static void uni_task_run_{key}(uni_task *t) {{ uni_task_frame_{key} *f = (uni_task_frame_{key} *)t; "
+            f"f->result = {self.internal_call(name, f'{symbol}({forwarded})')}; }}",
+            TASK_THUNK_END]))
+        self.line(f"{self.ctype(ty)} {local};")
+        self.line("#if UNI_THREADS")
+        initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
+        self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
+        self.line("#else")
+        self.line(f"{local} = {self.internal_call(name, f'{symbol}({chr(44).join(values)})')};")
+        self.line("#endif")
+        for value, param, by_address in zip(values, params, readonly):
+            if not by_address: self.clear(value, param)  # the frame or the callee owns a moved argument now
+        self.env[n.value] = local
+        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local)
+
+    def task_wait(self, handles):
+        """Runs the consecutive spawns of one batch: a single submission, then their results."""
+        frames = [self.task_frames.pop(handle) for handle in handles]
+        group = self.fresh("task_group")
+        self.line("#if UNI_THREADS")
+        self.line(f"uni_task *{group}[] = {{{', '.join(f'&{frame}.task' for frame, _ in frames)}}};")
+        self.line(f"uni_task_group({group}, {len(frames)});")
+        for frame, local in frames:
+            self.line(f"{local} = {frame}.result;")
+        self.line("#endif")
+
     def stmt(self, n):
         scope = self.scopes.current
         start = scope.mark()
@@ -1232,6 +1466,11 @@ class CBackend:
 
     def emit_statement(self, n):
         k = n.kind
+        if n.attrs.get("task_wait"):
+            self.task_wait(n.attrs["task_wait"])
+        if k == "bind" and n.attrs.get("task_parallel"):
+            self.task_spawn(n)
+            return
         if k == "bind":
             ty = n.attrs["resolved"]
             if n.attrs.get("borrow_alias"):
@@ -1317,7 +1556,9 @@ class CBackend:
                 # backing storage, including a descriptor returned by a helper.
                 value = self.expr(source)
             else:
-                value = raw if raw is not None else self.place(source) if n.attrs["mutable"] or alias else self.expr(source)
+                # A static table never changes, so the loop reads it in place.
+                in_place = n.attrs["mutable"] or alias or source.kind == "static_table"
+                value = raw if raw is not None else self.place(source) if in_place else self.expr(source)
             if alias:
                 value = self.capture_place(value, ty, "collection", readonly=not n.attrs["mutable"])
             length = self.length(value, ty)
@@ -1376,9 +1617,10 @@ class CBackend:
         return "\n".join(lines)
     def helper_source(self):
         lines = []
-        if any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in self.helpers):
+        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY)
+        if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
             lines.append(WASM_MULTI3)
-        for ty, operator in sorted(self.helpers):
+        for ty, operator in arithmetic:
             plan = plan_arithmetic(operator, ty)
             op, c = plan.kind.value, CTYPES[ty]
             checks = {check.kind: check for check in plan.checks}
@@ -1603,7 +1845,13 @@ class CBackend:
             header += "\n".join(prototypes.values()) + "\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
-        prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        tables = self.static_table_definitions()
+        support="\n".join(v[1] for v in self.types.values())+"\n"+tables+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        prints_floats = "uni_float(" in support or any("uni_float(" in body for body in bodies)
+        # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
+        # multiply, which on wasm32 calls __multi3.
+        if prints_floats and WASM_MULTI3 not in support: support = WASM_MULTI3+"\n"+support
+        prelude=include_float_formatter(header, prints_floats)+"\n"+support
         # Native units are split per source module. A function referenced only
         # inside its own unit keeps static linkage so Clang can inline and drop
         # it; one referenced from another unit, the shared prelude or the entry
@@ -1631,25 +1879,54 @@ class CBackend:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
         def native_linkage(fn, text):
+            thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
+            return thunks + end + function_linkage(fn, text)
+        def function_linkage(fn, text):
             text = text.removeprefix("static inline ").removeprefix("static ")
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
-                return '__attribute__((visibility("hidden"))) ' + text
+                single = "UNI_SINGLE_CALL " if fn.value in self.single_call_functions() else ""
+                return single + '__attribute__((visibility("hidden"))) ' + text
             return "static " + text
-        native_signatures = [native_linkage(fn, signature)
+        # The common header declares only the shared functions the prelude
+        # itself names. Every unit declares the shared functions it defines or
+        # calls, so adding or changing a shared function's signature changes
+        # only the units that use it, not every object key.
+        shared_signatures = {fn.value: native_linkage(fn, signature) + ";"
                              for fn, signature in zip(self.ir.functions.values(), signatures)
-                             if fn.value in shared]
-        native_signatures += [signature + ";" for _, _, signature in header_inline]
-        native_signatures += [body for _, body, _ in header_inline]
-        self.native_header = prelude + "\n".join(native_signatures) + "\n"
+                             if fn.value in shared}
+        def declarations(names):
+            return [text for name, text in shared_signatures.items() if name in names]
+        inline_text = [signature + ";" for _, _, signature in header_inline] + [body for _, body, _ in header_inline]
+        self.native_header = prelude + "\n".join(declarations(referenced(prelude) | referenced("\n".join(inline_text))) + inline_text) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
+            used = {fn.value for fn, _, _ in parts}
+            for _, body, _ in parts:
+                used |= referenced(body)
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
-            self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
-        self.native_entry = native_entry
+            self.native_modules[name] = "\n".join(declarations(used) + local
+                                                  + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
+        self.native_entry = "\n".join(declarations(referenced(native_entry))) + "\n" + native_entry
+        # A harness that replaces the entry declares the shared functions its own text calls.
+        self.declare_shared_for = lambda text: "\n".join(declarations(referenced(text))) + "\n"
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
+
+FLOAT_FORMATTER_MARKER = "/* UNI_FLOAT_FORMATTER:"
+
+
+def include_float_formatter(header, prints_floats):
+    """Put the Ryu tables and formatter into the runtime only for a program that prints a float."""
+    start = header.index(FLOAT_FORMATTER_MARKER)
+    end = header.index("\n", start) + 1
+    if not prints_floats:
+        return header[:start] + header[end:]
+    root = Path(__file__).parent
+    formatter = (root / "c_pow5_tables.h").read_text() + (root / "c_float_ryu.h").read_text()
+    return header[:start] + formatter + header[end:]
+
 
 def target_cpu_option(target_cpu, target, optimize):
     """Clang flag selecting an opt-in native CPU for release builds, or none."""
@@ -1669,14 +1946,20 @@ def target_cpu_option(target_cpu, target, optimize):
 
 # Set only by uni.py profile --alloc; the define selects the runtime hook.
 NATIVE_ALLOC_PROFILE = False
+# Native pool threads for spawns (uni build --threads N); 0 keeps the sequential executor.
+NATIVE_THREADS = 0
+# Ends the task thunks a function body carries ahead of its signature.
+TASK_THUNK_END = "#endif /* uni task thunks */"
 
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
-          foreign_bitcode=(), memory_limit=None):
+          foreign_bitcode=(), memory_limit=None, wasi=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    from wasi_target import validate_wasi
+    validate_wasi(wasi, target, profile)
     target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
@@ -1686,6 +1969,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
         raise ValueError("--native-artifact requires --target native or both")
+    from native_build import resolve_native_lto
+    native_lto = resolve_native_lto(native_lto, optimize=optimize, target=target)
     if native_lto != "none" and target == "wasm":
         raise ValueError("--native-lto requires --target native or both")
     from native_build import (lto_link_options, foreign_object_inputs, stage_foreign_objects,
@@ -1735,6 +2020,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter.memory_limit = memory_limit
     with phase("emission"):
         source,manifest=emitter.generate()
+    if wasi:
+        from wasi_target import wasi_c_source
+        source = wasi_c_source(source, manifest)
     if memory_limit is not None:
         # In the source, not only the command, so every build cache keys on it.
         define = f"#define UNI_MEMORY_LIMIT {memory_limit}ULL\n"
@@ -1772,14 +2060,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
-                                      target_cpu=target_cpu, memory_limit=wasm_limit)
+                                      target_cpu=target_cpu, memory_limit=wasm_limit, wasi=wasi)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
                                      target, optimize, native_artifact, native_lto=native_lto,
-                                     target_cpu=target_cpu)
+                                     target_cpu=target_cpu, wasi=wasi)
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
@@ -1809,7 +2097,8 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
 
-    from native_build import lto_link_options, publish_cache
+    from native_build import lto_link_options, publish_cache, resolve_native_lto
+    native_lto = resolve_native_lto(native_lto, optimize=optimize, target="native")
 
     def verify_sources():
         for path, text in source_inputs.items():
@@ -1853,7 +2142,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
                      foreign_objects=(), foreign_inputs=(), target_cpu=None,
-                     foreign_bitcode=(), bitcode_pin=None, memory_limit=None):
+                     foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1889,15 +2178,38 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # every object cache key; the default stays a portable build.
         native_common += target_cpu_option(target_cpu, target, optimize)
         if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
+        if NATIVE_THREADS: native_common += [f"-DUNI_THREADS={NATIVE_THREADS}", "-pthread"]
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
         with phase("native objects"):
+            # Release builds without LTO compile module.c as one unit: Clang
+            # inlines only within a unit, and small library calls in hot loops
+            # (core.map increment, core.text hashing and comparison) otherwise
+            # cost a frame each. Debug and LTO builds keep per-module objects.
+            whole = optimize and native_lto == "none"
             objects = build_objects(emitter, debug_dir or output, native_common,
+                                    whole_program=source if whole else None,
                                     cache_output=output if debug_dir is not None else None,
                                     link_options=link_options)
         links = []
         objects = [*objects, *foreign_objects]
+        # ThinLTO keeps per-module objects and still inlines across modules at
+        # link time; LLD's persistent backend cache then skips optimizing and
+        # code-generating modules whose bitcode and imports are unchanged.
+        # Staged builds link against a seeded copy and publish new entries
+        # with the object cache.
+        from native_build import thinlto_cache_options, thinlto_cache_entries, seed_thinlto_cache
+        from compiler_profile import active as active_profile
+        if native_lto == "thin" and debug_dir is not None:
+            seed_thinlto_cache(debug_dir, output)
+        cache_options = thinlto_cache_options(native_lto, output)
+        if cache_options:
+            # Backend jobs honour the same bound as object compiles.
+            from native_build import native_jobs
+            cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
+        cached_before = thinlto_cache_entries(output) if cache_options else set()
+        link_options = [*link_options, *cache_options]
         if native_artifact != "exe":
             dest=output/"module.so"
             links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode else []),"-lm","-o",str(dest)])
@@ -1920,6 +2232,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             else:
                 for command in links:
                     link(command)
+        if cache_options:
+            added = len(thinlto_cache_entries(output) - cached_before)
+            if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
         if foreign_inputs or foreign_bitcode:
             from native_build import tool_identity, link_tool_identity, content_key, digest_file
             receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
@@ -1970,6 +2285,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                 raise ValueError(f"Wasm memory budget of {wasm_memory_pages} pages cannot fit static data "
                                  f"and the reserved stack.\n{detail.strip()}") from error
             raise
+        if wasi:
+            from wasi_target import verify_wasi_imports
+            verify_wasi_imports(dest.read_bytes())
         artifacts.append(dest)
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()

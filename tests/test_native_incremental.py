@@ -61,7 +61,8 @@ class NativeIncrementalTests(unittest.TestCase):
         self.dep.write_text('export fn twice(n:i64)->i32 {return (n * 2) as i32}')
         self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11 as i64)}')
         self.assertEqual(len(self.compile()), 4)
-        self.assertEqual(len(self.compile(optimize=True)), 4)
+        # A release build without LTO compiles the whole program as one unit.
+        self.assertEqual(len(self.compile(optimize=True)), 1)
         self.assertEqual(self.compile(optimize=True), [])
         self.execute(22)
 

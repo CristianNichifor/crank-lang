@@ -249,12 +249,19 @@ def main():
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
+    s.add_argument("--threads", type=int, metavar="N", default=0,
+                   help="Native only: run spawns with no observable effect on N threads (caller included); default sequential")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
-    s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",
-                   help="Optional native link-time optimization through LLD (default: none)")
+    s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",
+                   help="Native link-time optimization through LLD (default: auto, which is thin for "
+                        "--release when ld.lld is on PATH and none otherwise); none compiles a release "
+                        "build as one C unit; thin keeps per-module reuse through a persistent ThinLTO "
+                        "backend cache")
     s.add_argument("--wasm-fuse-try-push", action=argparse.BooleanOptionalAction, default=None,
                    help="Immediate try-push fusion; direct Wasm only, default on")
+    s.add_argument("--wasi", action="store_true",
+                   help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm and no --release")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
@@ -364,22 +371,35 @@ def main():
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
                 if args.native_artifact is not None:
                     raise ValueError("--native-artifact requires --target native or both")
-                if args.native_lto != "none":
+                if args.native_lto not in {"auto", "none"}:
                     raise ValueError("--native-lto requires --target native or both")
                 if args.target_cpu is not None:
                     raise ValueError("--target-cpu requires --release and --target native or both")
                 from direct_wasm import build
+
+                def recompile(implicit_modules):
+                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules)
+                    if diagnostics:
+                        raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
+                    return checker
+                if checker.printed_float_widths:
+                    # Known from checking: lower and emit once, with the formatter in.
+                    from direct_wasm import FLOAT_FORMATTER_MODULE
+                    checker = recompile((FLOAT_FORMATTER_MODULE,))
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
-                                     _owned_lowering=True)
+                                     _owned_lowering=True, wasi=args.wasi, recompile=recompile)
             else:
+                import backend
                 from backend import build
+                if args.threads < 0: raise ValueError("--threads takes a count of at least 0")
+                backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
-                                     _owned_lowering=True, target_cpu=args.target_cpu,
+                                     _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
                                      foreign_bitcode=args.foreign_bitcode,
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)

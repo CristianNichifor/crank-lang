@@ -1,0 +1,18 @@
+// exit: 1
+// output: "7\nfirst failed\n"
+// Two !T results are held in let bindings before either is tried, so the
+// second call's failure must not overwrite the first one's message.
+fn pick(n: u64) -> !u64 {
+    if n == 1 { return fail("first failed") }
+    if n == 2 { return fail("second failed") }
+    return n + 4
+}
+fn main() -> !void {
+    let ok = pick(3)
+    let first = pick(1)
+    let second = pick(2)
+    print(try ok)
+    print(try move first)
+    print(try second)
+    return
+}
