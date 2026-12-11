@@ -14,7 +14,7 @@ from runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'examples/compiler-workload/main.uni'
+SOURCE = ROOT / 'examples/compiler-workload/main.crk'
 FIXTURES = [
     b'let x = 2 + 3 * 4; let y = x * 2 + 1;', b'',
     b'let x = 1; let x = 2;', b'let x = missing + 1;', b'let x = 1 + ;',

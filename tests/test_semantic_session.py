@@ -23,8 +23,8 @@ class SemanticSessionTests(unittest.TestCase):
             from frontend import Fault
             from ir import lower
             from modules import compile_path
-            path = root / 'workload/main.uni'
-            dependency = root / 'workload/lexer.uni'
+            path = root / 'workload/main.crk'
+            dependency = root / 'workload/lexer.crk'
             session = SemanticSession(max_entries=4)
             def bundle(ir):
                 fingerprint = canonical_ir_sha256(ir)
@@ -79,7 +79,7 @@ class SemanticSessionTests(unittest.TestCase):
             from compiler_profile import CompilerProfiler
             from modules import compile_path
             from ir import lower
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('type Box(comptime T:Type){value:T}\\n'
                             'fn get(comptime T:Type,b:Box(T))->T{return b.value}\\n'
                             'fn main()->i32{return get(i32,Box(i32){value:7})}')
@@ -116,7 +116,7 @@ class SemanticSessionTests(unittest.TestCase):
         self.client('''
             from unittest.mock import patch
             from semantic_session import _Snapshot
-            path = root / 'main.uni'; path.write_text('fn main()->i32{return 7}')
+            path = root / 'main.crk'; path.write_text('fn main()->i32{return 7}')
             session = SemanticSession(max_entries=1)
             init, thaw = _Snapshot.__init__, _Snapshot.thaw
             frozen, thawed = [], []
@@ -145,7 +145,7 @@ class SemanticSessionTests(unittest.TestCase):
             from affine import Affine
             from frontend import Ty
             from benchmark_semantic_session import canonical_ir_sha256
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('type Pair {left:i32,right:i32} '
                             'fn main()->i32 {let pair=Pair{left:7,right:9} return pair.left+pair.right}')
             session = SemanticSession(max_entries=1)
@@ -187,7 +187,7 @@ class SemanticSessionTests(unittest.TestCase):
             first.program.attrs['caller_poison'] = True
             record = next(iter(first.records.values()))
             record.attrs['caller_poison'] = ['record']
-            record.token.file = 'caller-mutated.uni'
+            record.token.file = 'caller-mutated.crk'
             first.binding_info.clear(); first.source_inputs.clear(); first.analysis_stats.clear()
             assert canonical_ir_sha256(snapshot) == expected
             second = session.compile(path)
@@ -210,7 +210,7 @@ class SemanticSessionTests(unittest.TestCase):
             from frontend import Fault
             from ir import ProgramIR
             from semantic_session import _Snapshot
-            path = root / 'main.uni'; source = 'fn main()->i32{return 7}'
+            path = root / 'main.crk'; source = 'fn main()->i32{return 7}'
             path.write_text(source)
             session = SemanticSession(max_entries=1)
             expected = session.compile(path).dump()
@@ -251,7 +251,7 @@ class SemanticSessionTests(unittest.TestCase):
             from direct_wasm import DirectWasmBackend
             from resource_profile import prepare_freestanding
             from benchmark_semantic_session import canonical_ir_sha256
-            path = root / 'main.uni'; path.write_text('fn main()->i32{return 7}')
+            path = root / 'main.crk'; path.write_text('fn main()->i32{return 7}')
             session = SemanticSession(max_entries=1)
             first = session.compile(path)
             expected = canonical_ir_sha256(first)
@@ -270,7 +270,7 @@ class SemanticSessionTests(unittest.TestCase):
         self.client('''
             from frontend import Fault
             session = SemanticSession(max_entries=2)
-            paths = [root / (str(i) + '.uni') for i in range(3)]
+            paths = [root / (str(i) + '.crk') for i in range(3)]
             for i, p in enumerate(paths): p.write_text('fn main()->i32{return ' + str(i) + '}')
             session.compile(paths[0]); session.compile(paths[1]); session.compile(paths[0])
             session.compile(paths[2])
@@ -299,7 +299,7 @@ class SemanticSessionTests(unittest.TestCase):
             import os
             from frontend import Fault
             session = SemanticSession()
-            entry = root / 'main.uni'; library = root / 'lib.uni'
+            entry = root / 'main.crk'; library = root / 'lib.crk'
             entry.write_text('import lib.{value}\\nfn main()->i32{return value()}')
             library.write_text('export fn value()->i32{return helper()} fn helper()->i32{return 1}')
             session.compile(entry); session.compile(entry)
@@ -331,15 +331,15 @@ class SemanticSessionTests(unittest.TestCase):
     def test_new_core_shadow_and_entry_symlink_retarget_miss(self):
         self.client('''
             session = SemanticSession()
-            entry = root / 'main.uni'
+            entry = root / 'main.crk'
             entry.write_text('import core.text.{Text}\\nfn main(){}')
             session.compile(entry); session.compile(entry)
-            shadow = root / 'core/text.uni'; shadow.parent.mkdir()
+            shadow = root / 'core/text.crk'; shadow.parent.mkdir()
             shadow.write_text('export type Text {value:i32}')
             ir = session.compile(entry)
             assert str(shadow) in ir.source_inputs
             assert session.misses == 2
-            a = root / 'a.uni'; b = root / 'b.uni'; link = root / 'link.uni'
+            a = root / 'a.crk'; b = root / 'b.crk'; link = root / 'link.crk'
             a.write_text('fn main(){}'); b.write_text(a.read_text())
             link.symlink_to(a); session.compile(link)
             link.unlink(); link.symlink_to(b); session.compile(link)
@@ -375,7 +375,7 @@ class SemanticSessionTests(unittest.TestCase):
             import sys
             session = SemanticSession()
             assert 'origins' not in sys.modules
-            path = root / 'main.uni'; path.write_text('fn main(){}')
+            path = root / 'main.crk'; path.write_text('fn main(){}')
             session.compile(path)
             import origins
             assert type(origins.__loader__).__name__ == '_PinnedLoader'
@@ -386,7 +386,7 @@ class SemanticSessionTests(unittest.TestCase):
         self.client('''
             import semantic_session
             session = SemanticSession()
-            path = root / 'main.uni'; path.write_text('fn main(){}')
+            path = root / 'main.crk'; path.write_text('fn main(){}')
             session.compile(path)
             implementation = Path(semantic_session.__file__).parent / 'ir.py'
             source = implementation.read_bytes()
@@ -409,7 +409,7 @@ class SemanticSessionTests(unittest.TestCase):
             from semantic_dependencies import DependencyChanged
             from semantic_session import _Snapshot
             session = SemanticSession(reuse_verified_discovery=False)
-            path = root / 'main.uni'; source = 'fn main()->i32{return 1}'
+            path = root / 'main.crk'; source = 'fn main()->i32{return 1}'
             path.write_text(source); session.compile(path)
             original = _Snapshot.thaw
             def mutate(self):
@@ -432,7 +432,7 @@ class SemanticSessionTests(unittest.TestCase):
             from ir import lower
             from semantic_session import _Snapshot
             session = SemanticSession()
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('fn main()->i32{return 1}'); session.compile(path)
             original = _Snapshot.thaw
             def mutate(self):
@@ -451,7 +451,7 @@ class SemanticSessionTests(unittest.TestCase):
             from unittest.mock import patch
             import semantic_session
             from frontend import Ty
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('fn main()->i32{let p = 7 return p}')
             for unpicklable in (False, True):
                 semantic_session._CREATED = False
@@ -471,7 +471,7 @@ class SemanticSessionTests(unittest.TestCase):
                 assert main is not cached and main.token is not cached.token
                 assert type(main.attrs['return']) is Ty
                 assert main.attrs['return'] is cached.attrs['return']
-                main.value = 'caller-mutated'; main.token.file = 'caller-mutated.uni'
+                main.value = 'caller-mutated'; main.token.file = 'caller-mutated.crk'
                 main.children.clear(); main.attrs.clear()
                 hit.functions.clear(); hit.binding_info.clear()
                 first.functions.clear()
@@ -485,7 +485,7 @@ class SemanticSessionTests(unittest.TestCase):
             from frontend import Fault, reject_foreign_features
             from resource_profile import prepare_freestanding
             session = SemanticSession()
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('extern "C" fn foreign_value(x:i32)->i32; fn main()->i32{unsafe {return foreign_value(1)}}')
             session.compile(path)
             ir = session.compile(path)

@@ -12,7 +12,7 @@ from modules import compile_path
 
 def warnings_of(source):
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "main.uni"
+        path = Path(directory) / "main.crk"
         path.write_text(source)
         _, checker, diagnostics, _ = compile_path(path)
     assert not diagnostics, diagnostics

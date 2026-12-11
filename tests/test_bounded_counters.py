@@ -41,10 +41,10 @@ fn main(host: Host) -> !void {
 class BoundedCounterTests(unittest.TestCase):
     def test_entry_proof_keeps_overflow_trap(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'counters.uni')
+            source = Path(tmp, 'counters.crk')
             source.write_text(SOURCE)
             out = Path(tmp, 'out')
-            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(source), '--target', 'native',
+            subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'native',
                             '--release', '--native-artifact', 'exe', '-o', str(out)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()
@@ -56,7 +56,7 @@ class BoundedCounterTests(unittest.TestCase):
                                                  (b'a', True, True), (b'', True, True)):
                 with self.subTest(data=data):
                     native = subprocess.run([str(out / 'program')], input=data, capture_output=True, timeout=30)
-                    reference = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'run', str(source)],
+                    reference = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source)],
                                                input=data, capture_output=True, timeout=60)
                     newlines = data.count(b'\n')
                     first = f'{7 + newlines} {7 + len(data)}\n'.encode()

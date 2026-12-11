@@ -1,13 +1,13 @@
 """Language server over stdio: diagnostics, definition, hover, symbols, formatting.
 
-Run: python3 uni.py lsp
+Run: python3 crank lsp
 
 Each request re-resolves and re-checks the document as an entry module with
 the real ModuleLoader and Checker. Open buffers overlay the files on disk, and
 one process-local ParseCache reuses parse trees of modules whose text did not
 change, so an edit re-parses only the edited module.
 
-References and rename also check, as entries, the unopened .uni files under
+References and rename also check, as entries, the unopened .crk files under
 the client's workspace folder (or the nearest crank.toml root) that spell
 the name; those analyses are cached by text and never published.
 
@@ -592,9 +592,9 @@ class Server:
         return resolved.parent
 
     def _workspace_analyses(self, analysis, declaring_file, name):
-        """(path, Analysis) of unopened project .uni files that may use name declared in declaring_file.
+        """(path, Analysis) of unopened project .crk files that may use name declared in declaring_file.
 
-        Every .uni file under the workspace root whose text spells name and
+        Every .crk file under the workspace root whose text spells name and
         that no open entry already analysed is checked as an entry through the
         module loader; the result is kept while the file and the declaring
         file keep their text. Hidden directories (.git, .worktrees) are skipped.

@@ -23,7 +23,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
             from unittest.mock import patch
             from frontend import native_only_feature_token
             from emitted_c import CEmissionSession
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('fn identity(comptime T:Type, x:T)->T { return x }\\n'
                             'fn main()->i32 { return identity(i32, 7) }')
             session = CEmissionSession()
@@ -59,7 +59,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
                 'extern "C" fn external(x:i32)->i32;',
                 'extern "C" allocator pool;',
             )
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             session = CEmissionSession()
             for addition in additions:
                 session.clear()
@@ -105,13 +105,13 @@ class SessionNativeEvidenceTests(unittest.TestCase):
             'fn take(comptime T:Type, a:NativeAllocator)->i32 { return 1 }\nfn main()->i32 { return 7 }',
             'type Box(comptime T:Type) { value:T, a:NativeAllocator }\nfn main()->i32 { return 7 }',
         )
-        paths = [ROOT / 'examples' / 'compiler-workload' / 'main.uni',
-                 ROOT / 'applications' / 'graph_analyzer' / 'main.uni',
-                 *sorted((ROOT / 'examples').glob('*.uni'))]
+        paths = [ROOT / 'examples' / 'compiler-workload' / 'main.crk',
+                 ROOT / 'applications' / 'graph_analyzer' / 'main.crk',
+                 *sorted((ROOT / 'examples').glob('*.crk'))]
         found = []
         with tempfile.TemporaryDirectory() as directory:
             for index, source in enumerate(sources):
-                path = Path(directory) / f'case{index}.uni'
+                path = Path(directory) / f'case{index}.crk'
                 path.write_text(source)
                 paths.append(path)
             for path in paths:

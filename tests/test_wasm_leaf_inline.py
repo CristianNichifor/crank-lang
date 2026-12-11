@@ -169,7 +169,7 @@ class InlineLeavesModule(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "main.uni"
+            path = Path(temp) / "main.crk"
             path.write_text(SOURCE)
             cls.ir = DirectWasmBackend(checked(path)).ir
 

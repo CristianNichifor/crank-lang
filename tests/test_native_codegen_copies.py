@@ -44,7 +44,7 @@ class NativeCodegenCopyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'codegen.uni'
+            path = Path(directory) / 'codegen.crk'
             path.write_text(SOURCE)
             cls.emitter = CBackend(checked(path))
             cls.source, _ = cls.emitter.generate()

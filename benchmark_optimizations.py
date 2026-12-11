@@ -62,10 +62,10 @@ def prepare_snapshots(dest, before, baseline_ref=BASELINE):
                              "sources": pins(candidate_dir)}}
     # The compiler/flags vary; the source-language workload and all its library
     # dependencies must remain identical across the Direct comparison.
-    workload = ["examples/config-arena-report.uni", *records["baseline"]["sources"],
+    workload = ["examples/config-arena-report.crk", *records["baseline"]["sources"],
                 *records["candidate"]["sources"]]
-    workload = sorted({path for path in workload if path == "examples/config-arena-report.uni"
-                       or path.startswith("core/") and path.endswith(".uni")})
+    workload = sorted({path for path in workload if path == "examples/config-arena-report.crk"
+                       or path.startswith("core/") and path.endswith(".crk")})
     for path in workload:
         if records["baseline"]["sources"].get(path) != records["candidate"]["sources"].get(path):
             raise AssertionError("Baseline/candidate language workload differs: " + path)
@@ -99,8 +99,8 @@ def build_commands(dest, candidate_fuse_try_push=False):
         snapshot = "baseline" if variant == "direct-baseline" else "candidate"
         source = dest / "snapshots" / snapshot
         parent, engine = layout(dest, variant)
-        command = [sys.executable, str(source / "uni.py"), "build",
-                   str(source / "examples/config-arena-report.uni"), "-o", str(parent / engine)]
+        command = [sys.executable, str(source / "crank"), "build",
+                   str(source / "examples/config-arena-report.crk"), "-o", str(parent / engine)]
         command += (["--target", "wasm", "--wasm-backend", "direct"] if variant.startswith("direct-")
                     else ["--target", "native", "--release", "--native-artifact", "exe",
                           "--native-lto", variant.removeprefix("native-")])

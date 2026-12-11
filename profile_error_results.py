@@ -214,12 +214,12 @@ def main():
         'sample_interval_us': 200, 'sample_runs': 8,
         'sources': {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in
                     ('direct_wasm.py', 'direct_wasm_memory.py', 'direct_wasm_io.py', 'wasm_binary.py',
-                     'benchmark_programs.py', 'examples/expression-evaluator.uni', 'examples/packet-report.uni')},
+                     'benchmark_programs.py', 'examples/expression-evaluator.crk', 'examples/packet-report.crk')},
     })
     for name, cases in [('expressions', programs.expressions()), ('packets', programs.packets())]:
         directory = out / name
         directory.mkdir()
-        backend = DirectWasmBackend(programs.frontend(root / 'examples' / (programs.SOURCES[name] + '.uni')))
+        backend = DirectWasmBackend(programs.frontend(root / 'examples' / (programs.SOURCES[name] + '.crk')))
         recorded = {}
         backend.module = RecordingModule()
         binary, _ = backend.generate()

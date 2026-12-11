@@ -12,7 +12,7 @@ from direct_wasm import build as build_direct
 from runtime import Interpreter, shortest_float_text
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests/pass/wasm-host-io.uni'
+FIXTURE = ROOT / 'tests/pass/wasm-host-io.crk'
 NODE = shutil.which('node')
 GJS = shutil.which('gjs')
 

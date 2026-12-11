@@ -22,7 +22,7 @@ class KeyPolicies(unittest.TestCase):
         self.folder=Path(temp.name)
 
     def source(self, text):
-        path=self.folder/'main.uni'; path.write_text(text)
+        path=self.folder/'main.crk'; path.write_text(text)
         return checked(path)
 
     def reject(self,text,code):
@@ -173,12 +173,12 @@ fn main(){}""",'E184')]
                 self.assertEqual(diagnostic.code,code)
                 self.assertGreater(diagnostic.token.line,0)
                 self.assertGreater(diagnostic.token.col,0)
-                self.assertEqual(Path(diagnostic.token.file),self.folder/'main.uni')
+                self.assertEqual(Path(diagnostic.token.file),self.folder/'main.crk')
                 self.assertTrue(diagnostic.token.text)
 
     def test_module_private_functions_controlled_policy_export(self):
         # Export only the policy; helper names remain module-private.
-        (self.folder/'policy.uni').write_text('module policy\n'+POLICY.replace('keypolicy IntKey','export keypolicy IntKey'))
+        (self.folder/'policy.crk').write_text('module policy\n'+POLICY.replace('keypolicy IntKey','export keypolicy IntKey'))
         ir=self.source('import policy.{IntKey}\nfn main(){ print(key_hash(IntKey,9)) }')
         lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['1'])
         self.reject('import policy.{hash_key}\nfn main(){}','E204')

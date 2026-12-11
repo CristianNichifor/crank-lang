@@ -97,7 +97,7 @@ class ForwardLoads(unittest.TestCase):
 class ForwardLoadsModule(unittest.TestCase):
     def test_mut_parameters_and_traps_match_unforwarded_code(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "main.uni"
+            path = Path(temp) / "main.crk"
             path.write_text(SOURCE)
             ir = DirectWasmBackend(checked(path)).ir
         script = ("const m=new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));"

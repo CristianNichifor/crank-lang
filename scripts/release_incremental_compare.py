@@ -6,8 +6,8 @@ the program's user-space instructions. Sources are copied into OUTPUT first, so
 the checkout is never edited. One run per step: the numbers are a first look,
 not a benchmark gate.
 
-    python3 scripts/release_incremental_compare.py examples/compiler-workload/main.uni \
-        examples/compiler-workload/parser.uni --replace OLD NEW -o SCRATCH/compare
+    python3 scripts/release_incremental_compare.py examples/compiler-workload/main.crk \
+        examples/compiler-workload/parser.crk --replace OLD NEW -o SCRATCH/compare
 
 A body-only edit keeps the common C header unchanged; an edit that adds or
 changes a signature or layout rebuilds every module by design.
@@ -25,7 +25,7 @@ MODES = {"one-unit": ["--native-lto", "none"], "thin-cached": ["--native-lto", "
 
 
 def build(entry, output, mode):
-    command = [sys.executable, str(ROOT / "uni.py"), "build", str(entry), "--target", "native",
+    command = [sys.executable, str(ROOT / "crank"), "build", str(entry), "--target", "native",
                "--release", "--native-artifact", "exe", "-o", str(output), *MODES[mode]]
     start = time.perf_counter()
     subprocess.run(command, check=True, capture_output=True, text=True, timeout=600)
@@ -46,7 +46,7 @@ def thinlto_entries(output):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("entry", help="program entry .uni file")
+    parser.add_argument("entry", help="program entry .crk file")
     parser.add_argument("edited", help="module file to edit; inside the entry's directory")
     parser.add_argument("-o", "--output", required=True, help="scratch directory, replaced")
     parser.add_argument("--replace", nargs=2, required=True, metavar=("OLD", "NEW"),

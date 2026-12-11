@@ -33,7 +33,7 @@ import modules
 root = Path(__file__).parent
 project = root / 'project'
 shutil.copytree(fixture, project)
-entry = project / 'main.uni'
+entry = project / 'main.crk'
 
 
 def bundle(result):
@@ -79,9 +79,9 @@ class BundleReuseTests(unittest.TestCase):
 
     def test_unchanged_inputs_return_the_bundle_and_every_edit_invalidates_it(self):
         self.run_client('''
-            replace('main.uni', 'import worker.{make, score}',
+            replace('main.crk', 'import worker.{make, score}',
                     'import worker.{make, score}\\nimport core.shapes.{array_sum}')
-            replace('main.uni', 'scalar_adjust(record.id)',
+            replace('main.crk', 'scalar_adjust(record.id)',
                     'scalar_adjust(record.id) + array_sum(2, [2]i32 {1, 2})')
             session = CEmissionSession()
             previous = None
@@ -121,7 +121,7 @@ class BundleReuseTests(unittest.TestCase):
             again = session.emit(entry, profile='freestanding')
             assert again.bundle_reused and bundle(again) == bundle(other)
             miss(different=False)
-            copy = project / 'copy.uni'
+            copy = project / 'copy.crk'
             copy.write_text(entry.read_text())
             moved = session.emit(copy)
             assert not moved.bundle_reused and bundle(moved) == fresh(copy)
@@ -129,18 +129,18 @@ class BundleReuseTests(unittest.TestCase):
             hit()
 
             edits = {
-                'aggregate leaf body': [('model.uni', 'State.Idle { return record.id }',
+                'aggregate leaf body': [('model.crk', 'State.Idle { return record.id }',
                                          'State.Idle { return record.id + 1 }')],
-                'interface': [('worker.uni', 'export fn score(record: Record) -> i32 {',
+                'interface': [('worker.crk', 'export fn score(record: Record) -> i32 {',
                                'export fn score(record: Record, bias: i32) -> i32 {'),
-                              ('worker.uni', 'inspect(record) + record.weight',
+                              ('worker.crk', 'inspect(record) + record.weight',
                                'inspect(record) + record.weight + bias'),
-                              ('main.uni', 'score(record)', 'score(record, 3)')],
-                'layout': [('model.uni', '    id: i32,\\n    weight: i32,\\n    state: State',
+                              ('main.crk', 'score(record)', 'score(record, 3)')],
+                'layout': [('model.crk', '    id: i32,\\n    weight: i32,\\n    state: State',
                             '    weight: i32,\\n    state: State,\\n    id: i32')],
-                'generic body': [('scalar.uni', '    let copy = value\\n    return copy',
+                'generic body': [('scalar.crk', '    let copy = value\\n    return copy',
                                   '    return value')],
-                'inferred effect': [('model.uni', 'State.Ready(value) { return record.id + value }',
+                'inferred effect': [('model.crk', 'State.Ready(value) { return record.id + value }',
                                      'State.Ready(value) { print(value); return record.id + value }')],
             }
             for name, replacements in edits.items():
@@ -150,14 +150,14 @@ class BundleReuseTests(unittest.TestCase):
                 hit()
 
             # A comment moves no declaration, yet it is a different input.
-            replace('scalar.uni', 'export fn identity', '// provenance\\nexport fn identity')
+            replace('scalar.crk', 'export fn identity', '// provenance\\nexport fn identity')
             miss(different=False)
             hit()
 
             # A new local file ahead of the builtin changes a negative probe.
-            shadow = project / 'core' / 'shapes.uni'
+            shadow = project / 'core' / 'shapes.crk'
             shadow.parent.mkdir()
-            shadow.write_text((Path(modules.__file__).parent / 'core' / 'shapes.uni')
+            shadow.write_text((Path(modules.__file__).parent / 'core' / 'shapes.crk')
                               .read_text().replace('result += value', 'result += value + 1'))
             miss()
             hit()
@@ -166,14 +166,14 @@ class BundleReuseTests(unittest.TestCase):
             hit()
 
             # A failed request publishes nothing and keeps the last success.
-            good = (project / 'worker.uni').read_text()
-            replace('worker.uni', 'identity(i32, seed + 2)', 'identity(i32, "invalid")')
+            good = (project / 'worker.crk').read_text()
+            replace('worker.crk', 'identity(i32, seed + 2)', 'identity(i32, "invalid")')
             assert diagnostic(lambda: session.emit(entry)) == diagnostic(fresh)
-            (project / 'worker.uni').write_text(good)
+            (project / 'worker.crk').write_text(good)
             hit()
-            (project / 'scalar.uni').rename(project / 'scalar.away')
+            (project / 'scalar.crk').rename(project / 'scalar.away')
             assert diagnostic(lambda: session.emit(entry)) == diagnostic(fresh)
-            (project / 'scalar.away').rename(project / 'scalar.uni')
+            (project / 'scalar.away').rename(project / 'scalar.crk')
             hit()
 
             # Runtime headers the backend reads are inputs, too.

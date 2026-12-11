@@ -39,7 +39,7 @@ def environment(dest):
 
 def build_commands(dest, tools):
     dest = dest.resolve()
-    uni = [sys.executable, str(ROOT/'uni.py'), 'build', str(ROOT/'examples/config-arena-report.uni')]
+    uni = [sys.executable, str(ROOT/'crank'), 'build', str(ROOT/'examples/config-arena-report.crk')]
     ports = ROOT/'benchmarks/config-arena'
     missing = [str(ports/name) for name in ('main.c','main.rs','main.go','main.zig') if not (ports/name).is_file()]
     if missing:
@@ -93,16 +93,16 @@ def workloads():
 
 def sources():
     paths = [ROOT/'c_arena_runtime.h', ROOT/'benchmark_rss.py', ROOT/'benchmark_rss.c', ROOT/'tests/test_benchmark_rss.py', ROOT/'tests/test_config_rss.py', *ROOT.glob('*.py'), *ROOT.glob('*.h'), *ROOT.glob('*.mjs'),
-             *ROOT.glob('core/*.uni'), *ROOT.glob('benchmarks/config-arena/main.*'), *ROOT.glob('benchmarks/config-arena/*.mjs'),
-             ROOT/'examples/config-arena-report.uni', ROOT/'tests/test_config_program.py',
+             *ROOT.glob('core/*.crk'), *ROOT.glob('benchmarks/config-arena/main.*'), *ROOT.glob('benchmarks/config-arena/*.mjs'),
+             ROOT/'examples/config-arena-report.crk', ROOT/'tests/test_config_program.py',
              *ROOT.glob('examples/config/*.cfg'), ROOT/'tests/test_config_benchmarks.py', ROOT/'tests/test_config_hashed.py', ROOT/'tests/test_config_hashed_harness.py', ROOT/'tests/test_config_arena_harness.py', ROOT/'tests/test_nested_arena_domains.py', ROOT/'tests/test_arena_domains.py', ROOT/'tests/test_config_arena.py', ROOT/'tests/test_config_arena_index.py', ROOT/'tests/test_config_arena_ab.py', ROOT/'tests/test_config_arena_counters.py', ROOT/'tests/test_arena_bytebuf.py', ROOT/'docs/ARENA-COLLECTIONS.md', ROOT/'docs/ARENAS.md',
              ROOT/'benchmarks/config-arena/README.md', ROOT/'docs/CONFIG-ARENA.md',
              ROOT/'tests/test_fixed_region.py', ROOT/'tests/test_fixed_region_boundaries.py', ROOT/'tests/test_allocators.py', ROOT/'tests/test_key_policies.py',
-             ROOT/'tests/pass/fixed-region.uni', ROOT/'tests/pass/allocator-authority.uni', ROOT/'tests/pass/key-policy.uni', ROOT/'tests/support/fixed-region-collections.uni',
+             ROOT/'tests/pass/fixed-region.crk', ROOT/'tests/pass/allocator-authority.crk', ROOT/'tests/pass/key-policy.crk', ROOT/'tests/support/fixed-region-collections.crk',
              ROOT/'docs/FIXED-REGIONS.md', ROOT/'docs/ALLOCATOR-AUTHORITY.md', ROOT/'docs/KEY-POLICIES.md',
              ROOT/'native_build.py', ROOT/'tests/test_native_incremental.py', ROOT/'docs/native-incremental.md',
              ROOT/'tests/test_readonly_owners.py', ROOT/'tests/test_owning_key_policies.py',
-             ROOT/'examples/owning-key-policies.uni']
+             ROOT/'examples/owning-key-policies.crk']
     return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted(set(paths))}
 
 

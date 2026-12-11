@@ -32,7 +32,7 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
             from origins import Origins
             import ir as lowering
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             original = ('fn alpha(x:i32)->i32 { return x+1 }\n'
                         'fn beta(x:i32)->i32 { return x*2 }\n'
                         'fn gamma()->i32 { return 7 }\n')
@@ -130,7 +130,7 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
             from incremental_functions import FunctionReuseSession
             from origins import Origins
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             source = ('fn identity(comptime T:Type,x:T)->T { return x }\n'
                       'fn wrapper(x:i32)->i32 { return identity(i32,x) }\n'
                       'fn bump(comptime T:Type,a:mut T,b:T)->T { a+=b return a }\n'
@@ -230,7 +230,7 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
             from origins import Origins
             import ir as lowering
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             ordinary = ('fn leaf(x:i32)->i32 { return x+1 }\n'
                         'fn view_passthrough(s:[]u8)->[]u8 { return s }\n'
                         'fn owner()->!Buffer(u8) { return buffer_fill(1,7 as u8) }\n')

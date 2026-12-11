@@ -8,7 +8,7 @@ from frontend import lex
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = ROOT / "selfhost" / "driver.uni"
+DRIVER = ROOT / "selfhost" / "driver.crk"
 KINDS = ["space", "comment", "nl", "number", "string", "id", "op", "bad", "eof"]
 VECTORS = [
     "",
@@ -32,7 +32,7 @@ class SelfhostLexerTests(unittest.TestCase):
                 self.assertTrue(all(token.kind != "bad" or token.text for token in expected))
                 self.assertTrue(all(d.code == "E001" for d in diagnostics))
                 run = subprocess.run(
-                    [sys.executable, str(ROOT / "uni.py"), "run", str(DRIVER)],
+                    [sys.executable, str(ROOT / "crank"), "run", str(DRIVER)],
                     input=source.encode("ascii"), capture_output=True, cwd=ROOT, timeout=10,
                 )
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
@@ -51,7 +51,7 @@ class SelfhostLexerTests(unittest.TestCase):
                        b'"escape \\\xc3"'):
             with self.subTest(source=source):
                 run = subprocess.run(
-                    [sys.executable, str(ROOT / "uni.py"), "run", str(DRIVER)],
+                    [sys.executable, str(ROOT / "crank"), "run", str(DRIVER)],
                     input=source, capture_output=True, cwd=ROOT, timeout=10,
                 )
                 self.assertNotEqual(run.returncode, 0)
@@ -59,7 +59,7 @@ class SelfhostLexerTests(unittest.TestCase):
 
     def test_source_limit_is_enforced(self):
         run = subprocess.run(
-            [sys.executable, str(ROOT / "uni.py"), "run", str(DRIVER)],
+            [sys.executable, str(ROOT / "crank"), "run", str(DRIVER)],
             input=b"x" * (1024 * 1024 + 1), capture_output=True, cwd=ROOT, timeout=10,
         )
         self.assertNotEqual(run.returncode, 0)

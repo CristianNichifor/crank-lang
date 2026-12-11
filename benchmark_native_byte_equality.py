@@ -28,7 +28,7 @@ REVISIONS = ('baseline', 'candidate')
 BACKENDS = (*REVISIONS, 'c')
 CORPUS_FILES = (
     'benchmark_config.py', 'benchmarks/config/main.c', 'tests/test_config_program.py',
-    'examples/config/sample.cfg', 'examples/config/malformed.cfg', 'examples/config-report.uni',
+    'examples/config/sample.cfg', 'examples/config/malformed.cfg', 'examples/config-report.crk',
     'benchmark_programs_wasm.mjs', 'wasm-runtime.mjs', 'profile_config_native.py',
     'profile_config_reference.py',
 )
@@ -108,8 +108,8 @@ def build_native(source, dest, tools, module):
 
 def build_wasm(source, dest, tools, backend, wire, expected):
     flags = ['--wasm-backend', 'direct'] if backend == 'direct-wasm' else ['--release']
-    args = [tools['python']['path'], '-B', str(source/'uni.py'), 'build',
-            str(source/'examples/config-report.uni'), '--target', 'wasm', *flags, '-o', str(dest)]
+    args = [tools['python']['path'], '-B', str(source/'crank'), 'build',
+            str(source/'examples/config-report.crk'), '--target', 'wasm', *flags, '-o', str(dest)]
     run(args, cwd=source)
     wasm = dest/'module.wasm'
     check = [tools['node']['path'], *bench.NODE_FLAGS, str(source/'benchmark_programs_wasm.mjs'), str(wasm)]

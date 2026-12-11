@@ -1,5 +1,5 @@
-/* fmt-ints twin of main.uni; the round count arrives on stdin. Argument: "hand" (two digits per step, the
-   same kernel as core/format_digits.uni) or "snprintf" (snprintf "%llu"). */
+/* fmt-ints twin of main.crk; the round count arrives on stdin. Argument: "hand" (two digits per step, the
+   same kernel as core/format_digits.crk) or "snprintf" (snprintf "%llu"). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

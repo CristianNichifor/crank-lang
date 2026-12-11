@@ -55,7 +55,7 @@ class MembershipDiagnosticTests(unittest.TestCase):
 
 class AstCopyFastPathTests(unittest.TestCase):
     def graph(self):
-        token = Token("id", "value", 0, 5, 1, 1, "source.uni")
+        token = Token("id", "value", 0, 5, 1, 1, "source.crk")
         shared_list = [1, "two"]
         shared_dict = {"items": shared_list}
         leaf = Node("name", token, "value", attrs={"resolved": Ty("i32"), "meta": shared_dict})

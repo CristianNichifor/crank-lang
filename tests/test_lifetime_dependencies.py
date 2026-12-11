@@ -84,7 +84,7 @@ class ScheduleTests(unittest.TestCase):
         cls.folder = Path(temp.name)
 
     def schedule(self, text, name='main'):
-        path = self.folder / 'p.uni'
+        path = self.folder / 'p.crk'
         path.write_text(text)
         ir = checked(path)
         fn = next(f for k, f in ir.functions.items() if k.endswith(name))

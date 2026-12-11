@@ -95,7 +95,7 @@ class LiteralShiftTests(unittest.TestCase):
                     self.assertEqual([d.code for d in diagnostics], ['E103'])
 
     def test_shift_order_in_addressable_storage(self):
-        source = (FIXTURES / 'literal-shift-effects.uni').read_text() + """
+        source = (FIXTURES / 'literal-shift-effects.crk').read_text() + """
             export fn checked(x: i32) -> i32 { return bad_count(x) catch 42 }
             export fn negative(x: i32) -> i32 { return bad_negative(x) catch 21 }
             export fn effects(x: i32) -> i32 {

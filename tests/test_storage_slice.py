@@ -21,21 +21,21 @@ class StorageSliceTests(unittest.TestCase):
         self.directory = Path(temp.name)
 
     def module(self, source):
-        path = self.directory / 'main.uni'
+        path = self.directory / 'main.crk'
         path.write_text('import "core:owned_list"\n' + source)
         return checked(path)
 
     def test_storage_collections_example_exact_output(self):
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'examples/storage-collections.uni'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'examples/storage-collections.crk'],
                              capture_output=True, timeout=60)
         self.assertEqual((run.returncode, run.stdout), (0, b'123\n'), run.stderr.decode())
         lines = []
-        vm = Interpreter(checked(ROOT / 'examples/storage-collections.uni'), lambda text: lines.append(text))
+        vm = Interpreter(checked(ROOT / 'examples/storage-collections.crk'), lambda text: lines.append(text))
         vm.run('main')
         self.assertEqual((lines, vm.live), (['123'], 0))
 
     def test_owning_rows_example_exact_output(self):
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'examples/owning-rows.uni'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'examples/owning-rows.crk'],
                              capture_output=True, timeout=60)
         self.assertEqual((run.returncode, run.stdout), (0, (
             b'rows 3 capacity 4 live 4\npass 1 score 40\npass 2 score 40\nfull, live 0\n'
@@ -105,7 +105,7 @@ class StorageSliceTests(unittest.TestCase):
     def test_interpreter_adoption_keeps_the_slab_and_fails_without_mutation(self):
         # Adopting a legacy buffer is metadata-only: no-op grow, pop, push and a
         # failed grow keep the same backing object and its committed values.
-        path = self.directory / 'adopt.uni'
+        path = self.directory / 'adopt.crk'
         path.write_text("""
             import "core:bytebuf"
             fn legacy()->!Buffer(u8) {

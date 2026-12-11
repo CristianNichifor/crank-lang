@@ -79,12 +79,12 @@ class TryPushTests(unittest.TestCase):
     def test_flag_is_validated_and_cli_misuse_preserves_output(self):
         ir=self.compile('fn main(){}')
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);output=root/'output';source=root/'input.uni'
+            root=Path(temporary);output=root/'output';source=root/'input.crk'
             source.write_text('fn main(){}')
             for invalid in (None,1,'yes'):
                 with self.assertRaises(ValueError):build_direct(ir,output,fuse_try_push=invalid)
                 self.assertFalse(output.exists())
-            cli=Path(__file__).resolve().parents[1]/'uni.py'
+            cli=Path(__file__).resolve().parents[1]/'crank'
             for options in ([],['--target','native'],['--target','wasm'],['--target','both','--wasm-backend','direct']):
                 run=subprocess.run([sys.executable,cli,'build',source,'-o',output,
                                     '--wasm-fuse-try-push',*options],capture_output=True,timeout=30)

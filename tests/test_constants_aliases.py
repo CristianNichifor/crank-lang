@@ -9,17 +9,17 @@ import unittest
 from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = (ROOT / "tests/pass/const-alias.uni", ROOT / "tests/pass/const-export/main.uni",
-            ROOT / "tests/pass/const-shadow/main.uni")
+FIXTURES = (ROOT / "tests/pass/const-alias.crk", ROOT / "tests/pass/const-export/main.crk",
+            ROOT / "tests/pass/const-shadow/main.crk")
 REJECTS = {
-    "const-call-initialiser.uni": "E705",
-    "const-string-type.uni": "E705",
-    "const-overflow.uni": "E706",
-    "const-divide-by-zero.uni": "E706",
-    "const-cycle.uni": "E707",
-    "const-capability-type.uni": "E708",
-    "type-alias-cycle.uni": "E709",
-    "const-declared-type.uni": "E103",
+    "const-call-initialiser.crk": "E705",
+    "const-string-type.crk": "E705",
+    "const-overflow.crk": "E706",
+    "const-divide-by-zero.crk": "E706",
+    "const-cycle.crk": "E707",
+    "const-capability-type.crk": "E708",
+    "type-alias-cycle.crk": "E709",
+    "const-declared-type.crk": "E103",
 }
 
 
@@ -48,12 +48,12 @@ class ConstantAliasTests(unittest.TestCase):
                 self.check_four_backends(fixture)
 
     def test_private_constant_is_not_importable(self):
-        checked = run(sys.executable, "uni.py", "check", ROOT / "tests/reject/const-private-import/main.uni")
+        checked = run(sys.executable, "crank", "check", ROOT / "tests/reject/const-private-import/main.crk")
         self.assertIn("E204", checked.stdout + checked.stderr)
 
     def check_four_backends(self, FIXTURE):
         with tempfile.TemporaryDirectory() as temp:
-            interpreter = run(sys.executable, "uni.py", "run", FIXTURE)
+            interpreter = run(sys.executable, "crank", "run", FIXTURE)
             self.assertEqual(interpreter.returncode, 0, interpreter.stdout + interpreter.stderr)
             expected = interpreter.stdout.splitlines()[0]
             outputs = {}
@@ -61,7 +61,7 @@ class ConstantAliasTests(unittest.TestCase):
                                  ("clang-wasm", ["--target", "wasm", "--wasm-backend", "clang"]),
                                  ("direct-wasm", ["--target", "wasm", "--wasm-backend", "direct"])):
                 out = Path(temp) / label
-                built = run(sys.executable, "uni.py", "build", *flags, "-o", out, FIXTURE)
+                built = run(sys.executable, "crank", "build", *flags, "-o", out, FIXTURE)
                 self.assertEqual(built.returncode, 0, label + built.stdout + built.stderr)
                 ran = run(out / "program") if label == "native" else run("node", "wasm-call.mjs", out, "__run")
                 self.assertEqual(ran.returncode, 0, label + ran.stderr)

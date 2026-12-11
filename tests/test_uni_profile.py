@@ -12,8 +12,8 @@ import alloc_profile
 import backend
 from modules import compile_path
 
-PROGRAM = ROOT / "tests" / "fixtures" / "alloc-profile.uni"
-ARENA = ROOT / "examples" / "arena-buffers.uni"
+PROGRAM = ROOT / "tests" / "fixtures" / "alloc-profile.crk"
+ARENA = ROOT / "examples" / "arena-buffers.crk"
 
 
 class AllocationProfileTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class AllocationProfileTests(unittest.TestCase):
                           reserve["peak_live_bytes"]), (1, 48, 1, 48))
         fill = sites[(6, "main", "buffer_fill")]
         self.assertEqual((fill["allocations"], fill["bytes_allocated"], fill["frees"]), (1, 10, 1))
-        self.assertTrue(all(row["file"].endswith("alloc-profile.uni") for row in report["sites"]))
+        self.assertTrue(all(row["file"].endswith("alloc-profile.crk") for row in report["sites"]))
 
     def test_native_agrees_with_interpreter(self):
         for program in (PROGRAM, ARENA):
@@ -67,7 +67,7 @@ class AllocationProfileTests(unittest.TestCase):
 
 class ProfileCommandTests(unittest.TestCase):
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, str(ROOT / "uni.py"), "profile", *args], check=True,
+        return subprocess.run([sys.executable, str(ROOT / "crank"), "profile", *args], check=True,
                               capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
 
     def test_alloc_json_schema(self):

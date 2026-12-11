@@ -24,7 +24,7 @@ from ir import Lowerer
 from liveness_sidecar import _ScalarBody
 
 
-path = root / 'main.uni'
+path = root / 'main.crk'
 source = ('fn alpha(x:i32)->i32 { let n=x-1 return n }\n'
           'fn beta(x:i32)->i32 { return x*2147483647 }\n'
           # Division keeps this driver outside the compact replay grammar.

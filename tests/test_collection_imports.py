@@ -12,7 +12,7 @@ import modules
 import resolver_freshness as freshness
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests/pass/collection-imports.uni'
+FIXTURE = ROOT / 'tests/pass/collection-imports.crk'
 EXPECTED = ['2', '105', 'true', '63', '42', '1', '1', '0']
 REJECTED = {
     'collection-malformed': 'E290', 'collection-selective': 'E290',
@@ -57,14 +57,14 @@ class CollectionImportTests(unittest.TestCase):
     def test_four_backends_agree_on_the_fixture(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             run = subprocess.run(
-                [sys.executable, ROOT / 'uni.py', 'run', FIXTURE, '--backend', backend],
+                [sys.executable, ROOT / 'crank', 'run', FIXTURE, '--backend', backend],
                 capture_output=True, text=True, timeout=300)
             self.assertEqual((run.returncode, run.stdout.splitlines()[:len(EXPECTED)]),
                              (0, EXPECTED), (backend, run.stderr))
 
     def test_reject_fixtures_report_their_stable_codes(self):
         for name, code in REJECTED.items():
-            path = ROOT / 'tests/reject' / f'{name}.uni'
+            path = ROOT / 'tests/reject' / f'{name}.crk'
             self.assertEqual(path.read_text().splitlines()[0], f'// expect: {code}')
             with self.assertRaises(Fault, msg=name) as caught:
                 checked(path)
@@ -74,36 +74,36 @@ class CollectionImportTests(unittest.TestCase):
         from backend import CBackend
         from direct_wasm import DirectWasmBackend
         def emitted(source):
-            ir = checked(self.write('main.uni', source))
+            ir = checked(self.write('main.crk', source))
             return CBackend(ir).generate(), DirectWasmBackend(ir).generate()
         self.assertEqual(emitted(QUALIFIED), emitted(SELECTIVE))
 
     def test_base_and_core_name_one_module(self):
-        path = self.write('main.uni', 'import "base:pool"\nimport "core:pool" as hosted\nfn main() {}\n')
+        path = self.write('main.crk', 'import "base:pool"\nimport "core:pool" as hosted\nfn main() {}\n')
         loader = modules.ModuleLoader()
         loader.discover(path)
-        self.assertEqual([p.name for p in loader.modules], ['main.uni', 'pool.uni'])
+        self.assertEqual([p.name for p in loader.modules], ['main.crk', 'pool.crk'])
 
     def test_collection_import_ignores_a_local_file_and_records_no_probe(self):
         (self.folder / 'core').mkdir()
-        self.write('core/bytebuf.uni', 'export fn with_capacity(n: usize) -> i32 { return 0 }\n')
-        entry = self.write('main.uni', QUALIFIED)
+        self.write('core/bytebuf.crk', 'export fn with_capacity(n: usize) -> i32 { return 0 }\n')
+        entry = self.write('main.crk', QUALIFIED)
         record = freshness.capture_resolution(entry)
         self.assertEqual([(i.module, i.symbols, i.probes) for i in record.imports],
                          [('core:bytebuf', (), ()), ('base:views', (), ())])
         self.assertEqual(Path(record.imports[0].resolved_path),
-                         (modules.BUNDLED_CORE / 'bytebuf.uni').resolve())
+                         (modules.BUNDLED_CORE / 'bytebuf.crk').resolve())
         record.revalidate()
         checked(entry)
 
     def test_semantic_session_reuses_a_collection_import_program(self):
-        self.write('main.uni', QUALIFIED)
+        self.write('main.crk', QUALIFIED)
         client = self.write('client.py', textwrap.dedent('''
             from pathlib import Path
             from semantic_session import SemanticSession
             from benchmark_semantic_session import canonical_ir_sha256
             from conformance import checked
-            entry = Path(__file__).parent / 'main.uni'
+            entry = Path(__file__).parent / 'main.crk'
             session = SemanticSession(max_entries=2)
             fresh = canonical_ir_sha256(checked(entry))
             assert canonical_ir_sha256(session.compile(entry)) == fresh

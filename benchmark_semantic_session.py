@@ -53,7 +53,7 @@ EMITTED_C_ARTIFACT_RSS_SCOPE = (
 def expected_workload_lines(requested_lines, modules):
     """Return the generator's newline-count for its exact arithmetic source shape."""
     rows = max(1, (requested_lines - 12 - modules * 8) // (modules * 3))
-    # generic.uni contributes 2; each worker contributes 7+3*rows; main contributes
+    # generic.crk contributes 2; each worker contributes 7+3*rows; main contributes
     # 6+2*modules newline characters. The generator's trailing newline is counted.
     return 8 + modules * (9 + 3 * rows)
 
@@ -521,7 +521,7 @@ def validate_emitted_worker(record, reference=None):
                 raise ValueError('Invalid or timed emitted-C cold setup')
             before, after = seed['sources'], record['samples'][0]['sources']
             changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
-            if changed != (set() if scenarios == ('unchanged',) else {'worker0.uni'}) or before.keys() != after.keys():
+            if changed != (set() if scenarios == ('unchanged',) else {'worker0.crk'}) or before.keys() != after.keys():
                 raise ValueError('Emitted-C target sources differ from the cold seed unexpectedly')
             target = record['samples'][0]
             counters = target['reuse_counters']

@@ -235,7 +235,7 @@ class IndexBehaviorTests(unittest.TestCase):
         source = REPORT.read_text().replace('arena(67108864)', 'arena(4194304)')
         self.assertIn('arena(4194304)', source)
         source += '\nexport fn live()->usize {return live_allocations()}\n'
-        path = self.folder / 'guest-report.uni'
+        path = self.folder / 'guest-report.crk'
         path.write_text(source)
         ir = checked(path)
         encoded = [(wire.hex(), *(lambda e: (e[0], e[1].hex()))(oracle(wire)))
@@ -264,7 +264,7 @@ class IndexBehaviorTests(unittest.TestCase):
         for name, wire in SWEEP.items():
             with self.subTest(name=name):
                 expected = expected_probe(wire)
-                path = self.folder / f'sweep-{name}.uni'
+                path = self.folder / f'sweep-{name}.crk'
                 path.write_text(probe_source(wire))
                 ir = checked(path)
                 native = self.folder / f'sweep-{name}-native'

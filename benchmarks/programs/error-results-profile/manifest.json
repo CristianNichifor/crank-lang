@@ -7,8 +7,8 @@
       "direct_wasm_io.py": "2a67d7388a5be11d2fa2dcb62788f5c8db09c795821c42defcf619ddd16a701a",
       "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
       "benchmark_programs.py": "81e3d9bb13d3765768f65c3b3bac41209cdb6bf85ca06d3d02d3a0df4dd8065c",
-      "examples/expression-evaluator.uni": "5b24f67541c362d232b54b0b0a2596c539ea88a40a9404a8f4c326c82cea55da",
-      "examples/packet-report.uni": "7814d81a08816dda6da6169e0bae0e5cae922d7d81ae6843c3208618206dcf2c"
+      "examples/expression-evaluator.crk": "5b24f67541c362d232b54b0b0a2596c539ea88a40a9404a8f4c326c82cea55da",
+      "examples/packet-report.crk": "7814d81a08816dda6da6169e0bae0e5cae922d7d81ae6843c3208618206dcf2c"
     },
     "workloads": {
       "expressions": {
@@ -31,8 +31,8 @@
       "direct_wasm_io.py": "2a67d7388a5be11d2fa2dcb62788f5c8db09c795821c42defcf619ddd16a701a",
       "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
       "benchmark_programs.py": "81e3d9bb13d3765768f65c3b3bac41209cdb6bf85ca06d3d02d3a0df4dd8065c",
-      "examples/expression-evaluator.uni": "5b24f67541c362d232b54b0b0a2596c539ea88a40a9404a8f4c326c82cea55da",
-      "examples/packet-report.uni": "7814d81a08816dda6da6169e0bae0e5cae922d7d81ae6843c3208618206dcf2c"
+      "examples/expression-evaluator.crk": "5b24f67541c362d232b54b0b0a2596c539ea88a40a9404a8f4c326c82cea55da",
+      "examples/packet-report.crk": "7814d81a08816dda6da6169e0bae0e5cae922d7d81ae6843c3208618206dcf2c"
     },
     "workloads": {
       "expressions": {

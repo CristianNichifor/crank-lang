@@ -1,4 +1,4 @@
-"""uni.py fix-imports: rewrite selective core.* imports into qualified collection imports.
+"""crank fix-imports: rewrite selective core.* imports into qualified collection imports.
 
 `import core.text.{Text,len}` becomes `import "core:text"`, every use of a selected
 name is qualified (text.Text, text.len(value)) and value.len() calls of a

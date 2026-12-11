@@ -1,6 +1,6 @@
 """Deterministic local modules with selective imports and private declarations.
 
-`import math.{sum}` loads math.uni relative to the importing file. Only `export`
+`import math.{sum}` loads math.crk relative to the importing file. Only `export`
 declarations are importable; private helpers receive a module-qualified identity.
 """
 from pathlib import Path
@@ -29,7 +29,7 @@ def source_file(stem, observe=None):
     return (legacy, True) if legacy_is_file else (target, False)
 
 
-_BASE_ATOMIC = source_file(Path(__file__).parent / "base" / "atomic")[0].resolve()
+_BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.crk").resolve()
 from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
 from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
@@ -285,17 +285,19 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     if ':' in module_name:
         collection, module_path = module_name.split(':', 1)
         root = COLLECTION_ROOTS.get(collection) or named()[collection]
-        return source_file(root.joinpath(*module_path.split('/')))[0]
+        stem = root.joinpath(*module_path.split('/'))
+        # The bundled library is all .crk; only a named root may still hold .uni.
+        return stem.with_suffix(SOURCE_SUFFIX) if collection in COLLECTION_ROOTS else source_file(stem)[0]
     target, local_is_file = source_file(Path(importer).parent.joinpath(*module_name.split('.')), observe)
     if not local_is_file and module_name.startswith(("core.", "base.")):
-        target = source_file(Path(__file__).parent.joinpath(*module_name.split('.')))[0]
+        target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
     return target
 
 
 class DeprecationSink:
     """Deprecation warnings of every ModuleLoader.discover while installed.
 
-    uni.py installs one per command, so E806 and E808 come from the compile the
+    crank installs one per command, so E806 and E808 come from the compile the
     command runs anyway instead of a second discover. E807 needs a lexical pass
     over every source, so it is collected only when exports is set.
     """
@@ -386,7 +388,7 @@ class ModuleLoader:
         found.extend(Diagnostic(
             "E808", f"Method call syntax value.{method}(...) is deprecated", token,
             f"Call the function by name with the value as its first argument: "
-            f"{method}(value, ...) or namespace.{method}(value, ...); uni.py fix-imports --calls rewrites them")
+            f"{method}(value, ...) or namespace.{method}(value, ...); crank fix-imports --calls rewrites them")
             for token, method in self.method_calls)
         return found
     def _import_deprecations(self):
@@ -394,7 +396,7 @@ class ModuleLoader:
             "E806", f"Selective import of {module_name} is deprecated", token,
             f'Write import "core:{module_name.removeprefix("core.").replace(".", "/")}" and qualify the names: '
             + ", ".join(f'{module_name.rsplit(".", 1)[-1]}.{name}' for name in names)
-            + "; uni.py fix-imports rewrites the file")
+            + "; crank fix-imports rewrites the file")
             for token, module_name, names in self.selective_core_imports]
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
@@ -885,7 +887,7 @@ class ModuleLoader:
                 self.visit(path,entry=True)
                 self.adapt_entry()
                 self.implicit_symbols = {
-                    name: self.visit(source_file(BUNDLED_CORE.parent.joinpath(*name.split('.')))[0])
+                    name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX))
                     for name in implicit_modules}
         finally:
             if DEPRECATION_SINK is not None:

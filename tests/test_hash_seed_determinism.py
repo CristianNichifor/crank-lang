@@ -16,7 +16,7 @@ from direct_wasm import build
 import backend
 import tempfile
 root = Path(sys.argv[1])
-for path in sorted((root / "tests" / "reject").glob("*.uni")):
+for path in sorted((root / "tests" / "reject").glob("*.crk")):
     try:
         diagnostics = compile_path(path)[2]
     except Exception as error:
@@ -47,7 +47,7 @@ def run(seed, programs):
 
 class HashSeedDeterminismTests(unittest.TestCase):
     def test_diagnostics_c_and_wasm_are_identical_across_hash_seeds(self):
-        programs = ("map.uni", "enums.uni", "generic-data-values.uni", "numeric-boundaries.uni")
+        programs = ("map.crk", "enums.crk", "generic-data-values.crk", "numeric-boundaries.crk")
         outputs = {seed: run(seed, programs) for seed in SEEDS}
         first = outputs[SEEDS[0]]
         self.assertGreater(first.count(b"\n"), 100)

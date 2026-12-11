@@ -36,7 +36,7 @@ class ScalarCTestCase(unittest.TestCase):
         self.output = self.root / 'out'
 
     def compile(self, source):
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(source)
         _, checker, diagnostics, _ = compile_path(path)
         if diagnostics:
@@ -132,7 +132,7 @@ class ScalarCContractTests(ScalarCTestCase):
             verify_ir(malformed)
 
     def test_module_visibility_does_not_create_guest_export_adapter(self):
-        (self.root / 'dep.uni').write_text('export ' + DECL)
+        (self.root / 'dep.crk').write_text('export ' + DECL)
         ir = self.compile('import dep.{foreign_value}\n'
                           'fn main()->i32 {unsafe {return foreign_value(3)}}')
         self.assertEqual(len(ir.foreign_functions), 1)
@@ -143,33 +143,33 @@ class ScalarCContractTests(ScalarCTestCase):
         self.assertNotIn('foreign_value', ir.exports)
         _, manifest = CBackend(ir).generate()
         self.assertNotIn('foreign_value', manifest)
-        (self.root / 'dep.uni').write_text(DECL)
+        (self.root / 'dep.crk').write_text(DECL)
         self.reject('import dep.{foreign_value}\nfn main() {}')
 
     def test_conflicting_c_signatures_across_modules_reject(self):
-        (self.root / 'first.uni').write_text(DECL +
+        (self.root / 'first.crk').write_text(DECL +
             'export fn first()->i32 {unsafe {return foreign_value(1)}}')
-        (self.root / 'second.uni').write_text(
+        (self.root / 'second.crk').write_text(
             'extern "C" fn foreign_value(x:i64)->i32;'
             'export fn second()->i32 {unsafe {return foreign_value(2)}}')
         diagnostic = self.reject('''import first.{first}
             import second.{second}
             fn main()->i32 {return first()+second()}''', 'Conflicting', 'E210')
-        self.assertIn('first.uni', diagnostic.hint)
-        self.assertIn('second.uni', diagnostic.token.file)
+        self.assertIn('first.crk', diagnostic.hint)
+        self.assertIn('second.crk', diagnostic.token.file)
 
     def test_conflicting_c_slice_write_qualifiers_across_modules_reject(self):
-        (self.root / 'readonly.uni').write_text(
+        (self.root / 'readonly.crk').write_text(
             'extern "C" fn exchange(bytes:[]u8)->void; '
             'export fn read()->i32 {unsafe {exchange([1]u8{0}) return 0}}')
-        (self.root / 'mutable.uni').write_text(
+        (self.root / 'mutable.crk').write_text(
             'extern "C" fn exchange(bytes:mut []u8)->void; '
             'export fn write()->i32 {mut b=[1]u8{0} unsafe {exchange(mut b) return 0}}')
         diagnostic = self.reject('''import readonly.{read}
             import mutable.{write}
             fn main()->i32 {return read()+write()}''', 'Conflicting', 'E210')
-        self.assertIn('readonly.uni', diagnostic.hint)
-        self.assertIn('mutable.uni', diagnostic.token.file)
+        self.assertIn('readonly.crk', diagnostic.hint)
+        self.assertIn('mutable.crk', diagnostic.token.file)
 
     def test_foreign_unknown_effect_propagates_through_safe_generic_and_recursive_helpers(self):
         from benchmark_borrowing import audit_read_kernel
@@ -221,7 +221,7 @@ class ScalarCContractTests(ScalarCTestCase):
                         self.assertEqual(self.snapshot(), before)
 
     def test_cli_unsupported_targets_fail_without_clang_and_preserve_output(self):
-        source = self.root / 'input.uni'
+        source = self.root / 'input.crk'
         source.write_text(DECL + 'fn main() {}')
         self.output.mkdir()
         (self.output / 'sentinel').write_bytes(b'preserve me')
@@ -233,7 +233,7 @@ class ScalarCContractTests(ScalarCTestCase):
             if args[0] == 'build':
                 args = [*args, '-o', self.output]
             with self.subTest(args=args):
-                result = subprocess.run([sys.executable, ROOT / 'uni.py', *args],
+                result = subprocess.run([sys.executable, ROOT / 'crank', *args],
                     capture_output=True, text=True, timeout=15, env={**os.environ, 'PATH': ''})
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('E212', result.stderr)
@@ -407,7 +407,7 @@ class NativeScalarCTests(ScalarCTestCase):
     def test_module_c_symbol_coalescing_and_deferred_calls_use_original_link_name(self):
         obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
         for module, name in (('first', 'first'), ('second', 'second')):
-            (self.root / (module + '.uni')).write_text(DECL +
+            (self.root / (module + '.crk')).write_text(DECL +
                 f'export fn {name}()->i32 {{unsafe {{return foreign_value(1)}}}}')
         self.native('''import first.{first}
             import second.{second}
@@ -516,7 +516,7 @@ class NativeScalarCTests(ScalarCTestCase):
         self.native(source, [obj])
         before = self.snapshot()
         ir = self.compile(source)
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(source + '\n// changed after checking\n')
         with self.assertRaisesRegex(ValueError, 'Source changed'):
             build(ir, self.output, target='native', foreign_objects=[obj])

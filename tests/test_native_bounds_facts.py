@@ -192,10 +192,10 @@ def function_bodies(emitted, names):
 class NativeBoundsFactsTests(unittest.TestCase):
     def test_guarded_reads_skip_the_check_and_unproven_reads_trap(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'bounds.uni')
+            source = Path(tmp, 'bounds.crk')
             source.write_text(SOURCE)
             out = Path(tmp, 'out')
-            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native',
+            subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', '--target', 'native',
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()

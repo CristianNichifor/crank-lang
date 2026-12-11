@@ -1,4 +1,4 @@
-"""Formatter contracts over every .uni file: only whitespace changes, idempotence, equal IR."""
+"""Formatter contracts over every .crk file: only whitespace changes, idempotence, equal IR."""
 import json
 import os
 import subprocess
@@ -60,7 +60,7 @@ class FormatterTests(unittest.TestCase):
         self.assertIsNone(format_source("fn main() { $ }"))
 
     def test_contracts_hold_for_every_repository_source(self):
-        files = subprocess.run(["git", "ls-files", "*.uni"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+        files = subprocess.run(["git", "ls-files", "*.crk"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
         self.assertGreater(len(files), 300)
         formatted_count = 0
         for name in files:
@@ -76,9 +76,9 @@ class FormatterTests(unittest.TestCase):
 
     def test_cli_check_and_write_on_a_copy(self):
         with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "a.uni"
+            path = Path(d) / "a.crk"
             path.write_text("fn main() {\nprint(1,)\n}\n")
-            run = lambda *a: subprocess.run([sys.executable, str(ROOT / "uni.py"), "fmt", *a, str(path)], capture_output=True, text=True)
+            run = lambda *a: subprocess.run([sys.executable, str(ROOT / "crank"), "fmt", *a, str(path)], capture_output=True, text=True)
             self.assertEqual(run("--check").returncode, 1)
             self.assertEqual(run().returncode, 0)
             self.assertEqual(path.read_text(), "fn main() {\n    print(1,)\n}\n")

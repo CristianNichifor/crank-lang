@@ -28,9 +28,9 @@ class ScheduleTests(unittest.TestCase):
 
     def test_trees_must_share_workload_and_host_adapters(self):
         same = {name: 'x' for name in ab.SHARED}
-        snapshots = {'baseline': {'sources': {**same, 'core/map.uni': 'a'}},
-                     'candidate': {'sources': {**same, 'core/map.uni': 'b', 'new.py': 'c'}}}
-        self.assertEqual(ab.changed_sources(snapshots), ['core/map.uni', 'new.py'])
+        snapshots = {'baseline': {'sources': {**same, 'core/map.crk': 'a'}},
+                     'candidate': {'sources': {**same, 'core/map.crk': 'b', 'new.py': 'c'}}}
+        self.assertEqual(ab.changed_sources(snapshots), ['core/map.crk', 'new.py'])
         snapshots['candidate']['sources']['wasm-runtime.mjs'] = 'y'
         with self.assertRaises(AssertionError):
             ab.changed_sources(snapshots)

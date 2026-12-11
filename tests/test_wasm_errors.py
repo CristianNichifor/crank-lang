@@ -89,7 +89,7 @@ class WasmErrorTests(unittest.TestCase):
                          [{'value': str(value), 'output': []} for value in expected])
 
     def test_browser_example_and_interpreter(self):
-        checker = self.checked((ROOT / 'examples/direct-errors.uni').read_text())
+        checker = self.checked((ROOT / 'examples/direct-errors.crk').read_text())
         typed = lower(checker)
         vm = Interpreter(typed)
         self.assertEqual(vm.run(), Result())
@@ -105,7 +105,7 @@ class WasmErrorTests(unittest.TestCase):
         self.assertEqual(self.generate(checker), self.generate(typed))
 
     def test_error_adaptation_fixture(self):
-        checker = self.checked((ROOT / 'tests/pass/error-adaptation.uni').read_text())
+        checker = self.checked((ROOT / 'tests/pass/error-adaptation.crk').read_text())
         typed = lower(checker)
         vm = Interpreter(typed, limit=10000)
         self.assertIsNone(vm.run())

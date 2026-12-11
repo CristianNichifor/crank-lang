@@ -126,9 +126,9 @@ class CallCountAnalysisTests(unittest.TestCase):
         from ir import lower
         from runtime import Interpreter
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'shadow.uni')
+            source = Path(tmp, 'shadow.crk')
             source.write_text(SHADOWED)
-            check = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'check', str(source)],
+            check = subprocess.run([sys.executable, str(ROOT / 'crank'), 'check', str(source)],
                                    capture_output=True, text=True, timeout=60)
         self.assertNotEqual(check.returncode, 0)
         self.assertIn('E205', check.stdout + check.stderr)
@@ -152,12 +152,12 @@ class CallCountAnalysisTests(unittest.TestCase):
 class CallCountBackendTests(unittest.TestCase):
     def test_every_backend_gives_the_same_results_and_faults(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'counts.uni')
+            source = Path(tmp, 'counts.crk')
             source.write_text(SOURCE)
             for data, fits in ((b'', True), (b'x', False)):
                 for backend in BACKENDS:
                     with self.subTest(data=data, backend=backend):
-                        run = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'run', str(source),
+                        run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source),
                                               '--backend', backend], input=data, capture_output=True, timeout=180)
                         self.assertEqual(run.returncode == 0, fits, run.stderr)
                         self.assertTrue(run.stdout.startswith(FIRST), run.stdout)
@@ -165,13 +165,13 @@ class CallCountBackendTests(unittest.TestCase):
 
     def test_native_and_clang_wasm_emit_only_the_counts_unchecked(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'counts.uni')
+            source = Path(tmp, 'counts.crk')
             source.write_text(SOURCE)
             for target in ('native', 'wasm'):
                 with self.subTest(target=target):
                     out = Path(tmp, target)
                     extra = ['--native-artifact', 'exe'] if target == 'native' else []
-                    subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(source), '--target', target,
+                    subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', target,
                                     '--release', *extra, '-o', str(out)], check=True, capture_output=True, timeout=180)
                     emitted = (out / 'module.c').read_text()
                     self.assertEqual(len(WRAPPING.findall(emitted)), sum(QUALIFYING.values()))

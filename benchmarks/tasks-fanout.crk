@@ -1,5 +1,5 @@
 // Slice C1 cost probe: two spawns and two joins per round under the
-// sequential executor. Compare with tasks-fanout-direct.uni.
+// sequential executor. Compare with tasks-fanout-direct.crk.
 fn work(n: u64) -> !u64 {
     if n == 4000000000 { return fail("unreachable input") }
     return n % 1000 + 7

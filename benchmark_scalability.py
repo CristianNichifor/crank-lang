@@ -88,7 +88,7 @@ def generate_workload(destination, name='small', *, lines=None, modules=None):
     rows = max(1, (requested - 12 - count * 8) // (count * 3))
     source = destination / 'bench'
     source.mkdir(parents=True, exist_ok=True)
-    (source / 'generic.uni').write_text('module bench.generic\nexport fn identity(comptime T: Type, value: T) -> T { return value }\n')
+    (source / 'generic.crk').write_text('module bench.generic\nexport fn identity(comptime T: Type, value: T) -> T { return value }\n')
     for i in range(count):
         body = [f'module bench.worker{i}', 'import generic.{identity}', '',
                 f'export fn score_{i}() -> i32 {{', '    mut total: i32 = 0']
@@ -98,13 +98,13 @@ def generate_workload(destination, name='small', *, lines=None, modules=None):
                      f'    let token_{j}: i32 = identity(i32, {value})',
                      f'    total += token_{j} % 97']
         body += ['    return total', '}', '']
-        (source / f'worker{i}.uni').write_text('\n'.join(body))
+        (source / f'worker{i}.crk').write_text('\n'.join(body))
     main = ['module bench.main', *[f'import worker{i}.{{score_{i}}}' for i in range(count)],
             '', 'fn main() {', '    mut total: i32 = 0',
             *[f'    total += score_{i}()' for i in range(count)], '    print(total)', '}', '']
-    (source / 'main.uni').write_text('\n'.join(main))
-    actual = sum(p.read_text().count('\n') for p in source.glob('*.uni'))
-    return Workload(name, requested, count, source / 'main.uni', oracle(count, rows), actual)
+    (source / 'main.crk').write_text('\n'.join(main))
+    actual = sum(p.read_text().count('\n') for p in source.glob('*.crk'))
+    return Workload(name, requested, count, source / 'main.crk', oracle(count, rows), actual)
 
 
 def expected_output(workload):
@@ -113,17 +113,17 @@ def expected_output(workload):
 
 def mutate(root, scenario):
     if scenario == 'leaf-body':
-        path = root / 'bench/worker0.uni'
+        path = root / 'bench/worker0.crk'
         text = path.read_text()
         old = f'identity(i32, {SEED % 1009})'
         assert text.count(old) >= 1
         path.write_text(text.replace(old, f'identity(i32, {(SEED % 1009 + 1) % 1009})', 1))
     elif scenario == 'public-interface':
-        path = root / 'bench/worker0.uni'
+        path = root / 'bench/worker0.crk'
         text = path.read_text()
         assert 'score_0() -> i32' in text
         path.write_text(text.replace('score_0() -> i32', 'score_0(extra: i32) -> i32').replace('return total', 'return total + extra'))
-        path = root / 'bench/main.uni'
+        path = root / 'bench/main.crk'
         path.write_text(path.read_text().replace('score_0()', 'score_0(7)'))
 
 
@@ -175,7 +175,7 @@ def sequence(root, evidence, config, *, timed=False, reference=None):
     if (root / 'artifacts').exists():
         shutil.rmtree(root / 'artifacts')
     workload = generate_workload(root, config['name'], lines=config['requested_lines'], modules=config['modules'])
-    rows = sum('let token_' in line for line in (root / 'bench/worker0.uni').read_text().splitlines())
+    rows = sum('let token_' in line for line in (root / 'bench/worker0.crk').read_text().splitlines())
     runner = root / 'runner'
     runner.mkdir(exist_ok=True)
     (runner / 'verify.mjs').write_text(RUNNER)
@@ -202,7 +202,7 @@ def sequence(root, evidence, config, *, timed=False, reference=None):
         write_json(snapshot / 'result.json', entry)
         for engine in ENGINES:
             out = root / 'artifacts' / engine
-            args = [sys.executable, ROOT / 'uni.py', 'build', workload.source, '-o', out]
+            args = [sys.executable, ROOT / 'crank', 'build', workload.source, '-o', out]
             args += ['--target', 'native', '--native-artifact', 'exe'] if engine == 'native' else ['--target', 'wasm', '--wasm-backend', engine]
             started = time.perf_counter_ns() if timed else None
             build = command(args)
@@ -250,7 +250,7 @@ KERNEL_INPUT = b"alpha 12 beta 34"
 def verify_kernel(root):
     """Small realistic owner/scan control, deliberately outside scaling timings."""
     root.mkdir()
-    source = root / 'scan.uni'
+    source = root / 'scan.crk'
     data = ','.join(str(byte) for byte in KERNEL_INPUT)
     source.write_text('''type Token { kind: u8, text: Buffer(u8) }
 fn scan(input: []u8) -> !Buffer(Token) {
@@ -292,7 +292,7 @@ fn main() -> !void {
     write_json(root / 'result.json', records)
     for engine in ENGINES:
         out = root / 'artifacts' / engine
-        args = [sys.executable, ROOT / 'uni.py', 'build', source, '-o', out]
+        args = [sys.executable, ROOT / 'crank', 'build', source, '-o', out]
         args += ['--target', 'native', '--native-artifact', 'exe'] if engine == 'native' else ['--target', 'wasm', '--wasm-backend', engine]
         build = command(args)
         records['engines'][engine] = {'build': build}

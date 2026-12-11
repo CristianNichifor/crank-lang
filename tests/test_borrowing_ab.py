@@ -38,7 +38,7 @@ class BorrowingABTests(unittest.TestCase):
 
     def test_shared_workload_and_host_dependencies_fail_closed(self):
         inputs = {path: ab.b.arena.sha((ab.b.ROOT / path).read_bytes()) for path in ab.SHARED}
-        inputs['core/test.uni'] = 'same'
+        inputs['core/test.crk'] = 'same'
         snapshots = {name: {'sources': inputs.copy()} for name in ab.REFS}
         self.assertEqual(ab.shared_pins(snapshots), inputs)
         for path in inputs:

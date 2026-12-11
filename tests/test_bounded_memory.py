@@ -146,7 +146,7 @@ class BoundedMemoryTests(unittest.TestCase):
                     self.run_calls(out, pages, [('probe', [], expected)] * 4)
 
     def test_fill_reserve_clone_failures_and_large_block_reuse(self):
-        _, checker, errors, _ = compile_path(ROOT / 'examples/bounded-memory.uni')
+        _, checker, errors, _ = compile_path(ROOT / 'examples/bounded-memory.crk')
         self.assertFalse(errors)
         for engine in ENGINES:
             with self.subTest(engine=engine):
@@ -156,13 +156,13 @@ class BoundedMemoryTests(unittest.TestCase):
                 self.run_calls(out, 2, [('__run', [], 0), ('arena_probe', [], 7), ('live', [], 0)] * 3)
 
     def test_api_and_cli_reject_invalid_budget(self):
-        src = self.directory / 'main.uni'
+        src = self.directory / 'main.crk'
         src.write_text(SCALAR)
         checker = self.checked(SCALAR)
         out = self.directory / 'output'
 
         def cli(*args):
-            return subprocess.run([sys.executable, ROOT / 'uni.py', 'build', src, '-o', out, *args],
+            return subprocess.run([sys.executable, ROOT / 'crank', 'build', src, '-o', out, *args],
                                   capture_output=True, text=True, timeout=30)
 
         for pages in (-1, 0, 1, 65537, '2', 2.0, False, True):

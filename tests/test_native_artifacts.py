@@ -29,9 +29,9 @@ class NativeArtifactTests(unittest.TestCase):
         self.directory = Path(tmp.name)
 
     def cli(self, source, *args):
-        path = self.directory / 'input.uni'
+        path = self.directory / 'input.crk'
         path.write_text(source)
-        return subprocess.run([sys.executable, ROOT / 'uni.py', 'build', path, '-o',
+        return subprocess.run([sys.executable, ROOT / 'crank', 'build', path, '-o',
                                self.directory / 'out', *args], capture_output=True, text=True, timeout=30)
 
     def test_exe_only_cli_runs_and_leaves_existing_library_untouched(self):

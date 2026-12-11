@@ -1,6 +1,6 @@
-"""Diagnostic latency of python3 uni.py lsp after an edit.
+"""Diagnostic latency of python3 crank lsp after an edit.
 
-Copies examples/compiler-workload to a private directory, opens main.uni and
+Copies examples/compiler-workload to a private directory, opens main.crk and
 alternates a type-breaking and a repairing full-text edit. Each sample is the
 wall time from writing didChange to reading its publishDiagnostics for the
 edited document, so it includes JSON-RPC framing and pipe transfer.
@@ -28,7 +28,7 @@ BROKEN = "fn evaluated(nodes: []Node) -> !u64 { return (try evaluate(nodes)) + t
 class Client:
     """Minimal scripted JSON-RPC client over the server's stdio."""
     def __init__(self, cwd=ROOT):
-        self.process = subprocess.Popen([sys.executable, str(ROOT / "uni.py"), "lsp"], cwd=cwd,
+        self.process = subprocess.Popen([sys.executable, str(ROOT / "crank"), "lsp"], cwd=cwd,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.next_id = 0
 
@@ -83,7 +83,7 @@ def measure(samples):
     from lsp_server import uri_from_path
     with tempfile.TemporaryDirectory() as directory:
         workload = copy_workload(directory)
-        main = (workload / "main.uni").resolve()
+        main = (workload / "main.crk").resolve()
         clean = main.read_text()
         broken = clean.replace(CLEAN, BROKEN)
         if broken == clean:
@@ -109,7 +109,7 @@ def measure(samples):
                 raise AssertionError(f"edit {version}: unexpected diagnostics {found}")
         exit_code = client.close()
     milliseconds = [t * 1000 for t in timings]
-    return {"format": "crank.lsp-latency.v1", "workload": "examples/compiler-workload/main.uni",
+    return {"format": "crank.lsp-latency.v1", "workload": "examples/compiler-workload/main.crk",
             "samples": samples, "open_ms": round(open_seconds * 1000, 3),
             "median_ms": round(statistics.median(milliseconds), 3),
             "min_ms": round(min(milliseconds), 3), "max_ms": round(max(milliseconds), 3),

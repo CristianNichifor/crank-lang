@@ -47,7 +47,7 @@ PRELUDE = '''
         'fn main()->i32 { return run() catch 99 }\\n')
     AGGREGATES = ('make', 'total', 'bump', 'wrap', 'weigh', 'run')
 
-    shapes, main = root / 'shapes.uni', root / 'main.uni'
+    shapes, main = root / 'shapes.crk', root / 'main.crk'
 
     def write(shapes_text=SHAPES, main_text=MAIN):
         shapes.write_text(shapes_text)

@@ -156,7 +156,7 @@ class NativeLTOTests(unittest.TestCase):
         self.execute(22)
 
     def test_new_shared_function_recompiles_only_units_that_use_it(self):
-        other = self.root / "other.uni"
+        other = self.root / "other.crk"
         other.write_text('export fn three()->i32 {return 3}')
         self.main.write_text('import dep.{twice}\nimport other.{three}\n'
                              'fn main()->i32 {return twice(11) + three() - 3}')
@@ -190,7 +190,7 @@ class NativeLTOTests(unittest.TestCase):
 
     def test_cli_selects_thin_lto(self):
         root = Path(__file__).resolve().parents[1]
-        subprocess.run([sys.executable, root / "uni.py", "build", self.main, "--target", "native",
+        subprocess.run([sys.executable, root / "crank", "build", self.main, "--target", "native",
                         "--release", "--native-lto", "thin", "-o", self.output],
                        check=True, capture_output=True, timeout=30)
         report = json.loads((self.output / ".native-cache/build.json").read_text())
@@ -318,7 +318,7 @@ class DefaultReleaseLTOTests(unittest.TestCase):
 
     def test_cli_release_defaults_to_auto(self):
         root = Path(__file__).resolve().parents[1]
-        subprocess.run([sys.executable, root / "uni.py", "build", self.main, "--target", "native",
+        subprocess.run([sys.executable, root / "crank", "build", self.main, "--target", "native",
                         "--release", "-o", self.output], check=True, capture_output=True, timeout=60)
         report = json.loads((self.output / ".native-cache/build.json").read_text())
         thin = shutil.which("ld.lld") is not None

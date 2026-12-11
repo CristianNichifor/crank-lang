@@ -14,7 +14,7 @@ class LanguageServerTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.workload = copy_workload(self.directory.name)
-        self.main = (self.workload / "main.uni").resolve()
+        self.main = (self.workload / "main.crk").resolve()
         self.uri = uri_from_path(self.main)
         self.client = Client()
 
@@ -74,7 +74,7 @@ class LanguageServerTests(unittest.TestCase):
         imported = self.client.request("textDocument/definition", {
             "textDocument": {"uri": self.uri},
             "position": {"line": line, "character": CLEAN.index("evaluate(") + 1}})["result"]
-        evaluator = (self.workload / "evaluator.uni").resolve()
+        evaluator = (self.workload / "evaluator.crk").resolve()
         self.assertEqual(imported[0]["uri"], uri_from_path(evaluator))
         start = imported[0]["range"]["start"]
         self.assertTrue(evaluator.read_text().split("\n")[start["line"]][start["character"]:].startswith("evaluate"))
@@ -188,7 +188,7 @@ class InProcessTests(unittest.TestCase):
     def test_rename_refuses_capture_by_an_inner_binding(self):
         import io
         with tempfile.TemporaryDirectory() as directory:
-            path = (Path(directory) / "main.uni").resolve()
+            path = (Path(directory) / "main.crk").resolve()
             path.write_text(self.SHADOWED)
             server = Server(io.BytesIO())
             server.handle({"method": "initialize", "params": {"capabilities": {}}})
@@ -205,7 +205,7 @@ class InProcessTests(unittest.TestCase):
 
     def serve_text(self, directory, text):
         import io
-        path = (Path(directory) / "main.uni").resolve()
+        path = (Path(directory) / "main.crk").resolve()
         path.write_text(text)
         output = io.BytesIO()
         server = Server(output)
@@ -287,7 +287,7 @@ class InProcessTests(unittest.TestCase):
         import io
         with tempfile.TemporaryDirectory() as directory:
             workload = copy_workload(directory)
-            main, evaluator = (workload / "main.uni").resolve(), (workload / "evaluator.uni").resolve()
+            main, evaluator = (workload / "main.crk").resolve(), (workload / "evaluator.crk").resolve()
             server = Server(io.BytesIO())
             server.handle({"method": "initialize", "params": {"capabilities": {}}})
             for path in (main, evaluator):
@@ -377,7 +377,7 @@ class InProcessTests(unittest.TestCase):
         import io
         with tempfile.TemporaryDirectory() as directory:
             workload = copy_workload(directory)
-            main, evaluator = (workload / "main.uni").resolve(), (workload / "evaluator.uni").resolve()
+            main, evaluator = (workload / "main.crk").resolve(), (workload / "evaluator.crk").resolve()
             server = Server(io.BytesIO())
             server.handle({"method": "initialize", "params": {"capabilities": {}, "rootUri": uri_from_path(workload)}})
             server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {
@@ -395,7 +395,7 @@ class InProcessTests(unittest.TestCase):
         import io
         with tempfile.TemporaryDirectory() as directory:
             workload = copy_workload(directory)
-            main, evaluator = (workload / "main.uni").resolve(), (workload / "evaluator.uni").resolve()
+            main, evaluator = (workload / "main.crk").resolve(), (workload / "evaluator.crk").resolve()
             server = Server(io.BytesIO())
             server.handle({"method": "initialize", "params": {"capabilities": {}, "rootUri": uri_from_path(workload)}})
             server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {

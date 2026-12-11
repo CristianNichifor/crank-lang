@@ -45,7 +45,7 @@ class SetTests(unittest.TestCase):
 
     def rejected(self, text, codes):
         with self.assertRaises(Fault, msg=text) as caught:
-            self.source(text, 'reject.uni')
+            self.source(text, 'reject.crk')
         self.assertIn(caught.exception.diagnostic.code, codes, caught.exception.diagnostic.message)
 
     def guests(self, ir, name, cases, pages=None):
@@ -99,7 +99,7 @@ fn main() -> !void {
     print(live_allocations())
     return
 }
-""", 'dup.uni')
+""", 'dup.crk')
         lines = []
         vm = Interpreter(ir, lines.append)
         vm.run('main')
@@ -136,7 +136,7 @@ fn main() -> !void {
     print(try run())
     return
 }
-""", 'invalid.uni')
+""", 'invalid.crk')
         lines, live = self.run_main_ir(ir)
         self.assertEqual((lines, live), (['2'], 0))
         for engine, got in self.guests(ir, 'invalid', [('probe', [])]).items():
@@ -172,7 +172,7 @@ fn main() -> !void {
     print(try run())
     return
 }
-""", 'copy.uni')
+""", 'copy.crk')
         self.assertEqual(self.run_main_ir(ir), (['2'], 0))
         for engine, got in self.guests(ir, 'copy', [('probe', [])]).items():
             self.assertEqual(got, [{'value': '2'}], engine)
@@ -217,7 +217,7 @@ fn main() -> !void {{
     return
 }}
 """
-        ir = self.source(program, 'collide.uni')
+        ir = self.source(program, 'collide.crk')
         self.assertEqual(self.run_main_ir(ir, limit=200000000), ([str(count), '0'], 0))
         self.assertEqual(self.native(ir, 'collide', 'probe'), count)
         for engine, got in self.guests(ir, 'collide', [('probe', [])]).items():
@@ -246,7 +246,7 @@ fn main() -> !void {
     print(probe())
     return
 }
-""", 'limits.uni')
+""", 'limits.crk')
         self.assertEqual(self.run_main_ir(ir), (['1'], 0))
         self.assertEqual(self.native(ir, 'limits', 'biggest', restype=ctypes.c_int32), 1)
         for engine, got in self.guests(ir, 'limits', [('probe', [])]).items():
@@ -299,7 +299,7 @@ export fn probe() -> i64 {
     if live_allocations() != 0 { return -200 }
     return got
 }
-""", 'budget.uni')
+""", 'budget.crk')
         results = self.guests(ir, 'budget', [('probe', [])] * 3, pages=3)
         for engine, got in results.items():
             values = [int(row['value']) for row in got]
@@ -321,7 +321,7 @@ export fn probe() -> i64 {
     def test_only_duplicate_key_maps_to_false(self):
         # Every other Map.add error (allocation failed, map too large) must
         # propagate; the budget test observes allocation failure as an error.
-        source = (ROOT / 'core/set.uni').read_text()
+        source = (ROOT / 'core/set.crk').read_text()
         body = source[source.index('export fn insert'):source.index('export fn has')]
         self.assertIn('fn duplicate() -> !void { return fail("duplicate key") }', source)
         self.assertEqual(body.count('add(bool, mut set.members, key, true)'), 1)
@@ -330,7 +330,7 @@ export fn probe() -> i64 {
         self.assertNotIn('catch', body)
 
     def test_pass_fixture_exact_output(self):
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/set.uni'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'tests/pass/set.crk'],
                              capture_output=True, timeout=60)
         self.assertEqual((run.returncode, run.stdout), (0, b'3\nfalse\ntrue\n2\n0\n'), run.stderr)
 

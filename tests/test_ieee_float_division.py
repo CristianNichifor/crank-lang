@@ -42,7 +42,7 @@ EXPECTED = [want for _ in range(2) for want in
 
 
 def run(source, backend):
-    return subprocess.run([sys.executable, ROOT / 'uni.py', 'run', source, '--backend', backend],
+    return subprocess.run([sys.executable, ROOT / 'crank', 'run', source, '--backend', backend],
                           capture_output=True, text=True, timeout=300)
 
 
@@ -50,7 +50,7 @@ def run(source, backend):
 class IeeeFloatDivisionTests(unittest.TestCase):
     def test_every_backend_prints_the_ieee_result(self):
         with tempfile.TemporaryDirectory() as temp:
-            source = Path(temp, 'division.uni')
+            source = Path(temp, 'division.crk')
             source.write_text(program())
             for backend in BACKENDS:
                 with self.subTest(backend=backend):
@@ -65,7 +65,7 @@ class IeeeFloatDivisionTests(unittest.TestCase):
                   'let zero: f32 = 0.0 let one: f32 = 1.0 print((one / zero) as i64)')
         with tempfile.TemporaryDirectory() as temp:
             for index, body in enumerate(bodies):
-                source = Path(temp, f'trap{index}.uni')
+                source = Path(temp, f'trap{index}.crk')
                 source.write_text('fn main() { ' + body + ' }\n')
                 for backend in BACKENDS:
                     with self.subTest(body=body, backend=backend):

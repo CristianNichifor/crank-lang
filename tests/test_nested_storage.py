@@ -83,7 +83,7 @@ class NestedStorageHeightTests(unittest.TestCase):
 
     def test_generic_specialization_checks_the_substituted_element(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'main.uni'
+            path = Path(temp) / 'main.crk'
             prefix = 'import "core:owned_list"\n' + chain(32)
             # List(T) adds its own generic-data storage levels; stay well inside them.
             path.write_text(prefix + 'fn main() -> !void { let l = try owned_list.new(L20) return }\n')
@@ -100,7 +100,7 @@ class NestedStorageHeightTests(unittest.TestCase):
         # buffer_reserve accepts directly does not fit inside List.
         self.accepted(chain(31) + use('L31'))
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'main.uni'
+            path = Path(temp) / 'main.crk'
             path.write_text('import "core:owned_list"\n' + chain(31)
                             + 'fn main() -> !void { let l = try owned_list.new(L31) return }\n')
             with self.assertRaises(Exception) as caught:

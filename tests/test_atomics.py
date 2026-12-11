@@ -25,7 +25,7 @@ def emitted_c(path):
 
 def diagnostic_code(source):
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "main.uni"
+        path = Path(folder) / "main.crk"
         path.write_text(source)
         _, _, diagnostics, _ = compile_path(path)
         return diagnostics[0].code if diagnostics else None
@@ -36,7 +36,7 @@ PRELUDE = "import base.atomic.{Cell,Order,cell,load,store,compare_exchange}\n"
 
 class NativeLoweringTest(unittest.TestCase):
     def test_atomic_program_uses_builtins_on_native_only(self):
-        source = emitted_c(ROOT / "tests" / "pass" / "atomic-cell.uni")
+        source = emitted_c(ROOT / "tests" / "pass" / "atomic-cell.crk")
         # No header: a native freestanding object may include none (E721).
         self.assertNotIn("stdatomic", source)
         for operation in ("__atomic_load_n", "__atomic_store_n", "__atomic_exchange_n",
@@ -49,7 +49,7 @@ class NativeLoweringTest(unittest.TestCase):
         # Outside the kernel target (no --no-trap) base:atomic needs no header (E721);
         # the kernel target itself still rejects it (E767).
         with tempfile.TemporaryDirectory() as folder:
-            build = [sys.executable, str(ROOT / "uni.py"), "build", str(ROOT / "tests" / "pass" / "atomic-cell.uni"),
+            build = [sys.executable, str(ROOT / "crank"), "build", str(ROOT / "tests" / "pass" / "atomic-cell.crk"),
                      "-o", folder, "--target", "native", "--profile", "freestanding"]
             result = subprocess.run(build, capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -59,12 +59,12 @@ class NativeLoweringTest(unittest.TestCase):
             self.assertIn("error[E767]", kernel.stdout + kernel.stderr)
 
     def test_program_without_atomics_has_no_header(self):
-        source = emitted_c(ROOT / "tests" / "pass" / "wrapping-add-widths.uni")
+        source = emitted_c(ROOT / "tests" / "pass" / "wrapping-add-widths.crk")
         self.assertNotIn("stdatomic", source)
         self.assertNotIn("_Atomic", source)
 
 
-ORDERINGS = ROOT / "tests" / "native-atomics" / "orderings.uni"
+ORDERINGS = ROOT / "tests" / "native-atomics" / "orderings.crk"
 
 
 class OrderingLoweringTest(unittest.TestCase):
@@ -142,7 +142,7 @@ class OrderingCheckTest(unittest.TestCase):
 
     def test_annotated_float_cell_reports_e760_once(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "main.uni"
+            path = Path(folder) / "main.crk"
             path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: Cell(f64) = cell(f64, 1.0)\nreturn 0\n}\n")
             _, _, diagnostics, _ = compile_path(path)
         self.assertEqual([d.code for d in diagnostics], ["E760"])

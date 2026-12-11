@@ -14,13 +14,13 @@ from wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
 
 
 def build(source, out, *extra):
-    return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(out), *extra],
+    return subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), "-o", str(out), *extra],
                           capture_output=True, text=True, timeout=180)
 
 
 class WasiTarget(unittest.TestCase):
     def test_word_count_matches_native_on_both_wasm_backends(self):
-        example = ROOT / "examples" / "word-count.uni"
+        example = ROOT / "examples" / "word-count.crk"
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
             self.assertEqual(build(example, scratch / "native", "--target", "native").returncode, 0)
@@ -40,7 +40,7 @@ class WasiTarget(unittest.TestCase):
     def test_float_output_matches_native_on_both_wasm_backends(self):
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
-            source = scratch / "f.uni"
+            source = scratch / "f.crk"
             source.write_text("fn main() {\n    let x: f32 = 0.1\n"
                               "    print(1.5, 0.1 + 0.2, 1e300, -0.0, x, 5e-324, 123456.789)\n}\n")
             self.assertEqual(build(source, scratch / "native", "--target", "native").returncode, 0)
@@ -56,7 +56,7 @@ class WasiTarget(unittest.TestCase):
 
     def test_direct_without_float_output_leaves_the_formatter_out(self):
         with tempfile.TemporaryDirectory() as scratch:
-            source = Path(scratch) / "i.uni"
+            source = Path(scratch) / "i.crk"
             source.write_text("fn main() {\n    print(15)\n}\n")
             result = build(source, Path(scratch) / "direct", "--target", "wasm", "--wasi", "--wasm-backend", "direct")
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -65,7 +65,7 @@ class WasiTarget(unittest.TestCase):
 
     def test_plain_wasm_float_output_needs_no_host_formatter(self):
         with tempfile.TemporaryDirectory() as scratch:
-            source = Path(scratch) / "f.uni"
+            source = Path(scratch) / "f.crk"
             source.write_text("fn main() {\n    let x: f32 = 0.1\n    print(1.5, x)\n}\n")
             for backend in ("clang", "direct"):
                 with self.subTest(backend=backend):
@@ -76,7 +76,7 @@ class WasiTarget(unittest.TestCase):
 
     def test_wasi_requires_wasm_target(self):
         with tempfile.TemporaryDirectory() as scratch:
-            result = build(ROOT / "examples" / "word-count.uni", Path(scratch), "--wasi")
+            result = build(ROOT / "examples" / "word-count.crk", Path(scratch), "--wasi")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("E214", result.stderr)
 

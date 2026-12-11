@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parent
 
 def corpus(root=ROOT):
     """The positive fixtures conformance.py runs differentially."""
-    return [*sorted((root / "examples").glob("*.uni")), *sorted((root / "tests" / "pass").glob("*.uni")),
-            *sorted((root / "tests" / "exit").glob("*.uni"))]
+    return [*sorted((root / "examples").glob("*.crk")), *sorted((root / "tests" / "pass").glob("*.crk")),
+            *sorted((root / "tests" / "exit").glob("*.crk"))]
 
 
 EMIT_C = """import sys
@@ -41,7 +41,7 @@ Path(sys.argv[3]).write_text(CBackend(checker).generate()[0])
 def emit(root, source, output):
     """Build the Clang executable and write the emitted C to output/module.c."""
     output.mkdir(parents=True, exist_ok=True)
-    built = subprocess.run([sys.executable, str(root / "uni.py"), "build", str(source), "-o", str(output),
+    built = subprocess.run([sys.executable, str(root / "crank"), "build", str(source), "-o", str(output),
                             "--target", "native"], cwd=root, capture_output=True, text=True, timeout=300)
     if built.returncode != 0:
         return built

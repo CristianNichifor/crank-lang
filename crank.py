@@ -35,7 +35,7 @@ def memory_limit_argument(text):
     except ValueError as error: raise argparse.ArgumentTypeError(str(error))
 
 
-def evaluate(source, action="run", name="playground.uni", steps=200_000, compiled=None, input_reader=None,
+def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
              memory_limit=None):
     # The interpreter is only needed to run code; builds skip its import.
     from runtime import Interpreter, Result
@@ -145,13 +145,13 @@ def display(result):
 def demo():
     """One-command smoke demonstration, including native/Wasm when installed."""
     failures = 0
-    for p in sorted((ROOT / "examples").glob("*.uni")):
+    for p in sorted((ROOT / "examples").glob("*.crk")):
         print(f"\n--- {p.name}: run ---", flush=True)
         failures += display(evaluate(p.read_text(), "run", str(p)))
         print(f"--- {p.name}: tests ---", flush=True)
         failures += display(evaluate(p.read_text(), "test", str(p)))
     print("\n--- Expected compile-time rejections ---", flush=True)
-    for p in sorted((ROOT / "examples" / "invalid").glob("*.uni")):
+    for p in sorted((ROOT / "examples" / "invalid").glob("*.crk")):
         result = evaluate(p.read_text(), "check", str(p))
         expected = p.read_text().splitlines()[0].removeprefix("// expect: ").strip()
         found = any(f"[{expected}]" in d for d in result["diagnostics"])
@@ -160,7 +160,7 @@ def demo():
     print("\n--- Native and WebAssembly numeric exports ---", flush=True)
     from backend import build
     try:
-        _, _, _, checker, ds = load(ROOT / "examples" / "numeric.uni")
+        _, _, _, checker, ds = load(ROOT / "examples" / "numeric.crk")
         artifacts, manifest = build(checker, ROOT / "outputs")
         for p in artifacts: print(p.relative_to(ROOT))
         for name, args, expected in [("sum_to", ["100"], "5050"), ("square", ["12"], "144"), ("clamp", ["20", "0", "10"], "10")]:
@@ -175,7 +175,7 @@ def demo():
     return 1 if failures else 0
 
 def play():
-    files = sorted((ROOT / "examples").glob("*.uni"))
+    files = sorted((ROOT / "examples").glob("*.crk"))
     selected = 0
     state = {"output": ["Choose an action below."], "diagnostics": [], "ok": True}
     while True:
@@ -252,7 +252,7 @@ def collection_arguments(parser):
                         help="Also warn about export and export(core) (E807); legacy selective core.* "
                              "imports (E806) and value.method() calls (E808) always warn")
     parser.add_argument("--no-deprecations", action="store_true",
-                        help="Silence every deprecation warning (E806, E807, E808)")
+                        help="Silence every deprecation warning (E806, E807, E808, E818)")
 
 def main():
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)

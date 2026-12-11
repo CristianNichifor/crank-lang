@@ -18,7 +18,7 @@ from runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'benchmarks/borrowing/main.uni'
+SOURCE = ROOT / 'benchmarks/borrowing/main.crk'
 
 
 def expected_digest(rounds):

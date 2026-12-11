@@ -17,7 +17,7 @@ from ir import lower
 from modules import compile_path
 
 root = Path(__file__).parent
-main = root / 'main.uni'
+main = root / 'main.crk'
 session = SemanticSession(max_entries=2, reuse_verified_discovery=REUSE)
 builds = 0
 
@@ -72,29 +72,29 @@ def step(label):
                           if reused.get(k) != rebuilt.get(k)))
         builds += 1
 
-(root / 'util.uni').write_text('export fn val()->i32{return 1}')
+(root / 'util.crk').write_text('export fn val()->i32{return 1}')
 main.write_text('import util.{val}\nimport core.utf8.{validate}\nfn main()->i32{return val()}')
 step('initial')
-(root / 'util.uni').write_text('export fn val()->i32{return 2}')
+(root / 'util.crk').write_text('export fn val()->i32{return 2}')
 step('body change')
-(root / 'extra.uni').write_text('export fn more()->i32{return 5}')
+(root / 'extra.crk').write_text('export fn more()->i32{return 5}')
 main.write_text('import util.{val}\nimport extra.{more}\nimport core.utf8.{validate}\n'
                 'fn main()->i32{return val()+more()}')
 step('added file')
-(root / 'extra.uni').unlink()
+(root / 'extra.crk').unlink()
 step('removed file')
 main.write_text('import util.{val}\nimport core.utf8.{validate}\nfn main()->i32{return val()}')
 step('restored')
 (root / 'core').mkdir()
-(root / 'core/utf8.uni').write_text('export fn validate()->i32{return 9}')
+(root / 'core/utf8.crk').write_text('export fn validate()->i32{return 9}')
 step('shadowing import')
-(root / 'core/utf8.uni').unlink()
+(root / 'core/utf8.crk').unlink()
 step('shadow removed')
-(root / 'util.uni').rename(root / 'helper.uni')
+(root / 'util.crk').rename(root / 'helper.crk')
 step('renamed module, stale import')
 main.write_text('import helper.{val}\nimport core.utf8.{validate}\nfn main()->i32{return val()}')
 step('renamed module')
-(root / 'helper.uni').write_text('export fn val()->i32{return 3}\n')
+(root / 'helper.crk').write_text('export fn val()->i32{return 3}\n')
 step('renamed body change')
 # Each edit must change what fresh discovery produces.
 assert seen['shadowing import'] != seen['restored']

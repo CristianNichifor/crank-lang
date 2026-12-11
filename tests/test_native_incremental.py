@@ -20,8 +20,8 @@ class NativeIncrementalTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.output = self.root / "out"
-        self.main = self.root / "main.uni"
-        self.dep = self.root / "dep.uni"
+        self.main = self.root / "main.crk"
+        self.dep = self.root / "dep.crk"
         self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11)}')
         self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}')
 
@@ -196,7 +196,7 @@ class NativeIncrementalTests(unittest.TestCase):
                 return
             }
         ''')
-        (self.root / "other.uni").write_text('''import dep.{keep}
+        (self.root / "other.crk").write_text('''import dep.{keep}
             export fn number()->i32 {return keep(i32,7)}''')
         self.main.write_text('''import dep.{keep,allocate,grow}
             import other.{number}

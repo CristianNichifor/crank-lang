@@ -104,15 +104,15 @@ class Differential:
 
 def compile_source(source):
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / 'probe.uni'
+        path = Path(directory) / 'probe.crk'
         path.write_text(source)
         return checked(path)
 
 
 class SettledPassTests(unittest.TestCase):
     def test_corpus_and_reject_fixtures_match_the_confirming_reference(self):
-        paths = sorted([*ROOT.glob('tests/pass/*.uni'), *ROOT.glob('tests/reject/*.uni'),
-                        *ROOT.glob('examples/*.uni'), ROOT / 'examples/compiler-workload/main.uni'])
+        paths = sorted([*ROOT.glob('tests/pass/*.crk'), *ROOT.glob('tests/reject/*.crk'),
+                        *ROOT.glob('examples/*.crk'), ROOT / 'examples/compiler-workload/main.crk'])
         with Differential() as differential:
             for path in paths:
                 try:

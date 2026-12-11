@@ -16,115 +16,115 @@ ROOT=Path(__file__).resolve().parent
 
 # Proven direct-backend coverage must not silently regress into unsupported skips.
 DIRECT_REQUIRED = {
-    "tests/pass/pool.uni", "examples/generational-pool.uni",
-    "tests/pass/graph-analyzer.uni",
-    "tests/pass/identity-token.uni",
-    "examples/owning-slices.uni",
-    "examples/borrowed-lookup.uni",
-    "examples/fallible-views.uni",
-    "examples/readonly-views.uni",
-    "tests/pass/fixed-region.uni", "tests/pass/key-policy.uni", "tests/pass/allocator-authority.uni",
-    "examples/owning-key-policies.uni",
-    "examples/arena-buffers.uni", "tests/pass/arena-domains.uni",
-    "examples/config-arena-report.uni", "tests/pass/arena-collections.uni", "tests/pass/config-arena.uni",
-    "examples/arena-bytebuf.uni",
-    "examples/closures-escaping.uni", "examples/closures-escaping-move.uni",
-    "examples/closures-escaping-fields.uni", "examples/closures-escaping-nested.uni",
-    "examples/closures-escaping-views.uni", "examples/closures-escaping-exhausted.uni",
-    "examples/closures-escaping-callbacks.uni", "examples/closures-escaping-owned-callbacks.uni",
-    "examples/freestanding-kernel.uni", "examples/bounded-memory.uni",
-    "examples/expression-evaluator.uni", "examples/packet-report.uni",
-    "tests/pass/private-runtime-names.uni",
-    "examples/direct-scalar.uni", "tests/pass/numeric-boundaries.uni",
-    "tests/pass/shift-width.uni", "tests/pass/wide-multiply.uni",
-    "tests/pass/literal-shift-effects.uni", "tests/trap/literal-shift-u8-overflow.uni",
-    "tests/trap/overflow.uni", "tests/trap/wide-multiply-overflow.uni",
-    "examples/direct-aggregates.uni",
-    "tests/pass/eager-aggregate-values.uni",
-    "tests/pass/mutable-slice-descriptors.uni",
-    "tests/pass/native-byte-equality.uni",
-    "tests/pass/nested-array-view-return.uni",
-    "examples/direct-errors.uni", "tests/pass/error-adaptation.uni",
-    "tests/exit/direct-error-main.uni", "tests/exit/direct-error-status.uni",
-    "tests/exit/direct-error-nul.uni", "tests/trap/direct-error-overflow.uni",
-    "tests/trap/direct-error-bounds.uni",
-    "examples/direct-ownership.uni", "examples/record-buffer.uni",
-    "tests/pass/buffer-fill-order.uni", "tests/pass/buffer-fill-values.uni",
-    "examples/generic-data.uni", "tests/pass/generic-data-ownership.uni",
-    "tests/pass/generic-data-values.uni",
-    "tests/pass/generic-function-specialization.uni",
-    "tests/pass/atomic-cell.uni", "tests/pass/wrapping-add-widths.uni",
-    "examples/generic-functions.uni",
-    "examples/borrowed-visitor.uni",
-    "tests/pass/borrowed-access-exits.uni",
-    "tests/pass/unsafe-plain-block.uni",
-    "tests/pass/borrowed-access-origins.uni",
-    "tests/pass/borrowed-access-lifetimes.uni",
-    "tests/pass/for-in-place-plain.uni",
-    "tests/trap/borrowed-access-index.uni",
-    "examples/owning-buffer.uni",
-    "examples/owning-buffer-growth.uni",
-    "examples/owned-packet-report.uni", "tests/pass/owned-list.uni",
-    "tests/pass/owned-field-replace-arena.uni",
-    "tests/pass/bytebuf.uni", "examples/bytebuf-join.uni",
-    "tests/pass/utf8-validation.uni", "examples/utf8-echo.uni",
-    "tests/pass/str-bytes-view.uni", "tests/trap/str-bytes-view-bounds.uni",
-    "tests/pass/text-str-bytes.uni",
-    "tests/pass/selfhost-lexer.uni",
-    "tests/pass/selfhost-parser.uni",
-    "tests/pass/config-parser.uni", "examples/config-report.uni",
-    "tests/pass/owning-buffer-pop-grow.uni",
-    "tests/pass/owning-buffer-construction.uni",
-    "tests/pass/owning-buffer-transfer.uni",
-    "tests/trap/owning-buffer-uninitialized-index.uni",
-    "tests/exit/owning-buffer-push-order.uni",
-    "examples/storage-collections.uni",
-    "tests/pass/storage-copyable-elements.uni", "tests/pass/storage-legacy-capacity.uni",
-    "tests/pass/storage-mut-projection.uni", "tests/pass/storage-deferred-projection.uni",
-    "tests/pass/copyable-move.uni", "tests/pass/owned-list-copyable.uni",
-    "tests/trap/storage-projection-spare.uni",
-    "tests/trap/storage-deferred-projection-shortened.uni",
-    "tests/exit/storage-destination-order.uni",
-    "tests/pass/storage-legacy-transitions.uni",
-    "examples/owning-rows.uni", "tests/pass/storage-owning-enum-elements.uni",
-    "tests/pass/storage-nested-containers.uni", "tests/pass/storage-nested-buffers.uni",
-    "tests/pass/private-fields.uni", "tests/pass/private-fields-local.uni",
-    "tests/pass/record-destructure.uni", "tests/exit/record-destructure-order.uni",
-    "tests/exit/record-destructure-once.uni", "tests/pass/qualified-patterns.uni",
-    "tests/pass/text.uni", "examples/text-validate.uni",
-    "tests/pass/collection-imports.uni",
-    "tests/pass/scoped-alias.uni", "examples/scoped-alias.uni",
-    "tests/pass/map.uni", "examples/map-words.uni",
-    "examples/config-hashed-report.uni",
-    "tests/pass/set.uni", "examples/set-words.uni",
-    "tests/pass/buffer-replace-swap-remove.uni", "examples/indexed-collections.uni",
-    "tests/pass/map-removal.uni", "tests/pass/set-removal.uni",
-    "tests/trap/buffer-replace-prefix.uni", "tests/trap/buffer-swap-remove-wide.uni",
-    "tests/trap/buffer-swap-remove-empty.uni",
-    "tests/pass/buffer-fallback.uni", "tests/pass/condition-cleanup.uni",
-    "tests/pass/origins.uni", "tests/pass/ownership.uni",
-    "tests/pass/wasm-owner-allocation.uni", "tests/pass/wasm-owner-branches.uni",
-    "tests/pass/wasm-owner-exits.uni", "tests/pass/wasm-owner-transfer.uni",
-    "tests/trap/direct-index-end.uni", "tests/trap/direct-index-negative.uni",
-    "tests/trap/direct-index-wide.uni", "tests/trap/direct-index-empty.uni",
-    "examples/buffers.uni", "examples/cli/main.uni", "examples/comptime.uni",
-    "examples/direct-capabilities.uni", "examples/enums.uni", "examples/errors.uni",
-    "examples/numeric.uni", "examples/semantics.uni", "examples/telemetry.uni",
-    "examples/views.uni",
-    "tests/pass/argument-cleanup.uni", "tests/pass/comptime.uni",
-    "tests/pass/enum-extra.uni", "tests/pass/enums.uni", "tests/pass/evaluation.uni",
-    "tests/pass/io-order.uni", "tests/pass/raw-bytes.uni",
-    "tests/pass/wasm-capability-scopes.uni", "tests/pass/wasm-host-io.uni",
-    "tests/trap/bounds.uni", "tests/trap/cast.uni", "tests/trap/comptime-range.uni",
-    "tests/trap/numeric-float-i64-exclusive-upper.uni",
-    "tests/trap/numeric-float-infinity-cast.uni", "tests/trap/numeric-float-nan-cast.uni",
-    "tests/trap/numeric-float-u64-exclusive-upper.uni",
-    "tests/trap/numeric-i32-min-division.uni", "tests/trap/numeric-i64-min-division.uni",
-    "tests/trap/numeric-signed-left-shift-overflow.uni",
-    "tests/trap/numeric-unsigned-left-shift-overflow.uni",
-    "tests/trap/range-negative.uni", "tests/trap/range-past-end.uni",
-    "tests/trap/range-reversed.uni", "tests/trap/shift-i32-width.uni",
-    "tests/trap/shift-u8-width.uni", "tests/trap/zero-division.uni",
+    "tests/pass/pool.crk", "examples/generational-pool.crk",
+    "tests/pass/graph-analyzer.crk",
+    "tests/pass/identity-token.crk",
+    "examples/owning-slices.crk",
+    "examples/borrowed-lookup.crk",
+    "examples/fallible-views.crk",
+    "examples/readonly-views.crk",
+    "tests/pass/fixed-region.crk", "tests/pass/key-policy.crk", "tests/pass/allocator-authority.crk",
+    "examples/owning-key-policies.crk",
+    "examples/arena-buffers.crk", "tests/pass/arena-domains.crk",
+    "examples/config-arena-report.crk", "tests/pass/arena-collections.crk", "tests/pass/config-arena.crk",
+    "examples/arena-bytebuf.crk",
+    "examples/closures-escaping.crk", "examples/closures-escaping-move.crk",
+    "examples/closures-escaping-fields.crk", "examples/closures-escaping-nested.crk",
+    "examples/closures-escaping-views.crk", "examples/closures-escaping-exhausted.crk",
+    "examples/closures-escaping-callbacks.crk", "examples/closures-escaping-owned-callbacks.crk",
+    "examples/freestanding-kernel.crk", "examples/bounded-memory.crk",
+    "examples/expression-evaluator.crk", "examples/packet-report.crk",
+    "tests/pass/private-runtime-names.crk",
+    "examples/direct-scalar.crk", "tests/pass/numeric-boundaries.crk",
+    "tests/pass/shift-width.crk", "tests/pass/wide-multiply.crk",
+    "tests/pass/literal-shift-effects.crk", "tests/trap/literal-shift-u8-overflow.crk",
+    "tests/trap/overflow.crk", "tests/trap/wide-multiply-overflow.crk",
+    "examples/direct-aggregates.crk",
+    "tests/pass/eager-aggregate-values.crk",
+    "tests/pass/mutable-slice-descriptors.crk",
+    "tests/pass/native-byte-equality.crk",
+    "tests/pass/nested-array-view-return.crk",
+    "examples/direct-errors.crk", "tests/pass/error-adaptation.crk",
+    "tests/exit/direct-error-main.crk", "tests/exit/direct-error-status.crk",
+    "tests/exit/direct-error-nul.crk", "tests/trap/direct-error-overflow.crk",
+    "tests/trap/direct-error-bounds.crk",
+    "examples/direct-ownership.crk", "examples/record-buffer.crk",
+    "tests/pass/buffer-fill-order.crk", "tests/pass/buffer-fill-values.crk",
+    "examples/generic-data.crk", "tests/pass/generic-data-ownership.crk",
+    "tests/pass/generic-data-values.crk",
+    "tests/pass/generic-function-specialization.crk",
+    "tests/pass/atomic-cell.crk", "tests/pass/wrapping-add-widths.crk",
+    "examples/generic-functions.crk",
+    "examples/borrowed-visitor.crk",
+    "tests/pass/borrowed-access-exits.crk",
+    "tests/pass/unsafe-plain-block.crk",
+    "tests/pass/borrowed-access-origins.crk",
+    "tests/pass/borrowed-access-lifetimes.crk",
+    "tests/pass/for-in-place-plain.crk",
+    "tests/trap/borrowed-access-index.crk",
+    "examples/owning-buffer.crk",
+    "examples/owning-buffer-growth.crk",
+    "examples/owned-packet-report.crk", "tests/pass/owned-list.crk",
+    "tests/pass/owned-field-replace-arena.crk",
+    "tests/pass/bytebuf.crk", "examples/bytebuf-join.crk",
+    "tests/pass/utf8-validation.crk", "examples/utf8-echo.crk",
+    "tests/pass/str-bytes-view.crk", "tests/trap/str-bytes-view-bounds.crk",
+    "tests/pass/text-str-bytes.crk",
+    "tests/pass/selfhost-lexer.crk",
+    "tests/pass/selfhost-parser.crk",
+    "tests/pass/config-parser.crk", "examples/config-report.crk",
+    "tests/pass/owning-buffer-pop-grow.crk",
+    "tests/pass/owning-buffer-construction.crk",
+    "tests/pass/owning-buffer-transfer.crk",
+    "tests/trap/owning-buffer-uninitialized-index.crk",
+    "tests/exit/owning-buffer-push-order.crk",
+    "examples/storage-collections.crk",
+    "tests/pass/storage-copyable-elements.crk", "tests/pass/storage-legacy-capacity.crk",
+    "tests/pass/storage-mut-projection.crk", "tests/pass/storage-deferred-projection.crk",
+    "tests/pass/copyable-move.crk", "tests/pass/owned-list-copyable.crk",
+    "tests/trap/storage-projection-spare.crk",
+    "tests/trap/storage-deferred-projection-shortened.crk",
+    "tests/exit/storage-destination-order.crk",
+    "tests/pass/storage-legacy-transitions.crk",
+    "examples/owning-rows.crk", "tests/pass/storage-owning-enum-elements.crk",
+    "tests/pass/storage-nested-containers.crk", "tests/pass/storage-nested-buffers.crk",
+    "tests/pass/private-fields.crk", "tests/pass/private-fields-local.crk",
+    "tests/pass/record-destructure.crk", "tests/exit/record-destructure-order.crk",
+    "tests/exit/record-destructure-once.crk", "tests/pass/qualified-patterns.crk",
+    "tests/pass/text.crk", "examples/text-validate.crk",
+    "tests/pass/collection-imports.crk",
+    "tests/pass/scoped-alias.crk", "examples/scoped-alias.crk",
+    "tests/pass/map.crk", "examples/map-words.crk",
+    "examples/config-hashed-report.crk",
+    "tests/pass/set.crk", "examples/set-words.crk",
+    "tests/pass/buffer-replace-swap-remove.crk", "examples/indexed-collections.crk",
+    "tests/pass/map-removal.crk", "tests/pass/set-removal.crk",
+    "tests/trap/buffer-replace-prefix.crk", "tests/trap/buffer-swap-remove-wide.crk",
+    "tests/trap/buffer-swap-remove-empty.crk",
+    "tests/pass/buffer-fallback.crk", "tests/pass/condition-cleanup.crk",
+    "tests/pass/origins.crk", "tests/pass/ownership.crk",
+    "tests/pass/wasm-owner-allocation.crk", "tests/pass/wasm-owner-branches.crk",
+    "tests/pass/wasm-owner-exits.crk", "tests/pass/wasm-owner-transfer.crk",
+    "tests/trap/direct-index-end.crk", "tests/trap/direct-index-negative.crk",
+    "tests/trap/direct-index-wide.crk", "tests/trap/direct-index-empty.crk",
+    "examples/buffers.crk", "examples/cli/main.crk", "examples/comptime.crk",
+    "examples/direct-capabilities.crk", "examples/enums.crk", "examples/errors.crk",
+    "examples/numeric.crk", "examples/semantics.crk", "examples/telemetry.crk",
+    "examples/views.crk",
+    "tests/pass/argument-cleanup.crk", "tests/pass/comptime.crk",
+    "tests/pass/enum-extra.crk", "tests/pass/enums.crk", "tests/pass/evaluation.crk",
+    "tests/pass/io-order.crk", "tests/pass/raw-bytes.crk",
+    "tests/pass/wasm-capability-scopes.crk", "tests/pass/wasm-host-io.crk",
+    "tests/trap/bounds.crk", "tests/trap/cast.crk", "tests/trap/comptime-range.crk",
+    "tests/trap/numeric-float-i64-exclusive-upper.crk",
+    "tests/trap/numeric-float-infinity-cast.crk", "tests/trap/numeric-float-nan-cast.crk",
+    "tests/trap/numeric-float-u64-exclusive-upper.crk",
+    "tests/trap/numeric-i32-min-division.crk", "tests/trap/numeric-i64-min-division.crk",
+    "tests/trap/numeric-signed-left-shift-overflow.crk",
+    "tests/trap/numeric-unsigned-left-shift-overflow.crk",
+    "tests/trap/range-negative.crk", "tests/trap/range-past-end.crk",
+    "tests/trap/range-reversed.crk", "tests/trap/shift-i32-width.crk",
+    "tests/trap/shift-u8-width.crk", "tests/trap/zero-division.crk",
 }
 
 def no_core_dump(): resource.setrlimit(resource.RLIMIT_CORE,(0,0))
@@ -154,7 +154,7 @@ def verify_native_c_import_sanitizers(output):
     from native_build import digest_file
     destination = Path(output)
     destination.mkdir(parents=True, exist_ok=True)
-    fixture = ROOT / "tests/native-c-interop/cleanup.uni"
+    fixture = ROOT / "tests/native-c-interop/cleanup.crk"
     foreign_source = fixture.with_suffix(".c")
     evidence = {"format": "unified.native-c-sanitizers.v1", "commands": [],
                 "coverage": "Generated guest and driver instrumented; trusted foreign object uninstrumented",
@@ -203,12 +203,12 @@ def verify_native_c_import_sanitizers(output):
 
 def corpus_inventory(root=ROOT):
     """Plan corpus fixture and operation identities without running guests."""
-    reject_paths=[*sorted((root/"examples"/"invalid").glob("*.uni")),
-                  *sorted((root/"tests"/"reject").rglob("main.uni")),
-                  *sorted((root/"tests"/"reject").glob("*.uni"))]
-    paths=[*sorted((root/"examples").glob("*.uni")),*sorted((root/"tests"/"pass").glob("*.uni")),
-           *sorted((root/"tests"/"exit").glob("*.uni")),root/"examples"/"cli"/"main.uni"]
-    trap_paths=sorted((root/"tests"/"trap").glob("*.uni"))
+    reject_paths=[*sorted((root/"examples"/"invalid").glob("*.crk")),
+                  *sorted((root/"tests"/"reject").rglob("main.crk")),
+                  *sorted((root/"tests"/"reject").glob("*.crk"))]
+    paths=[*sorted((root/"examples").glob("*.crk")),*sorted((root/"tests"/"pass").glob("*.crk")),
+           *sorted((root/"tests"/"exit").glob("*.crk")),root/"examples"/"cli"/"main.crk"]
+    trap_paths=sorted((root/"tests"/"trap").glob("*.crk"))
     tasks=["corpus:native-c-import-sanitizers"]
     tasks += ["corpus:reject:"+str(path.relative_to(root)) for path in reject_paths]
     operations=[]
@@ -233,12 +233,12 @@ def corpus_shard_inventory(root, shard_index, shard_count):
     if (type(shard_index) is not int or type(shard_count) is not int
             or shard_count < 1 or not 0 <= shard_index < shard_count):
         raise ValueError("invalid corpus shard identity")
-    reject_paths=[*sorted((root/"examples"/"invalid").glob("*.uni")),
-                  *sorted((root/"tests"/"reject").rglob("main.uni")),
-                  *sorted((root/"tests"/"reject").glob("*.uni"))]
-    paths=[*sorted((root/"examples").glob("*.uni")),*sorted((root/"tests"/"pass").glob("*.uni")),
-           *sorted((root/"tests"/"exit").glob("*.uni")),root/"examples"/"cli"/"main.uni"]
-    trap_paths=sorted((root/"tests"/"trap").glob("*.uni"))
+    reject_paths=[*sorted((root/"examples"/"invalid").glob("*.crk")),
+                  *sorted((root/"tests"/"reject").rglob("main.crk")),
+                  *sorted((root/"tests"/"reject").glob("*.crk"))]
+    paths=[*sorted((root/"examples").glob("*.crk")),*sorted((root/"tests"/"pass").glob("*.crk")),
+           *sorted((root/"tests"/"exit").glob("*.crk")),root/"examples"/"cli"/"main.crk"]
+    trap_paths=sorted((root/"tests"/"trap").glob("*.crk"))
     fixture_paths=[*reject_paths,*paths,*trap_paths]
     fixture_labels=sorted({str(path.relative_to(root)) for path in fixture_paths})
     owner={label:ordinal % shard_count for ordinal,label in enumerate(fixture_labels)}
@@ -437,10 +437,10 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
         for result in verify_native_c_import_sanitizers(output / "native-c-interop"):
             record(result["case"], result["passed"], result["detail"])
     complete(sanitizer_task)
-    reject_paths=[*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]
-    paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),
-           *sorted((ROOT/"tests"/"exit").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
-    trap_paths=sorted((ROOT/"tests"/"trap").glob("*.uni"))
+    reject_paths=[*sorted((ROOT/"examples"/"invalid").glob("*.crk")),*sorted((ROOT/"tests"/"reject").rglob("main.crk")),*sorted((ROOT/"tests"/"reject").glob("*.crk"))]
+    paths=[*sorted((ROOT/"examples").glob("*.crk")),*sorted((ROOT/"tests"/"pass").glob("*.crk")),
+           *sorted((ROOT/"tests"/"exit").glob("*.crk")),ROOT/"examples"/"cli"/"main.crk"]
+    trap_paths=sorted((ROOT/"tests"/"trap").glob("*.crk"))
     if shard_plan is None:
         planning_error=None
         try:
@@ -473,8 +473,8 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
         except Fault as e: record("reject "+str(path.relative_to(ROOT)),e.diagnostic.code==expected,e.diagnostic.code)
         except Exception as e: record("reject "+path.name,False,repr(e))
         complete(key)
-    paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),
-           *sorted((ROOT/"tests"/"exit").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
+    paths=[*sorted((ROOT/"examples").glob("*.crk")),*sorted((ROOT/"tests"/"pass").glob("*.crk")),
+           *sorted((ROOT/"tests"/"exit").glob("*.crk")),ROOT/"examples"/"cli"/"main.crk"]
     for path in paths:
         label=str(path.relative_to(ROOT)); key="corpus:positive:"+label
         if selected_tasks is not None and key not in selected_tasks:
@@ -505,7 +505,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
                     ordinal=name.removeprefix("__test_")
                     test_key=f"corpus:positive:{label}:embedded:{ordinal}:{manifest[name]['test_name']}:{mode}"
                     begin_operation(test_key)
-                    native=command([sys.executable,ROOT/"uni.py","call",dest,name])
+                    native=command([sys.executable,ROOT/"crank","call",dest,name])
                     wasm=command(["node",ROOT/"wasm-call.mjs",dest,name])
                     okay=native.returncode==wasm.returncode==0 and native.stdout==wasm.stdout==reference
                     record(f"{label} {mode} {manifest[name]['test_name']}",okay,"" if okay else repr({"reference":reference,"native":native.stdout.decode()+native.stderr.decode(),"wasm":wasm.stdout.decode()+wasm.stderr.decode()}))
@@ -514,7 +514,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
                 sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
                 native=command([dest/"program"],sample)
                 wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"],sample)
-                interpreted=command([sys.executable,ROOT/"uni.py","run",path],sample)
+                interpreted=command([sys.executable,ROOT/"crank","run",path],sample)
                 okay=(native.returncode==wasm.returncode==interpreted.returncode==expected_exit
                       and native.stdout==wasm.stdout==interpreted.stdout
                       and (expected_output is None or native.stdout==expected_output))
@@ -539,7 +539,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
             detail=e.stderr.decode() if isinstance(e,subprocess.CalledProcessError) and isinstance(e.stderr,bytes) else getattr(e,"stderr",None) or repr(e)
             record(label,False,detail)
         complete(key)
-    for path in sorted((ROOT/"tests"/"trap").glob("*.uni")):
+    for path in sorted((ROOT/"tests"/"trap").glob("*.crk")):
         key="corpus:trap:"+str(path.relative_to(ROOT))
         if selected_tasks is not None and key not in selected_tasks:
             continue

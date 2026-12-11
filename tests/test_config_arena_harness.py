@@ -22,10 +22,10 @@ class ArenaHarnessTests(unittest.TestCase):
         commands = arena.build_commands(Path('/tmp/arena-harness-test'), tools)
         self.assertEqual(set(commands), {'unified-native', 'direct-wasm', 'clang-wasm', 'c', 'rust', 'go', 'zig'})
         for variant, command in commands.items():
-            source = ('examples/config-arena-report.uni' if variant in ('unified-native', *arena.WASM)
+            source = ('examples/config-arena-report.crk' if variant in ('unified-native', *arena.WASM)
                       else 'benchmarks/config-arena/main.')
             self.assertTrue(any(source in argument for argument in command), variant)
-            self.assertFalse(any('examples/config-hashed-report.uni' in argument for argument in command))
+            self.assertFalse(any('examples/config-hashed-report.crk' in argument for argument in command))
 
     def test_preflight_has_checked_fourth_calls_without_timing(self):
         variants = dict.fromkeys(('unified-native', 'direct-wasm', 'clang-wasm', 'c', 'rust', 'go', 'zig'))
@@ -57,15 +57,15 @@ class ArenaHarnessTests(unittest.TestCase):
 
     def test_source_pins_include_domains_rss_and_arena_tests(self):
         pins = arena.sources()
-        for source in ('c_arena_runtime.h', 'arena_provenance.py', 'core/config_arena.uni',
-                       'core/map.uni', 'core/arena_text.uni', 'benchmark_rss.py', 'benchmark_rss.c',
+        for source in ('c_arena_runtime.h', 'arena_provenance.py', 'core/config_arena.crk',
+                       'core/map.crk', 'core/arena_text.crk', 'benchmark_rss.py', 'benchmark_rss.c',
                        'tests/test_config_rss.py', 'tests/test_benchmark_rss.py',
                        'tests/test_config_arena_harness.py', 'tests/test_nested_arena_domains.py',
                        'tests/test_config_arena_index.py', 'tests/test_config_arena_ab.py',
                        'tests/test_config_arena_counters.py',
                        'benchmarks/config-arena/verify_wasm.mjs', 'native_build.py', 'docs/native-incremental.md',
                        'tests/test_readonly_owners.py', 'tests/test_owning_key_policies.py',
-                       'examples/owning-key-policies.uni'):
+                       'examples/owning-key-policies.crk'):
             self.assertIn(source, pins)
             self.assertEqual(pins[source], arena.sha((arena.ROOT / source).read_bytes()))
 

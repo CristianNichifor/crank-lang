@@ -44,7 +44,7 @@ fn main() -> i32 {
 class PtrOfBoundsFactsTests(unittest.TestCase):
     def test_ptr_of_root_blocks_index_facts_but_a_plain_lend_does_not(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'ptr_of.uni')
+            source = Path(tmp, 'ptr_of.crk')
             source.write_text(SOURCE)
             ir = checked(str(source))
         def root(name):
@@ -60,9 +60,9 @@ class PtrOfBoundsFactsTests(unittest.TestCase):
 
     def test_index_after_a_pointer_write_is_still_checked(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'ptr_of.uni')
+            source = Path(tmp, 'ptr_of.crk')
             source.write_text(SOURCE)
-            run = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'run', '--backend', 'direct-wasm',
+            run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', 'direct-wasm',
                                   str(source)], capture_output=True, timeout=120, cwd=tmp)
             self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertNotIn(b'99', run.stdout)

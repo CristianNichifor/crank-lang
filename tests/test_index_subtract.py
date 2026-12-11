@@ -28,15 +28,15 @@ fn main() -> !i32 {
 class IndexSubtractTests(unittest.TestCase):
     def run_with(self, end):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'subtract.uni')
+            source = Path(tmp, 'subtract.crk')
             source.write_text(SOURCE.replace('END', str(end)))
             out = Path(tmp, 'out')
-            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native',
+            subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', '--target', 'native',
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
-            interpreted = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'run', str(source)],
+            interpreted = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source)],
                                          capture_output=True, timeout=120)
             return emitted, run, interpreted
 

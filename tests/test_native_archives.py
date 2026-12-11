@@ -31,7 +31,7 @@ class NativeArchiveTests(unittest.TestCase):
         self.output = self.root / 'out'
 
     def compile_ir(self, source):
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(source)
         _, checker, diagnostics, _ = compile_path(path)
         if diagnostics:

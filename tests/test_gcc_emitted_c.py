@@ -27,14 +27,14 @@ class ConstructTests(unittest.TestCase):
 
     def test_discovery_skips_invalid_examples(self):
         programs = gcc_emitted_c.discover()
-        self.assertIn(Path("examples/enums.uni"), programs)
+        self.assertIn(Path("examples/enums.crk"), programs)
         self.assertFalse(any("invalid" in p.parts for p in programs))
 
 
 @unittest.skipUnless(shutil.which("gcc") and shutil.which("clang"), "gcc and clang required")
 class GccSubsetTests(unittest.TestCase):
     def test_subset_matches_clang_output(self):
-        subset = ["examples/enums.uni", "examples/errors.uni", "benchmarks/programs/nbody/main.uni"]
+        subset = ["examples/enums.crk", "examples/errors.crk", "benchmarks/programs/nbody/main.crk"]
         with tempfile.TemporaryDirectory() as temp:
             report_path = Path(temp) / "report.json"
             status = gcc_emitted_c.main([*subset, "--jobs", "2", "--json", str(report_path)])
@@ -43,7 +43,7 @@ class GccSubsetTests(unittest.TestCase):
         self.assertEqual(report["totals"], {"same": len(subset)})
 
     def test_subset_compiles_with_werror(self):
-        subset = ["examples/enums.uni", "examples/errors.uni", "benchmarks/programs/nbody/main.uni"]
+        subset = ["examples/enums.crk", "examples/errors.crk", "benchmarks/programs/nbody/main.crk"]
         with tempfile.TemporaryDirectory() as temp:
             report_path = Path(temp) / "report.json"
             status = gcc_emitted_c.main([*subset, "--werror", "--jobs", "2", "--json", str(report_path)])

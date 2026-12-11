@@ -15,7 +15,7 @@ import test_arena_domains as helpers
 from test_config_program import oracle
 
 ROOT = Path(__file__).resolve().parents[1]
-REPORT = ROOT / 'examples/config-arena-report.uni'
+REPORT = ROOT / 'examples/config-arena-report.crk'
 OOM = (1, b'allocation failed\n')
 
 GUEST_RUNNER = r'''
@@ -96,7 +96,7 @@ class ArenaConfigTests(unittest.TestCase):
         source = REPORT.read_text().replace('arena(67108864)', 'arena(8192)')
         self.assertIn('arena(8192)', source)
         source += '\nexport fn live()->usize {return live_allocations()}\n'
-        path = self.folder / 'small-report.uni'
+        path = self.folder / 'small-report.crk'
         path.write_text(source)
         ir = checked(path)
         normal = b'[s]\na="one"\nb="two"\n'
@@ -123,7 +123,7 @@ class ArenaConfigTests(unittest.TestCase):
 
     def test_permanent_collection_and_parser_fixtures_four_engines(self):
         helper = helpers.ArenaDomainTests()
-        for name, value in [('arena-collections.uni', 42), ('config-arena.uni', 23)]:
+        for name, value in [('arena-collections.crk', 42), ('config-arena.crk', 23)]:
             with self.subTest(name=name):
                 helper.compare((ROOT/'tests/pass'/name).read_text(), value, pages=4)
 

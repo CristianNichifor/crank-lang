@@ -52,7 +52,7 @@ def mutable_ids(value, seen=None):
 class FunctionSnapshotContextTests(unittest.TestCase):
     def compile(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'main.uni'
+            path = Path(directory) / 'main.crk'
             path.write_text(SOURCE)
             _, checker, diagnostics, _ = compile_path(path)
             self.assertEqual(diagnostics, [])

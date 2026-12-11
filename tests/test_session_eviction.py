@@ -32,7 +32,7 @@ class SemanticSessionEvictionTests(unittest.TestCase):
     def test_many_successful_edits_supersede_prior_snapshot_for_same_invocation(self):
         self.client('''
             from benchmark_semantic_session import canonical_ir_sha256
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             session = SemanticSession(max_entries=4)
             fingerprints = []
             for value in range(1, 8):
@@ -49,7 +49,7 @@ class SemanticSessionEvictionTests(unittest.TestCase):
 
     def test_distinct_invocations_keep_lru_entries_and_clean_evicted_metadata(self):
         self.client('''
-            paths = [root / f'{name}.uni' for name in ('a', 'b', 'c')]
+            paths = [root / f'{name}.crk' for name in ('a', 'b', 'c')]
             for number, path in enumerate(paths):
                 path.write_text(f'fn main()->i32{{return {number}}}')
             session = SemanticSession(max_entries=2)
@@ -78,7 +78,7 @@ class SemanticSessionEvictionTests(unittest.TestCase):
             from unittest.mock import patch
             from frontend import Fault
             from ir import ProgramIR
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             original_source = 'fn main()->i32{return 7}'
             path.write_text(original_source)
             session = SemanticSession(max_entries=2)
@@ -141,9 +141,9 @@ class SemanticSessionEvictionTests(unittest.TestCase):
     def test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate(self):
         self.client('''
             from benchmark_semantic_session import canonical_ir_sha256
-            first = root / 'first.uni'
-            second = root / 'second.uni'
-            invocation = root / 'entry.uni'
+            first = root / 'first.crk'
+            second = root / 'second.crk'
+            invocation = root / 'entry.crk'
             first.write_text('fn main()->i32{return 1}')
             second.write_text('fn main()->i32{return 2}')
             invocation.symlink_to(first)
@@ -169,8 +169,8 @@ class SemanticSessionEvictionTests(unittest.TestCase):
 
     def test_clear_and_close_remove_invocation_metadata(self):
         self.client('''
-            first = root / 'first.uni'
-            second = root / 'second.uni'
+            first = root / 'first.crk'
+            second = root / 'second.crk'
             first.write_text('fn main()->i32{return 1}')
             second.write_text('fn main()->i32{return 2}')
             session = SemanticSession(max_entries=3)

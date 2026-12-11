@@ -10,9 +10,9 @@ from backend import CBackend
 from conformance import checked
 
 
-FIXTURE = Path(__file__).parent / 'pass/native-byte-equality.uni'
-SHORT_LENGTHS = Path(__file__).parent / 'pass/byte-slice-short-lengths.uni'
-UNI = Path(__file__).parents[1] / 'uni.py'
+FIXTURE = Path(__file__).parent / 'pass/native-byte-equality.crk'
+SHORT_LENGTHS = Path(__file__).parent / 'pass/byte-slice-short-lengths.crk'
+UNI = Path(__file__).parents[1] / 'crank'
 
 
 class NativeByteEqualityTests(unittest.TestCase):

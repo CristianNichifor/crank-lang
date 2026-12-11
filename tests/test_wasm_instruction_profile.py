@@ -108,7 +108,7 @@ class InstructionProfileTests(unittest.TestCase):
         self.assertEqual((row['entries'], row['const'], row['call'], row['local']), (1, 4, 2, 2))
 
     def test_main_run_of_a_direct_program_echoes_its_input(self):
-        counted = profile.count(Path(__file__).resolve().parents[1] / 'examples/utf8-echo.uni', 'é ok\n'.encode())
+        counted = profile.count(Path(__file__).resolve().parents[1] / 'examples/utf8-echo.crk', 'é ok\n'.encode())
         self.assertEqual((counted['status'], counted['stdout']), (0, 'é ok\n'.encode()))
         self.assertGreater(counted['instructions'], 0)
         self.assertEqual(counted['instructions'], profile.totals(counted['rows'])['total'])

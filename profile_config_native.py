@@ -11,7 +11,7 @@ from conformance import checked
 
 
 ROOT = Path(__file__).resolve().parent
-PROGRAM = ROOT / "examples/config-report.uni"
+PROGRAM = ROOT / "examples/config-report.crk"
 PHASES = ("input", "utf8", "duplicates", "fields", "growth")
 COUNTERS = (
     "allocation_requests", "malloc_calls", "allocation_successes", "allocation_requested_bytes",
@@ -180,13 +180,13 @@ def phase_edits(source, emitter, parse, duplicate_loop, duplicate_end, duplicate
     def symbol(file, name, **options):
         return function_symbol(emitter, file, name, **options)
 
-    read_report = function_region(source, symbol("examples/config-report.uni", "read_report"))
-    push = function_region(source, symbol("core/owned_list.uni", "push", specialized=True))
+    read_report = function_region(source, symbol("examples/config-report.crk", "read_report"))
+    push = function_region(source, symbol("core/owned_list.crk", "push", specialized=True))
     input_call, = call_lines(source, "uni_read_all", 1, read_report)
-    utf8_call, = call_lines(source, symbol("core/utf8.uni", "validate"), 1, parse)
+    utf8_call, = call_lines(source, symbol("core/utf8.crk", "validate"), 1, parse)
     fields = [
-        *call_lines(source, symbol("core/config.uni", "copy_name"), 2, parse),
-        *call_lines(source, symbol("core/config.uni", "decode_value"), 1, parse),
+        *call_lines(source, symbol("core/config.crk", "copy_name"), 2, parse),
+        *call_lines(source, symbol("core/config.crk", "decode_value"), 1, parse),
     ]
     growth = matches(
         source,
@@ -260,7 +260,7 @@ def derive_sources(emitter, source):
                  if candidate in source), header)
     runtime = literal(source, text, "embedded C runtime").span()
     entry = literal(source, ENTRY, "native main wrapper", (runtime[1], len(source)))
-    parse = function_region(source, function_symbol(emitter, "core/config.uni", "parse"))
+    parse = function_region(source, function_symbol(emitter, "core/config.crk", "parse"))
     loop, end, key, returns = duplicate_region(source, parse)
     variants = {"baseline": source, "no_duplicates": edits_applied(source, [(loop.start(), end, "")])}
     for mode, edits in (

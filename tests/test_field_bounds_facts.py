@@ -88,9 +88,9 @@ NAMES = ('guarded_field', 'stepped_field', 'bump', 'lent_field', 'clamp_index', 
 class FieldBoundsFactsTests(unittest.TestCase):
     def build_and_run(self, backend):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'fields.uni')
+            source = Path(tmp, 'fields.crk')
             source.write_text(SOURCE)
-            return subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'run', '--backend', backend, str(source)],
+            return subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', backend, str(source)],
                                   capture_output=True, timeout=120, cwd=tmp)
 
     def test_direct_wasm_matches_the_interpreter(self):
@@ -101,10 +101,10 @@ class FieldBoundsFactsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
     def test_native_drops_checks_until_the_record_is_lent(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'fields.uni')
+            source = Path(tmp, 'fields.crk')
             source.write_text(SOURCE)
             out = Path(tmp, 'out')
-            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native',
+            subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', '--target', 'native',
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
             bodies = function_bodies((out / 'module.c').read_text(), NAMES)

@@ -15,7 +15,7 @@ from runtime import Interpreter
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROGRAM = ROOT / 'examples/config-report.uni'
+PROGRAM = ROOT / 'examples/config-report.crk'
 SAMPLES = ROOT / 'examples/config'
 GOLDEN = b'entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794\n'
 DUPLICATE = b'error duplicate-key bytes 41 45\n'
@@ -173,7 +173,7 @@ class ConfigProgramTests(unittest.TestCase):
                 run = subprocess.run([out/'program'],input=wire,capture_output=True,timeout=15)
                 self.assertEqual((run.returncode,run.stdout),expected,run.stderr)
         for wire, expected in self.cases[:2]:
-            run = subprocess.run([sys.executable,ROOT/'uni.py','run',PROGRAM],input=wire,
+            run = subprocess.run([sys.executable,ROOT/'crank','run',PROGRAM],input=wire,
                                  capture_output=True,timeout=15)
             self.assertEqual((run.returncode,run.stdout),expected,run.stderr)
 

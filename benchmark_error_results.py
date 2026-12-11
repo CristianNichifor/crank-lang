@@ -27,9 +27,9 @@ def path_for(revision, workload, backend):
 
 
 def compile_cli(root, workload, backend, dest):
-    source = root / 'examples' / (programs.SOURCES[workload] + '.uni')
+    source = root / 'examples' / (programs.SOURCES[workload] + '.crk')
     flags = ['--wasm-backend', 'direct'] if backend == 'direct-wasm' else ['--release']
-    return [sys.executable, str(root / 'uni.py'), 'build', str(source), '--target', 'wasm', *flags, '-o', str(dest)]
+    return [sys.executable, str(root / 'crank'), 'build', str(source), '--target', 'wasm', *flags, '-o', str(dest)]
 
 
 def datasets():
@@ -131,7 +131,7 @@ def measure():
             root = SNAPSHOT if rev == 'baseline' else ROOT
             dest = OUT / 'build-timing' / rev / name / phase
             if phase == 'stages':
-                source = root / 'examples' / (programs.SOURCES[name] + '.uni')
+                source = root / 'examples' / (programs.SOURCES[name] + '.crk')
                 args = [sys.executable, '-c', STAGES, str(source), str(dest)]
                 run = subprocess.run(args, cwd=root, capture_output=True, check=True, timeout=30)
                 values = json.loads(run.stdout)
