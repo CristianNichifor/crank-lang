@@ -75,6 +75,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | No narrow integers | `NUMBERS = {i32, i64, u8, u32, u64, usize, f32, f64}` (frontend.py:233): no `i8`, `i16`, `u16` | *in flight* (numerics) | X5 (C layouts need them) |
 | `usize` is 64 bits on every target | SPEC.md:599; native needs 8-byte pointers (SPEC.md:562) | **NONE** (4.7) | R |
 | Untagged unions, bit fields, packed and aligned layouts | not in grammar (SPEC.md:13-48) | `docs/design-interop` section 1 (`extern "C" type`), C layer only | X5 |
+| No alignment control for Crank-layout records (cache-line isolation between tasks) | C-layout records only, declaration order, never reordered (docs/INTEROP-DESIGN.md:108-121, E213); no packed form is planned, since a misaligned field is the hazard ATOMICS-DESIGN.md A2 rules out | **NONE**; with the parallel slices (docs/CONCURRENCY-DESIGN.md C4) | L |
 | One context per function | SPEC.md:516 | X1 in DESIGN-ORDER.md (reserved E270-E279), no document | L: the module-layout decision passes allocators and capabilities as arguments, so X1 is no longer on any path (question Q1) |
 
 ### 3.2 Generics
@@ -85,7 +86,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Function values and closures: dynamic dispatch and trait-object calls remain | Function values, non-escaping closures and escaping `own fn` closures built with `closure_in` landed in #121 (SPEC.md:1111-1230, docs/CLOSURES-DESIGN.md) | `docs/design-traits` section 3; `feat/closures-s1b`, `feat/closures-env-ptr` (merged by #121) | X3 (met for function values) |
 | No dynamic dispatch | same | `docs/design-traits` (`dyn`, lock 3) | L |
 | Hard limit of 256 function specializations and 256 data instances per compilation | SPEC.md:97-98, SPEC.md:769 | D1-4: specialise always, revisit with counts | X6 (the self-hosted compiler is the first program that can hit it) |
-| No compile-time evaluation beyond affine integer forms | "general compile-time execution are not accepted" (SPEC.md:81) | **NONE** (4.2) | X3 for constants, L for general evaluation |
+| No compile-time evaluation beyond affine integer forms | "general compile-time execution are not accepted" (SPEC.md:86-87). Re-checked 2026-12-11 against a Jai `#run` proposal: FFI wrappers are covered by `bindgen` (docs/INTEROP-DESIGN.md section 1.7), serializers by trait `= derive` (SPEC.md:1632), policy checks by capability effects (docs/CAPABILITY-EFFECTS-DESIGN.md); docs/TOOLING-DESIGN.md:122 keeps "a build never runs project code" | **NONE** (4.2) | X3 for constants, L for general evaluation |
 | No generic constraints over values except `where` intervals | SPEC.md:88-94 | none needed; recorded limit | L |
 
 ### 3.3 Memory
@@ -159,6 +160,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Runtime is single-threaded (allocator, free list) | SPEC.md:520-523, SPEC.md:640 | `docs/concurrency-design` section 5; `docs/memory-design` | E4 |
 | Arena lending to one task | lock 6 amendment not approved | `docs/concurrency-design` section 3 | E4 (owner answer) |
 | Async I/O and WASI 0.3 | not designed (DESIGN-ORDER.md section 1) | **NONE**, deliberately after phase 4 | L |
+| No concurrent append-only container (stable chunks, length published with a release store) | `core.pool` is dense with swap-remove (docs/POOL.md:3-5); slab growth reallocates (docs/HANDLES-DESIGN.md:155) | **NONE**; with the `core:sync` slice (docs/ATOMICS-DESIGN.md slice S6; docs/CONCURRENCY-DESIGN.md:752) | L |
 
 ### 3.10 Interop
 
@@ -180,6 +182,8 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | No documentation generator or doc comments | comments are `//` only (SPEC.md:51) | `docs/design-tooling` section 5 | R |
 | No optimisation pipeline of its own | "no SSA optimization pipeline" (SPEC.md:589) | none; clang and the Direct Wasm peepholes carry it | L |
 | No source-level trap location in release builds | not specified | **NONE** (4.6) | R |
+| No performance hints (loop-invariant calls, arena allocation on every loop iteration, large value copies in loops) | diagnostics are E and W codes only; no lint command | **NONE**; warnings only, never a change in behaviour; would use the effects analysis and the JSON diagnostics of docs/TOOLING-DESIGN.md | L |
+| No compiler-throughput gate | opt-in phase profiles (docs/COMPILER-PROFILE.md); the cachegrind gate covers runtime benchmarks only | **NONE**; instructions per source line for `uni.py check` on docs/COMPILER-WORKLOAD.md, count-gated like the benchmarks, no wall-time gate | R |
 
 ### 3.12 Testing
 
@@ -465,7 +469,12 @@ file-suffix target selection (without Odin's `when`); Zig's leak-detecting
 test allocator, made an explicit parameter instead of a global; Rust's
 target tiers defined by CI. What it refuses: Go's `recover`, Rust's guards
 and unwinding, Zig's general `comptime`, Odin's implicit `context` (owner
-decision), the C preprocessor.
+decision), the C preprocessor; linear must-consume arenas, since owners
+are already destroyed at their last use and `MustConsume` is kept for
+cleanup that can fail (docs/CLEANUP-DESIGN.md:20-25); a direct
+machine-code backend without per-module objects, since clang carries
+optimisation (SPEC.md:936, section 3.11) and native reuse is keyed on
+per-module objects (docs/native-incremental.md:21-25).
 
 ## 6. Interaction with the other designs
 
