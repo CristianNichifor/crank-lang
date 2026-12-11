@@ -1,5 +1,7 @@
 # Fixed Wasm linear-memory budgets
 
+> **Design decisions superseded** by [MEMORY-DESIGN.md](MEMORY-DESIGN.md) (2026-12-10), the design authority for allocators, memory bounds, profiles and the failure model. This file remains the reference for implemented behaviour.
+
 `--wasm-memory-pages N` gives a compiled Wasm instance one fixed linear memory:
 its initial size and maximum size are both `N` pages of 65,536 bytes. The option
 accepts integers from 2 through 65,536 and requires `--target wasm`. Both build

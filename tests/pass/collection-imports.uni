@@ -1,0 +1,38 @@
+// Collection imports (docs/COLLECTIONS.md): a namespace per module, qualified
+// calls and types, an alias, the base: root and a legacy selective import.
+import "core:text"
+import "core:bytebuf" as bytes
+import "core:owned_list" as lists
+import "base:views"
+import core.utf8.{validate}
+
+type Named { label: text.Text, id: i32 }
+
+fn label(a: u8, b: u8) -> !text.Text {
+    mut out = try bytes.with_capacity(2)
+    try bytes.append_byte(mut out, a)
+    try bytes.append_byte(mut out, b)
+    return text.from_bytes(bytes.into_bytes(move out))
+}
+fn total(values: []i32) -> i32 {
+    mut sum = 0
+    for value in views.take(i32, values, 2) { sum += value }
+    return sum
+}
+fn main() -> !void {
+    mut named = Named { label: try label(104, 105), id: 7 }
+    print(text.len(mut named.label))
+    print(try text.byte_at(mut named.label, 1))
+    print(text.eq_slice(mut named.label, [2]u8 {104, 105}))
+    let invalid = label(255, 0) catch try label(63, 63)
+    mut fallback = move invalid
+    print(try text.byte_at(mut fallback, 0))
+    try validate([1]u8 {65})
+    print(total([3]i32 {40, 2, 100}))
+    print(views.trim_ascii([3]u8 {32, 65, 32}).len)
+    mut list: lists.List(i32) = try lists.new(i32)
+    try lists.push(i32, mut list, named.id)
+    print(lists.len(i32, mut list))
+    print(live_allocations())
+    return
+}
