@@ -1,4 +1,4 @@
-import core.text.{bytes,from_slice,eq_slice,hash_bytes_unstable,hash_unstable,into_bytes}
+import core.text.{bytes, from_slice, eq_slice, hash_bytes_unstable, hash_unstable, into_bytes}
 
 fn pick(flag: bool) -> str {
     if flag { return "héllo" }
