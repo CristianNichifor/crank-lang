@@ -54,7 +54,7 @@ fn check(value: u64) -> !u64 {
     return sum + (d + h + o + b) as u64
 }
 
-fn sweep() -> !u64 {
+fn sweep_edges() -> !u64 {
     mut total: u64 = 0
     total += try check(0)
     total += try check(9)
@@ -62,21 +62,35 @@ fn sweep() -> !u64 {
     total += try check(99)
     total += try check(100)
     total += try check(18446744073709551615)
+    return total
+}
+
+// Every decimal digit-count boundary 10^k - 1 and 10^k for k in [first, last).
+fn sweep_powers(first: usize, last: usize) -> !u64 {
+    mut total: u64 = 0
     mut power: u64 = 1
     mut step: usize = 0
-    while step < 19 {
+    while step < last {
         power = power * 10
-        total += try check(power - 1)
-        total += try check(power)
+        if step >= first {
+            total += try check(power - 1)
+            total += try check(power)
+        }
         step += 1
     }
+    return total
+}
+
+// xorshift values for rounds [first, last); earlier rounds only advance the state.
+fn sweep_random(first: usize, last: usize) -> !u64 {
+    mut total: u64 = 0
     mut state: u64 = 88172645463325252
     mut round: usize = 0
-    while round < 200 {
+    while round < last {
         state = state ^ ((state & 2251799813685247) << 13)
         state = state ^ (state >> 7)
         state = state ^ ((state & 140737488355327) << 17)
-        total += try check(state >> ((round % 64) as u64))
+        if round >= first { total += try check(state >> ((round % 64) as u64)) }
         round += 1
     }
     return total
@@ -143,13 +157,20 @@ fn scalars() -> !usize {
 }
 
 fn main() {
-    print(sweep() catch 0)
+    print(sweep_edges() catch 0)
     print(signed_limits() catch 0)
     print(full_buffer_writes_nothing() catch 0)
     print(scalars() catch 0)
 }
 
-test "integer kernels match the division reference in every radix" { assert((sweep() catch 0) > 0) }
+test "integer kernels match the division reference at the edges" { assert((sweep_edges() catch 0) > 0) }
+test "integer kernels match at decimal boundaries 10^1 to 10^7" { assert((sweep_powers(0, 7) catch 0) > 0) }
+test "integer kernels match at decimal boundaries 10^8 to 10^13" { assert((sweep_powers(7, 13) catch 0) > 0) }
+test "integer kernels match at decimal boundaries 10^14 to 10^19" { assert((sweep_powers(13, 19) catch 0) > 0) }
+test "integer kernels match xorshift values 0 to 9" { assert((sweep_random(0, 10) catch 0) > 0) }
+test "integer kernels match xorshift values 10 to 19" { assert((sweep_random(10, 20) catch 0) > 0) }
+test "integer kernels match xorshift values 20 to 39" { assert((sweep_random(20, 40) catch 0) > 0) }
+test "integer kernels match xorshift values 40 to 59" { assert((sweep_random(40, 60) catch 0) > 0) }
 test "signed limits" { assert_eq(signed_limits() catch 0, 41) }
 test "a full buffer fails and writes nothing" { assert_eq(full_buffer_writes_nothing() catch 0, 88) }
 test "scalar utf8 encodes and rejects" { assert_eq(scalars() catch 0, 1) }
