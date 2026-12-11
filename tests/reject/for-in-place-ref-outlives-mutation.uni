@@ -1,0 +1,16 @@
+// expect: E172
+type Pair { key: u32, value: u32 }
+fn value_ref(rows: ref Buffer(Pair), key: u32) -> !ref u32 {
+    for row in rows {
+        if row.key == key { return ref row.value }
+    }
+    return fail("missing")
+}
+fn main() -> !i32 {
+    mut rows = try buffer_reserve(Pair, 4)
+    try buffer_push(mut rows, Pair { key: 1, value: 10 })
+    let found = try value_ref(rows, 1)
+    try buffer_push(mut rows, Pair { key: 2, value: 20 })
+    print(found)
+    return 0
+}
