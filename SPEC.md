@@ -1284,5 +1284,4 @@ impl requires one for its type constructor, and each use proves the supertrait
 for its own type arguments (E223). A trait may not be its own supertrait,
 directly or through others (E230).
 
-Not provided yet: default methods, supertraits, trait parameters, associated functions,
-`= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
+Not provided yet: trait parameters, `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
