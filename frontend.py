@@ -823,6 +823,15 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
     return kept
 
 
+def internal_name_token(source, tokens):
+    """The first token naming a closure-lowering internal (EnvPtr, closure_env_*), else None."""
+    if "EnvPtr" in source or "closure_env_" in source:
+        for token in tokens:
+            if token.kind == "id" and (token.text == ENV_POINTER or token.text in CLOSURE_ENV_INTRINSICS):
+                return token
+    return None
+
+
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
@@ -841,11 +850,7 @@ class Parser:
         self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
                                               _view=(self.tokens, self.token_symbols))
         self.pos = 0
-        if not internal and ("EnvPtr" in source or "closure_env_" in source):
-            for token in self.tokens:
-                if token.kind == "id" and (token.text == ENV_POINTER or token.text in CLOSURE_ENV_INTRINSICS):
-                    raise Fault("E236", f"{token.text} is internal to the closure lowering", token,
-                                "An own fn value's environment pointer is not source syntax.")
+        self.internal_name = None if internal else internal_name_token(source, self.tokens)
     @property
     def t(self): return self.tokens[self.pos]
     def take(self):
@@ -930,6 +935,9 @@ class Parser:
             self.expect(")")
         return {"type_params": parameters} if parameters else {}
     def program(self):
+        if self.internal_name is not None:
+            raise Fault("E236", f"{self.internal_name.text} is internal to the closure lowering", self.internal_name,
+                        "An own fn value's environment pointer is not source syntax.")
         nodes = []
         while self.t.kind != "eof":
             start = self.pos
