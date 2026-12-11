@@ -1,6 +1,6 @@
 module core.text_builder
 
-import core.text.{Text,from_bytes}
+import core.text.{Text, from_bytes}
 
 // Appends bytes into one buffer from an explicit allocation domain and
 // validates UTF-8 once, in finish. Growth stays in that domain.
@@ -39,7 +39,7 @@ export fn push_slice(builder: mut TextBuilder, source: []u8) -> !void {
 
 // Decimal digits of value, no sign or padding.
 export fn push_u64(builder: mut TextBuilder, value: u64) -> !void {
-    mut digits = [20]u8{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+    mut digits = [20]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     mut n: usize = 0
     mut rest = value
     while true {
