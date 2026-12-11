@@ -509,6 +509,21 @@ class CBackend(NativeBoundsFacts):
         pointer = self.fresh(prefix)
         self.line(f"{'const ' if readonly else ''}{self.ctype(ty)} *{pointer} = &({value});")
         return f"(*{pointer})"
+    def index_value(self, index):
+        """Emit an index; `x - c` with a literal c folds into the bounds check.
+
+        Proof rule: for usize x and a literal 0 <= c < 2**63, x - c either is
+        exact or, when x < c, wraps to at least 2**64 - c >= 2**63. Every
+        length stays below 2**63 (backend_access), so the wrapped index fails
+        uni_index exactly where the checked subtraction would have trapped,
+        with nothing observable between the two.
+        """
+        if (index.kind == "binary" and index.value == "-" and self.ty(index) == Ty("usize")
+                and index.children[1].kind == "literal" and type(index.children[1].value) is int
+                and 0 <= index.children[1].value < 1 << 63 and id(index) not in self.call_count_sums):
+            left = self.expr(index.children[0])
+            return self.temporary(Ty("usize"), f"((uni_u64){left} - {index.children[1].value}ULL)")
+        return self.expr(index)
     def place(self, n):
         if n.kind == "deref":
             return f"(*{self.expr(n.children[0])})"
@@ -531,7 +546,7 @@ class CBackend(NativeBoundsFacts):
             raw = self.byte_storage(base)
             fixed = self.ty(base).name == "array" and self.proven_array_index(index, self.ty(base).size)
             if raw is not None:
-                idx = self.expr(index)
+                idx = self.index_value(index)
                 if fixed:
                     return f"{raw}[(uni_u64){idx}]"
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
@@ -544,7 +559,7 @@ class CBackend(NativeBoundsFacts):
                 # `i + k < len` holds, so the addition cannot overflow either.
                 name, offset = index.children
                 return f"({value}).data[(uni_u64){self.expr(name)} + {offset.value}ULL]"
-            idx = self.expr(index)
+            idx = self.index_value(index) if id(n) not in self.repeated_indexes else self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 return f"({value}).data[(uni_u64){idx}]"
@@ -1388,6 +1403,8 @@ class CBackend(NativeBoundsFacts):
             return self.take_buffer_slot(ty, args[0].children[0], args[1])
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
+        if name == "buffer_append":
+            return self.append_buffer(ty, args[0].children[0], args[1])
         if name in {"buffer", "buffer_fill", "clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
@@ -1664,6 +1681,42 @@ class CBackend(NativeBoundsFacts):
         self.line(f"uni_release({old});")
         self.indent -= 1
         self.line("}")
+        self.indent -= 1
+        self.line("}")
+        return result
+    def append_buffer(self, ty, destination, operand):
+        buffer_type = self.ty(destination)
+        buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
+        source = self.borrow(operand)
+        element = self.ctype(buffer_type.elem)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        failure = f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};"
+        count = self.temporary(Ty("usize"), f"{source}.len")
+        limit = f"(UNI_ALLOCATION_LIMIT / sizeof({element}))"
+        self.line(f"if ({count} > {limit} - {buffer}.len) {{ {failure} }}")
+        self.line(f"else if ({count}) {{")
+        self.indent += 1
+        needed = self.temporary(Ty("usize"), f"{buffer}.len + {count}")
+        self.line(f"if ({needed} > {buffer}.capacity) {{")
+        self.indent += 1
+        # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
+        capacity = self.temporary(Ty("usize"), f"{buffer}.capacity <= {limit} / 2 && {buffer}.capacity * 2 > {needed} ? {buffer}.capacity * 2 : {needed}")
+        fresh = self.fresh("fresh")
+        allocation = f"uni_allocate_like({buffer}.data, {capacity} * sizeof({element}))" if self.arena_enabled else f"uni_allocate({capacity} * sizeof({element}))"
+        self.line(f"{element} *{fresh} = {allocation};")
+        self.line(f"if (!{fresh}) {{ {failure} }}")
+        self.line("else {")
+        self.indent += 1
+        old = self.fresh("old")
+        self.line(f"{element} *{old} = {buffer}.data;")
+        self.line(f"if ({buffer}.len) memcpy({fresh}, {old}, {buffer}.len * sizeof({element}));")
+        self.line(f"{buffer}.data = {fresh}; {buffer}.capacity = {capacity};")
+        self.line(f"uni_release({old});")
+        self.indent -= 1
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.line(f"if (!{result}.failed) {{ memcpy({buffer}.data + {buffer}.len, {source}.data, {count} * sizeof({element})); {buffer}.len = {needed}; }}")
         self.indent -= 1
         self.line("}")
         return result

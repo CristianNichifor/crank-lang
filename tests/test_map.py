@@ -578,6 +578,28 @@ fn main() -> !void {{
                              capture_output=True, timeout=300)
         self.assertEqual((run.returncode, run.stdout.splitlines()[:2]), (0, [b'0', b'0']), run.stderr.decode()[-500:])
 
+    def test_get_or_add_returns_stored_value_in_one_lookup(self):
+        program = """import core.map.{new,len,get_or_add}
+fn run() -> !u64 {
+    mut m = try new(u64, 1)
+    let ab = [2]u8 {97, 98}
+    let cd = [2]u8 {99, 100}
+    let broken = [2]u8 {97, 255}
+    let a = try get_or_add(u64, mut m, ab, 7)
+    let b = try get_or_add(u64, mut m, ab, 9)
+    let c = try get_or_add(u64, mut m, cd, 3)
+    let d = get_or_add(u64, mut m, broken, 5) catch 1
+    return a * 10000 + b * 100 + c + d * 10 + (len(u64, mut m) as u64) * 1000000
+}
+fn main() -> !void {
+    print(try run())
+    print(live_allocations())
+    return
+}
+"""
+        lines, live = self.run_main(program, 'get_or_add.uni', limit=20000000)
+        self.assertEqual((lines, live), (['2070713', '0'], 0))
+
     def test_pass_fixture_exact_output(self):
         run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/map.uni'],
                              capture_output=True, timeout=120)

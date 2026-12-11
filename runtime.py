@@ -1313,12 +1313,28 @@ class Interpreter:
             destination.data[index] = 0 if isinstance(destination.data, bytearray) else None
             destination.initialized = index
             return result
-        if name == "buffer_grow":
-            minimum = self.expr(args[1])
+        if name in {"buffer_grow", "buffer_append"}:
+            stride = self.layouts.layout(destination.element_type, "native64").size
+            limit = (64 * 1024 * 1024) // stride
+            if name == "buffer_append":
+                source = view_of(self.expr(args[1]))
+                items = list(source) if destination.element_type.name in NUMBERS | {"bool"} else copy.deepcopy(list(source))
+                length, capacity = destination.initialized, destination.logical_capacity()
+                if len(items) > limit - length:
+                    return Result(error="allocation failed")
+                needed = length + len(items)
+                # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
+                minimum = needed if needed <= capacity or capacity > limit // 2 or capacity * 2 <= needed else capacity * 2
+                if minimum <= capacity:
+                    for index, item in enumerate(items, length):
+                        destination.data[index] = item
+                    destination.initialized = needed
+                    return Result()
+            else:
+                minimum = self.expr(args[1])
             if minimum <= destination.logical_capacity():
                 return Result()
-            stride = self.layouts.layout(destination.element_type, "native64").size
-            if minimum > (64 * 1024 * 1024) // stride:
+            if minimum > limit:
                 return Result(error="allocation failed")
             arena = destination.arena
             charge = 16 + ((minimum * stride + 15) & ~15)
@@ -1344,6 +1360,10 @@ class Interpreter:
                 self.heap_return(destination)
                 self.heap_take(destination, minimum * stride)
             self.live = live
+            if name == "buffer_append":
+                for index, item in enumerate(items, length):
+                    destination.data[index] = item
+                destination.initialized = needed
             return result
         if name in {"buffer", "buffer_fill", "clone"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
