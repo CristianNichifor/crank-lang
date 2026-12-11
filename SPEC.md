@@ -523,7 +523,10 @@ each element out.
 
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
-are also rejected. Views cannot be stored in aggregates or error payloads. Analysis
+are also rejected. A view is stored in a record only as a view field borrowed from a named
+slice or array binding, pinned while the record is live, including view fields of generic
+records (docs/STORED-VIEWS.md; #122, #129). Views are still rejected in mutable bindings
+(E170), buffer and array elements, enum payloads and error payloads. Analysis
 is conservative at whole-binding granularity, including disjoint fields/indices;
 it does not prove that a runtime condition selects only one of several origins.
 
@@ -702,7 +705,10 @@ borrowing cannot insert an error tag or change element stride.
 `using C` gives access to the matching scoped context as `context`; compiled calls
 pass a hidden pointer. `with C = value` creates a scoped value. Each function has
 one declared context; different contexts may be nested. User contexts cannot own
-buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
+buffers yet. Mutable fields require `mut`. `IO` is bound from the `Host` that `main` takes,
+with `with IO = stdio(host)`; the literal `IO {}` is E141 outside `core.host` (#126). Its
+fields are still erased at run time: `read_stdin` and `write_stdout` use the fixed host
+imports and no backend reads a handle.
 
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
 `core.io.read_stream(ref Stream, space: mut Allocator) -> !Buffer(u8)` and
@@ -841,6 +847,9 @@ Fixtures: `tests/exit/host-capabilities.uni` (the corpus checks its
 `tests/test_host_capabilities.py`.
 
 ## Modules and target contract
+
+Crank is compiled ahead of time. There is no runtime `eval`, and no API, intrinsic or
+host import that compiles or loads source or code at run time.
 
 Selective imports resolve relative to the importer, with bundled `core.*` fallback.
 Only exported functions/types/enums/contexts are importable. A function declared
