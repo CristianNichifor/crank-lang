@@ -27,13 +27,13 @@ class BuildArtifactReuseTests(unittest.TestCase):
     def test_unchanged_build_reuses_wasm_module(self):
         self.source.write_text("fn main()->i32{return 7}")
         self.build("--release")
-        cache = sorted((self.output / ".wasm-cache").iterdir())
+        cache = sorted((self.output / ".native-cache" / "wasm-modules").iterdir())
         module = (self.output / "module.wasm").read_bytes()
         self.assertEqual(len(cache), 1)
         self.assertEqual(cache[0].read_bytes(), module)
         (self.output / "module.wasm").unlink()
         self.build("--release")
-        self.assertEqual(sorted((self.output / ".wasm-cache").iterdir()), cache)
+        self.assertEqual(sorted((self.output / ".native-cache" / "wasm-modules").iterdir()), cache)
         self.assertEqual((self.output / "module.wasm").read_bytes(), module)
 
     def test_changed_source_builds_a_new_wasm_module(self):
@@ -41,7 +41,7 @@ class BuildArtifactReuseTests(unittest.TestCase):
         self.build()
         self.source.write_text("fn main()->i32{return 8}")
         self.build()
-        self.assertEqual(len(list((self.output / ".wasm-cache").iterdir())), 2)
+        self.assertEqual(len(list((self.output / ".native-cache" / "wasm-modules").iterdir())), 2)
 
     def test_replaced_native_output_is_linked_again(self):
         self.source.write_text("fn main()->i32{return 7}")

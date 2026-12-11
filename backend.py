@@ -2751,18 +2751,22 @@ def _link_reusing(command, output, *, reusable):
     return None
 
 
+WASM_MODULE_CACHE = "wasm-modules"
+
+
 class _WasmBuild:
     """One Clang Wasm compile/link, started early to run beside the native build.
 
     The Wasm module is a pure function of the command, module.c, the include
     closure Clang resolves for wasm32, the compiler and wasm-ld binaries and
     the tool environment. A module built under the same content key is reused
-    from the output's .wasm-cache instead of compiling and linking again.
+    from the output's .native-cache/wasm-modules instead of compiling and linking again.
     """
 
     FORMAT = "unified.wasm-module.v1"
 
-    def __init__(self, command, source, dest, cache, *, staging=None, published=None):
+    def __init__(self, command, source, dest, cache, *, staging=None, published=None, published_cache=None):
+        self.published_cache = Path(published_cache) if published_cache is not None else None
         self.command, self.source, self.dest, self.cache = command, source, Path(dest), Path(cache)
         # A staged build compiles in a temporary directory whose debug paths are
         # remapped to the published output; key on the published paths so a
@@ -2807,10 +2811,11 @@ class _WasmBuild:
         try:
             key = self._key()
             cached = self.cache / (key + ".wasm")
-            if cached.is_file() and cached.stat().st_size:
-                shutil.copyfile(cached, self.dest)
-                self.reused = True
-                return
+            for found in (self.published_cache / (key + ".wasm") if self.published_cache else None, cached):
+                if found is not None and found.is_file() and found.stat().st_size:
+                    shutil.copyfile(found, self.dest)
+                    self.reused = True
+                    return
             self._spawn(self.command)
             if not self.dest.stat().st_size:
                 raise ValueError("Wasm link produced an empty module")
@@ -2890,9 +2895,12 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])
+        # New modules are cached in the build's own .native-cache, which a staged
+        # build publishes only after every requested artifact succeeded.
         wasm_build = _WasmBuild([*wasm_command, "-o", str(wasm_dest)], source, wasm_dest,
-                                Path(debug_dir or output)/".wasm-cache",
-                                staging=str(output), published=str(debug_dir or output))
+                                output/".native-cache"/WASM_MODULE_CACHE,
+                                staging=str(output), published=str(debug_dir or output),
+                                published_cache=Path(debug_dir or output)/".native-cache"/WASM_MODULE_CACHE)
     try:
         if target in {"native","both"}:
             artifacts.extend(_build_native(emitter, source, manifest, compiler, output, target, optimize,
