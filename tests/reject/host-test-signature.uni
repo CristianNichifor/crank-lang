@@ -1,3 +1,5 @@
+// expect: E143
+// A test takes () or exactly (host: Host).
 test "bad" (n: i32) {
     assert_eq(n, 0)
 }
