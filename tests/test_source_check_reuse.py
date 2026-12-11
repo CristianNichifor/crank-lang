@@ -37,12 +37,12 @@ def observe():
         seen['checks'].append(checker)
         return check(checker)
 
-    def observed_block(checker, body):
+    def observed_block(checker, body, *rest):
         current = checker.current
         if checker is seen['checks'][0] and current.children is body:
             seen['source'].append(current.value)
             bodies[id(body)] = current.value
-        return block(checker, body)
+        return block(checker, body, *rest)
 
     def observed_lower(lowerer, node, mapping):
         if node.kind == 'fn':
