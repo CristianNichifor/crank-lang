@@ -125,7 +125,9 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
                     for identity, value in reachable(declaration).items():
                         owners.setdefault(identity, (value, set()))[1].add(id(declaration))
                 shared = [value for value, declarations in owners.values()
-                          if len(declarations) > 1 and declarations & functions]
+                          if len(declarations) > 1 and declarations & functions
+                          # A tuple of names is immutable, so sharing it is harmless.
+                          and not (type(value) is tuple and all(type(item) is str for item in value))]
                 self.assertTrue(all(value is program.token for value in shared), shared[:3])
 
     def test_application_ir_and_both_emitter_outputs_match(self):

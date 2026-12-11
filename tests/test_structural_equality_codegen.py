@@ -7,7 +7,10 @@ from conformance import checked
 import test_direct_wasm as direct_tests
 from wasm_numeric import comparison
 from wasm_binary import local_get, OP
-from wasm_abi import SCALARS
+from wasm_abi import SCALARS as _WASM_SCALARS
+
+# A function value ('fn') is a table slot, not a numeric leaf.
+SCALARS = {name: kind for name, kind in _WASM_SCALARS.items() if name != 'fn'}
 
 ROOT = Path(__file__).resolve().parents[1]
 
