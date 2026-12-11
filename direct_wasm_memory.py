@@ -1143,7 +1143,9 @@ class MemoryEmitter(FunctionEmitter):
         # The body starts right after the condition held; facts stay until a
         # statement may write the index (see statement).
         if self.pending_loop_facts is not None and self.pending_loop_facts[0] is node:
-            self.proven |= self.pending_loop_facts[1]
+            # A new set: statement() keeps the one saved before the loop, so
+            # an in-place union would leak these facts past it.
+            self.proven = self.proven | self.pending_loop_facts[1]
             self.pending_loop_facts = None
         return code
 

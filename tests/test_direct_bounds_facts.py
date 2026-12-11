@@ -22,5 +22,30 @@ class DirectBoundsFactsTests(unittest.TestCase):
             self.assertIn(b'unreachable', run.stdout + run.stderr)
 
 
+    def test_loop_condition_facts_end_with_the_loop(self):
+        # Past the loop i == s.len, so the read must trap as in the interpreter.
+        source_text = """module tests.loop_facts_leak
+
+fn after(s: []u8) -> u8 {
+    mut i: usize = 0
+    while i < s.len { i += 1 }
+    return s[i]
+}
+
+fn main(host: Host) -> !i32 {
+    let text = [3]u8 {1, 2, 3}
+    print(after(text))
+    return 0
+}
+"""
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, 'leak.crk')
+            source.write_text(source_text)
+            run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', 'direct-wasm',
+                                  str(source)], capture_output=True, timeout=120, cwd=tmp)
+            self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn(b'unreachable', run.stdout + run.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()
