@@ -143,6 +143,12 @@ def cacheable_mutable_scalar(fn, binding):
         node, parent = pending.pop()
         if node.attrs.get("borrow_alias"):
             return False
+        if node.kind == "cast" and "raw_source" in node.attrs:
+            # ptr.of reads and writes the frame slot, so a cached copy would go stale.
+            root = node.children[0]
+            while root.kind in {"member", "index"}: root = root.children[0]
+            if root.attrs.get("binding") == binding:
+                return False
         if node.kind == "prefix" and node.value in {"mut", "move", "ref"}:
             target = node.children[0]
             if target.attrs.get("binding") == binding and not (
@@ -491,7 +497,6 @@ class MemoryEmitter(FunctionEmitter):
         for i, p in enumerate(self.params, first):
             ty = p.attrs["type"]
             if (p.attrs["mutable"] and not p.attrs.get("readonly") and ty.name in SCALARS
-                    and p.attrs["binding"] not in self.address_taken
                     and cacheable_mutable_scalar(fn, p.attrs["binding"])):
                 # The checker rejects aliasing mutable access, so only a call
                 # can observe or change the caller's storage: keep the value
