@@ -1,0 +1,17 @@
+// expect: 42 7 true true
+import "base:ptr"
+
+fn main() -> i32 {
+    mut x: i32 = 41
+    let flag = false
+    unsafe {
+        let p = ptr.of_mut(mut x)
+        ptr.write(p, ptr.read(p) + 1)
+        print(x)
+        let q = ptr.of(ref flag)
+        print(ptr.read(ptr.of(ref x)) - 35)
+        print(!ptr.read(q))
+        print(ptr.equal(ptr.of(ref x), ptr.of(ref x)))
+    }
+    return 0
+}

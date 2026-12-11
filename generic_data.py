@@ -2,6 +2,8 @@
 import copy
 
 import affine
+# Raw pointers and C function pointers (c_interop): one word, no declaration.
+_MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr", "CFn"))
 from frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, mentions_ref
 
 
@@ -9,6 +11,11 @@ _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuf"}
 _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _MAX_DISPLAY_LENGTH = 4096
+
+
+def _atomic_mark(declaration):
+    """Instances keep the base:atomic mark that selects E764 over E206."""
+    return {"base_atomic": True} if declaration.attrs.get("base_atomic") else {}
 
 
 class GenericData:
@@ -46,6 +53,7 @@ class GenericData:
         return declaration
 
     def check_argument(self, ty, parameters, node):
+        if ty.name in _MACHINE_WORD_TYPES: return
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be generic storage arguments", node)
         if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", "Allocation authorities cannot be generic storage arguments", node)
@@ -232,9 +240,13 @@ class GenericData:
         declaration = self.application(ty, node)
         fields = self.fields(declaration, ty.args, symbolic)
         return Node(declaration.kind, declaration.token, declaration.value, fields,
-                    {"module_id": declaration.attrs.get("module_id", 0)})
+                    {"module_id": declaration.attrs.get("module_id", 0), **_atomic_mark(declaration)})
 
     def resolve(self, ty, node, mapping, symbolic):
+        if ty.name in ("Ptr", "MutPtr") and ty.name not in self.templates:
+            return Ty(ty.name, args=tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args))
+        if ty.name in _MACHINE_WORD_TYPES:
+            return ty  # a raw or C function pointer names no generic declaration
         if ty.name == "fn" and ty.size in (None, "own"):
             return Ty("fn", self.resolve(ty.elem, node, mapping, symbolic), ty.size,
                       tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args))
@@ -269,7 +281,8 @@ class GenericData:
         fields = self.fields(declaration, arguments, frozenset())
         self.concrete[instance.name] = Node(declaration.kind, declaration.token, instance.name,
                                             fields, {"display_name": display,
-                                                     "module_id": declaration.attrs.get("module_id", 0)})
+                                                     "module_id": declaration.attrs.get("module_id", 0),
+                                                     **_atomic_mark(declaration)})
         return instance
 
     def rewrite(self, node, symbolic=frozenset()):

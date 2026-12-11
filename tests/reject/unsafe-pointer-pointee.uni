@@ -1,0 +1,8 @@
+// expect: E370
+fn first(values: Ptr(str)) -> i32 {
+    return 0
+}
+
+fn main() -> i32 {
+    return 0
+}

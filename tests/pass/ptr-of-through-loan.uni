@@ -1,0 +1,20 @@
+// expect: 2 2
+import "base:ptr"
+
+fn bump(x: mut i32) -> i32 {
+    unsafe {
+        let q = ptr.of_mut(mut x)
+        ptr.write(q, ptr.read(q) + 1)
+    }
+    return x
+}
+
+fn main() -> i32 {
+    mut a: i32 = 1
+    unsafe {
+        let p = ptr.of_mut(mut a)
+        print(bump(mut a))
+        print(ptr.read(p))
+    }
+    return 0
+}

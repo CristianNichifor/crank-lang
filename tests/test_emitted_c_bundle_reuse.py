@@ -312,6 +312,7 @@ class BundleReuseTests(unittest.TestCase):
         import emitted_c
         names = set(re.findall(r'"([\w.]+\.h)"\)\.read_text',
                                (ROOT / "backend.py").read_text()))
+        names.discard('module.imports.h')  # generated beside the output, not backend data
         self.assertTrue(names)
         self.assertLessEqual(names, {name for name, _ in emitted_c._backend_data()})
 

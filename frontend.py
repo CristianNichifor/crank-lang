@@ -253,6 +253,13 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
+WRAPPING_INTEGERS = frozenset({"i32", "i64", "u8", "u32", "usize"})
+ATOMIC_CELL_TYPES = WRAPPING_INTEGERS | {"bool", "u64"}
+ATOMIC_ORDERS = frozenset({"relaxed", "seq_cst", "acquire", "release", "acq_rel"})
+ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "seq_cst"})
+_ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
+_ATOMIC_ORDER_TYPE = re.compile(r"(^|_)Order$")
+_ATOMIC_CELL_TYPE = re.compile(r"(^|_)Cell$")
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
@@ -271,7 +278,7 @@ TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_host_file"}
-ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
+ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
@@ -368,6 +375,103 @@ def is_id(ty):
     return ty.name == "u32" and ty.size == "id"
 
 
+# Nullable forms carry null as their empty state (INTEROP-DESIGN section 1.4).
+RAW_POINTER_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr"))
+_PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+                            "isize", "usize", "f32", "f64", "bool"))
+
+
+# base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
+# ptr namespace to these intrinsic symbols; "@" keeps them out of source.
+PTR_INTRINSIC_PREFIX = "@ptr."
+PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset",
+                  "of", "of_mut", "from_address", "read_volatile", "write_volatile")
+# Operations that access memory through a pointer and need lexical unsafe.
+PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset", "of", "of_mut", "from_address", "read_volatile", "write_volatile"))
+# Pointer sources over existing storage: ptr.of(ref place), ptr.of_mut(mut place).
+PTR_SOURCE_OPERATIONS = {"of": ("ref", "Ptr"), "of_mut": ("mut", "MutPtr")}
+# Device registers are integers; a volatile access is exactly one access of that width.
+VOLATILE_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"))
+# Target layout of plain scalars; identical on native64 and wasm32 because the
+# language fixes usize and isize at 64 bits.
+_SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
+                  "f32": 4, "i64": 8, "u64": 8, "f64": 8, "isize": 8, "usize": 8}
+
+
+def plain_layout(ty):
+    """(size, alignment) of plain data, or None when it depends on the target."""
+    if ty.name == "array" and isinstance(ty.size, int):
+        element = plain_layout(ty.elem)
+        return element and (element[0] * ty.size, element[1])
+    size = _SCALAR_LAYOUT.get(ty.name) if not ty.args and ty.elem is None else None
+    return size and (size, size)
+
+
+def pointer_words(ty):
+    """(words, alignment in words) of data made only of raw pointers, or None.
+
+    A pointer is one target word: 4 bytes on wasm32, 8 on native. Its size is
+    therefore a count of words that each backend scales by its own word.
+    """
+    if ty.name == "array" and isinstance(ty.size, int):
+        element = pointer_words(ty.elem)
+        return element and (element[0] * ty.size, element[1])
+    return (1, 1) if ty.name in RAW_POINTER_TYPES else None
+
+
+def mentions_raw_pointer(ty):
+    """True when ty is or contains Ptr, MutPtr, their nullable forms, or CFn."""
+    if not isinstance(ty, Ty): return False
+    if ty.name in RAW_POINTER_TYPES or ty.name == "CFn": return True
+    return mentions_raw_pointer(ty.elem) or any(mentions_raw_pointer(arg) for arg in ty.args)
+
+
+def check_exported_pointers(checker):
+    """E214: no exported signature or exported record field mentions a pointer.
+
+    Pointers carry no origin, so the checker cannot reason about them across
+    a module boundary; a wrapper exposes slices, owners or extern "C" values
+    (INTEROP-DESIGN A.2, UNSAFE-MODEL-DESIGN 4). extern "C" declarations are
+    the C boundary itself and keep their pointers.
+    """
+    for n in checker.program.children:
+        if not n.attrs.get("export") or n.attrs.get("foreign"): continue
+        if n.kind == "fn":
+            for p in n.attrs.get("params", []):
+                if mentions_raw_pointer(p.attrs.get("type")):
+                    checker.fail("E214", f"Exported function {n.value} takes a raw pointer in {p.value}", p,
+                                 "Keep the pointer inside the module: export a function over slices or owners.")
+            if mentions_raw_pointer(n.attrs.get("return")):
+                checker.fail("E214", f"Exported function {n.value} returns a raw pointer", n,
+                             "Keep the pointer inside the module: export a function over slices or owners.")
+        elif n.kind == "type" and not n.attrs.get("c_layout"):
+            for field in n.children:
+                if mentions_raw_pointer(field.attrs.get("type")):
+                    checker.fail("E214", f"Exported type {n.value} has the raw pointer field {field.value}", field,
+                                 "Keep the record private to the module, or store an index or handle instead.")
+
+
+def plain_pointee(ty):
+    """Plain data a raw pointer may address (UNSAFE-MODEL-DESIGN section 5.1)."""
+    if not isinstance(ty, Ty): return False
+    if ty.name in RAW_POINTER_TYPES:
+        return len(ty.args) == 1 and plain_pointee(ty.args[0])
+    if ty.name == "array": return plain_pointee(ty.elem)
+    if ty.args or ty.size is not None: return False
+    return ty.elem is None and (ty.name == "Opaque" or ty.name in _PLAIN_SCALARS)
+
+
+def in_core_collection(token):
+    """True for a source file inside the compiler's core: collection root."""
+    path = getattr(token, "file", None)
+    if not path: return False
+    from pathlib import Path
+    try:
+        return Path(path).resolve().parent == Path(__file__).resolve().parent / "core"
+    except OSError:
+        return False
+
+
 def qualified_name(node):
     """The namespace.Name spelling of a member of a plain name, else None."""
     if node.kind == "member" and node.children[0].kind == "name":
@@ -415,6 +519,14 @@ def borrowed_type(ty):
     """The two ephemeral borrowed descriptor forms admitted by this slice."""
     return isinstance(ty, Ty) and (ty.name == "ref" or (
         ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
+
+
+def open_slice_base(n):
+    """A base read twice by x[a..]: names, fields and literal-indexed elements."""
+    if n.kind == "name": return True
+    if n.kind == "member": return open_slice_base(n.children[0])
+    if n.kind == "index": return n.children[1].kind in {"int", "name"} and open_slice_base(n.children[0])
+    return False
 
 
 def mentions_ref(ty):
@@ -884,7 +996,8 @@ class Parser:
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty(f"int.{kind}({element})")
         if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
-            # namespace.Type, bound by a collection import (docs/COLLECTIONS.md).
+            # namespace.Type, bound by a collection import (docs/COLLECTIONS.md),
+            # or T.Item, an associated type of a type parameter.
             self.take(); name = f"{name}.{self.ident().text}"
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
@@ -1006,6 +1119,9 @@ class Parser:
             abi = self.take()
             if abi.kind != "string" or abi.text != '"C"':
                 raise Fault("E210", 'Only extern "C" is supported', abi)
+            if self.t.text == "type":
+                from c_interop import parse_extern_type
+                return parse_extern_type(self, t)
             if self.accept("allocator"):
                 name = self.ident().text
                 self.expect(";")
@@ -1025,7 +1141,9 @@ class Parser:
                 params.append(Node("param", p, p.text, attrs=attrs))
                 if not self.accept(","): break
             self.expect(")")
-            ret = self.typ() if self.accept("->") else VOID
+            arrow = bool(self.accept("->"))
+            mut_return = arrow and bool(self.accept("mut"))
+            ret = self.typ() if arrow else VOID
             using = self.ident().text if self.accept("using") else None
             constraints, bounds = [], {}
             if self.accept("where"):
@@ -1038,9 +1156,14 @@ class Parser:
                     if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
             if bounds: attrs["bounds"] = bounds
+            if mut_return: attrs["mut_return"] = True
             if foreign:
-                self.expect(";")
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
+                if self.t.text == "{":
+                    # A body makes a C-callable callback (INTEROP-DESIGN section 1.5).
+                    attrs["callback"] = True
+                    return Node("fn", t, name, self.block(), attrs)
+                self.expect(";")
                 return Node("fn", t, name, attrs=attrs)
             if getattr(self, "in_trait", False):
                 if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
@@ -1374,7 +1497,12 @@ class Parser:
             if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
                 if self.accept(".."):
-                    end = self.expr(); self.expect("]")
+                    if self.accept("]"):
+                        # x[a..] is x[a..x.len]; the base is a side-effect-free place.
+                        if not open_slice_base(n): raise Fault("E002", "An open range needs a variable, field, or element base", t)
+                        end = Node("member", t, "len", [deepcopy(n)])
+                    else:
+                        end = self.expr(); self.expect("]")
                     n = Node("slice", t, children=[n, idx, end])
                 else:
                     self.expect("]")
@@ -1394,6 +1522,7 @@ class Binding:
     mutable: bool
     borrowed_alias: bool = False
     alias_mutable: bool = False
+    view_sources: frozenset = frozenset()
 
 class Checker:
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
@@ -1409,7 +1538,10 @@ class Checker:
         self._source_body_reuse = _source_body_reuse
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
+        self.place_functions = {}
         self.native_providers = {}
+        # Cell element types already reported as E760 where a type was written.
+        self.reported_cell_elements = set()
         self.diagnostics = []
         self.warnings = []
         self.scopes = [{}]
@@ -1423,10 +1555,52 @@ class Checker:
         self.assumptions = []
         self.loop = 0
         self.unsafe_depth = 0
+        # Operations that need lexical unsafe, counted for W370 (unused unsafe).
+        self.unsafe_operations = 0
+        self.warnings = []
+        # Bindings that hold a c.slice_from view, by Binding identity (E371).
+        self.raw_slice_bindings = set()
+        self.pointer_operand = 0
+        # True while a callback's C signature is checked (c_interop).
+        self.c_boundary = False
+        self.previous_statement = None
         self.current = None
         self.instances = set()
         self.active_iteration = set()
+        self.frozen_iteration = frozenset()
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def view_record(self, ty):
+        """A record with a []T field: it borrows from the parameters it was built from."""
+        if not isinstance(ty, Ty) or ty.args or ty.name not in self.records: return False
+        decl = self.records[ty.name]
+        return decl.kind == "type" and any(f.attrs["type"].name == "slice" for f in decl.children)
+    def view_source(self, n):
+        """The binding a stored view borrows from: s, s[a..b] or s[a..] where s
+        is a slice parameter, a slice local or an array local. origins.py pins
+        a local source while the record is live."""
+        if n.kind == "slice": return self.view_source(n.children[0])
+        if n.kind != "name" or n.value == "context": return None
+        binding = self.lookup(n.value, n)
+        if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
+        return n.value
+    def readonly_view_record(self, ty):
+        """A view-carrying record with only read-only views: a ref to it borrows
+        the record for the call, and the views it holds already outlive it."""
+        return self.view_record(ty) and not self.mut_view_record(ty)
+    def mut_view_record(self, ty):
+        """A view-carrying record with a mut []T field: it cannot be returned."""
+        return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
+                                            for f in self.records[ty.name].children)
+    def view_sources(self, n):
+        """Parameters a view-carrying record value borrows from."""
+        if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
+        if n.kind == "call":
+            # A returned view-carrying record borrows from the call's arguments.
+            return frozenset().union(*(self.read_roots(a) for a in n.children[1:]))
+        if n.kind == "name":
+            binding = self.lookup(n.value, n)
+            return binding.view_sources if binding.view_sources else frozenset({n.value})
+        return frozenset()
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
@@ -1489,10 +1663,50 @@ class Checker:
                                             "Take fn main(host: Host) and bind with IO = stdio(host)."))
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
-            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be constructed here", node,
                       "Construct it through the declaring module's functions.")
+    @staticmethod
+    def private_code(declaration):
+        """A base:atomic cell's value is reachable only through its operations (E764)."""
+        return "E764" if declaration.attrs.get("base_atomic") else "E206"
+    def reject_cell_copy(self, source, ty):
+        """A copy of a cell would be a non-atomic read of it (E761); move or construct one instead."""
+        if source.kind not in {"name", "field", "index"} or not self.exposes_private(ty): return
+        hidden = self.exposes_private(ty)
+        if hidden.attrs.get("base_atomic"):
+            self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
+                      "Move it with move, or borrow it as a call argument.")
+    def atomic_cell_type_diagnostics(self):
+        """Every concrete Cell(T), written as a field, local or parameter type, holds an allowed T (E760)."""
+        found, self.reported_cell_elements = [], set()
+        for (template, arguments), instance in list(self.data.instances.items()):
+            declaration = self.data.templates.get(template)
+            if declaration is None or not declaration.attrs.get("base_atomic") or not _ATOMIC_CELL_TYPE.search(template):
+                continue
+            if len(arguments) != 1 or arguments[0].name in ATOMIC_CELL_TYPES: continue
+            site = self.data.sites[instance.name]
+            self.reported_cell_elements.add(arguments[0])
+            found.append(Diagnostic("E760", f"atomic.Cell({self.data.display_type(arguments[0], site)}) is not allowed",
+                                    site.token, "A cell holds bool or an integer of at most 64 bits."))
+        return found
+    def check_atomic_orders(self, fn, params, args):
+        """Orderings are compile-time Order members valid for the operation (E762, E763)."""
+        operation = _ATOMIC_OPERATION_NAME.search(fn.value)
+        for p, arg in zip(params, args):
+            if not _ATOMIC_ORDER_TYPE.search(p.attrs["type"].name) or arg.kind == "variant": continue  # variant: already checked
+            member = arg.children[0] if arg.kind == "call" and len(arg.children) == 1 else None
+            if member is None or member.kind != "member" or member.children[0].kind != "name":
+                self.fail("E762", "An ordering must be written as a constant Order member, such as Order.seq_cst()", arg)
+            order = member.value
+            if order not in ATOMIC_ORDERS: continue  # the enum check reports an unknown member
+            if order not in ATOMIC_SAFE_ORDERS and not self.unsafe_depth:
+                self.fail("E763", f"Order.{order} requires unsafe; safe code uses Order.relaxed() or Order.seq_cst()", arg)
+            invalid = {"load": {"release", "acq_rel"}, "store": {"acquire", "acq_rel"}}.get(operation and operation.group(1), set())
+            if operation and operation.group(1) == "compare_exchange" and p.value == "failure": invalid = {"release", "acq_rel"}
+            if order in invalid:
+                self.fail("E763", f"Order.{order} is not valid for {operation.group(1)}", arg)
     def exposes_private(self, ty):
-        """True if comparing or printing ty would reveal another module's private fields."""
+        """The declaration whose private fields comparing or printing ty would reveal, else None."""
         seen, pending = set(), [ty]
         while pending:
             t = pending.pop()
@@ -1504,10 +1718,12 @@ class Checker:
                 self.nominal_declaration(t) if t.args and t.name in self.data.templates else None)
             if declaration is None: continue
             if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-                return True
+                return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
-        return False
+        return None
     def nominal_declaration(self, ty, node=None):
+        if ty.name in RAW_POINTER_TYPES or ty.name == "CFn":
+            return None  # one machine word with no declaration behind it
         if ty.args and ty.name in self.data.templates:
             declaration = self.data.symbolic_declaration(ty, node or self.current, self.generics)
             self.records.update(self.data.concrete)
@@ -1515,6 +1731,28 @@ class Checker:
         if ty.name in self.generics:
             return None
         return self.records.get(ty.name)
+    def holds_atomic_cell(self, ty):
+        """True when ty is a base:atomic cell or storage containing one."""
+        try:
+            hidden = self.exposes_private(ty)
+        except Fault:
+            return False
+        return hidden is not None and bool(hidden.attrs.get("base_atomic"))
+    def reject_atomic_pointee(self, pointee, node, operation=None):
+        """A raw pointer never addresses a cell: its accesses would bypass base:atomic (E765)."""
+        if pointee is not None and not plain_pointee(pointee) and self.holds_atomic_cell(pointee):
+            source = f"ptr.{operation}" if operation else "A raw pointer"
+            self.fail("E765", f"{source} cannot address an atomic cell or storage containing one", node,
+                      "Borrow the cell (ref or mut) and use base:atomic operations on it.")
+    def admitted_pointee(self, ty, node):
+        pointee = ty.args[0] if len(ty.args) == 1 else None
+        self.reject_atomic_pointee(pointee, node)
+        record = self.records.get(pointee.name) if pointee is not None else None
+        if record is not None and record.attrs.get("c_layout") and not pointee.args:
+            pass
+        elif pointee is None or not plain_pointee(pointee):
+            self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
+                      "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
     def valid_type(self, ty, node, allow_slice=False):
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
@@ -1541,11 +1779,25 @@ class Checker:
                 self.fail("E711", f"Function type {ty} may only take and return scalar values", node,
                           "Function values pass numbers and bool; wrap other data in a direct call.")
             return
+        if ty.name == "CFn":
+            from c_interop import valid_c_function_type, c_layout_records
+            if not valid_c_function_type(ty, c_layout_records(self.records)):
+                self.fail("E215", f"CFn({', '.join(map(str, ty.args))}) is not a C function type", node,
+                          "CFn(fn(A..) -> R) takes C scalars, pointers, CFn and extern C types.")
+            return
+        declaration = self.records.get(ty.name) if not ty.args else None
+        if declaration is not None and declaration.attrs.get("c_opaque"):
+            self.fail("E213", f"Opaque handle {ty.name} has no size; hold it behind Ptr or MutPtr", node)
         if ty.args:
+            if ty.name in RAW_POINTER_TYPES:
+                self.admitted_pointee(ty, node)
+                return
             self.resolve_data_type(ty, node)
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
+        if ty.name in {"buffer", "slice", "array", "error"} and self.view_record(ty.elem):
+            self.fail("E713", f"View-carrying record {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
             if self.data.depends(ty.elem, self.generics):
                 self.valid_type(ty.elem, node)
@@ -1564,8 +1816,14 @@ class Checker:
             self.valid_type(ty.elem, node)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
-            if match is None: self.fail("E102", f"Unknown type {ty}", node)
-            self.wide_record(match[1], Ty(match[2]))
+            if match is not None:
+                self.wide_record(match[1], Ty(match[2]))
+                return
+            if "." in ty.name:
+                owner, associated = ty.name.split(".", 1)
+                self.fail("E392", f"{owner} has no associated type {associated}", node,
+                          f"Bound {owner} by a trait that declares type {associated}.")
+            self.fail("E102", f"Unknown type {ty}", node)
     def wide_record(self, kind, element):
         """Inject int.Carry(T) or int.Wide(T) the first time it is used, so other programs are unchanged."""
         name = f"int.{kind}({element})"
@@ -1644,9 +1902,9 @@ class Checker:
             """Return ('done', info) or ('push', frame)."""
             if ty is None:
                 return "done", None
-            if is_function_type(ty) or ty.name == ENV_POINTER or (ty.name == "fn" and ty.size == "own"):
-                # own fn exists only in the escaping-closure probe pass, which
-                # types the program; ownership is checked after its rewrite.
+            if is_function_type(ty) or ty.name in RAW_POINTER_TYPES or ty.name == "CFn" or ty.name == ENV_POINTER or (ty.name == "fn" and ty.size == "own"):
+                # Pointers and C function pointers are one copyable machine word; own fn exists only
+                # in the escaping-closure probe pass, which types the program; ownership is checked after its rewrite.
                 return "done", ("copy", 0)
             if ty.args and ty.name not in self.data.templates:
                 if node is not None:
@@ -1795,6 +2053,14 @@ class Checker:
         resolve(n)
         return want
     def expect_type(self, want, got, node):
+        if want.name in RAW_POINTER_TYPES or want.name == "CFn":
+            from c_interop import nullability_violation, pointer_converts
+            if nullability_violation(want, got):
+                self.fail("E218", f"{got} may be null where {want} is required", node,
+                          "Test it at this line: try c.non_null(p).")
+            if pointer_converts(want, got): return
+            if want.name == "CFn" and got != want:
+                self.fail("E215", f"Callback signature {got} does not match {want}", node)
         if got.name == 'ref' and want.name in _SCALAR_NAMES:
             got = self.read_through(node, got)
         # Unsuffixed numeric literals are context-typed; other conversions are explicit.
@@ -1860,6 +2126,17 @@ class Checker:
                     if n.kind == "context": self.contexts[n.value] = n
         from traits import index
         index(self)
+        from mut_returns import place_function
+        for fn in self.functions.values():
+            tag = fn.attrs.get("trait_impl")
+            dispatcher = self.trait_dispatch.get((tag[0], tag[1])) if tag else None
+            if dispatcher is not None and bool(dispatcher.attrs.get("mut_return")) != bool(fn.attrs.get("mut_return")):
+                self.diagnostics.append(Diagnostic("E397", f"{tag[1]} must {'' if dispatcher.attrs.get('mut_return') else 'not '}return mut as its trait declares", fn.token, ""))
+        for fn in [fn for fn in self.functions.values() if fn.attrs.get("mut_return") and fn.children]:
+            try: self.place_functions[fn.value] = place_function(self, fn)
+            except Fault as error: self.diagnostics.append(error.diagnostic)
+            del self.functions[fn.value]
+            if fn in self.program.children: self.program.children.remove(fn)
         foreign_symbols = {}
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
@@ -1879,8 +2156,15 @@ class Checker:
         for ty, node in data_arguments:
             try: self.valid_type(ty, node)
             except Fault as error: self.diagnostics.append(error.diagnostic)
+        from c_interop import c_layout_records, validate_c_layout
+        c_records = c_layout_records(self.records)
+        self.diagnostics.extend(self.atomic_cell_type_diagnostics())
         for n in self.records.values():
             seen = set()
+            if n.attrs.get("c_layout"):
+                try: validate_c_layout(n, c_records)
+                except Fault as e: self.diagnostics.append(e.diagnostic)
+                continue
             if n.kind == "enum" and not n.children:
                 self.diagnostics.append(Diagnostic("E190", "An enum must declare at least one variant",n.token))
             for f in n.children:
@@ -1888,7 +2172,12 @@ class Checker:
                     if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
-                    self.valid_type(f.attrs["type"], f)
+                    # Stored views (docs/STORED-VIEWS.md): a record field may be a view.
+                    view_field = (n.kind == "type" and f.attrs["type"].name == "slice"
+                                  and not self.owns_value(f.attrs["type"].elem))
+                    self.valid_type(f.attrs["type"], f, allow_slice=view_field)
+                    if self.view_record(f.attrs["type"]):
+                        self.fail("E713", f"View-carrying record {f.attrs['type']} cannot be stored in another value type", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
@@ -1924,22 +2213,40 @@ class Checker:
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
         from key_policies import validate_declarations
         validate_declarations(self)
+        check_exported_pointers(self)
+        if self.trait_dispatch:
+            from traits import mark_instance_checked
+            mark_instance_checked(self)
         import closures
         closures.collect_templates(self)
+        # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
-                self.active_iteration = set()
+                self.previous_statement = None
+                self.active_iteration = set(); self.frozen_iteration = frozenset()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
+                if n.attrs.get("bounds") and self.trait_dispatch:
+                    # T.Item of a bounded parameter is opaque here and fixed per instance.
+                    from traits import associated_types
+                    self.generics |= set(associated_types(self, n))
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
-                        validate_foreign_declaration(n)
-                        continue
+                        if n.attrs.get("callback"):
+                            from c_interop import validate_callback
+                            validate_callback(n, c_records)
+                        for typed in (*params, n):
+                            hidden = self.exposes_private(typed.attrs["type" if typed is not n else "return"])
+                            if hidden is not None and hidden.attrs.get("base_atomic"):
+                                self.fail("E768", "An atomic cell cannot cross the C ABI", typed)
+                        validate_foreign_declaration(n, c_records)
+                        if not n.attrs.get("callback"): continue
+                    self.c_boundary = bool(n.attrs.get("callback"))
                     if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
@@ -1972,7 +2279,8 @@ class Checker:
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
-                        if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or self.buffer_element_kind(p.attrs["type"], site=p) is None):
+                        if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
+                                and not self.readonly_view_record(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
@@ -1985,8 +2293,11 @@ class Checker:
                         if self.capability_type(self.ret):
                             self.fail("E144", "A host capability cannot escape through a public export", n,
                                       "Keep capabilities in locals, parameters and record fields.")
+                    if self.mut_view_record(self.ret):
+                        self.fail("E713", f"View-carrying record {self.ret} has a mut view field and cannot be returned", n, "Keep it in a local or pass it as a parameter.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
+                    self.c_boundary = False
                     cap = n.attrs.get("using")
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
@@ -1995,7 +2306,8 @@ class Checker:
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
-                    if not reused:
+                    # A generic with a for mut is checked as each concrete copy instead.
+                    if not reused and not n.attrs.get("instance_checked"):
                         if self._analysis_reuse is not None:
                             self._analysis_reuse.body_checks += 1
                         self.block(n.children)
@@ -2003,6 +2315,10 @@ class Checker:
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: closures.report(self, e.diagnostic)
         closures.drop_templates(self)
+        # Its calls now name the concrete copies, so the unchecked template goes.
+        for n in [n for n in self.program.children if n.attrs.get("instance_checked")]:
+            self.program.children.remove(n)
+            self.functions.pop(n.value, None)
         return self.diagnostics
     def check_literal_match(self, n):
         info = n.attrs["literal_match"]; body = n.attrs["body"]; arms = info["arms"]
@@ -2068,21 +2384,43 @@ class Checker:
             if n.kind == "match" and (n.attrs["arms"] or n.attrs.get("wildcard")) and all(self.returns(a.children) for a in n.attrs["arms"]) \
                     and (not n.attrs.get("wildcard") or self.returns(n.attrs["else"])): return True
         return False
-    def block(self, body):
+    def block(self, body, iteration_root=None):
+        """Check a block. In a lowered Iter loop the statements after the item
+        fetch and the cursor step may not name the collection being walked."""
+        old = self.frozen_iteration
         self.scopes.append({})
+        # The statement before this one; a nested block's first statement
+        # inherits it so c.errno can sit on a failure branch (E219).
+        inherited = self.previous_statement
         try:
-            for n in body:
+            index = 0
+            while index < len(body):
+                n = body[index]
+                self.previous_statement = body[index - 1] if index else inherited
+                if iteration_root is not None and n is body[2]: self.frozen_iteration = old | {iteration_root}
                 try: self.stmt(n)
                 except Fault as e:
                     # A statement a task form generated after a spawn fails only when that spawn did.
                     if not (n.attrs.get("task_follow_up") and self.diagnostics):
                         import closures
                         closures.report(self, e.diagnostic)
-        finally: self.scopes.pop()
+                # A lowered for-in declares its cursor in this block, before the loop.
+                hoisted = n.attrs.pop("cursor_bind", None)
+                if hoisted is not None:
+                    body.insert(index, hoisted); index += 1
+                index += 1
+        finally:
+            self.scopes.pop()
+            if iteration_root is not None: self.frozen_iteration = old
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
-        if n.kind in {"member", "index"}: return self.root(n.children[0])
+        if n.kind in {"member", "index", "slice"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
+    def unfrozen(self, root, n, action):
+        """A collection walked by for-in over Iter may be read in the body, not changed or moved."""
+        if root in self.frozen_iteration:
+            self.fail("E112", f"Collection {root!r} cannot be {action} while a for loop iterates it", n,
+                      "Read it, or finish the loop first.")
     def borrow_place(self, n):
         if n.kind == 'deref': return
         if n.kind in {'member', 'index', 'enum_borrow'}:
@@ -2093,6 +2431,8 @@ class Checker:
         if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
             self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
     def mutable(self, n, owning_ok=False):
+        if n.kind == "cast" and n.attrs.get("raw_mutable"):
+            return  # c.mut_slice_from: writable C memory, the unsafe author's contract
         if n.attrs.get('readonly_slice_projection'):
             self.fail('E110', 'Views of owning elements cannot grant mutable access', n)
         if n.attrs.get("owning_element_projection") and not owning_ok:
@@ -2101,7 +2441,16 @@ class Checker:
             self.fail("E110", "Length is a read-only property", n)
         if n.attrs.get("borrowed_projection") and not n.attrs.get("alias_mut"):
             self.fail("E110", "Borrowed results are read-only", n)
+        place = n
+        while place.kind in {"index", "slice", "member"}:
+            base = place.children[0]
+            if (place.kind in {"index", "slice"} and base.kind == "member"
+                    and self.view_record(base.children[0].attrs.get("resolved"))):
+                field = next(f for f in self.records[base.children[0].attrs["resolved"].name].children if f.value == base.value)
+                if not field.attrs["mutable"]: self.fail("E245", f"View field {base.value} is read-only; declare it mut []T", n)
+            place = base
         root = self.root(n)
+        self.unfrozen(root, n, "changed")
         if root == "context":
             if not self.caps: self.fail("E140", "No context is bound", n)
             path = n
@@ -2151,7 +2500,7 @@ class Checker:
         missing = sorted(names - set(pattern))
         if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
         if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be destructured here", n)
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
@@ -2170,13 +2519,31 @@ class Checker:
         for binding in bindings:
             self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
+    def raw_derived_slice(self, node):
+        """A c.slice_from view, directly or through a local bound to one (E371)."""
+        if node.kind == "cast" and node.attrs.get("raw_slice"): return True
+        if node.kind == "name":
+            for scope in reversed(self.scopes):
+                if node.value in scope:
+                    return id(scope[node.value]) in self.raw_slice_bindings
+        return False
     def stmt(self, n):
         if n.kind == "bind":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             declared = n.attrs["type"]
             init = n.children[0]
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
+                returned = None
+                call = init.children[0] if init.kind == "prefix" else None
+                if call is not None and call.kind == "call" and call.children[0].kind == "member" and self.trait_dispatch:
+                    from traits import resolve_call
+                    resolve_call(self, call)
+                if (call is not None and call.kind == "call" and call.children[0].kind == "name"
+                        and call.children[0].value in self.place_functions):
+                    from mut_returns import expand
+                    returned = expand(self, n, init)
                 self.check_alias_bind(n, init)
+                if returned is not None: self.expect_type(returned, n.attrs["resolved"], init)
                 return
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
@@ -2185,21 +2552,39 @@ class Checker:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
+            self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
-            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
+            sources = self.view_sources(init) if self.view_record(want) else frozenset()
+            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
             self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
+            if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
+                self.fail("E245", f"View field {left.value} is fixed at construction", left)
+            if left.kind == "name" and self.view_record(ty):
+                binding = self.lookup(left.value, left)
+                if not self.view_sources(right) <= binding.view_sources:
+                    self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
             self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
+            self.reject_cell_copy(right, ty)
+            if self.raw_derived_slice(right):
+                self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
+                          "Copy the elements into owned storage inside the unsafe block.")
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
                    or self.expr(n.children[0], readonly_slice=self.ret.name == "slice")) if n.children else VOID
+            if n.children and self.raw_derived_slice(n.children[0]):
+                self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
+                          "Copy the elements into owned storage inside the unsafe block.")
             if n.children: self.expect_type(self.ret, got, n.children[0])
             elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
+        elif n.kind == "expr" and self.sequence_ptr_write(n):
+            self.stmt(n)
         elif n.kind in {"expr", "defer"}:
             if n.kind == "defer" and n.children[0].kind != "call": self.fail("E150", "defer requires a function call", n)
             ty = self.expr(n.children[0])
@@ -2236,14 +2621,17 @@ class Checker:
         elif n.kind in {"if", "while"}:
             self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
             if n.kind == "while": self.loop += 1
-            self.block(n.attrs["body"])
+            self.block(n.attrs["body"], n.attrs.get("iteration_root"))
             if n.kind == "while": self.loop -= 1
             else: self.block(n.attrs["else"])
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
-            if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
+            if ty.name not in {"array", "slice", "buffer"}:
+                from traits import lower_for
+                return lower_for(self, n, ty)
+            n.attrs.pop("trait_scope", None)
             borrowed = self.owning_element(ty.elem)
             if borrowed and self.buffer_element_kind(ty.elem, site=n) is None:
                 self.fail('E122', 'Borrowed iteration requires storable owning elements', n)
@@ -2269,9 +2657,15 @@ class Checker:
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "unsafe":
+            if in_core_collection(n.token):
+                self.fail("E374", "core: modules cannot contain unsafe blocks", n)
+            operations_before = self.unsafe_operations
             self.unsafe_depth += 1
             try: self.block(n.attrs["body"])
             finally: self.unsafe_depth -= 1
+            if self.unsafe_operations == operations_before:
+                self.warnings.append(Diagnostic("W370", "unsafe block contains no operation that needs it", n.token,
+                                                "Remove the unsafe marker so it never overstates what the block does."))
         elif n.kind == "with":
             if n.value not in self.contexts: self.fail("E140", f"Unknown context {n.value}", n)
             self.expect_type(Ty(n.value), self.expr(n.children[0]), n.children[0])
@@ -2373,6 +2767,20 @@ class Checker:
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
+            sources = set()
+            for f in decl.children:
+                if decl.kind != "type" or f.attrs["type"].name != "slice": continue
+                value = fields[f.value]
+                source = self.view_source(value)
+                if source is None:
+                    self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
+                if value.kind == "name" and self.lookup(source, value).ty.name == "array":
+                    # An array name is a value; a slice of it is the borrow.
+                    self.fail("E714", f"View field {f.value} borrows array {source} only through a slice", value, f"Write {source}[0..].")
+                if f.attrs["mutable"] and not self.lookup(source, value).mutable:
+                    self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value)
+                sources.add(source)
+            if sources: n.attrs["view_sources"] = tuple(sorted(sources))
             return ty
         if k == "member":
             source = n.children[0]
@@ -2390,8 +2798,9 @@ class Checker:
                 if declaration.kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
                 f = next((f for f in declaration.children if f.value == n.value), None)
                 if f:
-                    if f.attrs.get("private") and not self.same_module(declaration):
-                        self.fail("E206", f"Field {n.value} of {self.display(declaration)} is private to its module", n,
+                    if (f.attrs.get("private") and not self.same_module(declaration)
+                            and n.attrs.get("place_module") != declaration.attrs.get("module_id", 0)):
+                        self.fail(self.private_code(declaration), f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
                     return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
@@ -2424,13 +2833,38 @@ class Checker:
                 n.attrs["borrowed_projection"] = True
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
             return base.elem
+        if k == "c_errno": return n.attrs["type"]
+        if k in ("c_null", "c_function"):
+            # Folded base:c operands (c_interop.check_c_operation); with raw
+            # pointer storage they bind to locals like any other pointer.
+            return n.attrs["type"]
+        if k == "cast" and any(n.attrs.get(a) for a in ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")):
+            # Re-check of a folded base:c expression (c_interop).
+            self.pointer_operand += 1
+            try:
+                for child in n.children: self.expr(child)
+            finally: self.pointer_operand -= 1
+            return n.attrs["type"]
         if k == "cast":
-            source = self.value_expr(n.children[0]); target = n.attrs["type"]
+            target = n.attrs["type"]
+            pointer_like = lambda ty: ty.name in RAW_POINTER_TYPES or ty.name == "CFn" or is_function_type(ty)
+            if pointer_like(target):
+                self.pointer_operand += 1
+                try: source = self.value_expr(n.children[0])
+                finally: self.pointer_operand -= 1
+            else: source = self.value_expr(n.children[0])
+            if pointer_like(source) and pointer_like(target) and (
+                    (source.name in RAW_POINTER_TYPES) != (target.name in RAW_POINTER_TYPES)):
+                self.fail("E377", f"Cannot cast {source} to {target}: pointers and functions do not convert", n,
+                          "Pass a callback with c.function_of(name); carry data through a MutPtr(Opaque) user-data parameter.")
             self.valid_type(target, n)
             if self.capability_type(source) or self.capability_type(target):
                 self.fail("E141", "Host capabilities cannot be cast", n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+            if n.attrs.get("raw_address"):
+                # Internal base:ptr lowering: a raw pointer is an address word.
+                return target
             if TASK_CANCEL in (source, target) and source != target and not n.attrs.get("task_internal"):
                 self.fail("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
@@ -2443,6 +2877,7 @@ class Checker:
                 if self.buffer_element_kind(ty, site=n) is None: self.fail('E172', 'Borrow only stable storable values', n)
                 return Ty('ref', ty)
             if n.value == "move":
+                self.unfrozen(self.root(source), n, "moved")
                 ty = self.expr(source, projection_base=True)
                 if source.attrs.get("borrowed_projection"):
                     self.fail("E160", "Cannot move a borrowed alias", n)
@@ -2472,8 +2907,9 @@ class Checker:
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
             if n.value in {"==", "!="} and not self.in_capability_module() and any(self.capability_type(ty) for ty in (at, bt)):
                 self.fail("E141", "Host capabilities cannot be compared outside core.host", n)
-            if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
-                self.fail("E206", "Cannot compare values that expose another module's private fields", n)
+            hidden = self.exposes_private(at) or self.exposes_private(bt) if n.value in {"==", "!="} else None
+            if hidden:
+                self.fail(self.private_code(hidden), "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(
                     self.contains_owning_buffer(ty, include_bytebuf=True) for ty in (at, bt)):
                 self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
@@ -2502,6 +2938,69 @@ class Checker:
                               f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
+    def check_ptr_operation(self, n, operation, args):
+        """Check a base:ptr call and lower it over the pointer's address word.
+
+        Specialization erases Ptr and MutPtr to a usize address (ir.subst),
+        so the "raw_address" casts below are the only pointer conversions.
+        """
+        arity = 2 if operation in ("equal", "write") else 1
+        if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
+            self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
+        if operation in PTR_UNSAFE_OPERATIONS: self.unsafe_operations += 1
+        if operation == "offset": return self.check_ptr_offset(n, args)
+        if operation in PTR_SOURCE_OPERATIONS: return self.check_ptr_source(n, operation, args)
+        if operation == "from_address": return self.check_ptr_from_address(n, args)
+        if operation in ("read_volatile", "write_volatile"): return self.check_ptr_volatile(n, operation, args)
+        if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        if operation in ("null", "size_of", "align_of"):
+            ty = type_operand(args[0])
+            self.reject_atomic_pointee(ty, args[0], operation)
+            if not plain_pointee(ty):
+                self.fail("E370", f"ptr.{operation} cannot address {ty}", args[0],
+                          "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+            if operation == "null":
+                result = Ty("MutPtr", args=(ty,))
+                zero = Node("cast", n.token, None, [Node("literal", n.token, 0)], {"type": Ty("usize")})
+                n.kind, n.value, n.children, n.attrs = "cast", None, [zero], {"type": result, "raw_address": True}
+                return self.expr(n)
+            layout = plain_layout(ty)
+            words = pointer_words(ty) if layout is None else None
+            if words is not None:
+                # Target-sized: each backend scales the word count by its word.
+                count = words[0 if operation == "size_of" else 1]
+                n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, 8 * count)]
+                n.attrs = {"type": Ty("usize"), "target_pointer_words": count}
+                return self.expr(n)
+            if layout is None:
+                self.fail("E130", f"ptr.{operation}({ty}) depends on the target layout", args[0])
+            value, result = layout[0 if operation == "size_of" else 1], Ty("usize")
+        else:
+            self.pointer_operand += 1
+            try: operands = [self.expr(arg) for arg in args]
+            finally: self.pointer_operand -= 1
+            for arg, ty in zip(args, operands):
+                if ty.name not in RAW_POINTER_TYPES:
+                    self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {ty}", arg)
+            if operation == "equal" and operands[0].args != operands[1].args:
+                self.fail("E103", f"ptr.equal compares {operands[0]} with {operands[1]}", n)
+            def address(arg):
+                return Node("cast", arg.token, None, [arg], {"type": Ty("usize"), "raw_address": True})
+            if operation == "address":
+                n.kind, n.value, n.children, n.attrs = "cast", None, [args[0]], {"type": Ty("usize"), "raw_address": True}
+            else:
+                right = (address(args[1]) if operation == "equal" else
+                         Node("cast", n.token, None, [Node("literal", n.token, 0)], {"type": Ty("usize")}))
+                n.kind, n.value, n.children, n.attrs = "binary", "==", [address(args[0]), right], {}
+            return self.expr(n)
+        if result == BOOL:
+            n.kind, n.value, n.children, n.attrs = "literal", value, [], {}
+        else:
+            n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, value)]
+            n.attrs = {"type": result}
+        return self.expr(n)
     def function_value(self, n):
         fn = self.functions[n.value]
         params = fn.attrs["params"]
@@ -2521,6 +3020,196 @@ class Checker:
             self.expect_type(want, self.expr(arg), arg)
         n.attrs["indirect"] = True
         return ty.elem
+    def check_ptr_offset(self, n, args):
+        """Lower ptr.offset(p, count) over the address word.
+
+        No pointer has an allocation yet, so only a zero count stays in bounds;
+        any other count is outside the (empty) allocation and traps (R031).
+        The count is checked by 1 >> count, which is zero or traps for every
+        nonzero count, and a division by that result.
+        """
+        if len(args) != 2:
+            self.fail("E108", "ptr.offset expects 2 arguments", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.offset expects a Ptr or MutPtr, found {pointer}", args[0])
+        count = self.expr(args[1])
+        if count.name not in NUMBERS or count.name.startswith("f"):
+            self.fail("E103", f"ptr.offset counts elements with an integer, found {count}", args[1])
+        token, trap = n.token, {"raw_access_trap": "R031"}
+        def word(child, **attrs):
+            return Node("cast", token, None, [child], {"type": Ty("usize"), **attrs})
+        in_bounds = Node("binary", token, ">>", [word(Node("literal", token, 1)), word(args[1], **trap)], dict(trap))
+        moved = Node("binary", token, "/", [word(Node("literal", token, 0)), in_bounds], dict(trap))
+        address = word(args[0], raw_address=True)
+        layout = plain_layout(pointer.args[0]) if pointer.args else None
+        # The interpreter allocation model moves by whole elements (raw_offset).
+        n.kind, n.value, n.attrs = "cast", None, {"type": pointer, "raw_address": True,
+                                                   "raw_offset": layout[0] if layout else 0}
+        n.children = [Node("binary", token, "+", [address, moved], {})]
+        return self.expr(n)
+    def check_ptr_source(self, n, operation, args):
+        """Lower ptr.of(ref place) and ptr.of_mut(mut place) to an address word.
+
+        The place is a scalar local, field or element, or an array or slice
+        whose elements the pointer then addresses (UNSAFE-MODEL-DESIGN 5.2).
+        Only the interpreter allocation model gives the address meaning yet;
+        the compiled backends reject the "raw_source" cast with E130.
+        """
+        if len(args) != 1:
+            self.fail("E108", f"ptr.{operation} expects 1 argument", n)
+        borrow, kind = PTR_SOURCE_OPERATIONS[operation]
+        arg = args[0]
+        if arg.kind != "prefix" or arg.value != borrow:
+            self.fail("E103", f"ptr.{operation} takes a place written as {borrow} place", arg,
+                      f"Write ptr.{operation}({borrow} x) for a local, field, element, array or slice x.")
+        place = arg.children[0]
+        if place.kind not in {"name", "member", "index"} or self.root(place) in (None, "context"):
+            self.fail("E122", f"ptr.{operation} requires a stable local, parameter, field or element", place)
+        ty = self.expr(place)
+        if borrow == "mut": self.mutable(place)
+        aggregate = ty.name in {"array", "slice"} and ty.elem is not None
+        pointee = ty.elem if aggregate else ty
+        layout = plain_layout(pointee) if plain_pointee(pointee) else None
+        if layout is None:
+            self.fail("E370", f"ptr.{operation} cannot address {pointee}", place,
+                      "ptr.of addresses plain scalars, fixed arrays of plain data, or the elements of an array or slice of them.")
+        n.kind, n.value, n.children = "cast", None, [place]
+        n.attrs = {"type": Ty(kind, args=(pointee,)), "raw_address": True, "raw_source": operation,
+                   "raw_element_size": layout[0], "raw_element_align": layout[1], "raw_aggregate": aggregate}
+        return self.expr(n)
+    def sequence_ptr_write(self, n):
+        """Hold a ptr.write pointer in a temporary when its order is observable.
+
+        ptr.write evaluates the pointer, then the value, then the access check
+        (UNSAFE-MODEL-DESIGN section 5). The address-word lowering evaluates
+        the value first, so when both operands can have effects the statement
+        becomes unsafe { let @ptr_write_N = pointer; ptr.write(@ptr_write_N, value) }.
+        Operands without effects keep the statement, so safe code and the
+        common shapes lower byte-identically.
+        """
+        call = n.children[0]
+        if call.kind != "call" or len(call.children) != 3: return False
+        callee = call.children[0]
+        if callee.kind != "name" or callee.value != PTR_INTRINSIC_PREFIX + "write": return False
+        pointer, value = call.children[1], call.children[2]
+        def settled(e): return e.kind in {"name", "literal"}
+        if settled(pointer) or settled(value): return False
+        self.ptr_write_temporaries = getattr(self, "ptr_write_temporaries", 0) + 1
+        name, token = f"@ptr_write_{self.ptr_write_temporaries}", n.token
+        bind = Node("bind", token, name, [pointer], {"mutable": False, "type": None})
+        call.children[1] = Node("name", pointer.token, name)
+        write = Node("expr", token, None, [call])
+        n.kind, n.value, n.children, n.attrs = "unsafe", None, [], {"body": [bind, write]}
+        return True
+    def check_ptr_from_address(self, n, args):
+        """ptr.from_address(T, address) names device memory at a fixed address.
+
+        It is the only pointer source besides ptr.null. The allocation model
+        has no allocation there, so every hosted access through it traps
+        (R030); a native freestanding build accesses the address itself.
+        """
+        if len(args) != 2:
+            self.fail("E108", "ptr.from_address expects 2 arguments", n)
+        ty = type_operand(args[0])
+        self.reject_atomic_pointee(ty, args[0], "from_address")
+        if not plain_pointee(ty):
+            self.fail("E370", f"ptr.from_address cannot address {ty}", args[0],
+                      "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+        self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+        n.kind, n.value, n.children = "cast", None, [args[1]]
+        n.attrs = {"type": Ty("MutPtr", args=(ty,)), "raw_address": True, "device_address": True}
+        return self.expr(n)
+    def check_ptr_volatile(self, n, operation, args):
+        """Lower ptr.read_volatile/ptr.write_volatile (KERNEL-SUITABILITY.md 3.16).
+
+        The tree is the allocation model's access trap, with a divisor that
+        is zero for every address: no hosted pointer has an allocation, so
+        each access traps (R030) on the interpreter, Wasm and hosted native.
+        The "volatile_access" attribute lets a native freestanding build emit
+        one volatile access of the pointee's width instead.
+        """
+        import copy
+        write = operation == "write_volatile"
+        arity = 2 if write else 1
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {pointer}", args[0])
+        if write and pointer.name != "MutPtr":
+            self.fail("E103", f"ptr.{operation} expects a MutPtr, found {pointer}", args[0])
+        pointee = pointer.args[0]
+        if pointee.name not in VOLATILE_SCALARS:
+            self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
+                      "Volatile accesses read and write integer registers: i8-i64 or u8-u64.")
+        token = n.token
+        usize = Ty("usize")
+        def address():
+            return Node("cast", token, None, [copy.deepcopy(args[0])], {"type": usize, "raw_address": True})
+        one = Node("cast", token, None, [Node("literal", token, 1)], {"type": usize})
+        zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})
+        divisor = Node("binary", token, "-", [address(), address()], {})
+        if write:
+            self.expect_type(pointee, self.expr(args[1]), args[1])
+            value = Node("cast", token, None, [args[1]], {"type": usize})
+            ignored = Node("binary", token, "*", [value, Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})], {})
+            divisor = Node("binary", token, "+", [divisor, ignored], {})
+        access = Node("binary", token, "/", [one, divisor], {"raw_access_trap": "R030"})
+        if write:
+            n.kind, n.value = "call", None
+            n.children = [Node("name", token, "assert"), Node("binary", token, "==", [access, zero])]
+            n.attrs = {"volatile_access": "write"}
+        else:
+            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee, "volatile_access": "read"}
+        return self.expr(n)
+    def check_ptr_access(self, n, operation, args):
+        """Lower ptr.read/ptr.write to the access trap of the allocation model.
+
+        ptr.null is the only pointer source and ptr.address of it is zero, so
+        no pointer has an allocation yet and every access traps (R030). The
+        division by the address keeps that trap on every backend; the
+        interpreter reports it as R030.
+        """
+        arity = 1 if operation == "read" else 2
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {pointer}", args[0])
+        if operation == "write" and pointer.name != "MutPtr":
+            self.fail("E103", f"ptr.write expects a MutPtr, found {pointer}", args[0])
+        pointee = pointer.args[0]
+        if pointee.name not in _PLAIN_SCALARS:
+            self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
+                      "Reads and writes access plain scalars; Opaque has no size.")
+        if operation == "write":
+            self.expect_type(pointee, self.expr(args[1]), args[1])
+        token = n.token
+        address = Node("cast", token, None, [args[0]], {"type": Ty("usize"), "raw_address": True})
+        one = Node("cast", token, None, [Node("literal", token, 1)], {"type": Ty("usize")})
+        zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": Ty("usize")})
+        access = Node("binary", token, "/", [one, address], {"raw_access_trap": "R030"})
+        if operation == "write":
+            # The value is evaluated first, then the pointer, then the access
+            # check: "and" sequences its operands on every backend, and the
+            # "or true" keeps the value's evaluation from deciding anything.
+            value = Node("cast", token, None, [args[1]], {"type": pointee})
+            if pointee == BOOL:
+                value = args[1]
+            else:
+                kept = Node("cast", token, None, [Node("literal", token, 0)], {"type": pointee})
+                value = Node("binary", token, "==", [value, kept], {"raw_value": True})
+            evaluated = Node("binary", token, "or", [value, Node("literal", token, True)], {})
+            checked = Node("binary", token, "and", [evaluated, Node("binary", token, "==", [access, zero], {})], {})
+            n.kind, n.value = "call", None
+            n.children = [Node("name", token, "assert"), checked]
+            n.attrs = {"raw_write": True}
+        elif pointee == BOOL:
+            n.kind, n.value, n.children, n.attrs = "binary", "!=", [access, zero], {"raw_read": True}
+        else:
+            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee, "raw_read": True}
+        return self.expr(n)
     def call_parts(self, n):
         callee, *args = n.children
         if callee.kind == "name": return callee.value, args
@@ -2574,13 +3263,25 @@ class Checker:
         if self.trait_dispatch and callee.kind == "member":
             from traits import resolve_call
             resolve_call(self, n)
+        if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
+            binding = self.lookup(callee.value, callee)
+            if is_function_type(binding.ty):
+                callee.attrs["resolved"] = binding.ty
+                return self.indirect_call(n, binding.ty)
         name, args = self.call_parts(n)
+        if name in self.place_functions:
+            self.fail("E395", f"{name} returns a mutable alias; bind it with let x = mut {name}(...)", n)
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
+        if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)
+        if name.startswith("@c."):
+            from c_interop import check_c_operation
+            return check_c_operation(self, n, name[len("@c."):], args)
         if name in ALLOCATOR_INTRINSICS:
             if name == "native_allocator":
                 if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)
+                self.unsafe_operations += 1
                 if len(args) != 1 or args[0].kind != "name" or args[0].value not in self.native_providers:
                     self.fail("E210", "native_allocator expects a declared native allocator descriptor", n)
                 n.attrs["native_provider_symbol"] = self.native_providers[args[0].value].attrs["c_symbol"]
@@ -2621,6 +3322,15 @@ class Checker:
             if name == "arena":
                 if len(args) != 1: self.fail("E108", "arena expects a byte budget", n)
                 self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
+                return Ty("error", Ty("Arena"))
+            if name == "arena_from_address":
+                # The kernel's allocator hook: memory the embedder already owns
+                # (KERNEL-SUITABILITY.md 3.1, 3.2). Only a native freestanding
+                # build can reach it; hosted builds report allocation failure.
+                if not self.unsafe_depth:
+                    self.fail("E375", "arena_from_address requires lexical unsafe", n)
+                if len(args) != 2: self.fail("E108", "arena_from_address expects a base address and a byte count", n)
+                for arg in args: self.expect_type(Ty("usize"), self.expr(arg), arg)
                 return Ty("error", Ty("Arena"))
             if name == "arena_from_slice":
                 if len(args) != 1: self.fail("E108", "arena_from_slice expects one mutable fixed byte array", n)
@@ -2846,7 +3556,13 @@ class Checker:
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
             if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)
-            for arg in args: self.expect_type(Ty("u64"), self.value_expr(arg), arg)
+            first = self.value_expr(args[0])
+            if name == "wrapping_add" and (first.name in WRAPPING_INTEGERS or first.name in self.generics):
+                # Every integer width wraps modulo its own size (atomic.wrapping_add needs i32, u8, ...).
+                self.expect_type(first, self.value_expr(args[1]), args[1])
+                return first
+            self.expect_type(Ty("u64"), first, args[0])
+            self.expect_type(Ty("u64"), self.value_expr(args[1]), args[1])
             return Ty("u64")
         if name in {"f64_to_bits", "f32_to_bits"}:
             # The IEEE 754 bit pattern, unchanged; NaN payloads are kept.
@@ -2867,8 +3583,9 @@ class Checker:
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
             if name in {"print", "assert_eq"}:
                 for arg, ty in zip(args, types):
-                    if self.exposes_private(ty):
-                        self.fail("E206", "Cannot print or compare values that expose another module's private fields", arg)
+                    hidden = self.exposes_private(ty)
+                    if hidden:
+                        self.fail(self.private_code(hidden), "Cannot print or compare values that expose another module's private fields", arg)
             if name == "print":
                 for arg, ty in zip(args, types):
                     if is_id(ty): self.fail("E249", "An Id is not a number: print id_index(id)", arg)
@@ -2893,14 +3610,19 @@ class Checker:
         if not fn:
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
+        if fn.attrs.get("instance_checked"):
+            from traits import instance_call
+            name, fn, args = instance_call(self, n, fn, args)
         if fn.attrs.get("foreign") and not self.unsafe_depth:
             self.fail("E211", f"Foreign call {name} requires a lexical unsafe block", n)
+        if fn.attrs.get("foreign"): self.unsafe_operations += 1
         cap = fn.attrs["using"]
         if cap and cap not in self.caps: self.fail("E140", f"Call to {name} requires using {cap}", n, f"Declare using {cap} or bind it with a with block.")
         if cap and "context" in self.active_iteration:
             self.fail("E112", "Capability call overlaps mutable iteration of a context field", n)
         params = fn.attrs["params"]
         if len(params) != len(args): self.fail("E108", f"{name} expects {len(params)} arguments, found {len(args)}", n)
+        if fn.attrs.get("base_atomic") and not self.same_module(fn): self.check_atomic_orders(fn, params, args)
         mapping, accesses = {}, []
         for p, arg in zip(params, args):
             if p.attrs["comptime"]:
@@ -2916,11 +3638,20 @@ class Checker:
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
                 self.valid_type(argument_type, arg)
+                if fn.attrs.get("base_atomic") and not self.same_module(fn) \
+                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics \
+                        and argument_type not in self.reported_cell_elements:
+                    self.fail("E760", f"atomic.Cell({argument_type}) is not allowed", arg,
+                              "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
+                if p.value == "Self" and argument_type.name in self.generics:
+                    for associated in fn.attrs.get("trait_types", ()):
+                        mapping[associated] = Ty(f"{argument_type.name}.{associated}")
                 if fn.attrs.get("bounds"):
-                    from traits import check_bound
+                    from traits import bind_associated, check_bound
                     check_bound(self, fn, p, argument_type, arg)
+                    bind_associated(self, fn, p.value, argument_type, mapping, arg)
                 continue
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg
@@ -2936,6 +3667,12 @@ class Checker:
                 # callee gets a borrowed reference and no owner can escape the call.
                 got = self.expr(actual, projection_base=True)
                 self.check_projection(actual, got, owning_ok=True)
+            elif fn.attrs.get("foreign"):
+                # A foreign argument is a pointer operand: c.null and c.function_of
+                # lower to one C expression in the call, with no storage.
+                self.pointer_operand += 1
+                try: got = self.expr(actual, readonly_slice=want.name == "slice")
+                finally: self.pointer_operand -= 1
             else:
                 got = self.typed_constant(actual, want) or self.expr(actual, readonly_slice=want.name == "slice")
             injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
@@ -2954,6 +3691,10 @@ class Checker:
             root = self.root(actual)
             # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
             roots = self.read_roots(actual)
+            # A view-carrying record shares the roots of the parameters it borrows from.
+            for r in list(roots):
+                binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
+                if binding is not None: roots |= binding.view_sources
             for r in roots:
                 if any(old == r and (explicit or was_mut) for old, was_mut in accesses):
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
@@ -3035,26 +3776,28 @@ def compile_source(source):
 FOREIGN_SCALARS = frozenset(Ty(name) for name in ("i32", "u32", "i64", "u64", "f32", "f64"))
 _C_KEYWORDS = frozenset("auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local".split())
 
-def validate_foreign_declaration(fn):
-    """The scalar C ABI is deliberately closed and independent of Uni aliases."""
+def validate_foreign_declaration(fn, c_records=None):
+    """The C ABI is closed: scalars, []u8, and with base:c pointers, CFn and extern "C" types."""
+    from c_interop import foreign_call_type, foreign_slice
+    c_records = c_records or {}
     def reject(message, node=fn): raise Fault("E210", message, node.token)
     symbol = fn.attrs.get("c_symbol", "")
     if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", symbol) or symbol in _C_KEYWORDS
             or symbol == "main" or symbol.startswith(("uni_", "UNI_", "u_function_"))):
         reject(f"Reserved or invalid C symbol {symbol!r}")
-    if not fn.attrs.get("foreign") or fn.attrs.get("foreign_abi") != "C" or fn.children or fn.attrs.get("using") or fn.attrs.get("constraints"):
+    if not fn.attrs.get("foreign") or fn.attrs.get("foreign_abi") != "C" or (fn.children and not fn.attrs.get("callback")) or fn.attrs.get("using") or fn.attrs.get("constraints"):
         reject('extern "C" declarations cannot have a body, using, or constraints')
     names = set()
     for param in fn.attrs["params"]:
         if param.value in names: reject(f"Duplicate foreign parameter {param.value}", param)
         names.add(param.value)
         ty = param.attrs["type"]
-        byte_slice = ty == Ty("slice", Ty("u8"))
+        byte_slice = ty == Ty("slice", Ty("u8")) or foreign_slice(ty, c_records)
         if (param.attrs.get("comptime") or param.attrs.get("readonly")
-                or not (ty in FOREIGN_SCALARS or byte_slice)
+                or not (ty in FOREIGN_SCALARS or byte_slice or foreign_call_type(ty, c_records))
                 or (param.attrs.get("mutable") and not byte_slice)):
-            reject("Foreign parameters require i32/u32/i64/u64/f32/f64 or []u8/mut []u8", param)
-    if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID}:
+            reject("Foreign parameters require i32/u32/i64/u64/f32/f64, []u8/mut []u8, or base:c pointer, CFn and extern C types", param)
+    if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID} and not foreign_call_type(fn.attrs["return"], c_records):
         reject("Foreign results require i32/u32/i64/u64/f32/f64 or void")
 
 def validate_native_provider_declaration(node):
@@ -3086,7 +3829,6 @@ def native_only_feature_token(program):
     type_keys, nested_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS
     while pending:
         node = pop()
-        if node.kind == "unsafe": return node.token
         attrs = node.attrs
         nested = False
         for key, value in attrs.items():
@@ -3136,4 +3878,4 @@ def reject_foreign_features(program, target, evidence=None):
             token = (_declared_native_only_token(program) if evidence.certifies(program)
                      else native_only_feature_token(program))
     if token is not None:
-        raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", token)
+        raise Fault("E212", f"C interop and native allocators require the native target; {target} is unsupported", token)

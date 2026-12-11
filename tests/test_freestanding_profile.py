@@ -260,7 +260,7 @@ class FreestandingProfileTests(unittest.TestCase):
                 run = cli('--target', 'wasm', '--profile', 'freestanding', '--wasm-backend', engine)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(self.inspect(out, [('__run', [])]), {'imports': [], 'values': [7]})
-        for target in ('native', 'both'):
+        for target in ('both',):
             with self.subTest(target=target):
                 run = cli('--target', target, '--profile', 'freestanding')
                 self.assertNotEqual(run.returncode, 0)

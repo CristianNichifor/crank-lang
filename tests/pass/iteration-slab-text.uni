@@ -1,0 +1,49 @@
+import core.text.{from_slice}
+import core.code_points.{CodePoints, of}
+import base.iter.{Iter}
+type Node { left: u32, right: u32 }
+fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: Iter {
+    mut found: T.Item = fallback
+    for x in c { found = x }
+    return found
+}
+fn slab_total() -> !usize {
+    mut nodes = try slab_reserve(Node, 4)
+    let a = try slab_push(mut nodes, Node {left: 1, right: 2})
+    let b = try slab_push(mut nodes, Node {left: 3, right: 4})
+    mut total: usize = 0
+    for n in nodes { total += (n.left as usize) * 10 + (n.right as usize) }
+    for mut n in nodes { n.left = n.left + 100 }
+    for n in nodes { total += n.left as usize }
+    return total + id_index(b) + nodes[a].right as usize
+}
+fn points() -> !usize {
+    // a, e-acute, euro sign, grinning face, z: one to four bytes each.
+    let raw = [11]u8 {97, 195, 169, 226, 130, 172, 240, 159, 152, 128, 122}
+    let t = try from_slice(raw)
+    let cps = of(t)
+    mut total: usize = 0
+    mut count: usize = 0
+    for c in cps {
+        count += 1
+        if c == 8364 { continue }
+        total = total * 3 + (c as usize)
+    }
+    let final = last(CodePoints, cps, 0 as u32)
+    return total * 1000 + count * 10000000000 + final as usize
+}
+fn invalid() -> !usize {
+    let bad = [2]u8 {195, 40}
+    let t = try from_slice(bad)
+    mut n: usize = 0
+    let cps = of(t)
+    for c in cps { n += 1 }
+    return n
+}
+fn main() -> !void {
+    print(try slab_total())
+    print(try points())
+    // Invalid UTF-8 fails once, at the line that makes the Text.
+    print(invalid() catch 7)
+    return
+}

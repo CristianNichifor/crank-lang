@@ -1,0 +1,9 @@
+// expect: 8 8 8
+import "base:ptr"
+
+fn main() -> i32 {
+    print(ptr.size_of(Ptr(u8)))
+    print(ptr.align_of(MutPtr(i32)))
+    print(ptr.size_of(MutPtr(MutPtr(u8))))
+    return 0
+}

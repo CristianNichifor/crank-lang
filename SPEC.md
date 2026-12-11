@@ -115,8 +115,10 @@ Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
 the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
-root is live (E172), views cannot be stored in records or mutable bindings (E120,
-E170), and there are no mutable globals. Backends rely on this: Direct Wasm
+root is live (E172), views cannot be stored in mutable bindings (E170) or
+in records except as view fields borrowed from named slice or array bindings,
+pinned while the record is live and returned only when they borrow read-only
+slice parameters (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
@@ -414,8 +416,12 @@ pointee; scalar arithmetic/inspection can copy scalar values. Mutation and owner
 transfer through a reference are rejected. Whole `!ref T` printing and equality
 are rejected; no pointer identity API is defined. References cannot be stored in
 records, arrays, buffers or arbitrary enum payloads or passed as generic storage
-type arguments. Nested reference wrappers, mutable results and public reference
-exports are excluded. The sole borrowed error payload is one `!ref T` wrapper.
+type arguments. Nested reference wrappers and public reference exports are excluded. A
+mutable result is a place function, `fn f(c: mut C, i: usize) -> mut T { return mut PLACE }`,
+rooted at its one `mut` parameter and used only as `let x = mut f(mut c, i)`
+(E393-E397, docs/ITERATION.md). It may take compile-time type parameters, as a
+generic impl's methods do; each call binds them from the borrowed argument's
+type, and an explicit type argument that differs is E103. The sole borrowed error payload is one `!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
 
@@ -1002,6 +1008,72 @@ not a sandbox or concurrency guarantee. See [the full contract and runnable
 example](docs/C-INTEROP.md). Pointer/callback transport and user-defined allocator
 implementations remain future work.
 
+### base:c types, pointers and callbacks
+
+`import "base:c"` binds `c` (docs/INTEROP-DESIGN.md section 1). Native only,
+like every C form; the types keep the bare spellings already in the tree.
+
+- `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
+  declaration order, C padding, never reordered. Fields are C scalars (not
+  `usize`/`isize`), fixed arrays, other C-layout records, pointers and `CFn`.
+  `module.imports.h` carries the `struct` with `_Static_assert` on size,
+  alignment and every offset. Fields have their declared names, so C code
+  reads `p.x`; each shares an anonymous union with the backend spelling
+  `f_<name>`, which leaves the layout unchanged. `--foreign-header H`
+  (repeatable, native only) compiles a probe that includes `H` in place of
+  the generated structs, with the generated prototypes and layout asserts; a
+  differing prototype, missing field or layout is **E213** naming it.
+  `extern "C" type Name;` is an opaque handle:
+  it has no size and appears only behind a pointer. Invalid layout is **E213**.
+- `Ptr(T)`/`MutPtr(T)` are non-null; `NullablePtr(T)`/`NullableMutPtr(T)`
+  may be null. All four are one C pointer. Non-null converts to nullable and
+  writable to read-only at a call; nothing converts back. A nullable pointer
+  where a non-null one is required is **E218**; `try c.non_null(p)` is the one
+  conversion, a compare and a branch at that line. `c.null(T)` is the null
+  constant.
+- `CFn(fn(A..) -> R)` is a C function pointer. `extern "C" fn name(..) -> R {
+  body }` defines a callback with that C symbol: no `using`, generics,
+  comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
+  traps unless the calling thread is inside a foreign call: each foreign
+  call raises a per-thread depth, and the callback saves it, clears it for
+  its body and restores it. A call from another thread, or after the
+  runtime returned to its host, traps; a retained callback called during a
+  later foreign call on the same thread runs. `c.function_of(name)`
+  names a callback; a mismatched `CFn` signature is E215.
+- Pointer and `CFn` values bind to locals: `c.null`, `c.function_of`,
+  `c.non_null` and pointer-returning foreign calls may be named before the
+  foreign call that uses them. In a program with `extern "C"` functions they
+  keep their C pointer type; `base:ptr` storage in such a program is not
+  lowered yet.
+- Inside `unsafe` (**E375** outside): `c.pointer_of(s)` / `c.pointer_of(mut s)`
+  gives `Ptr(T)` / `MutPtr(T)` to the first element of an array or slice (the
+  place itself, not a copy); `c.cast(p, U)` retypes keeping mutability;
+  `c.read(p)` loads, `c.write(p, v)` stores through a `MutPtr`, and
+  `c.offset(p, n: i64)` moves by `n` elements, unchecked. Each is one C
+  expression. Reading or writing through a nullable pointer is E218.
+- Inside `unsafe`: `c.slice_from(p, n: u64)` is a `[]T` view of `n`
+  elements at `p`, and `c.mut_slice_from(p, n)` a writable one over a
+  `MutPtr`, passed as `mut c.mut_slice_from(p, n)`. No copy is made;
+  indexing keeps its bounds check against `n`. The view borrows from the
+  enclosing `unsafe` block: returning or storing it is **E371**.
+- An exported function whose signature mentions a pointer or `CFn`, or an
+  exported non-C record with such a field, is **E214**: the safe surface is
+  slices, owners and `extern "C" type` values.
+- An `unsafe` block containing no operation that needs it is warning
+  **W370**.
+- `c.size_of(T)` and `c.align_of(T)` fold to `usize` constants of the C
+  layout; an opaque handle has none (E213).
+- `c.errno()` (in `unsafe`) reads the thread's `errno` as `i32`. It must be
+  in the statement right after the foreign call it reports on, or the first
+  statement of that statement's branch (**E219**), so no other call can
+  overwrite it first.
+- Foreign parameters also take `[]T` / `mut []T` of `i32`/`u32`/`i64`/`u64`/
+  `f32`/`f64` or an `extern "C" type`, as a pointer and `size_t` count; C-layout
+  records cross by value as parameters and results. Narrow scalars and `bool`
+  stay record-field-only.
+- Casting between a pointer and a function or `CFn` is **E377**.
+- `core:` modules declare no `extern "C"` item (**E374**).
+
 ## Function values (slice 1: non-capturing)
 
 `fn(P1, ..., Pn) -> R` is the type of a non-capturing function value; `-> R`
@@ -1414,4 +1486,24 @@ impl requires one for its type constructor, and each use proves the supertrait
 for its own type arguments (E223). A trait may not be its own supertrait,
 directly or through others (E230).
 
-Not provided yet: trait parameters, `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
+A trait body may declare associated types: `type Item`. The name stands for
+one type per impl in that trait's signatures; the impl fixes it by the type it
+writes there, and two uses that differ are E221.
+
+`for item in PLACE` over a type that implements the trait named `Iter`
+(`start`, `has_item`, `item`, `advance` over an explicit cursor value) is
+rewritten to a `while` loop of qualified trait calls before IR emission.
+`PLACE` is a name or field path (E390 for a temporary, E391 for `for mut`), and
+its root binding can be read but not changed or moved inside the body (E112).
+An item typed `ref T` is a scoped alias into the collection. A type without an
+impl is E223. `for mut item in PLACE` uses the trait named `IterMut`, whose `item`
+returns `mut Item`. Both traits live in `base.iter`, which also implements `Iter`
+for `Buffer(T)` so a buffer satisfies `T: Iter`; `core.map` implements both
+(`for mut` yields each value, never a key).
+
+A function bounded by `where T: Iter` may name the trait's associated types as
+`T.Item`; each instance binds them from the impl for its `T`. A name the bounds
+do not declare is E392. See docs/ITERATION.md.
+
+Not provided yet: trait parameters, associated types of a concrete type,
+`= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

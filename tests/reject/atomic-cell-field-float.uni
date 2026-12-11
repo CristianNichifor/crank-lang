@@ -1,0 +1,6 @@
+// expect: E760
+import base.atomic.{Cell}
+type Gauge { level: Cell(f32) }
+fn main() -> i32 {
+    return 0
+}

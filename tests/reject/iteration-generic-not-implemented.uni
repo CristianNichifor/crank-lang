@@ -1,0 +1,12 @@
+// expect: E223
+import base.iter.{Iter}
+type Plain { value: i32 }
+fn length(comptime T: Type, c: ref T) -> u64 where T: Iter {
+    mut n: u64 = 0
+    for x in c { n += 1 }
+    return n
+}
+fn main() {
+    let p = Plain { value: 1 }
+    print(length(Plain, p))
+}

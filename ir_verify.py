@@ -3,6 +3,7 @@
 This pass validates representation contracts, not source ownership or lifetime
 soundness. Those remain the responsibility of ownership/origins/provenance.
 """
+from c_interop import pointer_converts
 from frontend import validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
 from ownership import owns
 
@@ -62,6 +63,11 @@ def verify_ir(ir):
             concrete_types.add(ty)
             concrete_objects[id(ty)] = ty
             return
+        if ty.name in ('Ptr', 'MutPtr', 'NullablePtr', 'NullableMutPtr', 'CFn') and ty.args:
+            # A raw or C function pointer is one machine word at the C boundary.
+            concrete_types.add(ty)
+            concrete_objects[id(ty)] = ty
+            return
         if ty.args or ty.name == 'Type':
             fail('unlowered compile-time type ' + str(ty), node)
         if ty.name in {'array', 'slice', 'buffer', 'error', 'ref'}:
@@ -79,12 +85,13 @@ def verify_ir(ir):
             concrete(field.attrs.get('type'), field)
 
     foreign_symbols = {}
+    c_records = {name: record for name, record in ir.records.items() if getattr(record, "attrs", {}).get("c_layout")}
     for name, fn in ir.foreign_functions.items():
         try:
-            validate_foreign_declaration(fn)
+            validate_foreign_declaration(fn, c_records)
         except Fault:
             fail('invalid foreign declaration', fn)
-        if name != fn.value or name in ir.functions or name in ir.exports.values():
+        if name != fn.value or (name in ir.functions and not fn.attrs.get('callback')) or name in ir.exports.values():
             fail('foreign identity collides with guest function or export', fn)
         signature = (tuple((p.attrs['type'], bool(p.attrs.get('mutable')),
                             bool(p.attrs.get('readonly')))
@@ -239,8 +246,8 @@ def verify_ir(ir):
                         got, want = actual.attrs.get('resolved'), parameter.attrs['type']
                         byte_slice = Ty('slice', Ty('u8'))
                         byte_storage = (got is not None and got.name in {'array', 'buffer', 'slice'}
-                                        and got.elem == Ty('u8'))
-                        if got != want and not (want == byte_slice and byte_storage):
+                                        and got.elem == want.elem)
+                        if got != want and not (want.name == 'slice' and byte_storage) and not pointer_converts(want, got):
                             fail('foreign call operand type mismatch', actual)
                 if target:
                     params = target.attrs['params']
@@ -250,7 +257,8 @@ def verify_ir(ir):
                         if mut != bool(p.attrs.get('mutable')):
                             fail('resolved call mutable operand mismatch', arg)
                         actual = arg.children[0] if mut else arg
-                        if mut and not addressable(actual):
+                        # A c.mut_slice_from view is a descriptor of C memory, not guest storage.
+                        if mut and not addressable(actual) and not actual.attrs.get('raw_mutable') and not (actual.kind == 'slice' and p.attrs['type'].name == 'slice' and addressable(actual.children[0])):
                             fail('mutable operand has no addressable storage', arg)
                         if p.attrs.get('readonly') and owns(p.attrs['type'], ir.records) and not addressable(actual):
                             fail('owning readonly operand has no addressable storage', arg)

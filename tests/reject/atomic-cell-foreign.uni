@@ -1,0 +1,6 @@
+// expect: E768
+import base.atomic.{Cell}
+extern "C" fn take(value: Cell(u64)) -> i32;
+fn main() -> i32 {
+    return 0
+}

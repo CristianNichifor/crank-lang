@@ -1,0 +1,9 @@
+// expect: E213
+import "base:c"
+
+extern "C" type Stream;
+
+fn main() -> i32 {
+    let size = c.size_of(Stream)
+    return 0
+}

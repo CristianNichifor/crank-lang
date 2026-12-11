@@ -1,0 +1,18 @@
+module main
+import base.iter.{Iter}
+fn count(comptime C: Type, c: ref C) -> u64 where C: Iter {
+    mut n: u64 = 0
+    for x in c { n += 1 }
+    return n
+}
+fn main() -> !void {
+    mut items = try buffer_reserve(i32, 3)
+    try buffer_push(mut items, 4)
+    try buffer_push(mut items, 5)
+    try buffer_push(mut items, 6)
+    print(count(Buffer(i32), items))
+    mut sum: i32 = 0
+    for x in items { sum += x }
+    print(sum)
+    return
+}

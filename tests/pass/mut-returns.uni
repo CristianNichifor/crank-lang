@@ -1,0 +1,36 @@
+type Store {
+    items: [4]i64,
+    count: i64
+}
+
+fn slot(store: mut Store, index: usize) -> mut i64 {
+    return mut store.items[index]
+}
+
+fn tally(store: mut Store) -> mut i64 {
+    return mut store.count
+}
+
+fn bump(store: mut Store) {
+    let last = mut slot(mut store, 3)
+    last += 2
+}
+
+fn main() {
+    mut s = Store { items: [4]i64 {1, 2, 3, 4}, count: 0 }
+    mut i: usize = 0
+    while i < 4 {
+        let x = mut slot(mut s, i)
+        x = x * 10
+        i += 1
+    }
+    i = 0
+    while i < 4 {
+        let c = mut tally(mut s)
+        c += 1
+        i += 1
+    }
+    bump(mut s)
+    print(s.items[0] + s.items[1] + s.items[2] + s.items[3])
+    print(s.count)
+}

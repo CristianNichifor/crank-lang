@@ -1,0 +1,9 @@
+// expect: E375
+fn remaining(base: usize) -> !usize {
+    mut region = try arena_from_address(base, 64)
+    return arena_remaining(mut region)
+}
+
+fn main() -> i32 {
+    return 0
+}

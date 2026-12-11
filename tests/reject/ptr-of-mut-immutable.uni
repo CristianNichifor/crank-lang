@@ -1,0 +1,10 @@
+// expect: E110
+import "base:ptr"
+
+fn main() -> i32 {
+    let x: i32 = 1
+    unsafe {
+        let p = ptr.of_mut(mut x)
+    }
+    return 0
+}

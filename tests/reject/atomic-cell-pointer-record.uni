@@ -1,0 +1,13 @@
+// expect: E765
+import base.atomic.{Cell}
+type Counter {
+    hits: Cell(u64)
+}
+
+fn first(target: MutPtr(Counter)) -> i32 {
+    return 0
+}
+
+fn main() -> i32 {
+    return 0
+}

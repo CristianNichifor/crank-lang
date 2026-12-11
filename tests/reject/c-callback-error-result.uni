@@ -1,0 +1,8 @@
+// expect: E215
+extern "C" fn on_item(x: i32) -> !i32 {
+    return x
+}
+
+fn main() -> i32 {
+    return 0
+}

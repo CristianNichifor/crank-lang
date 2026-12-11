@@ -1,0 +1,530 @@
+"""C interop checks: C-layout records, nullable pointers and C callbacks.
+
+Maps onto the planned base:c module (docs/INTEROP-DESIGN.md section 1). The
+pointer types keep the bare spellings Ptr/MutPtr already in the tree; the
+nullable forms are NullablePtr/NullableMutPtr and a C function pointer is
+CFn(fn(A..) -> R). Everything here is native-only (E212 elsewhere).
+"""
+from frontend import Fault, Node, Ty, VOID, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
+
+NON_NULL_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
+NULLABLE_POINTER_TYPES = frozenset(("NullablePtr", "NullableMutPtr"))
+WRITABLE_POINTER_TYPES = frozenset(("MutPtr", "NullableMutPtr"))
+C_FUNCTION_TYPE = "CFn"
+# Native pointers are one 64-bit machine word (INTEROP-DESIGN section 1.4).
+POINTER_LAYOUT = (8, 8)
+# base:c operations; the import binds the c namespace to these symbols.
+C_INTRINSIC_PREFIX = "@c."
+C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "pointer_of", "cast", "read",
+                "write", "offset", "errno", "slice_from", "mut_slice_from")
+# Operations folded into a cast node that the backend lowers to one C expression.
+C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")
+_UNSAFE_OPERATIONS = ("pointer_of", "cast", "read", "write", "offset", "slice_from", "mut_slice_from")
+_C_FIELD_SCALARS = frozenset(_SCALAR_LAYOUT) - {"isize", "usize"}
+_C_SCALAR_NAMES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t",
+                   "u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t", "u64": "uint64_t",
+                   "f32": "float", "f64": "double", "bool": "_Bool"}
+
+
+def nullable_form(name):
+    """The nullable spelling of a pointer type name (itself when already nullable)."""
+    return {"Ptr": "NullablePtr", "MutPtr": "NullableMutPtr"}.get(name, name)
+
+
+def non_null_form(name):
+    return {"NullablePtr": "Ptr", "NullableMutPtr": "MutPtr"}.get(name, name)
+
+
+def is_c_pointer(ty):
+    return isinstance(ty, Ty) and ty.name in NON_NULL_POINTER_TYPES | NULLABLE_POINTER_TYPES and len(ty.args) == 1
+
+
+def is_c_function(ty):
+    return isinstance(ty, Ty) and ty.name == C_FUNCTION_TYPE
+
+
+def pointer_converts(want, got):
+    """Implicit pointer conversions at a call: non-null to nullable, writable to read-only.
+
+    Nothing converts back: nullable to non-null is `try c.non_null(p)` and is
+    E218 otherwise (INTEROP-DESIGN section 1.4).
+    """
+    if not (is_c_pointer(want) and is_c_pointer(got)) or want.args != got.args: return False
+    if want.name in NON_NULL_POINTER_TYPES and got.name in NULLABLE_POINTER_TYPES: return False
+    if want.name in WRITABLE_POINTER_TYPES and got.name not in WRITABLE_POINTER_TYPES: return False
+    return True
+
+
+def nullability_violation(want, got):
+    """True when a nullable pointer reaches a place that requires a non-null one (E218)."""
+    return (is_c_pointer(want) and is_c_pointer(got) and want.name in NON_NULL_POINTER_TYPES
+            and got.name in NULLABLE_POINTER_TYPES)
+
+
+def c_layout_records(records):
+    return {name: n for name, n in records.items() if n.attrs.get("c_layout")}
+
+
+def foreign_value_type(ty, c_records, *, allow_void=False):
+    """Whether ty may cross the C boundary by value (parameter, result, field)."""
+    if ty == VOID: return allow_void
+    if not isinstance(ty, Ty): return False
+    if ty.name in _C_FIELD_SCALARS and not ty.args and ty.elem is None: return True
+    if is_c_pointer(ty): return c_pointee(ty.args[0], c_records)
+    if is_c_function(ty): return valid_c_function_type(ty, c_records)
+    if ty.name == "array" and isinstance(ty.size, int) and ty.size > 0:
+        return foreign_value_type(ty.elem, c_records)
+    record = c_records.get(ty.name)
+    return record is not None and not ty.args and not record.attrs.get("c_opaque")
+
+
+# Scalars that cross a call: narrow integers and bool stay excluded because
+# their C argument promotion is not part of the scalar contract (SPEC "Native
+# scalar C imports"); they are admitted as record fields only.
+_C_CALL_SCALARS = frozenset(("i32", "u32", "i64", "u64", "f32", "f64"))
+
+
+def foreign_call_type(ty, c_records, *, allow_void=False):
+    """Whether ty may be a foreign parameter or result (call boundary)."""
+    if ty == VOID: return allow_void
+    if not isinstance(ty, Ty): return False
+    if ty.name in _C_FIELD_SCALARS and not ty.args and ty.elem is None:
+        return ty.name in _C_CALL_SCALARS
+    if ty.name == "array": return False  # C passes arrays as pointers; use a record
+    return foreign_value_type(ty, c_records)
+
+
+def foreign_slice(ty, c_records):
+    """[]T / mut []T crossing as pointer plus size_t count (A.1): u8, call
+    scalars and C-layout records."""
+    if not isinstance(ty, Ty) or ty.name != "slice" or ty.elem is None: return False
+    elem = ty.elem
+    if elem == Ty("u8") or (elem.name in _C_CALL_SCALARS and not elem.args and elem.elem is None): return True
+    record = c_records.get(elem.name)
+    return record is not None and not elem.args and not record.attrs.get("c_opaque")
+
+
+def c_pointee(ty, c_records):
+    """Opaque, an opaque handle, a C-layout record, or plain data."""
+    if not isinstance(ty, Ty): return False
+    if ty.name == "Opaque" and not ty.args: return True
+    record = c_records.get(ty.name)
+    if record is not None and not ty.args: return True
+    return foreign_value_type(ty, c_records)
+
+
+def valid_c_function_type(ty, c_records):
+    if len(ty.args) != 1 or not is_function_type(ty.args[0]): return False
+    signature = ty.args[0]
+    return (all(foreign_call_type(p, c_records) for p in signature.args)
+            and foreign_call_type(signature.elem, c_records, allow_void=True))
+
+
+def c_function_type(fn):
+    """CFn type of a callback definition."""
+    from frontend import function_type
+    return Ty(C_FUNCTION_TYPE, args=(function_type(tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"]),))
+
+
+def c_field_layout(ty, c_records, visiting=()):
+    """(size, alignment) under the C rules of a 64-bit native target, or None."""
+    if ty.name in _C_FIELD_SCALARS and not ty.args and ty.elem is None:
+        size = _SCALAR_LAYOUT[ty.name]
+        return size, size
+    if is_c_pointer(ty) or is_c_function(ty): return POINTER_LAYOUT
+    if ty.name == "array" and isinstance(ty.size, int) and ty.size > 0:
+        element = c_field_layout(ty.elem, c_records, visiting)
+        return element and (element[0] * ty.size, element[1])
+    record = c_records.get(ty.name)
+    if record is None or record.attrs.get("c_opaque") or ty.name in visiting: return None
+    layout = c_record_layout(record, c_records, visiting + (ty.name,))
+    return layout and (layout[0], layout[1])
+
+
+def c_record_layout(record, c_records, visiting=None):
+    """(size, alignment, offsets) of an extern "C" type, fields never reordered."""
+    visiting = visiting or (record.value,)
+    offset, alignment, offsets = 0, 1, []
+    for field in record.children:
+        layout = c_field_layout(field.attrs["type"], c_records, visiting)
+        if layout is None: return None
+        size, align = layout
+        offset = (offset + align - 1) // align * align
+        offsets.append(offset)
+        offset += size
+        alignment = max(alignment, align)
+    return (offset + alignment - 1) // alignment * alignment, alignment, offsets
+
+
+def validate_c_layout(record, c_records):
+    """E213: a C-layout record whose layout the checker cannot fix."""
+    def reject(message, node=record): raise Fault("E213", message, node.token)
+    if record.value in _C_KEYWORDS or record.value.startswith(("uni_", "UNI_")):
+        reject(f"Reserved C type name {record.value}")
+    if record.attrs.get("c_opaque"): return None
+    if record.attrs.get("type_params"): reject("extern \"C\" types cannot take type parameters")
+    if not record.children: reject(f"extern \"C\" type {record.value} must declare a field, or be an opaque handle")
+    names = set()
+    for field in record.children:
+        if field.value in names: reject(f"Duplicate field {field.value}", field)
+        if field.value in _C_KEYWORDS: reject(f"Field {field.value} is a C keyword", field)
+        names.add(field.value)
+        ty = field.attrs["type"]
+        if field.attrs.get("private"): reject("C-layout fields cannot be private", field)
+        if ty.name == record.value: reject(f"Recursive by-value field {field.value}", field)
+        if c_records.get(ty.name) is not None and c_records[ty.name].attrs.get("c_opaque"):
+            reject(f"Opaque handle {ty.name} has no size; hold it behind a pointer", field)
+        if not foreign_value_type(ty, c_records):
+            reject(f"Field {field.value}: {ty} has no C layout", field)
+    layout = c_record_layout(record, c_records)
+    if layout is None: reject(f"Recursive by-value field in {record.value}")
+    return layout
+
+
+def validate_callback(fn, c_records):
+    """E215: an extern "C" fn with a body is a C-callable callback."""
+    def reject(message, node=fn): raise Fault("E215", message, node.token)
+    if fn.attrs.get("using"): reject("A callback takes no capability: state travels through user data")
+    if fn.attrs.get("constraints") or fn.attrs.get("bounds") or fn.attrs.get("type_params"):
+        reject("A callback has no generic parameters or constraints")
+    for param in fn.attrs["params"]:
+        if param.attrs.get("comptime"): reject("A callback has no comptime parameters", param)
+        if param.attrs.get("mutable") or param.attrs.get("readonly"):
+            reject("Callback parameters are C values; pass a MutPtr for writes", param)
+        if not foreign_call_type(param.attrs["type"], c_records):
+            reject(f"Callback parameter {param.value}: {param.attrs['type']} has no C representation", param)
+    ret = fn.attrs["return"]
+    if ret.name == "error":
+        reject("A callback cannot return !T: a C caller cannot see the failure, so handle it with catch")
+    if not foreign_call_type(ret, c_records, allow_void=True):
+        reject(f"Callback result {ret} has no C representation")
+
+
+def parse_extern_type(parser, t):
+    """extern "C" type Name { field: T, ... }  or  extern "C" type Name;"""
+    parser.expect("type")
+    name = parser.ident().text
+    if parser.accept(";"):
+        return Node("type", t, name, [], {"c_layout": True, "c_opaque": True})
+    parser.expect("{")
+    fields = []
+    while not parser.accept("}"):
+        f = parser.ident(); parser.expect(":")
+        mutable = bool(parser.accept("mut"))
+        fields.append(Node("field", f, f.text, attrs={"type": parser.typ(), "mutable": mutable, "private": False}))
+        parser.accept(","); parser.accept(";")
+    return Node("type", t, name, fields, {"c_layout": True})
+
+
+def c_type_name(ty, c_records):
+    """The C spelling of a foreign type (used by prototypes and struct bodies)."""
+    if ty == VOID: return "void"
+    if ty.name in _C_SCALAR_NAMES: return _C_SCALAR_NAMES[ty.name]
+    if is_c_pointer(ty):
+        pointee = ty.args[0]
+        const = "" if ty.name in WRITABLE_POINTER_TYPES else "const "
+        inner = "void" if pointee.name == "Opaque" else c_type_name(pointee, c_records)
+        return f"{const}{inner} *"
+    if is_c_function(ty):
+        signature = ty.args[0]
+        params = ", ".join(c_type_name(p, c_records) for p in signature.args) or "void"
+        return f"{c_type_name(signature.elem, c_records)} (*)({params})"
+    if c_records is None or ty.name in c_records: return f"struct {ty.name}"
+    raise Fault("E213", f"{ty} has no C spelling", None)
+
+
+def foreign_c_type(ty, scalar_types):
+    """C spelling of a foreign parameter or result outside the scalar table."""
+    return scalar_types.get(str(ty)) or c_type_name(ty, None)
+
+
+def callback_wrapper(fn, inner_symbol):
+    """C definition of a callback: the C symbol enters only from inside a foreign call.
+
+    uni_foreign_depth is the per-thread count of foreign calls this runtime is
+    inside. Entry requires it above zero on the calling thread, so a call from
+    another thread or after the runtime returned traps. The depth is saved and
+    cleared for the callback body, so guest code may make its own foreign calls
+    and a nested callback needs a nested foreign call, then restored for the C
+    caller (INTEROP-DESIGN 1.5, A.3).
+    """
+    params = fn.attrs["params"]
+    declarators = ", ".join(c_declarator(p.attrs["type"], f"a{i}", None) for i, p in enumerate(params)) or "void"
+    arguments = ", ".join(f"a{i}" for i in range(len(params)))
+    ret = fn.attrs["return"]
+    lines = [f"{c_type_name(ret, None)} {fn.attrs['c_symbol']}({declarators}) {{",
+             "    if (uni_foreign_depth == 0) uni_trap();",
+             "    unsigned uni_saved_foreign_depth = uni_foreign_depth;",
+             "    uni_foreign_depth = 0;"]
+    if ret == VOID:
+        lines += [f"    {inner_symbol}({arguments});", "    uni_foreign_depth = uni_saved_foreign_depth;", "}"]
+    else:
+        lines += [f"    {c_type_name(ret, None)} result = {inner_symbol}({arguments});",
+                  "    uni_foreign_depth = uni_saved_foreign_depth;", "    return result;", "}"]
+    return "\n".join(lines)
+
+
+def c_declarator(ty, name, c_records):
+    """A C declaration of name with type ty; function pointers wrap the name."""
+    spelling = c_type_name(ty, c_records)
+    if is_c_function(ty): return spelling.replace("(*)", f"(*{name})", 1)
+    if ty.name == "array":
+        return f"{c_type_name(ty.elem, c_records)} {name}[{ty.size}]"
+    return f"{spelling} {name}" if not spelling.endswith("*") else f"{spelling}{name}"
+
+
+def c_struct_definitions(c_records):
+    """struct definitions plus layout asserts for module.imports.h (A.1)."""
+    lines = []
+    for name, record in c_records.items():
+        if record.attrs.get("c_opaque"):
+            lines.append(f"struct {name};")
+            continue
+        lines.append(f"struct {name} {{ {c_struct_body(record, c_records)} }};")
+        lines.extend(c_layout_asserts(name, record, c_records))
+    return lines
+
+
+def c_struct_body(record, c_records):
+    """Fields under their declared names, so C code reads p.x as written.
+
+    Each field shares an anonymous union with its backend spelling f_<name>,
+    which generated code uses for every record; a union of one type has that
+    type's size and alignment, so the layout is the declared one.
+    """
+    fields = []
+    for field in record.children:
+        ty = field.attrs["type"]
+        declared = c_declarator(ty, field.value, c_records)
+        backend = c_declarator(ty, f"f_{field.value}", c_records)
+        fields.append(f"union {{ {declared}; {backend}; }};")
+    return " ".join(fields)
+
+
+def c_layout_asserts(name, record, c_records):
+    """sizeof/_Alignof/offsetof asserts by declared field name (A.1).
+
+    They hold against the generated struct and, in the --foreign-header
+    probe, against the C header's own definition of the same tag.
+    """
+    layout = c_record_layout(record, c_records)
+    if layout is None: return []
+    size, alignment, offsets = layout
+    lines = [f"_Static_assert(sizeof(struct {name}) == {size}, \"{name} size\");",
+             f"_Static_assert(_Alignof(struct {name}) == {alignment}, \"{name} alignment\");"]
+    for field, offset in zip(record.children, offsets):
+        lines.append(f"_Static_assert(offsetof(struct {name}, {field.value}) == {offset}, \"{name}.{field.value} offset\");")
+    return lines
+
+
+def foreign_header_probe(imports_header, c_records, headers):
+    """C source that checks Crank's declarations against the user's headers.
+
+    The headers define the structs, so the generated struct definitions are
+    dropped and only the prototypes and layout asserts remain: a prototype
+    that disagrees is a conflicting declaration, a layout that disagrees fails
+    its named assert (INTEROP-DESIGN 1, A.1).
+    """
+    from pathlib import Path
+    generated = {line for line in c_struct_definitions(c_records) if line.startswith("struct ")}
+    lines = ["#include <stddef.h>", "#include <stdint.h>"]
+    lines += [f'#include "{Path(header).resolve()}"' for header in headers]
+    lines += [line for line in imports_header.splitlines()
+              if line not in generated and line != "#pragma once"]
+    return "\n".join(lines) + "\n"
+
+
+def foreign_header_mismatches(diagnostics):
+    """Readable mismatches from the probe's compiler output, one per error."""
+    import re
+    found = []
+    for line in diagnostics.splitlines():
+        if "error:" not in line: continue
+        message = line.split("error:", 1)[1].strip()
+        assertion = re.search(r'"?([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))? (size|alignment|offset)"?$', message)
+        member = re.search(r"no member named '(\w+)' in '(?:struct )?(\w+)'", message)
+        conflict = re.search(r"conflicting types for '(\w+)'", message)
+        if "static assert" in message and assertion:
+            record, field, what = assertion.groups()
+            found.append(f"{record}.{field} {what} differs from the header" if field else f"{record} {what} differs from the header")
+        elif member:
+            found.append(f"{member.group(2)}.{member.group(1)} is not a field of the header's struct {member.group(2)}")
+        elif conflict:
+            found.append(f"{conflict.group(1)} is declared with a different signature in the header")
+        else:
+            found.append(message)
+    return list(dict.fromkeys(found))
+
+
+def run_foreign_header_probe(compiler, imports_header, c_records, headers, directory):
+    """Compile the probe; a mismatch is E213 naming the record field or function."""
+    import subprocess
+    from pathlib import Path
+    probe = Path(directory) / "foreign-header-probe.c"
+    probe.write_text(foreign_header_probe(imports_header, c_records, headers))
+    result = subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wno-unused", str(probe)],
+                            capture_output=True, text=True)
+    if result.returncode == 0: return
+    mismatches = foreign_header_mismatches(result.stderr) or [result.stderr.strip()]
+    raise ValueError("error[E213]: generated C declarations do not match --foreign-header:\n  "
+                     + "\n  ".join(mismatches))
+
+
+def check_unsafe_c_operation(checker, n, operation, args, c_records):
+    """c.pointer_of(slice), c.cast(p, U), c.read(p): unsafe, one C expression each."""
+    from frontend import type_operand, plain_pointee
+    arity = 2 if operation in ("cast", "write", "offset", "slice_from", "mut_slice_from") else 1
+    if len(args) != arity:
+        checker.fail("E108", f"c.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+    if not checker.unsafe_depth:
+        checker.fail("E375", f"c.{operation} requires a lexical unsafe block", n)
+    checker.unsafe_operations += 1
+    if operation == "pointer_of":
+        source = args[0]
+        writable = source.kind == "prefix" and source.value == "mut"
+        place = source.children[0] if writable else source
+        ty = checker.expr(place)
+        if ty.name not in {"slice", "array"} or not c_pointee(ty.elem, c_records):
+            checker.fail("E370", f"c.pointer_of expects a slice or array of C data, found {ty}", source)
+        if writable: checker.mutable(place)
+        result = Ty("MutPtr" if writable else "Ptr", args=(ty.elem,))
+        n.kind, n.value, n.children = "cast", None, [place]
+        n.attrs = {"type": result, "c_pointer_of": True}
+        return result
+    checker.pointer_operand += 1
+    try: pointer = checker.expr(args[0])
+    finally: checker.pointer_operand -= 1
+    if not is_c_pointer(pointer):
+        checker.fail("E103", f"c.{operation} expects a pointer, found {pointer}", args[0])
+    if operation == "cast":
+        target = type_operand(args[1])
+        if not (plain_pointee(target) or c_pointee(target, c_records)):
+            checker.fail("E370", f"c.cast cannot address {target}", args[1])
+        result = Ty(pointer.name, args=(target,))
+        n.kind, n.value, n.children = "cast", None, [args[0]]
+        n.attrs = {"type": result, "c_cast": True}
+        return result
+    if pointer.name in NULLABLE_POINTER_TYPES:
+        checker.fail("E218", f"c.{operation} of {pointer}: test it with try c.non_null first", args[0])
+    pointee = pointer.args[0]
+    if operation == "offset":
+        # Unchecked element arithmetic: in bounds or one past is the author's contract (U4).
+        checker.expect_type(Ty("i64"), checker.expr(args[1]), args[1])
+        n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
+        n.attrs = {"type": pointer, "c_offset": True}
+        return pointer
+    if pointee.name == "Opaque" or (c_records.get(pointee.name) and c_records[pointee.name].attrs.get("c_opaque")):
+        checker.fail("E370", f"c.{operation} cannot load {pointee}: it has no size", args[0])
+    if operation in ("slice_from", "mut_slice_from"):
+        return check_c_slice_from(checker, n, operation, args, pointer)
+    if operation == "write":
+        if pointer.name not in WRITABLE_POINTER_TYPES:
+            checker.fail("E103", f"c.write needs a MutPtr, found {pointer}", args[0])
+        checker.expect_type(pointee, checker.expr(args[1]), args[1])
+        n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
+        n.attrs = {"type": VOID, "c_write": True, "pointee": pointee}
+        return VOID
+    n.kind, n.value, n.children = "cast", None, [args[0]]
+    n.attrs = {"type": pointee, "c_read": True}
+    return pointee
+
+
+def check_c_slice_from(checker, n, operation, args, pointer):
+    """c.slice_from(p, n) / c.mut_slice_from(p, n): a view of n elements at p.
+
+    The view borrows from the enclosing unsafe block (UNSAFE-MODEL-DESIGN 4,
+    INTEROP-DESIGN A.2): the checker rejects returning or storing it (E371).
+    Indexing keeps its bounds check against n; validity of p for n elements
+    is the unsafe author's contract.
+    """
+    if operation == "mut_slice_from" and pointer.name not in WRITABLE_POINTER_TYPES:
+        checker.fail("E103", f"c.mut_slice_from needs a MutPtr, found {pointer}", args[0])
+    checker.expect_type(Ty("u64"), checker.expr(args[1]), args[1])
+    result = Ty("slice", pointer.args[0])
+    n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
+    n.attrs = {"type": result, "c_slice_from": True, "raw_slice": True,
+               "raw_mutable": operation == "mut_slice_from"}
+    return result
+
+
+def calls_foreign(checker, statement):
+    """Whether a statement makes a direct foreign call (outside nested blocks)."""
+    pending = [statement]
+    while pending:
+        node = pending.pop()
+        if node.kind == "call":
+            fn = checker.functions.get(node.attrs.get("callee"))
+            if fn is not None and fn.attrs.get("foreign"): return True
+        pending.extend(child for child in node.children if child is not None)
+    return False
+
+
+def check_errno(checker, n, args):
+    """c.errno(): the thread's errno, read right after the call it reports on (E219)."""
+    if args:
+        checker.fail("E108", "c.errno expects no arguments", n)
+    if not checker.unsafe_depth:
+        checker.fail("E375", "c.errno requires a lexical unsafe block", n)
+    checker.unsafe_operations += 1
+    previous = checker.previous_statement
+    if previous is None or not calls_foreign(checker, previous):
+        checker.fail("E219", "c.errno must directly follow the foreign call it reports on", n,
+                     "Read it in the statement after the call, or in the first statement of its failure branch.")
+    n.kind, n.value, n.children, n.attrs = "c_errno", None, [], {"type": Ty("i32")}
+    return Ty("i32")
+
+
+def check_c_operation(checker, n, operation, args):
+    """Check a base:c call: c.null(T), c.non_null(p), c.function_of(name)."""
+    from frontend import type_operand, plain_pointee
+    c_records = c_layout_records(checker.records)
+    if operation in _UNSAFE_OPERATIONS:
+        return check_unsafe_c_operation(checker, n, operation, args, c_records)
+    if operation == "errno":
+        return check_errno(checker, n, args)
+    if len(args) != 1:
+        checker.fail("E108", f"c.{operation} expects 1 argument", n)
+    if operation == "null":
+        ty = type_operand(args[0])
+        if not (plain_pointee(ty) or c_pointee(ty, c_records)):
+            checker.fail("E370", f"c.null cannot address {ty}", args[0])
+        n.kind, n.value, n.children = "c_null", None, []
+        n.attrs = {"type": Ty("NullableMutPtr", args=(ty,))}
+        return n.attrs["type"]
+    if operation in ("size_of", "align_of"):
+        # Layout constants of a C type on the native target (section 1.1).
+        ty = type_operand(args[0])
+        layout = c_field_layout(ty, c_records) if not (c_records.get(ty.name) and c_records[ty.name].attrs.get("c_opaque")) else None
+        if layout is None:
+            checker.fail("E213", f"c.{operation}({ty}): {ty} has no C layout", args[0])
+        value = layout[0 if operation == "size_of" else 1]
+        n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, value)]
+        n.attrs = {"type": Ty("usize")}
+        return checker.expr(n)
+    if operation == "function_of":
+        target = args[0]
+        fn = checker.functions.get(target.value) if target.kind == "name" else None
+        if fn is None or not fn.attrs.get("callback"):
+            checker.fail("E215", "c.function_of expects an extern \"C\" fn with a body", target,
+                         "Declare the callback as extern \"C\" fn name(...) -> R { ... }.")
+        ty = c_function_type(fn)
+        n.kind, n.value, n.children = "c_function", fn.attrs["c_symbol"], []
+        n.attrs = {"type": ty, "callee": fn.value}
+        return ty
+    if operation in ("pointer_of", "cast", "read"):
+        return check_unsafe_c_operation(checker, n, operation, args, c_records)
+    if operation == "non_null":
+        checker.pointer_operand += 1
+        try: ty = checker.expr(args[0])
+        finally: checker.pointer_operand -= 1
+        if not is_c_pointer(ty):
+            checker.fail("E103", f"c.non_null expects a pointer, found {ty}", args[0])
+        if not checker.unsafe_depth and not checker.c_boundary:
+            pass  # the null test reads no memory (INTEROP-DESIGN section 1.1)
+        result = Ty("error", Ty(non_null_form(ty.name), args=ty.args))
+        # A cast node keeps every pass walking the operand; the backend lowers
+        # it to one compare (backend.expr, c_non_null).
+        n.kind, n.value, n.children = "cast", None, [args[0]]
+        n.attrs = {"type": result, "c_non_null": True}
+        return result
+    checker.fail("E101", f"Unknown base:c operation {operation}", n)

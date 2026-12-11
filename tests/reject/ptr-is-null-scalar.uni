@@ -1,0 +1,7 @@
+// expect: E103
+import "base:ptr"
+
+fn main() -> i32 {
+    print(ptr.is_null(0))
+    return 0
+}

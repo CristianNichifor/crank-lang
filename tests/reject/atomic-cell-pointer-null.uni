@@ -1,0 +1,8 @@
+// expect: E765
+import "base:ptr"
+import base.atomic.{Cell}
+
+fn main() -> i32 {
+    let p = ptr.null(Cell(u32))
+    return 0
+}

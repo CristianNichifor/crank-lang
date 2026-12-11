@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, static_tables
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -21,8 +21,11 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
+from native_bounds import NativeBoundsFacts
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
+from native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
+                                 reject_kernel_atomics, reject_kernel_providers)
 from c_memory_limit import apply_memory_limit
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
@@ -54,6 +57,16 @@ __int128 __multi3(__int128 a, __int128 b) {
 SINGLE_CALL_INLINE_NODES = 120
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
+_ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
+# base:atomic Order members by name; the variant tags are never assumed.
+_C_MEMORY_ORDERS = {"relaxed": "__ATOMIC_RELAXED", "acquire": "__ATOMIC_ACQUIRE",
+                    "release": "__ATOMIC_RELEASE", "acq_rel": "__ATOMIC_ACQ_REL",
+                    "seq_cst": "__ATOMIC_SEQ_CST"}
+# Orderings C11 forbids for an operation. The checker rejects them (E763); if
+# one still arrives, seq_cst is valid everywhere and at least as strong.
+_C_INVALID_ORDERS = {"load": frozenset({"release", "acq_rel"}), "store": frozenset({"acquire", "acq_rel"}),
+                     "failure": frozenset({"release", "acq_rel"})}
+_WRAP_UNSIGNED = {"i32": "uni_u32", "u32": "uni_u32", "u8": "uni_u8", "i64": "uni_u64", "u64": "uni_u64", "usize": "uni_u64"}
 
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
@@ -74,7 +87,7 @@ def mark_unused_names(body):
         lambda m: m.group(1) + (" __attribute__((unused))" if counts[m.group(1)] == 1 else ""), signature)
     return signature + newline + rest
 
-class CBackend:
+class CBackend(NativeBoundsFacts):
     # --memory-limit in bytes; build() sets it before generate().
     memory_limit = None
 
@@ -117,7 +130,8 @@ class CBackend:
         self.external_functions = external
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
-        self.native_shared_functions = set()
+        # Callback bodies are reached from their C symbol wrapper in the entry unit.
+        self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")}
         from native_build import internal_function_symbol
         self.function_symbols = {
             name: "uni_" + name if name in external
@@ -148,9 +162,23 @@ class CBackend:
     def fresh(self, prefix="v"):
         self.counter += 1
         return f"u_{prefix.replace('@', '_')}_{self.counter}"
-    def line(self, text): self.lines.append("    " * self.indent + text)
+    no_trap = False
+    trap_site = None
+    def site_expr(self, n):
+        """expr() for a no-trap build: an emitted check is charged to the
+        innermost expression being lowered, so E720 points at the operator."""
+        outer, self.trap_site = self.trap_site, n
+        try:
+            return CBackend.expr(self, n)
+        finally:
+            self.trap_site = outer
+    def line(self, text):
+        if self.no_trap: reject_trap_site(text, self.trap_site)
+        self.lines.append("    " * self.indent + text)
     def ctype(self, ty):
         if ty.name in CTYPES: return CTYPES[ty.name]
+        c_spelling = self.c_boundary_ctype(ty)
+        if c_spelling is not None: return c_spelling
         if ty in self.types: return self.types[ty][0]
         name = f"uni_type_{len(self.types)}"
         self.types[ty] = (name, "")
@@ -159,6 +187,25 @@ class CBackend:
         del self.types[ty]
         self.types[ty] = (name, decl)
         return name
+    @property
+    def c_records(self):
+        return {name: r for name, r in self.ir.records.items() if getattr(r, "attrs", {}).get("c_layout")}
+    def c_boundary_ctype(self, ty):
+        """C spelling of base:c types: pointers, CFn typedefs and C-layout structs."""
+        from c_interop import is_c_pointer, is_c_function, c_type_name
+        if is_c_pointer(ty): return c_type_name(ty, None)
+        if is_c_function(ty):
+            if ty not in self.types:
+                name = f"uni_cfn_{len(self.types)}"
+                signature = ty.args[0]
+                # C spellings (int64_t, not the guest's uni_i64) so the typedef is
+                # the exact type of the C prototype that receives it.
+                params = ", ".join(c_type_name(p, None) for p in signature.args) or "void"
+                self.types[ty] = (name, f"typedef {c_type_name(signature.elem, None)} (*{name})({params});")
+            return self.types[ty][0]
+        record = self.ir.records.get(ty.name) if not ty.args else None
+        if record is not None and getattr(record, "attrs", {}).get("c_layout"): return f"struct {ty.name}"
+        return None
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
         if isinstance(rep, Pointer) and rep.pointee.name == "fn" and rep.pointee.size is None:
@@ -260,6 +307,45 @@ class CBackend:
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def atomic_body(self, fn, signature):
+        """Native C11 body of a base:atomic operation on the cell's storage, else None."""
+        match = _ATOMIC_OPERATION.search(fn.value)
+        if not fn.attrs.get("base_atomic") or match is None or fn.value in self.internal_results: return None
+        params = {p.value: p for p in fn.attrs["params"]}
+        target = params["target"]
+        typed = params.get("value") or params.get("expected")
+        value_type = self.ctype(typed.attrs["type"] if typed else fn.attrs["return"])
+        by_pointer = target.attrs["mutable"] or target.attrs.get("readonly")
+        storage = "&arg_target->f_value" if by_pointer else "&arg_target.f_value"
+        # GCC/Clang __atomic builtins need no header, so a native freestanding
+        # object can hold an atomic cell too (E721 checks every header).
+        cell = f"({'const ' if target.attrs.get('readonly') else ''}{value_type} *){storage}"
+        operation = match.group(1)
+        def order(name):
+            """Each Order member by name, so the C mapping never depends on declaration order."""
+            invalid = _C_INVALID_ORDERS.get("failure" if name == "failure" else operation, frozenset())
+            declaration = self.ir.records[params[name].attrs["type"].name]
+            choices = []
+            for tag, variant in enumerate(declaration.children, 1):
+                if variant.value not in _C_MEMORY_ORDERS:
+                    raise ValueError(f"base:atomic Order.{variant.value} has no C11 memory order")
+                memory_order = "__ATOMIC_SEQ_CST" if variant.value in invalid else _C_MEMORY_ORDERS[variant.value]
+                if memory_order != "__ATOMIC_SEQ_CST": choices.append(f"arg_{name}.tag == {tag} ? {memory_order} : ")
+            return f"({''.join(choices)}__ATOMIC_SEQ_CST)"
+        if operation == "load": return f"return __atomic_load_n({cell}, {order('order')});"
+        if operation == "store": return f"__atomic_store_n({cell}, arg_value, {order('order')});"
+        if operation == "swap": return f"return __atomic_exchange_n({cell}, arg_value, {order('order')});"
+        if operation == "wrapping_add": return f"return __atomic_fetch_add({cell}, arg_value, {order('order')});"
+        result = self.ctype(fn.attrs["return"])
+        return (f"{value_type} observed = arg_expected; "
+                f"uni_u8 swapped = __atomic_compare_exchange_n({cell}, &observed, arg_desired, 0, "
+                f"{order('success')}, {order('failure')}); "
+                f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
+    def lower_atomic(self, signature, body, atomic):
+        """Compiler __atomic builtins on native; Wasm memory is not shared, so it keeps the plain body."""
+        # mark_unused_names may have annotated the signature line, so split the body itself.
+        signature, _, plain = body.partition("\n")
+        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain.lstrip(chr(10))}\n#endif"
     def single_call_functions(self):
         # Functions with exactly one call site in the IR, not calling
         # themselves and not kept out of line as growth paths. One unit
@@ -346,6 +432,15 @@ class CBackend:
         if n.kind in {"name", "member", "index", "deref", "static_table"}:
             return self.place(n)
         return self.expr(n)
+    def element_alias(self, binding, ty):
+        """An immutable plain record bound straight from an element of a shared slice parameter."""
+        init = binding.children[0]
+        if (binding.attrs.get("mutable") or ty.name not in self.ir.records or owns(ty, self.ir.records)
+                or binding.attrs.get("arena_backing_storage") or binding.attrs["binding"] in getattr(self, "address_taken", ())
+                or init.kind != "index" or init.attrs.get("resolved") != ty):
+            return False
+        source = init.children[0]
+        return source.kind == "name" and source.attrs.get("binding") in getattr(self, "shared_slices", ())
     def capture_place(self, value, ty, prefix, *, readonly=False):
         pointer = self.fresh(prefix)
         self.line(f"{'const ' if readonly else ''}{self.ctype(ty)} *{pointer} = &({value});")
@@ -370,20 +465,80 @@ class CBackend:
         if n.kind == "index":
             base, index = n.children
             raw = self.byte_storage(base)
+            fixed = self.ty(base).name == "array" and self.proven_array_index(index, self.ty(base).size)
             if raw is not None:
                 idx = self.expr(index)
+                if fixed:
+                    return f"{raw}[(uni_u64){idx}]"
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
+            if fixed:
+                # A literal or a guard keeps the index below the array size.
+                return f"({value}).data[(uni_u64){self.expr(index)}]"
+            if index.kind == "binary" and self.proven_element_index(base, index):
+                # `i + k < len` holds, so the addition cannot overflow either.
+                name, offset = index.children
+                return f"({value}).data[(uni_u64){self.expr(name)} + {offset.value}ULL]"
             idx = self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 return f"({value}).data[(uni_u64){idx}]"
             if id(n) in self.repeated_indexes:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
+            if self.proven_element_index(base, index):
+                # A dominating guard gives index < len (see native_bounds).
+                return f"({value}).data[(uni_u64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
+            self.note_checked_read(n, base, index)
             return f"({value}).data[{checked}]"
+        if n.kind == "cast" and n.attrs.get("raw_mutable"):
+            # c.mut_slice_from: a local descriptor; writes go through .data to C memory.
+            return self.temporary(n.attrs["type"], self.expr(n))
         self.fail(n, "Expression does not denote mutable storage")
+    def raw_pointer(self, n, ty):
+        """Lower the base:ptr shapes the checker marks to real memory access.
+
+        The checker's address-word lowering only traps at null; here a pointer
+        from ptr.of is a real C address carried in a uni_u64 word, so reads and
+        writes are byte copies through it (UNSAFE-MODEL-DESIGN section 10).
+        Returns None for marked nodes that keep their ordinary lowering.
+        """
+        attrs = n.attrs
+        word = "__UINTPTR_TYPE__"
+        if "raw_source" in attrs:
+            place = n.children[0]
+            if attrs["raw_aggregate"]:
+                raw = self.byte_storage(place)
+                start = raw if raw is not None else f"({self.base_place(place)}).data"
+            else:
+                start = f"&({self.place(place)})"
+            return self.temporary(ty, f"(uni_u64)({word})({start})")
+        if "raw_read" in attrs:
+            address = self.expr(n.children[0].children[1])
+            self.line(f"if (!{address}) uni_trap();")
+            value_type = Ty("bool") if n.kind == "binary" else ty
+            value = self.temporary(value_type, f"({self.ctype(value_type)})0", track=False)
+            self.line(f"__builtin_memcpy(&{value}, (const void *)({word}){address}, sizeof {value});")
+            return value
+        if "raw_write" in attrs:
+            evaluated, checked = n.children[1].children
+            value_node = evaluated.children[0]
+            if "raw_value" in value_node.attrs: value_node = value_node.children[0]
+            # Strict left to right: the pointer, then the value, then the check.
+            address_node = checked.children[0].children[1]
+            address = self.temporary(self.ty(address_node), self.expr(address_node), track=False)
+            value = self.temporary(self.ty(value_node), self.expr(value_node), track=False)
+            self.line(f"if (!{address}) uni_trap();")
+            self.line(f"__builtin_memcpy((void *)({word}){address}, &{value}, sizeof {value});")
+            return "0"
+        if attrs.get("raw_offset"):
+            address_node, moved = n.children[0].children
+            count = self.expr(moved.children[1].children[1].children[0])
+            address = self.expr(address_node)
+            self.line(f"if (!{address} && {count}) uni_trap();")
+            return self.temporary(ty, f"(uni_u64)((uni_i64){address} + (uni_i64){count} * {attrs['raw_offset']})")
+        return None
     def readonly_address(self, node, target):
         source = self.ty(node)
         synthetic_length = (node.kind == "member" and node.value == "len"
@@ -468,13 +623,22 @@ class CBackend:
                 elif k == StepKind.RELEASE_TEMPORARIES:
                     self.release_temporaries(*checkpoint)
                 elif k == StepKind.EVALUATE:
-                    originals[i] = values[i] = self.expr(operands[i])
+                    extra = self.operand_extra_facts(operands[i])
+                    if extra:
+                        outer = self.proven
+                        self.proven = outer | extra
+                        try: originals[i] = values[i] = self.expr(operands[i])
+                        finally: self.proven = outer
+                    else:
+                        originals[i] = values[i] = self.expr(operands[i])
                 elif k == StepKind.READONLY_BORROW:
                     originals[i] = values[i] = self.readonly_address(operands[i], step.target_type)
                 elif k == StepKind.BORROW:
                     originals[i] = values[i] = self.borrow(operands[i])
                 elif k == StepKind.MUTABLE_PLACE:
-                    originals[i] = values[i] = self.place(operands[i])
+                    # A mutable subslice is a fresh descriptor over the base's storage.
+                    subslice = operands[i].kind == "slice" and step.target_type.name == "slice"
+                    originals[i] = values[i] = self.expr(operands[i]) if subslice else self.place(operands[i])
                 elif k == StepKind.CAPTURE_ADDRESS:
                     ptr = self.fresh("ptr")
                     self.line(f"{self.ctype(step.target_type)} *{ptr} = &({values[i]});")
@@ -535,6 +699,42 @@ class CBackend:
 
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
+        attrs = n.attrs
+        if "raw_address" in attrs or "raw_read" in attrs or "raw_write" in attrs:
+            lowered = self.raw_pointer(n, ty)
+            if lowered is not None: return lowered
+        if k == "c_null": return "NULL"
+        if k == "c_errno": return "((int32_t)errno)"
+        if k == "cast" and n.attrs.get("c_pointer_of"):
+            # The place, not a copy: C reads and writes the guest's own elements.
+            source_node = n.children[0]
+            source = (self.place(source_node) if self.ty(source_node).name == "array"
+                      and source_node.kind in {"name", "member", "index", "deref"} else self.expr(source_node))
+            return f"(({self.ctype(n.attrs['type'])})({source}.data))"
+        if k == "cast" and n.attrs.get("c_cast"):
+            return f"(({self.ctype(n.attrs['type'])})({self.expr(n.children[0])}))"
+        if k == "cast" and n.attrs.get("c_write"):
+            pointee = n.attrs["pointee"]
+            pointer, value = self.expr(n.children[0]), self.expr(n.children[1])
+            self.line(f"*({self.ctype(pointee)} *)({pointer}) = {value};")
+            return "0"
+        if k == "cast" and n.attrs.get("c_slice_from"):
+            # A borrowed view: the C pointer and the element count, no copy.
+            pointer, count = self.expr(n.children[0]), self.expr(n.children[1])
+            return f"(({self.ctype(n.attrs['type'])}){{.data=(void *)({pointer}), .len=({count})}})"
+        if k == "cast" and n.attrs.get("c_offset"):
+            pointer, count = self.expr(n.children[0]), self.expr(n.children[1])
+            return f"(({self.ctype(n.attrs['type'])})({pointer}) + ({count}))"
+        if k == "cast" and n.attrs.get("c_read"):
+            pointee = n.attrs["type"]
+            pointer = self.expr(n.children[0])
+            return self.temporary(pointee, f"(*(const {self.ctype(pointee)} *)({pointer}))")
+        if k == "cast" and n.attrs.get("c_non_null"):
+            # try c.non_null(p): one compare; null fails with a fixed message.
+            pointer = self.expr(n.children[0])
+            return self.temporary(ty, f"({self.ctype(ty)}){{.failed = ({pointer}) == NULL, "
+                                      f".error = {self.text('c.non_null: null pointer')}, .value = {pointer}}}")
+        if k == "c_function": return n.value
         if k == "deref":
             raw = self.byte_storage(n)
             if raw is not None:
@@ -600,7 +800,15 @@ class CBackend:
             result = self.length(v, base) if n.value == "len" and base.name in {"array", "slice", "buffer", "str"} else f"({v}).f_{n.value}"
             return self.temporary(ty, result)
         if k == "index": return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
+        if k == "cast" and n.attrs.get("volatile_access") == "read" and self.profile == "freestanding":
+            # ptr.read_volatile: one volatile load, not the hosted access trap.
+            pointer = n.children[0].children[1].children[0].children[0]
+            address = self.expr(pointer)
+            return self.temporary(ty, f"(*(volatile {self.ctype(ty)} *)(__UINTPTR_TYPE__)({address}))")
         if k == "cast":
+            if "target_pointer_words" in n.attrs:
+                # A pointer is one target word: sizeof(void *) is 4 on wasm32, 8 on native.
+                return self.temporary(ty, f"((uni_u64){n.attrs['target_pointer_words']} * (uni_u64)sizeof(void *))")
             v = self.expr(n.children[0]); source = self.ty(n.children[0])
             return self.temporary(ty, self.cast(v, source, ty))
         if k == "prefix":
@@ -624,6 +832,7 @@ class CBackend:
             return self.temporary(ty, self.arithmetic("-", "0", v, ty))
         if k == "binary":
             if n.value in {"catch", "and", "or"}:
+                self.note_short_circuit(n)
                 steps = plan_short_circuit(n.value, self.ty(n.children[0]), ty)
                 return self.sequence(steps, n.children)[0]
             a, b = self.eager(n.children)
@@ -634,6 +843,7 @@ class CBackend:
             elif id(n) in self.call_count_sums:
                 # Wrapping, so even the unreachable overflow stays defined.
                 result = f"({self.ctype(ty)})((uni_u64){a} + (uni_u64){b})"
+            elif self.no_trap and proven_operator(n, ty.name): result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
@@ -806,7 +1016,7 @@ class CBackend:
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
-    def numeric_intrinsic(self, name, values, ty):
+    def numeric_intrinsic(self, name, values, ty, args=()):
         """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
         if name == "float.sqrt":
             # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
@@ -870,20 +1080,34 @@ class CBackend:
             self.line(f"if ({remainder} != 0 && (({remainder} ^ {y}) < 0)) {remainder} += {y};")
             return remainder
         b = f"({unsigned})({values[1]})"
-        if name == "int.wrapping_shift_left":
+        count = literal_count(args, bits)
+        if count is None and name in INT_COUNT_INTRINSICS:
             count = self.temporary(Ty(f"u{bits}"), b)
             self.line(f"if ({count} >= {bits}) uni_trap();")
+        if name == "int.wrapping_shift_left":
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
-            count = self.temporary(Ty(f"u{bits}"), b)
-            self.line(f"if ({count} >= {bits}) uni_trap();")
             direction = "left" if name == "int.rotate_left" else "right"
             return self.temporary(ty, f"({ctype})__builtin_rotate{direction}{bits}({a}, {count})")
         op = {"int.wrapping_add": "+", "int.wrapping_sub": "-", "int.wrapping_mul": "*"}[name]
         # Promote through uni_u64 so a 32-bit product never becomes signed int arithmetic.
         return self.temporary(ty, f"({ctype})({unsigned})((uni_u64){a} {op} (uni_u64){b})")
 
+    def volatile_store(self, n):
+        """ptr.write_volatile in a freestanding build: one volatile store.
+
+        The checker's tree is assert(1 / ((address - address) + value * 0) == 0);
+        its operands are taken from there so the hosted trap is never emitted.
+        """
+        divisor = n.children[1].children[0].children[1]
+        pointer = divisor.children[0].children[0].children[0]
+        value = divisor.children[1].children[0].children[0]
+        address, stored = self.expr(pointer), self.expr(value)
+        self.line(f"*(volatile {self.ctype(self.ty(value))} *)(__UINTPTR_TYPE__)({address}) = {stored};")
+        return "0"
     def call(self, n):
+        if n.attrs.get("volatile_access") == "write" and self.profile == "freestanding":
+            return self.volatile_store(n)
         ty = self.ty(n)
         if n.attrs.get("indirect"):
             callee, *args = n.children
@@ -946,6 +1170,15 @@ class CBackend:
         if name in {"arena_remaining", "arena_reset"}:
             arena = self.place(args[0].children[0])
             return self.temporary(ty, f"uni_{name}({arena})")
+        if name == "arena_from_address":
+            base, count = self.expr(args[0]), self.expr(args[1])
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            if self.profile == "freestanding":
+                self.line(f"{result}.value=uni_arena_from_slice((unsigned char *)(__UINTPTR_TYPE__)({base}), {count});")
+            else:
+                self.line(f"(void){base}; (void){count};")
+            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            return result
         if name == "arena_from_slice":
             backing = args[0].children[0]
             pointer = self.byte_storage(backing)
@@ -1047,10 +1280,11 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
-        if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty)
+        if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
-            return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+            unsigned = _WRAP_UNSIGNED.get(ty.name, "uni_u64") if name == "wrapping_add" else "uni_u64"
+            return self.temporary(ty, f"({self.ctype(ty)})(({unsigned})({a}) {'+' if name == 'wrapping_add' else '*'} ({unsigned})({b}))")
         if name in {"f64_to_bits", "f32_to_bits"}:
             (value,) = self.eager(args)
             source = self.ctype(self.ty(args[0]))
@@ -1103,7 +1337,7 @@ class CBackend:
                                         and next_step.index == step.index)
                     if not already_captured:
                         captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
-                elif step.kind == StepKind.BORROW and step.target_type == Ty("slice", Ty("u8")):
+                elif step.kind == StepKind.BORROW and step.target_type is not None and step.target_type.name == "slice":
                     # BORROW of an existing slice can otherwise remain a live
                     # descriptor expression until INVOKE; capture it now.
                     captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
@@ -1112,15 +1346,17 @@ class CBackend:
             if foreign:
                 arguments = []
                 for parameter, value in zip(parameters, values):
-                    if parameter.ty == Ty("slice", Ty("u8")):
-                        pointer = "uint8_t *" if parameter.mutable else "const uint8_t *"
+                    if parameter.ty.name == "slice":
+                        from c_interop import c_type_name
+                        element = c_type_name(parameter.ty.elem, None)
+                        pointer = f"{element} *" if parameter.mutable else f"const {element} *"
                         arguments.extend((f"({pointer})({value}.data)",
                                           f"(size_t)({value}.len)"))
                     else:
                         arguments.append(value)
-                self.line("uni_foreign_active = 1;")
+                self.line("uni_foreign_depth++;")
                 result = self.temporary(ty, f"{fn.attrs['c_symbol']}({', '.join(arguments)})")
-                self.line("uni_foreign_active = 0;")
+                self.line("uni_foreign_depth--;")
                 return result
             cap = fn.attrs.get("using")
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
@@ -1346,15 +1582,18 @@ class CBackend:
     def cleanup(self, depth):
         for action in self.scopes.unwind(depth):
             if isinstance(action, Deferred):
-                old_env, old_caps = self.env, self.caps
+                old_env, old_caps, old_proven = self.env, self.caps, self.proven
                 self.env, self.caps = action.environment, action.capabilities
+                # A deferred expression runs at every exit; no guard fact is
+                # assumed for it.
+                self.proven = frozenset()
                 current_scope = self.scopes.current
                 start = current_scope.mark()
                 try:
                     self.expr(action.expression)
                     self.release_temporaries(current_scope, start)
                 finally:
-                    self.env, self.caps = old_env, old_caps
+                    self.env, self.caps, self.proven = old_env, old_caps, old_proven
             else:
                 self.destroy(action.value, action.ty)
     def block(self, body, initial=None):
@@ -1371,7 +1610,7 @@ class CBackend:
             if self.provider_enabled:
                 self.line("uni_provider_entry_guard(&uni_native_provider_runtime);")
             elif self.foreign_functions:
-                self.line("if (uni_foreign_active) uni_trap();")
+                self.line("if (uni_foreign_depth) uni_trap();")
         if entering:
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
@@ -1382,7 +1621,10 @@ class CBackend:
             previous = key and key[:2]
             self.stmt(n)
             self.repeated_indexes = frozenset()
-        self.cleanup(len(self.scopes)-1)
+        # A block ending in return/break/continue already ran its cleanup on
+        # that exit; cleanup emitted after it could never execute.
+        if not body or body[-1].kind not in {"return", "break", "continue"}:
+            self.cleanup(len(self.scopes)-1)
         self.indent -= 1; self.line("}")
         self.scopes.pop(); self.env = old_env
     def scalar_element_store(self, n):
@@ -1458,11 +1700,20 @@ class CBackend:
         self.line("#endif")
 
     def stmt(self, n):
+        if self.no_trap: self.trap_site = n
+        stepped = self.stepped_facts(n)
+        kept = self.drop_written_facts(n)
+        outer = self.enter_statement(n)
         scope = self.scopes.current
         start = scope.mark()
-        self.emit_statement(n)
-        if n.kind not in {"return", "break", "continue"}:
-            self.release_temporaries(scope, start)
+        try:
+            self.emit_statement(n)
+            if n.kind not in {"return", "break", "continue"}:
+                self.release_temporaries(scope, start)
+        finally:
+            learned = self.leave_statement(n, outer)
+        # Facts found inside a nested body never outlive it.
+        self.learn_after_statement(n, kept | learned | stepped)
 
     def emit_statement(self, n):
         k = n.kind
@@ -1482,6 +1733,11 @@ class CBackend:
                 place = self.place(n.children[0])
                 self.env[n.value] = self.capture_place(place, ty, n.value,
                                                       readonly=not n.attrs.get("alias_mutable"))
+                return
+            if self.element_alias(n, ty):
+                # Fields are read through the element in place: the shared
+                # slice cannot change during this call, so no copy is needed.
+                self.env[n.value] = self.capture_place(self.place(n.children[0]), ty, n.value, readonly=True)
                 return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
             if n.attrs.get("arena_backing_storage"):
@@ -1539,13 +1795,24 @@ class CBackend:
             self.block(n.attrs["body"])
         elif k == "if":
             condition = self.expr(n.children[0]); self.line(f"if ({condition})")
+            outer = self.proven
+            self.proven = outer | self.guard_facts(n.children[0])
             self.block(n.attrs["body"])
-            if n.attrs["else"]: self.line("else"); self.block(n.attrs["else"])
+            if n.attrs["else"]:
+                self.proven = (outer | self.guard_facts(n.children[0], holds=False)
+                               | self.refuted_facts(n.children[0], n))
+                self.line("else"); self.block(n.attrs["else"])
+            self.proven = outer
         elif k == "while":
             self.line("while (1) {"); self.indent += 1
             condition = self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
             self.line(f"if (!{condition}) break;")
+            # The body starts right after the condition held; each body
+            # statement drops the facts it may invalidate.
+            outer = self.proven
+            self.proven = outer | self.guard_facts(n.children[0])
             self.loops.append(len(self.scopes)); self.block(n.attrs["body"]); self.loops.pop()
+            self.proven = outer
             self.indent -= 1; self.line("}")
         elif k == "for":
             source = n.children[0]; ty = self.ty(source)
@@ -1688,22 +1955,30 @@ class CBackend:
                 parameters.extend(expanded)
                 has_slices |= is_slice
             parameter_text = ", ".join(parameters) or "void"
-            declarations.append(f"{types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});")
+            from c_interop import foreign_c_type
+            declarations.append(f"{foreign_c_type(fn.attrs['return'], types)} {fn.attrs['c_symbol']}({parameter_text});")
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
                               for n in self.native_providers.values())]
-        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices else "")
+        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices or self.c_records else "")
+        if self.c_records:
+            # Trusted C sources include this header, so the asserts pin both views.
+            from c_interop import c_struct_definitions
+            declarations = [*c_struct_definitions(self.c_records), *declarations]
         return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
 
     @staticmethod
     def foreign_parameter_types(parameter, scalar_types):
         ty = parameter.attrs["type"]
-        if ty == Ty("slice", Ty("u8")):
-            return (("uint8_t *" if parameter.attrs["mutable"] else "const uint8_t *",
+        if ty.name == "slice":
+            from c_interop import c_type_name
+            element = c_type_name(ty.elem, None)
+            return ((f"{element} *" if parameter.attrs["mutable"] else f"const {element} *",
                      "size_t"), True)
-        return ((scalar_types[str(ty)],), False)
+        from c_interop import foreign_c_type
+        return ((foreign_c_type(ty, scalar_types),), False)
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -1753,6 +2028,12 @@ class CBackend:
                             qualifier = "const " if parameter.attrs.get("readonly") else ""
                             self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
                 self.return_type=fn.attrs["return"]
+                from direct_wasm_memory import address_taken_bindings
+                self.address_taken = address_taken_bindings(fn, self.ir)
+                self.reset_bounds_facts(fn)
+                self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]
+                                      if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
+                                      and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
                 self.internal_result = fn.value in self.internal_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
@@ -1771,10 +2052,17 @@ class CBackend:
             if self._function_emission_reuse is not None:
                 emitted_helpers = set(self.helpers)
                 self.helpers = helper_accumulator | emitted_helpers
+            atomic = self.atomic_body(fn, signature)
+            if atomic is not None:
+                body = self.lower_atomic(signature, body, atomic)
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
         function_body_count = len(bodies)
+        from c_interop import callback_wrapper
+        for name, fn in self.foreign_functions.items():
+            if fn.attrs.get("callback") and name in self.function_symbols:
+                bodies.append(callback_wrapper(fn, self.function_symbols[name]))
         # Plain scalar exports have a stable public ABI; richer functions remain internal.
         manifest = {}
         for public, name in self.ir.exports.items():
@@ -1794,7 +2082,7 @@ class CBackend:
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
             else: entry="return " + main_call + ";"
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
-                     "if (uni_foreign_active) uni_trap(); " if self.foreign_functions else "")
+                     "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
             bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
@@ -1822,14 +2110,17 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
+        if self.no_trap:
+            # The arena runtime refuses instead of trapping (c_arena_runtime.h).
+            header = "#define UNI_NO_TRAP 1\n" + header
         if self.arena_enabled and not self.region_only:
             header += "\n" + (Path(__file__).parent / "c_arena_read_runtime.h").read_text()
         if getattr(self, "uses_files", False):
             header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
         if self.foreign_functions:
             if not self.provider_enabled:
-                header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
-            if any(p.attrs["type"] == Ty("slice", Ty("u8"))
+                header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
+            if any(p.attrs["type"].name == "slice"
                    for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
                 header += "#include <stddef.h>\n"
             foreign_types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t",
@@ -1841,7 +2132,11 @@ class CBackend:
                     expanded, _ = self.foreign_parameter_types(p, foreign_types)
                     parameters.extend(expanded)
                 parameter_text = ", ".join(parameters) or "void"
-                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});"
+                from c_interop import foreign_c_type
+                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], foreign_types)} {fn.attrs['c_symbol']}({parameter_text});"
+            if self.c_records:
+                from c_interop import c_struct_definitions
+                header += "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
             header += "\n".join(prototypes.values()) + "\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
@@ -1914,6 +2209,15 @@ class CBackend:
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
+def reject_trapping_operations(checker, profile):
+    """Raise E720 for the first operation a no-trap build cannot prove safe.
+
+    Other backends call this so one emitter decides what counts as proven."""
+    emitter = CBackend(checker, profile=profile)
+    emitter.no_trap = True
+    emitter.expr = emitter.site_expr
+    with phase("no-trap check"):
+        emitter.generate()
 FLOAT_FORMATTER_MARKER = "/* UNI_FLOAT_FORMATTER:"
 
 
@@ -1955,7 +2259,7 @@ TASK_THUNK_END = "#endif /* uni task thunks */"
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
-          foreign_bitcode=(), memory_limit=None, wasi=False):
+          foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     from wasi_target import validate_wasi
@@ -1985,11 +2289,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         node = pending.pop()
         if node.token.file:
             token_paths.add(str(node.token.file))
-        foreign |= node.kind == "unsafe" or bool(node.attrs.get("foreign"))
+        foreign |= bool(node.attrs.get("foreign"))
         declarations |= bool(node.attrs.get("foreign"))
         pending.extend(expression_children(node))
         pending.extend(node.attrs.get("body", ()))
         pending.extend(node.attrs.get("else", ()))
+    if profile == "freestanding" and target == "native" and no_trap:
+        reject_kernel_providers(program, getattr(checker, "native_providers", None))
     if target != "native":
         reject_foreign_features(program, target)
     foreign_objects = tuple(foreign_objects)
@@ -1997,7 +2303,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if foreign_bitcode and target != "native":
         raise ValueError("E320: --foreign-bitcode requires --target native")
     if (foreign or foreign_objects) and target != "native":
-        raise ValueError("C imports, unsafe blocks and foreign objects require --target native")
+        raise ValueError("C imports and foreign objects require --target native")
     if declarations and not foreign_objects and not foreign_bitcode:
         raise ValueError("C imports require explicit --foreign-object native opt-in")
     foreign_inputs = foreign_object_inputs(foreign_objects)
@@ -2017,6 +2323,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from native_build import foreign_bitcode_inputs
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter.no_trap = no_trap
+    if no_trap: emitter.expr = emitter.site_expr
+    if profile == "freestanding" and target == "native" and no_trap:
+        reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
     with phase("emission"):
         source,manifest=emitter.generate()
@@ -2032,6 +2342,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
+    if profile == "freestanding" and target == "native":
+        return build_freestanding_native(emitter, source, manifest, compiler, output, optimize,
+                                         no_trap=no_trap), manifest
     if foreign or foreign_inputs or bitcode_inputs:
         staging_parent = output.parent
         while not staging_parent.is_dir():
@@ -2042,6 +2355,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                                       target, optimize, native_artifact, debug_dir=output,
                                       native_lto=native_lto, foreign_objects=staged_inputs,
                                       foreign_inputs=foreign_inputs, target_cpu=target_cpu,
+                                      foreign_headers=foreign_headers,
                                       foreign_bitcode=bitcode_inputs, bitcode_pin=bitcode_pin)
             verify_foreign_inputs([*foreign_inputs, *bitcode_inputs])
             for path, digest in snapshots.items():
@@ -2141,7 +2455,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None,
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
                      foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
@@ -2156,6 +2470,12 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     if emitter.foreign_functions or emitter.provider_enabled:
         (output / "module.imports.h").write_text(emitter.foreign_header())
+    if foreign_headers:
+        if not emitter.foreign_functions:
+            raise ValueError("--foreign-header checks extern \"C\" declarations; the program has none")
+        from c_interop import run_foreign_header_probe
+        run_foreign_header_probe(compiler, (output / "module.imports.h").read_text(), emitter.c_records,
+                                 foreign_headers, output)
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
     if debug_dir is not None:
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")

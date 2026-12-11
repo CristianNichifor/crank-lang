@@ -1,0 +1,7 @@
+// expect: E130
+import "base:ptr"
+
+fn main() -> i32 {
+    print(ptr.size_of(Opaque))
+    return 0
+}

@@ -73,6 +73,9 @@ token. Native blocks use a 16-byte header with `next=1`, rounded payload size an
 `c_provider_domains.h` routes fresh allocation, original-owner growth and release
 using complete kind/token identity. Equal Arena/provider tokens cannot alias.
 Provider-free emission keeps the original domain runtime unchanged.
+Providers are hosted-only: freestanding builds reject them (E212; the kernel
+target, `--profile freestanding --no-trap`, reports E721), and the domains
+header refuses to compile under `UNI_FREESTANDING`.
 
 Physical requests are `16 + round_up(logical_bytes,16)` bytes, aligned to 16.
 The logical limit is 64 MiB, so an exact-limit request charges 64 MiB plus 16.

@@ -1,0 +1,10 @@
+// expect: E370
+type Point { x: i32, y: i32 }
+
+fn first(values: MutPtr(Point)) -> i32 {
+    return 0
+}
+
+fn main() -> i32 {
+    return 0
+}

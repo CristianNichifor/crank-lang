@@ -1,0 +1,9 @@
+// expect: E377
+fn twice(x: i32) -> i32 {
+    return x * 2
+}
+
+fn main() -> i32 {
+    let p = twice as Ptr(Opaque)
+    return 0
+}

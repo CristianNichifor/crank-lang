@@ -69,7 +69,7 @@ class ScalarCContractTests(ScalarCTestCase):
         local = self.compile('fn main()->i32 {let unsafe=3 return unsafe}')
         self.assertEqual(Interpreter(local).run('main'), 3)
         source, _ = CBackend(ir).generate()
-        self.assertNotIn('uni_foreign_active', source)
+        self.assertNotIn('uni_foreign_depth', source)
         self.assertNotIn('foreign_functions', ir.dump())
 
     def test_foreign_calls_require_lexical_unsafe_in_each_function(self):
@@ -202,8 +202,8 @@ class ScalarCContractTests(ScalarCTestCase):
     def test_unsupported_engines_reject_before_output_or_toolchain_lookup(self):
         from direct_wasm import build as direct_build
         from runtime import Interpreter
-        # An unused declaration and an unsafe-only program are both native-only.
-        for source in (DECL + 'fn main() {}', 'fn main() {unsafe {let n=1}}'):
+        # An unused declaration is native-only; a plain unsafe block is not.
+        for source in (DECL + 'fn main() {}',):
             ir = self.compile(source)
             for existing in (False, True):
                 if existing:

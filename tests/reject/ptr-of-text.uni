@@ -1,0 +1,10 @@
+// expect: E370
+import "base:ptr"
+
+fn main() -> i32 {
+    let s = "text"
+    unsafe {
+        let p = ptr.of(ref s)
+    }
+    return 0
+}

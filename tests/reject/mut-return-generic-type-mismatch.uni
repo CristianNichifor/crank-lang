@@ -1,0 +1,13 @@
+// expect: E103
+module main
+type Stack(comptime T: Type) { items: Buffer(T) }
+fn at(comptime T: Type, s: mut Stack(T), i: usize) -> mut T { return mut s.items[i] }
+fn main() -> !void {
+    mut items = try buffer_reserve(i32, 1)
+    try buffer_push(mut items, 1)
+    mut s = Stack(i32) { items: move items }
+    let i: usize = 0
+    let x = mut at(i64, mut s, i)
+    x = 2
+    return
+}

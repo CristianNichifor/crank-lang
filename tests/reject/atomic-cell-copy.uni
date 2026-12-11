@@ -1,0 +1,7 @@
+// expect: E761
+import base.atomic.{Cell, Order, cell, load}
+fn main() -> i32 {
+    let c = cell(u64, 1)
+    let d = c
+    return load(u64, d, Order.relaxed()) as i32
+}

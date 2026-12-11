@@ -1,6 +1,12 @@
 /* Native-provider-enabled routing only. The builtin domain runtime has private
    uni_builtin_* dispatch names in this emission; provider-free emission does
    not include this adapter. Header tags route readable live allocations only. */
+#ifdef UNI_FREESTANDING
+/* The provider runtime needs libc and traps on a broken contract, so the
+   compiler rejects providers in freestanding builds (E212, kernel target
+   E721); this stops any emission that bypasses that check. */
+#error "E721: native allocator providers are hosted and cannot enter a freestanding object"
+#endif
 #define UNI_NATIVE_AUTHORITY(authority) (uni_provider_kind(authority) == UNI_PROVIDER_KIND_NATIVE)
 UNI_RUNTIME_STORAGE uni_provider_runtime uni_native_provider_runtime;
 static __attribute__((unused)) uni_u64 uni_allocation_authority(const void *payload) {
@@ -33,4 +39,5 @@ static __attribute__((unused)) void uni_release(void *payload) {
     }
     uni_builtin_release(payload);
 }
-#define uni_foreign_active (uni_native_provider_runtime.foreign_active)
+/* The provider runtime holds the foreign call depth (INTEROP-DESIGN A.3). */
+#define uni_foreign_depth (uni_native_provider_runtime.foreign_active)

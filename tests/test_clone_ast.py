@@ -30,6 +30,10 @@ def assert_same_graph(test, left, right, source):
             test.assertIs(a, b)
             test.assertIs(a, s)
             continue
+        if type(a) is tuple and all(type(item) in SHARED for item in a):
+            # deepcopy returns a tuple of immutable leaves itself, as a trait tag is.
+            test.assertIs(a, b)
+            continue
         test.assertIsNot(a, s)
         test.assertIsNot(b, s)
         if id(a) in forward:

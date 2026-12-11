@@ -1,0 +1,10 @@
+// expect: E214
+import "base:ptr"
+
+export fn keep(p: MutPtr(u8)) -> MutPtr(u8) {
+    return p
+}
+
+fn main() -> i32 {
+    return 0
+}

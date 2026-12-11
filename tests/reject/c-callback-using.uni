@@ -1,0 +1,10 @@
+// expect: E215
+context Log { count: i32 }
+
+extern "C" fn on_item(x: i32) -> i32 using Log {
+    return x
+}
+
+fn main() -> i32 {
+    return 0
+}
