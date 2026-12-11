@@ -22,8 +22,11 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
+from c_memory_limit import apply_memory_limit
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
+                              wasm_initial_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
@@ -45,6 +48,9 @@ __int128 __multi3(__int128 a, __int128 b) {
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
+    # --memory-limit in bytes; build() sets it before generate().
+    memory_limit = None
+
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
         if _function_emission_reuse is not None:
@@ -1526,8 +1532,12 @@ class CBackend:
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         header=(Path(__file__).parent/"c_runtime.h").read_text()
+        if self.memory_limit is not None:
+            header = apply_memory_limit("c_runtime.h", header)
         if self.arena_enabled:
             arena_runtime = (Path(__file__).parent / "c_arena_runtime.h").read_text()
+            if self.memory_limit is not None:
+                arena_runtime = apply_memory_limit("c_arena_runtime.h", arena_runtime)
             if self.provider_enabled:
                 for name in ("uni_release", "uni_allocate_from", "uni_allocate_like"):
                     arena_runtime = arena_runtime.replace(name + "(", "uni_builtin_" + name[4:] + "(")
@@ -1636,12 +1646,15 @@ NATIVE_ALLOC_PROFILE = False
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
+          memory_limit=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
+    validate_memory_limit(memory_limit)
+    wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, target)
     if native_artifact not in {None, "exe", "shared", "both"}:
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
@@ -1685,8 +1698,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter.memory_limit = memory_limit
     with phase("emission"):
         source,manifest=emitter.generate()
+    if memory_limit is not None:
+        # In the source, not only the command, so every build cache keys on it.
+        define = f"#define UNI_MEMORY_LIMIT {memory_limit}ULL\n"
+        source = define + source
+        # Native objects compile against the split runtime header, not module.c.
+        emitter.native_header = define + emitter.native_header
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
@@ -1711,12 +1731,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         return artifacts, manifest
     output.mkdir(parents=True, exist_ok=True)
     preserve_previous = target in {"wasm", "both"} and has_wasm_evidence(output)
-    if profile == "freestanding" or wasm_memory_pages is not None or preserve_previous:
+    wasm_limit = memory_limit if target in {"wasm", "both"} else None
+    if profile == "freestanding" or wasm_memory_pages is not None or wasm_limit is not None or preserve_previous:
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
-                                      target_cpu=target_cpu)
+                                      target_cpu=target_cpu, memory_limit=wasm_limit)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
@@ -1727,7 +1748,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
-        if wasm_memory_pages is None:
+        if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
     return artifacts, manifest
 
@@ -1796,7 +1817,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, memory_limit=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1887,6 +1908,13 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
         if emitter.region_only and wasm_memory_pages is None:
             wasm_command.append("-Wl,--no-growable-memory")
+        if memory_limit is not None:
+            # A sizing link: wasm-ld's default initial memory is the stack and
+            # static data rounded up to pages, which the heap reserve adds to.
+            with phase("Clang Wasm compile/link"):
+                subprocess.run([*wasm_command, "-o", str(dest)], check=True,
+                               capture_output=True, text=True, timeout=60)
+            wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])

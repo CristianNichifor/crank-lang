@@ -33,7 +33,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 WORKLOAD = ROOT / "benchmarks" / "edit-reuse" / "workload"
-WORKLOAD_SHA256 = "cc19dafd5f90cff9a8d1163741c0c0b8f81fea1774c9bad9d0f4c105939c2c24"
+WORKLOAD_SHA256 = "81b313671f57020b300c2c70a7ae08f0423a07feb84a763fc8e05dc205c150ab"
 FORMAT = "unified.edit-reuse-benchmark.v2"
 # Arm name -> CEmissionSession(reuse_unchanged_bundle=...).
 ARMS = {"session": False, "session+bundle": True}

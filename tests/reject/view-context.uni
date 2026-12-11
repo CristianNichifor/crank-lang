@@ -1,7 +1,7 @@
 // expect: E171
 context State { values: mut [2]i32 }
 fn main() {
-    with State = State { values: [2]i32 {1,2} } {
+    with State = State { values: [2]i32 {1, 2} } {
         let borrowed = context.values.view()
         print(borrowed)
     }

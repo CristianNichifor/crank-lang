@@ -1,0 +1,20 @@
+// Two live heap blocks: 4080 + 16 bytes, so exactly 4096 live bytes.
+fn allocation_failed() -> !i32 { return fail("allocation failed") }
+
+fn attempt() -> !i32 {
+    let first = try buffer_fill(4080, 7 as u8)
+    let second = try buffer_fill(16, 1 as u8)
+    return (first[4079] + second[15]) as i32
+}
+
+fn main() {
+    let result = attempt()
+    if result == allocation_failed() {
+        print("allocation failed")
+    } else {
+        print("sum", result catch -1)
+    }
+    assert_eq(live_allocations(), 0)
+    let again = attempt() catch -1
+    print("again", again)
+}
