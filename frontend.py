@@ -277,6 +277,8 @@ def _integer_range(name):
 
 
 _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
+OS_INTRINSIC_MEMBERS = {"args", "env"}
+OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
                           "closure_env_read": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
@@ -284,7 +286,7 @@ ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reser
                         "allocator_read_stdin", "allocator_read_host_file"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
-BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
+BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
@@ -1201,6 +1203,15 @@ class Parser:
         if t.text == "test":
             label = self.take()
             if label.kind != "string": raise Fault("E002", "Expected a test name string", label)
+            # test "name" (host: Host) { ... } receives a Host like main; see modules.adapt_entry.
+            params = []
+            if self.accept("("):
+                while self.t.text != ")":
+                    p = self.ident(); self.expect(":")
+                    params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": False, "comptime": False}))
+                    if not self.accept(","): break
+                self.expect(")")
+            if params: return Node("test", t, label.text[1:-1], self.block(), {"params": params})
             return Node("test", t, label.text[1:-1], self.block())
         raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
     def block(self):
@@ -1560,6 +1571,8 @@ class Binding:
     borrowed_alias: bool = False
     alias_mutable: bool = False
     view_sources: frozenset = frozenset()
+    # The declaring node, recorded only for an index sink (editor tooling).
+    site: object = field(default=None, compare=False, repr=False)
 
 class Checker:
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
@@ -1603,9 +1616,36 @@ class Checker:
         self.previous_statement = None
         self.current = None
         self.instances = set()
-        self.active_iteration = set()
+        self.active_iteration = {}
         self.frozen_iteration = frozenset()
+        self._disjoint_iteration_names = set()
+        # Editor tooling may set an object with definition(token, name, ty),
+        # reference(token, name, site, ty), initializer(token, name, field, ty)
+        # annotation(token, name, declarations) and
+        # return_annotation(token, name, declarations); the compiler never does.
+        self.index_sink = None
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def index_declaration(self, name, binding, site):
+        """Report a binding's declaring node to the index sink.
+
+        Call sites store the binding themselves and call this only behind
+        `if self.index_sink is not None`, so a compile without a sink pays one
+        attribute test per binding and no call.
+        """
+        binding.site = site
+        self.index_sink.definition(site.token, name, binding.ty)
+        self.index_sink.annotation(site.token, name, self.nominal_declarations(binding.ty))
+    def nominal_declarations(self, ty):
+        """The record and enum declarations a type names, including inside elements and arguments."""
+        found, pending = [], [ty]
+        while pending:
+            t = pending.pop()
+            if t is None: continue
+            declaration = self.records.get(t.name)
+            if declaration is not None and declaration.kind in {"type", "enum"}: found.append(declaration)
+            if t.elem is not None: pending.append(t.elem)
+            pending.extend(t.args)
+        return found
     def view_record(self, ty):
         """A record with a []T field: it borrows from the parameters it was built from."""
         if not isinstance(ty, Ty) or ty.args or ty.name not in self.records: return False
@@ -2214,6 +2254,8 @@ class Checker:
                     view_field = (n.kind == "type" and f.attrs["type"].name == "slice"
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
+                    if self.index_sink is not None and n.kind == "type":
+                        self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))
                     if self.view_record(f.attrs["type"]):
                         inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
                         self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", f)
@@ -2263,7 +2305,8 @@ class Checker:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
                 self.previous_statement = None
-                self.active_iteration = set(); self.frozen_iteration = frozenset()
+                self.active_iteration = {}; self.frozen_iteration = frozenset()
+                self._disjoint_iteration_names = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
@@ -2321,9 +2364,12 @@ class Checker:
                         if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
                                 and not self.readonly_view_record(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
-                        self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
+                        declared = self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
+                        if self.index_sink is not None: self.index_declaration(p.value, declared, p)
                     self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
+                    if self.index_sink is not None and n.kind == "fn":
+                        self.index_sink.return_annotation(n.token, n.value, self.nominal_declarations(self.ret))
                     if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
                         for p in params:
                             if self.capability_type(p.attrs["type"]):
@@ -2463,6 +2509,55 @@ class Checker:
         if root in self.frozen_iteration:
             self.fail("E112", f"Collection {root!r} cannot be {action} while a for loop iterates it", n,
                       "Read it, or finish the loop first.")
+    def field_path(self, n):
+        # The root name and the field names leading from it up to the first
+        # index or deref. Past an index, places are not statically distinct.
+        chain = []
+        while True:
+            if n.kind == "prefix" and n.value == "mut": n = n.children[0]
+            elif n.kind in {"member", "index", "slice", "deref"}: chain.append(n); n = n.children[0]
+            else: break
+        path = []
+        for node in reversed(chain):
+            if node.kind != "member": break
+            path.append(node.value)
+        return n, tuple(path)
+    def root_type(self, n):
+        base, _ = self.field_path(n)
+        return base.attrs.get("resolved") if base.kind == "name" else None
+    def view_free(self, ty, seen=None):
+        if not isinstance(ty, Ty) or ty.name in {"slice", "ref", "str"} or ty.name in self.generics: return False
+        seen = set() if seen is None else seen
+        if ty.elem is not None and not self.view_free(ty.elem, seen): return False
+        if ty.name in self.records and ty.name not in seen:
+            seen.add(ty.name)
+            return all(self.view_free(f.attrs["type"], seen) for f in self.records[ty.name].children)
+        return True
+    @staticmethod
+    def paths_disjoint(left, right):
+        # Field paths name disjoint places when they differ at their first
+        # divergence; an empty path is the whole root and overlaps everything.
+        return bool(left) and bool(right) and any(a != b for a, b in zip(left, right))
+    def argument_field_path(self, n):
+        # The field path of a call argument that names one place of a view-free
+        # root, or () when the argument may reach the whole root. Index operands
+        # that read the root itself make the argument read more than its path.
+        base, path = self.field_path(n)
+        if base.kind != "name" or not path or not self.view_free(self.root_type(n)): return ()
+        node = n.children[0] if n.kind == "prefix" else n
+        while node is not base:
+            if any(base.value in self.read_roots(c) or self.mentions(c, base.value) for c in node.children[1:]): return ()
+            node = node.children[0]
+        return path
+    def mentions(self, n, name):
+        return (n.kind == "name" and n.value == name) or any(self.mentions(c, name) for c in n.children)
+    def mark_disjoint_iteration_access(self, n):
+        # Two places of one root are disjoint when their field paths differ at
+        # the first divergence; a prefix of the iterated path still overlaps it.
+        base, path = self.field_path(n)
+        if base.kind != "name" or base.value not in self.active_iteration: return
+        if all(any(a != b for a, b in zip(path, held)) for held in self.active_iteration[base.value]):
+            self._disjoint_iteration_names.add(id(base))
     def borrow_place(self, n):
         if n.kind == 'deref': return
         if n.kind in {'member', 'index', 'enum_borrow'}:
@@ -2523,7 +2618,8 @@ class Checker:
         if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
         n.children[0] = place
         n.attrs.update({"resolved": ty, "borrow_alias": True, "alias_mutable": True})
-        self.scopes[-1][n.value] = Binding(ty, True, True, True)
+        declared = self.scopes[-1][n.value] = Binding(ty, True, True, True)
+        if self.index_sink is not None: self.index_declaration(n.value, declared, n)
     def check_destructure(self, n):
         from ownership import owns
         ty = n.attrs["type"]
@@ -2537,13 +2633,15 @@ class Checker:
         got = self.expr(source)
         self.expect_type(ty, got, source)
         pattern = n.attrs["pattern"]
+        # Privacy first: the field checks below name every field, private ones
+        # included, so they run only where the fields are visible.
+        if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         names = {f.value for f in declaration.children}
         for field, binding in pattern.items():
             if field not in names: self.fail("E107", f"Type {self.display(declaration)} has no field {field}", binding)
         missing = sorted(names - set(pattern))
         if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
-        if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
@@ -2560,7 +2658,8 @@ class Checker:
             binding.attrs.update({"field": field.value, "resolved": fty, "type": fty, "mutable": False})
             bindings.append(binding)
         for binding in bindings:
-            self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
+            declared = self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
+            if self.index_sink is not None: self.index_declaration(binding.value, declared, binding)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def raw_derived_slice(self, node):
         """A c.slice_from view, directly or through a local bound to one (E371)."""
@@ -2598,14 +2697,25 @@ class Checker:
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             sources = self.view_sources(init) if self.view_record(want) else frozenset()
-            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            if self.index_sink is not None: self.index_declaration(n.value, bound, n)
             if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
             self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
-            ty = self.expr(left); self.mutable(left)
+            ty = self.expr(left, projection_base=True)
+            # A plain field reached through an owning element is written in place:
+            # no owner is created, dropped or duplicated by the store.
+            from ownership import owns
+            # A field of an owning element is written in place; an owning field
+            # is replaced with its old owner destroyed first (see below).
+            field = left.kind == "member" and (self.plain_value(ty) or owns(ty, self.records))
+            self.check_projection(left, ty, owning_ok=field)
+            self.mutable(left, owning_ok=field)
+            # Ownership admits only field places; every engine destroys the old owner first.
+            if owns(ty, self.records): n.attrs["replaces_owner"] = True
             if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
                 self.fail("E245", f"View field {left.value} is fixed at construction", left)
             if left.kind == "name" and self.view_record(ty):
@@ -2651,10 +2761,16 @@ class Checker:
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
+                if self.index_sink is not None:
+                    self.index_sink.reference(arm.token, declaration.value, declaration, None)
+                    self.index_sink.reference(arm.token, arm.value, declaration.children[tag-1], ty)
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
                 if binding in self.integer_params or binding in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})
-                scope = {} if binding in {None,"_"} else {binding:Binding(payload,False,borrowed)}
+                scope = {}
+                if binding not in {None,"_"}:
+                    declared = scope[binding] = Binding(payload,False,borrowed)
+                    if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"): self.block(n.attrs["else"])
             missing = set() if n.attrs.get("wildcard") else set(variants)-seen
@@ -2703,11 +2819,20 @@ class Checker:
                 self.check_projection(source, ty, readonly_slice=self.plain_value(ty.elem))
             if n.attrs["mutable"]: self.mutable(source, owning_ok=True)
             root = self.root(source)
+            if root and self.field_path(source)[1] and self.view_free(self.root_type(source)):
+                n.attrs["disjoint_fields"] = True
             old_iteration = self.active_iteration.copy()
             if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed and not in_place)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
-                self.active_iteration.add(root)
-            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")))})
+                _, path = self.field_path(source)
+                # Records cannot embed views today (E120); should one ever hold a
+                # view, it could alias a sibling field, so keep the whole root.
+                if not self.view_free(self.root_type(source)): path = ()
+                self.active_iteration[root] = self.active_iteration.get(root, ()) + (path,)
+            loop_scope = {}
+            declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")))
+            if self.index_sink is not None: self.index_declaration(n.value, declared, n)
+            self.scopes.append(loop_scope)
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "unsafe":
@@ -2762,6 +2887,8 @@ class Checker:
     def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
         n.attrs["resolved"] = ty
+        if self.index_sink is not None and n.kind == "member":
+            self.index_sink.reference(n.token, n.value, None, ty)
         if not projection_base:
             self.check_projection(n, ty, readonly_slice)
         return ty
@@ -2785,7 +2912,7 @@ class Checker:
             self.fail("E233", "A closure literal must be an argument to a ref fn parameter or the last argument of closure_in", n,
                       "Pass it to a ref fn parameter, or create an escaping closure with try closure_in(mut space, fn [...](...) { ... }).")
         if k == "name":
-            if n.value in self.active_iteration:
+            if n.value in self.active_iteration and id(n) not in self._disjoint_iteration_names:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
             if n.value == "context":
                 if not self.caps: self.fail("E140", "context requires a using declaration or with block", n)
@@ -2795,6 +2922,8 @@ class Checker:
             if n.value in self.functions and not any(n.value in scope for scope in self.scopes):
                 return self.function_value(n)
             binding = self.lookup(n.value, n)
+            if self.index_sink is not None:
+                self.index_sink.reference(n.token, n.value, binding.site, binding.ty)
             if binding.borrowed_alias:
                 n.attrs["borrowed_projection"] = True
                 if binding.alias_mutable: n.attrs["alias_mut"] = True
@@ -2815,12 +2944,16 @@ class Checker:
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
             self.check_private_construction(decl, n)
+            if self.index_sink is not None:
+                self.index_sink.reference(n.token, n.value, decl, None)
             if decl.kind == "context" and decl.attrs.get("intrinsic") and self.in_capability_module():
                 return self.io_literal(n, ty)
             fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
+            if self.index_sink is not None:
+                for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"])
             sources = set()
             for f in decl.children:
                 if decl.kind != "type" or f.attrs["type"].name != "slice": continue
@@ -2838,6 +2971,7 @@ class Checker:
             return ty
         if k == "member":
             source = n.children[0]
+            self.mark_disjoint_iteration_access(n)
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True
@@ -2856,6 +2990,8 @@ class Checker:
                             and n.attrs.get("place_module") != declaration.attrs.get("module_id", 0)):
                         self.fail(self.private_code(declaration), f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
+                    if self.index_sink is not None:
+                        self.index_sink.reference(n.token, n.value, f, f.attrs["type"])
                     return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
         if k == "slice":
@@ -3280,17 +3416,59 @@ class Checker:
         result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
                     tuple(self.substitute(arg, mapping) for arg in ty.args))
         return self.resolve_data_type(result, self.current) if result.args else result
+    def os_call(self, name, args, n):
+        """os.args(host, mut alloc) / os.env(host, mut alloc, name): the Host proves the
+        authority and the allocator owns the result. The Host is checked, then erased
+        from the call, so the backends see the allocator at index 0."""
+        arity = 2 if name == "os.args" else 3
+        if not n.attrs.get("host_erased"):
+            usage = "os.args(host, mut alloc)" if name == "os.args" else "os.env(host, mut alloc, name)"
+            if len(args) != arity: self.fail("E108", f"{name} expects {usage}", n)
+            host = args[0].children[0] if args[0].kind == "prefix" and args[0].value == "ref" else args[0]
+            host_ty = self.expr(host)
+            if host_ty.name == "ref" and host_ty.elem is not None: host_ty = host_ty.elem
+            if re.sub(r"\bm\d+__", "", host_ty.name) != "Host" or not self.capability_type(host_ty):
+                self.fail("E140", f"{name} requires the Host capability as its first argument", args[0],
+                          "Take fn main(host: Host) and pass host.")
+            n.children.remove(args[0])
+            n.attrs["host_erased"] = True
+            args = args[1:]
+        elif len(args) != arity - 1:
+            self.fail("E108", f"{name} expects an allocator" + ("" if name == "os.args" else " and a name"), n)
+        target = args[0]
+        if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
+            self.fail("E172", "Allocation authority must be an explicit mutable direct name", target)
+        source = target.children[0]
+        provider = self.expr(source)
+        if provider.name not in ALLOCATOR_TYPES:
+            self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
+        self.mutable(source, owning_ok=True)
+        target.attrs["allocator_provider_type"] = provider
+        if name == "os.env":
+            key = self.expr(args[1], readonly_slice=True)
+            if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[1])
+        return Ty("error", Ty("buffer", Ty("u8")))
     def call(self, n):
         callee = n.children[0]
+        if callee.kind == "name" and callee.value == "read_stdin" and len(n.children) == 2:
+            # read_stdin(mut alloc): the caller's allocator owns the input.
+            callee.value = "allocator_read_stdin"
+        if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
+                and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
+            # os.args / os.env are qualified host intrinsics; a local named os keeps UFCS.
+            callee = n.children[0] = Node("name", callee.token, "os." + callee.value)
         if callee.kind == "member" and callee.children[0].kind == "name" and not n.attrs.get("force_ufcs"):
             target = callee.children[0]
             owner = target.value
             owner_type = target.attrs.get("applied_type", Ty(owner))
             declaration = self.nominal_declaration(owner_type, n)
+            if declaration and declaration.kind == "enum" and self.index_sink is not None:
+                self.index_sink.reference(target.token, owner, declaration, None)
             if declaration and declaration.kind == "enum":
                 variant = next(((i+1,v) for i,v in enumerate(declaration.children) if v.value == callee.value),None)
                 if variant is None: self.fail("E190", f"Unknown variant {owner}.{callee.value}",n)
                 tag,v = variant; payload = v.attrs["type"]; args = n.children[1:]
+                if self.index_sink is not None: self.index_sink.reference(callee.token, callee.value, v, owner_type)
                 if len(args) != (0 if payload == VOID else 1): self.fail("E190", "Variant constructor has the wrong payload arity",n)
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
@@ -3417,14 +3595,17 @@ class Checker:
             return Ty("usize") if name == "arena_remaining" else VOID
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
-        if name in {"read_host_file", "write_host_file"}:
+        if name in OS_INTRINSICS:
+            return self.os_call(name, args, n)
+        if name == "read_host_file":
+            self.fail("E204", "read_host_file is removed", n, "Use fs.read_file(files, mut alloc, path) from core.fs.")
+        if name == "write_host_file":
             if not (self.current is not None and self.current.attrs.get("core_module")):
                 self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
-            if len(args) != (1 if name == "read_host_file" else 2):
-                self.fail("E108", f"{name} expects a path" + ("" if name == "read_host_file" else " and a byte slice"), n)
+            if len(args) != 2: self.fail("E108", f"{name} expects a path and a byte slice", n)
             for arg in args:
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
-            return Ty("error", Ty("buffer", Ty("u8")) if name == "read_host_file" else VOID)
+            return Ty("error", VOID)
         if name in {"read_stdin","write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             if name == "write_stderr" and not in_core:
@@ -3513,6 +3694,7 @@ class Checker:
                 "buffer_push": (2, "a mutable buffer and an item"),
                 "buffer_pop": (1, "one mutable buffer"),
                 "buffer_grow": (2, "a mutable buffer and a minimum capacity"),
+                "buffer_append": (2, "a mutable buffer and a slice of its elements"),
                 "buffer_replace": (3, "a mutable buffer, an index, and an item"),
                 "buffer_swap_remove": (2, "a mutable buffer and an index"),
             }[name]
@@ -3529,9 +3711,15 @@ class Checker:
             if is_slab(ty):
                 self.fail("E247", f"{name} requires a Buffer: a Slab is append-only", place)
             self.mutable(place, owning_ok=True)
+            if self.argument_field_path(place): place.attrs["field_place"] = True
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
             argument = args[1]
+            if name == "buffer_append":
+                if self.buffer_element_kind(ty.elem, site=place) != "copy":
+                    self.fail("E122", "buffer_append requires a buffer with copyable elements", place)
+                self.expect_type(Ty("slice", ty.elem), self.expr(argument, readonly_slice=True), argument)
+                return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_type(expected, self.expr(argument), argument)
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
@@ -3673,6 +3861,8 @@ class Checker:
         if not fn:
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
+        if self.index_sink is not None:
+            self.index_sink.reference(n.children[0].token, name, fn, None)
         if fn.attrs.get("instance_checked"):
             from traits import instance_call
             name, fn, args = instance_call(self, n, fn, args)
@@ -3758,18 +3948,22 @@ class Checker:
             for r in list(roots):
                 binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
                 if binding is not None: roots |= binding.view_sources
+            path = self.argument_field_path(actual)
+            if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
             for r in roots:
                 here = bounds if bounds and r == bounds[0] else None
-                for old, was_mut, span in accesses:
+                own = path if r == root else ()
+                for old, old_path, was_mut, span in accesses:
                     if old != r or not (explicit or was_mut): continue
+                    if self.paths_disjoint(own, old_path): continue
                     if here and span and disjoint_spans(here, span):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
             if bounds: arg.attrs["subslice_span"] = True
-            accesses.extend((r, explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
+            accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
         constraints = fn.attrs.get("constraints", [])
         integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
         for condition in affine.constraints(constraints, integer_names):

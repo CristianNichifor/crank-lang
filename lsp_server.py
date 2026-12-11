@@ -1,0 +1,1163 @@
+"""Language server over stdio: diagnostics, definition, hover, symbols, formatting.
+
+Run: python3 uni.py lsp
+
+Each request re-resolves and re-checks the document as an entry module with
+the real ModuleLoader and Checker. Open buffers overlay the files on disk, and
+one process-local ParseCache reuses parse trees of modules whose text did not
+change, so an edit re-parses only the edited module.
+
+References and rename also check, as entries, the unopened .uni files under
+the client's workspace folder (or the nearest crank.toml root) that spell
+the name; those analyses are cached by text and never published.
+
+Definition and hover come from the checker itself: a SymbolIndex is attached
+as the checker's index sink and records, for every name the checker resolves,
+the binding or function declaration it resolved to and its type. Nothing is
+matched by spelling across the file except the top-level type fallback below.
+
+SemanticSession is not used here: it stores only successful lowered IR and
+reports only the first diagnostic, while an editor needs every checker
+diagnostic and no lowering.
+
+Positions are offsets into Python strings (code points) internally and are
+converted at the protocol edge to the negotiated encoding: UTF-16 (the LSP
+default) unless the client offers UTF-32 or UTF-8.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import sys
+from urllib.parse import unquote, urlparse
+
+from frontend import Fault
+from modules import ModuleLoader, ParseCache
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
+_IMPORT_LIST = re.compile(r"^import\s+([\w.]+)\.\{([^}]*)\}", re.MULTILINE)
+_QUALIFIED_IMPORT = re.compile(r'^\s*import\s+"([A-Za-z_]\w*):([A-Za-z_]\w*(?:/[A-Za-z_]\w*)*)"(?:\s+as\s+([A-Za-z_]\w*))?',
+                               re.MULTILINE)
+_RENAMED = re.compile(r"(?:m\d+__|@template_\d+_)(.*)")
+_DECLARATION_KINDS = frozenset({"fn", "type", "enum", "context", "foreign_allocator", "trait"})
+# LSP SymbolKind values.
+_SYMBOL_KINDS = {"fn": 12, "type": 23, "enum": 10, "context": 23, "foreign_allocator": 13, "trait": 11}
+_FIELD_KIND, _ENUM_MEMBER_KIND = 8, 22
+# LSP CompletionItemKind values.
+_COMPLETION_KINDS = {"fn": 3, "type": 22, "enum": 13, "context": 22, "foreign_allocator": 6, "trait": 8}
+_VARIABLE_COMPLETION = 6
+# Most project files references checks as entries when they are not open.
+_WORKSPACE_FILE_LIMIT = 512
+_SEMANTIC_TOKEN_TYPES = ["function", "variable", "property", "type", "enum", "enumMember"]
+
+
+def path_from_uri(uri):
+    return str(Path(unquote(urlparse(uri).path)).resolve())
+
+
+def uri_from_path(path):
+    return Path(path).as_uri()
+
+
+def short_name(name):
+    """The source spelling of a possibly module-renamed name."""
+    match = _RENAMED.fullmatch(name)
+    return match.group(1) if match else name
+
+
+def _units(text, encoding):
+    if encoding == "utf-32":
+        return len(text)
+    if encoding == "utf-8":
+        return len(text.encode("utf-8"))
+    return len(text) + sum(1 for c in text if ord(c) > 0xFFFF)
+
+
+class LineIndex:
+    """Map between code point offsets and LSP positions in one source text."""
+
+    def __init__(self, source):
+        self.source = source
+        self.starts = [0]
+        for found in re.finditer("\n", source):
+            self.starts.append(found.end())
+
+    def line_text(self, line):
+        start = self.starts[line]
+        end = self.starts[line + 1] - 1 if line + 1 < len(self.starts) else len(self.source)
+        return self.source[start:end]
+
+    def position(self, offset, encoding):
+        offset = max(0, min(offset, len(self.source)))
+        line = _bisect(self.starts, offset)
+        prefix = self.source[self.starts[line]:offset]
+        return {"line": line, "character": _units(prefix, encoding)}
+
+    def position_of(self, line, column, encoding):
+        """Position of a 0-based line and code point column."""
+        if line >= len(self.starts):
+            return {"line": line, "character": column}
+        return {"line": line, "character": _units(self.line_text(line)[:column], encoding)}
+
+    def offset(self, position, encoding):
+        line = position["line"]
+        if line >= len(self.starts):
+            return len(self.source)
+        text = self.line_text(line)
+        wanted, used = position["character"], 0
+        for index, c in enumerate(text):
+            if used >= wanted:
+                return self.starts[line] + index
+            used += _units(c, encoding)
+        return self.starts[line] + len(text)
+
+
+def _bisect(starts, offset):
+    low, high = 0, len(starts) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if starts[middle] <= offset:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def name_span(source, start, name):
+    """Span of name at or after start on the same line, or None."""
+    line_end = source.find("\n", start)
+    line_end = len(source) if line_end < 0 else line_end
+    for spelling in dict.fromkeys((short_name(name), short_name(name).rsplit("__", 1)[-1])):
+        if not spelling:
+            continue
+        at = source.find(spelling, start, line_end)
+        while at >= 0:
+            end = at + len(spelling)
+            if not _is_word(source, at - 1) and not _is_word(source, end):
+                return at, end
+            at = source.find(spelling, at + 1, line_end)
+    return None
+
+
+def _is_word(source, index):
+    return 0 <= index < len(source) and (source[index].isalnum() or source[index] == "_")
+
+
+def spell(ty):
+    """A type as the source spells it, without module-renaming prefixes."""
+    return re.sub(r"\bm\d+__", "", str(ty))
+
+
+def signature(declaration):
+    params = ", ".join(("mut " if p.attrs.get("mutable") else "") + f"{p.value}: {spell(p.attrs.get('type'))}"
+                       for p in declaration.attrs.get("params", ()))
+    result = declaration.attrs.get("return")
+    name = short_name(declaration.attrs.get("display_name", declaration.value))
+    return f"fn {name}({params})" + (f" -> {spell(result)}" if result is not None and str(result) != "void" else "")
+
+
+def _outline(declaration):
+    """A one-line summary of a type or enum declaration for hover."""
+    name = short_name(declaration.attrs.get("display_name", declaration.value))
+    if declaration.kind == "type":
+        members = [f"{field.value}: {spell(field.attrs.get('type'))}" for field in declaration.children]
+    elif declaration.kind == "enum":
+        members = [variant.value + ("" if str(variant.attrs.get("type", "void")) == "void"
+                                    else f"({spell(variant.attrs.get('type'))})") for variant in declaration.children]
+    else:
+        return f"{declaration.kind} {name}"
+    return f"{declaration.kind} {name} {{ {', '.join(members)} }}"
+
+
+def _project_files(root):
+    """The first _WORKSPACE_FILE_LIMIT .uni files under root in path order, pruning hidden directories."""
+    import os
+    files = []
+    for folder, directories, names in os.walk(root):
+        directories[:] = sorted(d for d in directories if not d.startswith("."))
+        files.extend(Path(folder) / name for name in sorted(names) if name.endswith(".uni"))
+        if len(files) >= _WORKSPACE_FILE_LIMIT:
+            break
+    return files[:_WORKSPACE_FILE_LIMIT]
+
+
+def _brace_pairs(source):
+    """(open, close) offsets of every matched brace pair, from the lexer so strings and comments do not count."""
+    from frontend import lex
+    try:
+        tokens, _ = lex(source)
+    except (Fault, RecursionError):
+        return []
+    stack, pairs = [], []
+    for token in tokens:
+        if token.text == "{":
+            stack.append(token.start)
+        elif token.text == "}" and stack:
+            pairs.append((stack.pop(), token.start))
+    return pairs
+
+
+def _binding_scope_end(source, blocks, start, end):
+    """Offset of the closing brace that ends the scope of the binding spelled at source[start:end].
+
+    A loop variable (`for x in`) and a match-arm payload (`Variant(x) {`)
+    belong to the block that follows them; any other binding to the
+    innermost block around it. An unclosed scope runs to the end of source.
+    """
+    line_start = source.rfind("\n", 0, start) + 1
+    header = source[line_start:start].split()
+    after = source[end:source.find("\n", end) if "\n" in source[end:] else len(source)]
+    if header[-2:] == ["for", "mut"] or header[-1:] == ["for"] or re.match(r"\s*\)\s*\{", after):
+        following = [pair for pair in blocks if pair[0] > end]
+        return min(following)[1] if following else len(source)
+    around = [pair for pair in blocks if pair[0] < start < pair[1]]
+    return max(around)[1] if around else len(source)
+
+
+def _collection_module(importer, collection, module_path):
+    """The file `import "collection:module_path"` loads, or None for an unknown collection."""
+    import modules
+    roots = getattr(modules, "COLLECTION_ROOTS", None)
+    if roots is not None and hasattr(modules, "named_collections"):
+        try:
+            if collection not in roots:
+                roots = {**roots, **modules.named_collections(importer)}
+        except ValueError:
+            return None
+    else:
+        roots = {"base": modules.BUNDLED_CORE, "core": modules.BUNDLED_CORE}
+    root = roots.get(collection)
+    return None if root is None else Path(root).joinpath(*module_path.split("/")).with_suffix(".uni")
+
+
+class SymbolIndex:
+    """Checker index sink: every resolved name with its declaration site and type."""
+
+    def __init__(self, sources):
+        self.sources = sources
+        self.occurrences = {}        # resolved path -> [(start, end, hover, target)]
+        self.field_sites = set()     # declaration sites of record fields
+        self.variant_sites = set()   # declaration sites of enum variants
+        self._resolved = {}
+
+    def _file(self, token):
+        if token is None or not token.file:
+            return None
+        file = self._resolved.get(token.file)
+        if file is None:
+            file = self._resolved[token.file] = str(Path(token.file).resolve())
+        return file
+
+    def site(self, token, name):
+        file = self._file(token)
+        source = self.sources.get(file) if file else None
+        if source is None:
+            return None
+        span = name_span(source, token.start, name)
+        return None if span is None else (file, span[0], span[1])
+
+    def add(self, where, hover, target):
+        if where is not None:
+            self.occurrences.setdefault(where[0], []).append((where[1], where[2], hover, target))
+
+    def definition(self, token, name, ty):
+        where = self.site(token, name)
+        self.add(where, f"{short_name(name)}: {spell(ty)}", where)
+
+    def reference(self, token, name, declaration, ty):
+        where = self.site(token, name)
+        target = None if declaration is None else self.site(declaration.token, name)
+        if declaration is not None and declaration.kind in {"type", "enum"}:
+            hover = _outline(declaration)
+        elif declaration is not None and ty is None:
+            hover = signature(declaration)
+        else:
+            hover = f"{short_name(name)}: {spell(ty)}"
+        self.add(where, hover, target)
+
+    def annotation(self, token, name, declarations):
+        """Type names written in the annotation after a binding name, resolved by the checker."""
+        where = self.site(token, name) if declarations else None
+        if where is None:
+            return
+        file, _, end = where
+        source = self.sources[file]
+        colon = end + len(source[end:]) - len(source[end:].lstrip(" \t"))
+        if not source.startswith(":", colon):
+            return
+        stop = colon + 1
+        depth = 0
+        while stop < len(source) and source[stop] != "\n":
+            c = source[stop]
+            if c in "([":
+                depth += 1
+            elif c in ")]":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c in ",={}" and depth == 0:
+                break
+            stop += 1
+        for declaration in declarations:
+            spelling = short_name(declaration.attrs.get("display_name", declaration.value))
+            target = self.site(declaration.token, declaration.value)
+            span = name_span(source[:stop], colon, spelling)
+            if span is not None and target is not None:
+                self.add((file, span[0], span[1]), _outline(declaration), target)
+
+    def return_annotation(self, token, name, declarations):
+        """Type names after "->" in a function header, resolved by the checker."""
+        where = self.site(token, name) if declarations else None
+        if where is None:
+            return
+        file, _, end = where
+        source = self.sources[file]
+        line_end = source.find("\n", end)
+        line_end = len(source) if line_end < 0 else line_end
+        arrow = source.find("->", end, line_end)
+        if arrow < 0:
+            return
+        brace = source.find("{", arrow, line_end)
+        stop = line_end if brace < 0 else brace
+        for declaration in declarations:
+            spelling = short_name(declaration.attrs.get("display_name", declaration.value))
+            target = self.site(declaration.token, declaration.value)
+            span = name_span(source[:stop], arrow, spelling)
+            if span is not None and target is not None:
+                self.add((file, span[0], span[1]), _outline(declaration), target)
+
+    def initializer(self, token, name, field, ty):
+        """A field name inside a record construction starting at token: "name:"."""
+        file = self._file(token)
+        source = self.sources.get(file) if file else None
+        if source is None:
+            return
+        found = re.compile(r"\b" + re.escape(name) + r"\s*:(?!:)").search(source, token.start, token.start + 4096)
+        if found is not None:
+            where = (file, found.start(), found.start() + len(name))
+            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
+
+    def at(self, file, offset):
+        best = None
+        for start, end, hover, target in self.occurrences.get(file, ()):
+            if start <= offset <= end and (best is None or end - start < best[1] - best[0]):
+                best = (start, end, hover, target)
+        return best
+
+
+def _same_resolution(index, spans, target, new_length):
+    """True when, after renaming spans, exactly the renamed spans resolve to the renamed site."""
+    shifted = {}
+    for file, start, end in spans:
+        shifted.setdefault(file, []).append((start, end))
+
+    def moved(file, offset):
+        delta = sum(new_length - (end - start) for start, end in shifted.get(file, ()) if start < offset)
+        return offset + delta
+
+    expected = {(file, moved(file, start), moved(file, start) + new_length) for file, start, _ in spans}
+    new_target = (target[0], moved(target[0], target[1]), moved(target[0], target[1]) + new_length)
+    resolved = {(file, start, end) for file, items in index.occurrences.items()
+                for start, end, _, site in items if site == new_target}
+    at_spans = {(file, start, end) for file, items in index.occurrences.items()
+                for start, end, _, _ in items if (file, start, end) in expected}
+    return resolved == expected and at_spans == expected
+
+
+class OverlayLoader(ModuleLoader):
+    def __init__(self, overlay, parse_cache):
+        super().__init__(parse_cache=parse_cache)
+        self.overlay = overlay
+
+    def read_source(self, path):
+        text = self.overlay.get(str(path))
+        return path.read_text() if text is None else text
+
+
+class Analysis:
+    def __init__(self, sources, program, index, grouped):
+        self.sources = sources        # resolved path -> analysed text
+        self.program = program        # resolved module tree, or None after a fault
+        self.index = index            # SymbolIndex
+        self.grouped = grouped        # resolved path -> [checker diagnostics]
+
+
+class Server:
+    def __init__(self, output):
+        self.output = output
+        self.documents = {}          # resolved path -> buffer text
+        self.parse_cache = ParseCache()
+        self.published = {}          # entry path -> paths it last published to
+        self.analyses = {}           # entry path -> Analysis
+        self.last_good = {}          # entry path -> last Analysis that parsed
+        self.encoding = "utf-16"
+        self.shutdown_requested = False
+        self.workspace_roots = []    # resolved folders the client opened, from initialize
+        self.scanned = {}            # path of an unopened workspace file -> Analysis of it as an entry
+
+    def send(self, message):
+        data = json.dumps(message, separators=(",", ":")).encode("utf-8")
+        self.output.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
+        self.output.flush()
+
+    def analyse(self, path, *, remember=True):
+        loader = OverlayLoader(self.documents, self.parse_cache)
+        sources = {}
+        index = SymbolIndex(sources)
+        program, found = None, []
+        try:
+            program = loader.discover(path)
+            sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
+            _, found = loader.check(program, index_sink=index)
+        except Fault as fault:
+            found = [fault.diagnostic]
+        except RecursionError:
+            found = []
+        sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
+        if program is not None:
+            self._index_declarations(program, index)
+            self._index_imports(program, index)
+        grouped = {path: []}
+        for diagnostic in found:
+            target = str(Path(diagnostic.token.file).resolve()) if diagnostic.token.file else path
+            grouped.setdefault(target, []).append(diagnostic)
+        analysis = Analysis(sources, program, index, grouped)
+        if remember:
+            self.analyses[path] = analysis
+            if program is not None:
+                self.last_good[path] = analysis
+        return analysis
+
+    @staticmethod
+    def _index_declarations(program, index):
+        """Top-level declaration names point at themselves, so they hover and find references."""
+        for node in program.children:
+            if node.kind not in _DECLARATION_KINDS or not node.value:
+                continue
+            site = index.site(node.token, node.value)
+            if site is not None:
+                hover = signature(node) if node.kind == "fn" else _outline(node)
+                index.add(site, hover, site)
+            if node.kind == "enum" and site is not None:
+                for variant in node.children:
+                    variant_site = index.site(variant.token, variant.value) if variant.value else None
+                    if variant_site is not None:
+                        index.variant_sites.add(variant_site)
+                        index.add(variant_site, f"{short_name(node.value)}.{variant.value}", variant_site)
+            if node.kind == "type" and site is not None:
+                for field in node.children:
+                    field_site = index.site(field.token, field.value) if field.value else None
+                    if field_site is not None:
+                        index.field_sites.add(field_site)
+                        index.add(field_site, f"{field.value}: {spell(field.attrs.get('type'))}", field_site)
+
+    @staticmethod
+    def _index_imports(program, index):
+        """Names in import lists refer to the declaration in the imported module's file."""
+        declarations = {}
+        for node in program.children:
+            if node.kind in _DECLARATION_KINDS and node.value and node.token.file:
+                file = str(Path(node.token.file).resolve())
+                declarations.setdefault(short_name(node.attrs.get("display_name", node.value)), []).append((file, node))
+        for file, source in list(index.sources.items()):
+            for listed in _IMPORT_LIST.finditer(source):
+                module_file = "/" + listed.group(1).replace(".", "/") + ".uni"
+                for name in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
+                    node = next((node for declared, node in declarations.get(name.group(), ())
+                                 if declared.endswith(module_file)), None)
+                    site = None if node is None else index.site(node.token, node.value)
+                    if site is None:
+                        continue
+                    start = listed.start(2) + name.start()
+                    hover = signature(node) if node.kind == "fn" else _outline(node)
+                    index.add((file, start, start + len(name.group())), hover, site)
+
+    def analysis(self, path):
+        return self.analyses.get(path) or self.analyse(path)
+
+    def lines_of(self, analysis, path):
+        source = analysis.sources.get(path)
+        return LineIndex(self.text_of(path) if source is None else source)
+
+    def _diagnostic(self, lines, diagnostic):
+        token = diagnostic.token
+        line, column = max(token.line - 1, 0), max(token.col - 1, 0)
+        width = max(len(token.text), 1)
+        message = diagnostic.message + (f"\nhelp: {diagnostic.hint}" if diagnostic.hint else "")
+        item = {"range": {"start": lines.position_of(line, column, self.encoding),
+                          "end": lines.position_of(line, column + width, self.encoding)},
+                "severity": 1, "code": diagnostic.code, "source": "crank", "message": message}
+        suggestion = _SUGGESTION.search(diagnostic.hint or "")
+        if suggestion:
+            item["data"] = {"replacement": short_name(suggestion.group(1))}
+        return item
+
+    def publish(self, path):
+        analysis = self.analyse(path)
+        grouped = {target: [self._diagnostic(self.lines_of(analysis, target), d) for d in items]
+                   for target, items in analysis.grouped.items()}
+        for stale in self.published.get(path, set()) - set(grouped):
+            grouped[stale] = []
+        self.published[path] = {p for p, items in grouped.items() if items} | {path}
+        for target, items in grouped.items():
+            self.send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                       "params": {"uri": uri_from_path(target), "diagnostics": items}})
+
+    def text_of(self, path):
+        text = self.documents.get(path)
+        return Path(path).read_text() if text is None else text
+
+    def _location(self, analysis, file, start, end):
+        lines = self.lines_of(analysis, file)
+        return {"uri": uri_from_path(file),
+                "range": {"start": lines.position(start, self.encoding),
+                          "end": lines.position(end, self.encoding)}}
+
+    def _occurrence(self, params):
+        path = path_from_uri(params["textDocument"]["uri"])
+        analysis = self.analysis(path)
+        offset = self.lines_of(analysis, path).offset(params["position"], self.encoding)
+        return path, analysis, offset, analysis.index.at(path, offset)
+
+    def definition(self, params):
+        path, analysis, offset, found = self._occurrence(params)
+        if found is not None and found[3] is not None:
+            return [self._location(analysis, *found[3])]
+        return self._declaration_fallback(path, analysis, offset)
+
+    def _declaration_fallback(self, path, analysis, offset):
+        site = self._type_site(path, analysis, offset)
+        return None if site is None else [self._location(analysis, *site[0])]
+
+    def _type_site(self, path, analysis, offset):
+        """Declaration site of the type name under the cursor, and the name's span.
+
+        Type names in annotations are not checker references, so they resolve
+        against the top-level declarations by name.
+        """
+        source = analysis.sources.get(path) or self.text_of(path)
+        word = next((m for m in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", source)
+                     if m.start() <= offset <= m.end()), None)
+        if word is None or analysis.program is None:
+            return None
+        span, word = (word.start(), word.end()), word.group()
+        found = []
+        for node in analysis.program.children:
+            if node.kind in _DECLARATION_KINDS and node.kind != "fn" and short_name(node.value) == word:
+                site = analysis.index.site(node.token, node.value)
+                if site is not None:
+                    found.append(site)
+        found.sort(key=lambda site: site[0] != path)
+        return (found[0], span) if found else None
+
+    def references(self, params, *, scan_workspace=True):
+        path, analysis, _, found = self._occurrence(params)
+        if found is None or found[3] is None:
+            return None
+        target = found[3]
+        include = (params.get("context") or {}).get("includeDeclaration", True)
+        name = (analysis.sources.get(target[0]) or "")[target[1]:target[2]]
+        found = {}
+        for other in [*self._consistent_analyses(analysis, target[0]),
+                      *(other for _, other in (self._workspace_analyses(analysis, target[0], name)
+                                               if scan_workspace else ()))]:
+            for file, items in other.index.occurrences.items():
+                for start, end, _, site in items:
+                    if site == target and (include or (file, start, end) != target):
+                        found.setdefault((file, start, end), other)
+        return [self._location(owner, *span) for span, owner in sorted(found.items(), key=lambda item: item[0])]
+
+    def _consistent_analyses(self, analysis, declaring_file):
+        """This analysis and every other entry's that analysed the declaring file with the same text.
+
+        Opening a module that others import makes it its own entry; its
+        importers' analyses hold the uses outside it.
+        """
+        text = analysis.sources.get(declaring_file)
+        others = [other for other in self.last_good.values()
+                  if other is not analysis and other.sources.get(declaring_file) == text]
+        return [analysis, *others]
+
+    def _workspace_root(self, file):
+        """The client folder holding file, else the nearest crank.toml directory, else file's folder."""
+        resolved = Path(file)
+        for root in self.workspace_roots:
+            if root == resolved.parent or root in resolved.parents:
+                return root
+        for folder in resolved.parents:
+            if (folder / "crank.toml").is_file():
+                return folder
+        return resolved.parent
+
+    def _workspace_analyses(self, analysis, declaring_file, name):
+        """(path, Analysis) of unopened project .uni files that may use name declared in declaring_file.
+
+        Every .uni file under the workspace root whose text spells name and
+        that no open entry already analysed is checked as an entry through the
+        module loader; the result is kept while the file and the declaring
+        file keep their text. Hidden directories (.git, .worktrees) are skipped.
+        """
+        if not name:
+            return []
+        root = self._workspace_root(declaring_file)
+        text = analysis.sources.get(declaring_file)
+        found = []
+        for file in _project_files(root):
+            path = str(file.resolve())
+            if path in self.last_good or path in self.documents:
+                continue
+            try:
+                source = file.read_text()
+            except (OSError, UnicodeDecodeError):
+                continue
+            if name not in source:
+                continue
+            cached = self.scanned.get(path)
+            if cached is None or cached.sources.get(path) != source or (
+                    declaring_file in cached.sources and cached.sources[declaring_file] != text):
+                cached = self.scanned[path] = self.analyse(path, remember=False)
+            if cached.program is not None and cached.sources.get(declaring_file) == text:
+                found.append((path, cached))
+        return found
+
+    def highlights(self, params):
+        path = path_from_uri(params["textDocument"]["uri"])
+        found = self.references({**params, "context": {"includeDeclaration": True}}, scan_workspace=False) or []
+        uri = uri_from_path(path)
+        return [{"range": location["range"]} for location in found if location["uri"] == uri]
+
+    def prepare_rename(self, params):
+        path, analysis, _, found = self._occurrence(params)
+        if found is None or found[3] is None:
+            return None
+        lines = self.lines_of(analysis, path)
+        return {"range": self._range(lines, found[0], found[1]),
+                "placeholder": lines.source[found[0]:found[1]]}
+
+    def rename(self, params):
+        """Rename a binding or declaration in every open entry and project file that resolved it.
+
+        The edit is refused when any affected entry then checks with more
+        diagnostics, or resolves its names differently (capture by another
+        binding of the new name).
+        """
+        new_name = params["newName"]
+        if not _IDENTIFIER.fullmatch(new_name):
+            raise ValueError(f"{new_name!r} is not an identifier")
+        path, analysis, _, found = self._occurrence(params)
+        if found is None or found[3] is None:
+            return None
+        target = found[3]
+        declaring_text = analysis.sources.get(target[0])
+        entries = [(path, analysis)] + [(entry, other) for entry, other in self.last_good.items()
+                                        if other is not analysis
+                                        and other.sources.get(target[0]) == declaring_text]
+        name = (declaring_text or "")[target[1]:target[2]]
+        entries += self._workspace_analyses(analysis, target[0], name)
+        owners = {}
+        for _, other in entries:
+            for file, items in other.index.occurrences.items():
+                for start, end, _, site in items:
+                    if site == target:
+                        owners.setdefault((file, start, end), other)
+        spans = sorted(owners)
+        renamed = dict(self.documents)
+        for file in {span[0] for span in spans}:
+            in_file = [span for span in spans if span[0] == file]
+            text = owners[in_file[0]].sources.get(file) or self.text_of(file)
+            for _, start, end in sorted(in_file, key=lambda span: -span[1]):
+                text = text[:start] + new_name + text[end:]
+            renamed[file] = text
+        for entry, other in entries:
+            before = sum(len(items) for items in other.grouped.values())
+            after = self.analyse_overlay(entry, renamed)
+            if after is None or sum(len(items) for items in after.grouped.values()) > before:
+                raise ValueError(f"renaming to {new_name!r} introduces checker errors")
+            seen = [span for span in spans if span[0] in after.sources]
+            if not _same_resolution(after.index, seen, target, len(new_name)):
+                raise ValueError(f"renaming to {new_name!r} would change which binding a name refers to")
+        changes = {}
+        for file, start, end in spans:
+            lines = self.lines_of(owners[(file, start, end)], file)
+            changes.setdefault(uri_from_path(file), []).append(
+                {"range": self._range(lines, start, end), "newText": new_name})
+        return {"changes": changes}
+
+    def analyse_overlay(self, path, overlay):
+        """Analyse path against a hypothetical overlay without touching the open state."""
+        saved, self.documents = self.documents, overlay
+        try:
+            analysis = self.analyse(path, remember=False)
+        finally:
+            self.documents = saved
+        return None if analysis.program is None else analysis
+
+    def code_actions(self, params):
+        """Quick fixes for diagnostics whose hint names a replacement spelling."""
+        uri = params["textDocument"]["uri"]
+        actions = []
+        for diagnostic in (params.get("context") or {}).get("diagnostics", ()):
+            replacement = (diagnostic.get("data") or {}).get("replacement")
+            if not replacement:
+                continue
+            actions.append({"title": f"Replace with {replacement}", "kind": "quickfix",
+                            "diagnostics": [diagnostic], "isPreferred": True,
+                            "edit": {"changes": {uri: [{"range": diagnostic["range"], "newText": replacement}]}}})
+        return actions
+
+    def signature_help(self, params):
+        """The signature of the innermost call whose argument list holds the cursor."""
+        path, analysis, offset, _ = self._occurrence(params)
+        source = analysis.sources.get(path) or self.text_of(path)
+        depth, commas, index = 0, 0, offset - 1
+        while index >= 0:
+            c = source[index]
+            if c in ")]}":
+                depth += 1
+            elif c in "([{":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c == "," and depth == 0:
+                commas += 1
+            elif c in ";" and depth == 0:
+                return None
+            index -= 1
+        if index < 0 or source[index] != "(":
+            return None
+        name_end = index
+        while name_end > 0 and source[name_end - 1] == " ":
+            name_end -= 1
+        found = analysis.index.at(path, name_end - 1) if name_end > 0 else None
+        label = found[2] if found is not None and found[2].startswith("fn ") else None
+        if label is None:
+            # Mid-edit the buffer rarely parses; use the last analysis that did.
+            name = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", source[:name_end])
+            label = name and self._remembered_signature(path, name.group())
+        if label is None:
+            return None
+        open_at = label.index("(")
+        parameters, start, depth = [], open_at + 1, 0
+        for position in range(open_at + 1, len(label)):
+            c = label[position]
+            if c in "([":
+                depth += 1
+            elif c in ")]" and depth > 0:
+                depth -= 1
+            elif (c == "," and depth == 0) or (c == ")" and depth == 0):
+                if position > start:
+                    parameters.append({"label": [start, position]})
+                start = position + 2
+                if c == ")":
+                    break
+        return {"signatures": [{"label": label, "parameters": parameters}],
+                "activeSignature": 0, "activeParameter": min(commas, max(len(parameters) - 1, 0))}
+
+    def completion(self, params):
+        """Top-level declarations of this file, the bindings in scope at the cursor and, after
+        `alias.`, the exported declarations of the module a qualified import binds to alias.
+        """
+        path, analysis, offset, _ = self._occurrence(params)
+        source = analysis.sources.get(path) or self.text_of(path)
+        typed = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", source[:offset])
+        typed = typed.group() if typed else ""
+        qualifier = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\.$", source[:offset - len(typed)])
+        if qualifier is not None:
+            items = self._module_members(path, source, qualifier.group(1))
+            if items is None:
+                return None
+            return {"isIncomplete": False,
+                    "items": [item for name, item in sorted(items.items()) if name.startswith(typed)]}
+        good = analysis if analysis.program is not None else self.last_good.get(path)
+        if good is None:
+            return None
+        blocks = _brace_pairs(source)
+        items, enclosing = {}, 0
+        for node in good.program.children:
+            if node.kind not in _DECLARATION_KINDS or not node.value or not node.token.file:
+                continue
+            if str(Path(node.token.file).resolve()) != path:
+                continue
+            if node.token.start <= offset:
+                enclosing = max(enclosing, node.token.start)
+            name = short_name(node.attrs.get("display_name", node.value))
+            items[name] = {"label": name, "kind": _COMPLETION_KINDS[node.kind],
+                           "detail": signature(node) if node.kind == "fn" else node.kind}
+        declared = {}
+        for node in good.program.children:
+            if node.kind in _DECLARATION_KINDS and node.value:
+                declared.setdefault(short_name(node.attrs.get("display_name", node.value)), node)
+        for listed in _IMPORT_LIST.finditer(source):
+            for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
+                node = declared.get(name)
+                if node is not None and name not in items:
+                    items[name] = {"label": name, "kind": _COMPLETION_KINDS[node.kind],
+                                   "detail": signature(node) if node.kind == "fn" else _outline(node)}
+        for start, end, hover, target in good.index.occurrences.get(path, ()):
+            if target != (path, start, end) or not enclosing <= start < offset:
+                continue
+            if offset > _binding_scope_end(source, blocks, start, end):
+                continue
+            if any(hover.startswith(kind + " ") for kind in _DECLARATION_KINDS):
+                continue
+            name = hover.split(":", 1)[0]
+            items.setdefault(name, {"label": name, "kind": _VARIABLE_COMPLETION, "detail": hover})
+        return {"isIncomplete": False,
+                "items": [item for name, item in sorted(items.items()) if name.startswith(typed)]}
+
+    def _module_members(self, path, source, alias):
+        """Exported declarations of the module that `import "collection:path" [as alias]` binds to alias.
+
+        None when no qualified import in source binds alias, so a field access
+        on a value gets no module names.
+        """
+        target = None
+        for found in _QUALIFIED_IMPORT.finditer(source):
+            collection, module_path, renamed = found.groups()
+            if (renamed or module_path.rsplit("/", 1)[-1]) == alias:
+                target = _collection_module(path, collection, module_path)
+                break
+        if target is None:
+            return None
+        try:
+            text = self.text_of(str(target))
+        except OSError:
+            return {}
+        package = Path(target).resolve().parent
+        same_package = package == Path(path).parent or package in Path(path).parents
+        items = {}
+        for node in self._parse_alone(text):
+            if node.kind not in _DECLARATION_KINDS or not node.value or not node.attrs.get("export"):
+                continue
+            if (node.attrs.get("export_core") or node.attrs.get("pub_package")) and not same_package:
+                continue   # exported only to its own package (export(core), pub(package))
+            items[node.value] = {"label": node.value, "kind": _COMPLETION_KINDS[node.kind],
+                                 "detail": signature(node) if node.kind == "fn" else _outline(node)}
+        return items
+
+    def workspace_symbols(self, params):
+        """Top-level declarations of every analysed entry whose name contains the query."""
+        query = (params.get("query") or "").lower()
+        seen, symbols = set(), []
+        for analysis in list(self.last_good.values()):
+            for node in analysis.program.children:
+                if node.kind not in _SYMBOL_KINDS or not node.value:
+                    continue
+                name = short_name(node.attrs.get("display_name", node.value))
+                site = analysis.index.site(node.token, node.value)
+                if site is None or site in seen or query not in name.lower():
+                    continue
+                seen.add(site)
+                symbols.append({"name": name, "kind": _SYMBOL_KINDS[node.kind],
+                                "location": self._location(analysis, *site)})
+        return symbols
+
+    def folding_ranges(self, params):
+        """One range per brace pair that spans lines, from the lexer so strings and comments do not count."""
+        path = path_from_uri(params["textDocument"]["uri"])
+        source = self.text_of(path)
+        lines, ranges = LineIndex(source), []
+        for open_brace, close_brace in _brace_pairs(source):
+            start = lines.position(open_brace, "utf-32")["line"]
+            end = lines.position(close_brace, "utf-32")["line"]
+            if end > start:
+                ranges.append({"startLine": start, "endLine": end - 1})
+        return sorted(ranges, key=lambda item: (item["startLine"], item["endLine"]))
+
+    def semantic_tokens(self, params):
+        """Checker-resolved identifiers as semantic tokens; type names come from the declarations."""
+        from frontend import lex
+        path = path_from_uri(params["textDocument"]["uri"])
+        analysis = self.analysis(path)
+        if analysis.program is None:
+            return None
+        source = analysis.sources.get(path) or self.text_of(path)
+        classified = {}
+        for start, end, hover, target in analysis.index.occurrences.get(path, ()):
+            kind = hover.split(" ", 1)[0]
+            token_type = {"fn": 0, "type": 3, "enum": 4}.get(kind)
+            if token_type is None:
+                token_type = (2 if target is None or target in analysis.index.field_sites
+                              else 5 if target in analysis.index.variant_sites else 1)
+            modifiers = 1 if target == (path, start, end) else 0
+            classified[start] = (end, token_type, modifiers)
+        type_names = {short_name(n.value) for n in analysis.program.children if n.kind in {"type", "enum"}}
+        for token in lex(source)[0]:
+            if token.kind == "id" and token.start not in classified and token.text in type_names:
+                classified[token.start] = (token.end, 3, 0)
+        lines, data, previous = LineIndex(source), [], (0, 0)
+        for start in sorted(classified):
+            end, token_type, modifiers = classified[start]
+            begin, finish = lines.position(start, self.encoding), lines.position(end, self.encoding)
+            if begin["line"] != finish["line"]:
+                continue
+            line, character = begin["line"], begin["character"]
+            delta_line = line - previous[0]
+            data += [delta_line, character - (previous[1] if delta_line == 0 else 0),
+                     finish["character"] - character, token_type, modifiers]
+            previous = (line, character)
+        return {"data": data}
+
+    def inlay_hints(self, params):
+        """The inferred type after each binding the source leaves unannotated."""
+        path = path_from_uri(params["textDocument"]["uri"])
+        analysis = self.analysis(path)
+        if analysis.program is None:
+            return None
+        source = analysis.sources.get(path) or self.text_of(path)
+        lines = LineIndex(source)
+        low = lines.offset(params["range"]["start"], self.encoding)
+        high = lines.offset(params["range"]["end"], self.encoding)
+        hints = []
+        for start, end, hover, target in analysis.index.occurrences.get(path, ()):
+            if target != (path, start, end) or not low <= start <= high:
+                continue
+            if target in analysis.index.field_sites or target in analysis.index.variant_sites:
+                continue
+            if any(hover.startswith(kind + " ") for kind in _DECLARATION_KINDS):
+                continue
+            if source[end:].lstrip(" \t").startswith(":"):
+                continue
+            hints.append({"position": lines.position(end, self.encoding),
+                          "label": ": " + hover.split(": ", 1)[1], "kind": 1, "paddingLeft": False})
+        return sorted(hints, key=lambda hint: (hint["position"]["line"], hint["position"]["character"]))
+
+    def _remembered_signature(self, path, name):
+        good = self.last_good.get(path)
+        if good is None:
+            return None
+        prefix = f"fn {name}("
+        for items in good.index.occurrences.values():
+            for _, _, hover, _ in items:
+                if hover.startswith(prefix):
+                    return hover
+        return None
+
+    def hover(self, params):
+        path, analysis, offset, found = self._occurrence(params)
+        if found is None:
+            declared = self._type_site(path, analysis, offset)
+            target = declared and analysis.index.at(declared[0][0], declared[0][1])
+            if not target:
+                return None
+            found = (declared[1][0], declared[1][1], target[2], declared[0])
+        lines = self.lines_of(analysis, path)
+        return {"contents": {"kind": "markdown", "value": f"```crank\n{found[2]}\n```"},
+                "range": {"start": lines.position(found[0], self.encoding),
+                          "end": lines.position(found[1], self.encoding)}}
+
+    def document_symbols(self, params):
+        path = path_from_uri(params["textDocument"]["uri"])
+        analysis = self.analysis(path)
+        source = analysis.sources.get(path) or self.text_of(path)
+        lines = LineIndex(source)
+        nodes = self._declarations(analysis, path, source)
+        symbols = []
+        for position, (node, span) in enumerate(nodes):
+            end = nodes[position + 1][0].token.start if position + 1 < len(nodes) else len(source)
+            end = len(source[:end].rstrip())
+            start = min(node.token.start, span[0])
+            symbol = {"name": short_name(node.attrs.get("display_name", node.value)),
+                      "kind": _SYMBOL_KINDS[node.kind],
+                      "range": self._range(lines, start, max(end, span[1])),
+                      "selectionRange": self._range(lines, *span)}
+            if node.kind == "fn":
+                symbol["detail"] = signature(node)
+            children = self._members(node, source, lines, start, max(end, span[1]))
+            if children:
+                symbol["children"] = children
+            symbols.append(symbol)
+        return symbols
+
+    def _declarations(self, analysis, path, source):
+        nodes = []
+        if analysis.program is not None:
+            candidates = [n for n in analysis.program.children
+                          if n.token.file and str(Path(n.token.file).resolve()) == path]
+        else:
+            candidates = self._parse_alone(source)
+        for node in candidates:
+            if node.kind not in _SYMBOL_KINDS or not node.value:
+                continue
+            span = name_span(source, node.token.start, node.value)
+            if span is not None:
+                nodes.append((node, span))
+        nodes.sort(key=lambda item: item[0].token.start)
+        return nodes
+
+    @staticmethod
+    def _parse_alone(source):
+        from frontend import Parser
+        try:
+            return Parser(source).program().children
+        except (Fault, RecursionError):
+            return []
+
+    def _members(self, node, source, lines, low, high):
+        if node.kind not in {"type", "enum"}:
+            return []
+        members = []
+        for member in node.children:
+            token = getattr(member, "token", None)
+            if token is None or not member.value or not low <= token.start <= high:
+                continue
+            span = name_span(source, token.start, member.value)
+            if span is None:
+                continue
+            detail = member.attrs.get("type")
+            entry = {"name": member.value, "kind": _FIELD_KIND if node.kind == "type" else _ENUM_MEMBER_KIND,
+                     "range": self._range(lines, *span), "selectionRange": self._range(lines, *span)}
+            if detail is not None and str(detail) != "void":
+                entry["detail"] = str(detail)
+            members.append(entry)
+        return members
+
+    def _range(self, lines, start, end):
+        return {"start": lines.position(start, self.encoding), "end": lines.position(end, self.encoding)}
+
+    def formatting(self, params):
+        format_source = _formatter()
+        if format_source is None:
+            return None
+        path = path_from_uri(params["textDocument"]["uri"])
+        text = self.text_of(path)
+        formatted = format_source(text)
+        if formatted is None or formatted == text:
+            return []
+        end = LineIndex(text).position(len(text), self.encoding)
+        return [{"range": {"start": {"line": 0, "character": 0}, "end": end}, "newText": formatted}]
+
+    def apply_changes(self, text, changes):
+        """Apply incremental edits in order; a change without a range replaces the text."""
+        for change in changes:
+            if "range" not in change:
+                text = change["text"]
+                continue
+            lines = LineIndex(text)
+            start = lines.offset(change["range"]["start"], self.encoding)
+            end = lines.offset(change["range"]["end"], self.encoding)
+            text = text[:start] + change["text"] + text[end:]
+        return text
+
+    def initialize(self, params):
+        general = (params.get("capabilities") or {}).get("general") or {}
+        offered = general.get("positionEncodings") or []
+        self.encoding = "utf-32" if "utf-32" in offered else "utf-16"
+        folders = [folder.get("uri") for folder in params.get("workspaceFolders") or []] or [params.get("rootUri")]
+        self.workspace_roots = [Path(path_from_uri(uri)) for uri in folders if uri]
+        capabilities = {
+            "positionEncoding": self.encoding,
+            "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": False}},
+            "definitionProvider": True,
+            "hoverProvider": True,
+            "referencesProvider": True,
+            "documentHighlightProvider": True,
+            "renameProvider": {"prepareProvider": True},
+            "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+            "completionProvider": {"triggerCharacters": []},
+            "workspaceSymbolProvider": True,
+            "semanticTokensProvider": {"legend": {"tokenTypes": _SEMANTIC_TOKEN_TYPES,
+                                                  "tokenModifiers": ["declaration"]},
+                                       "full": True},
+            "foldingRangeProvider": True,
+            "inlayHintProvider": True,
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+            "documentSymbolProvider": True}
+        if _formatter() is not None:
+            capabilities["documentFormattingProvider"] = True
+        return {"capabilities": capabilities, "serverInfo": {"name": "crank-lsp", "version": "0.2"}}
+
+    def handle(self, message):
+        method = message.get("method")
+        params = message.get("params") or {}
+        if method == "initialize":
+            return self.initialize(params)
+        if method == "shutdown":
+            self.shutdown_requested = True
+            return None
+        requests = {"textDocument/definition": self.definition, "textDocument/hover": self.hover,
+                    "textDocument/references": self.references,
+                    "textDocument/documentHighlight": self.highlights,
+                    "textDocument/prepareRename": self.prepare_rename,
+                    "textDocument/rename": self.rename,
+                    "textDocument/codeAction": self.code_actions,
+                    "textDocument/completion": self.completion,
+                    "workspace/symbol": self.workspace_symbols,
+                    "textDocument/semanticTokens/full": self.semantic_tokens,
+                    "textDocument/foldingRange": self.folding_ranges,
+                    "textDocument/inlayHint": self.inlay_hints,
+                    "textDocument/signatureHelp": self.signature_help,
+                    "textDocument/documentSymbol": self.document_symbols,
+                    "textDocument/formatting": self.formatting}
+        if method in requests:
+            return requests[method](params)
+        if method in {"textDocument/didOpen", "textDocument/didChange",
+                      "textDocument/didSave", "textDocument/didClose"}:
+            document = params["textDocument"]
+            path = path_from_uri(document["uri"])
+            if method == "textDocument/didOpen":
+                self.documents[path] = document["text"]
+            elif method == "textDocument/didChange":
+                self.documents[path] = self.apply_changes(self.text_of(path), params["contentChanges"])
+            elif method == "textDocument/didClose":
+                self.documents.pop(path, None)
+                self.analyses.pop(path, None)
+                self.last_good.pop(path, None)
+                for target in self.published.pop(path, ()):
+                    self.send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                               "params": {"uri": uri_from_path(target), "diagnostics": []}})
+                return None
+            self.publish(path)
+        return None
+
+
+def _formatter():
+    """The source formatter's entry point, or None when this build has none."""
+    try:
+        from source_formatter import format_source
+    except ImportError:
+        return None
+    return format_source
+
+
+def read_message(stream):
+    length = None
+    while True:
+        line = stream.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        name, _, value = line.decode("ascii").partition(":")
+        if name.lower() == "content-length":
+            length = int(value)
+    if length is None:
+        raise ValueError("LSP message without Content-Length")
+    return json.loads(stream.read(length).decode("utf-8"))
+
+
+def serve(input_stream=None, output_stream=None):
+    input_stream = input_stream or sys.stdin.buffer
+    server = Server(output_stream or sys.stdout.buffer)
+    while True:
+        message = read_message(input_stream)
+        if message is None:
+            return 1
+        if message.get("method") == "exit":
+            return 0 if server.shutdown_requested else 1
+        try:
+            result = server.handle(message)
+        except Exception as error:   # A failed request must not end the session.
+            if "id" in message:
+                server.send({"jsonrpc": "2.0", "id": message["id"],
+                             "error": {"code": -32603, "message": f"{type(error).__name__}: {error}"}})
+            continue
+        if "id" in message:
+            server.send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+
+if __name__ == "__main__":
+    raise SystemExit(serve())

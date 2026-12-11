@@ -28,6 +28,7 @@ from compiler_profile import phase
 from native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
 from c_memory_limit import apply_memory_limit
+from os_host import OS_HOST_C, uses_os_host
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
@@ -508,6 +509,21 @@ class CBackend(NativeBoundsFacts):
         pointer = self.fresh(prefix)
         self.line(f"{'const ' if readonly else ''}{self.ctype(ty)} *{pointer} = &({value});")
         return f"(*{pointer})"
+    def index_value(self, index):
+        """Emit an index; `x - c` with a literal c folds into the bounds check.
+
+        Proof rule: for usize x and a literal 0 <= c < 2**63, x - c either is
+        exact or, when x < c, wraps to at least 2**64 - c >= 2**63. Every
+        length stays below 2**63 (backend_access), so the wrapped index fails
+        uni_index exactly where the checked subtraction would have trapped,
+        with nothing observable between the two.
+        """
+        if (index.kind == "binary" and index.value == "-" and self.ty(index) == Ty("usize")
+                and index.children[1].kind == "literal" and type(index.children[1].value) is int
+                and 0 <= index.children[1].value < 1 << 63 and id(index) not in self.call_count_sums):
+            left = self.expr(index.children[0])
+            return self.temporary(Ty("usize"), f"((uni_u64){left} - {index.children[1].value}ULL)")
+        return self.expr(index)
     def place(self, n):
         if n.kind == "deref":
             return f"(*{self.expr(n.children[0])})"
@@ -530,7 +546,7 @@ class CBackend(NativeBoundsFacts):
             raw = self.byte_storage(base)
             fixed = self.ty(base).name == "array" and self.proven_array_index(index, self.ty(base).size)
             if raw is not None:
-                idx = self.expr(index)
+                idx = self.index_value(index)
                 if fixed:
                     return f"{raw}[(uni_u64){idx}]"
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
@@ -543,7 +559,7 @@ class CBackend(NativeBoundsFacts):
                 # `i + k < len` holds, so the addition cannot overflow either.
                 name, offset = index.children
                 return f"({value}).data[(uni_u64){self.expr(name)} + {offset.value}ULL]"
-            idx = self.expr(index)
+            idx = self.index_value(index) if id(n) not in self.repeated_indexes else self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 return f"({value}).data[(uni_u64){idx}]"
@@ -1245,6 +1261,17 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
+        if name in {"os.args", "os.env"}:
+            authority = self.place(args[0].children[0])
+            result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            if name == "os.args":
+                self.line(f"{result}.error=uni_os_args({authority},&{result}.value.data,&{result}.value.len);")
+            else:
+                key=self.expr(args[1])
+                self.line(f"{result}.error=uni_os_env({authority},(const uni_u8 *)({key}).data,(uni_u32){self.length(key,self.ty(args[1]))},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
         if name == "allocator_read_stdin":
             authority = self.place(args[0].children[0])
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
@@ -1257,13 +1284,6 @@ class CBackend(NativeBoundsFacts):
             authority = self.place(args[0].children[0])
             path=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             self.line(f"{result}.error=uni_read_file_from({authority},{path}.data,{self.length(path,self.ty(args[1]))},&{result}.value.data,&{result}.value.len);")
-            self.line(f"{result}.value.capacity={result}.value.len;")
-            self.line(f"{result}.failed={result}.error.len != 0;")
-            return result
-        if name == "read_host_file":
-            self.uses_files = True
-            path=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_read_file({path}.data,{self.length(path,self.ty(args[0]))},&{result}.value.data,&{result}.value.len);")
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
@@ -1383,6 +1403,8 @@ class CBackend(NativeBoundsFacts):
             return self.take_buffer_slot(ty, args[0].children[0], args[1])
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
+        if name == "buffer_append":
+            return self.append_buffer(ty, args[0].children[0], args[1])
         if name in {"buffer", "buffer_fill", "clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
@@ -1662,6 +1684,42 @@ class CBackend(NativeBoundsFacts):
         self.indent -= 1
         self.line("}")
         return result
+    def append_buffer(self, ty, destination, operand):
+        buffer_type = self.ty(destination)
+        buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
+        source = self.borrow(operand)
+        element = self.ctype(buffer_type.elem)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        failure = f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};"
+        count = self.temporary(Ty("usize"), f"{source}.len")
+        limit = f"(UNI_ALLOCATION_LIMIT / sizeof({element}))"
+        self.line(f"if ({count} > {limit} - {buffer}.len) {{ {failure} }}")
+        self.line(f"else if ({count}) {{")
+        self.indent += 1
+        needed = self.temporary(Ty("usize"), f"{buffer}.len + {count}")
+        self.line(f"if ({needed} > {buffer}.capacity) {{")
+        self.indent += 1
+        # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
+        capacity = self.temporary(Ty("usize"), f"{buffer}.capacity <= {limit} / 2 && {buffer}.capacity * 2 > {needed} ? {buffer}.capacity * 2 : {needed}")
+        fresh = self.fresh("fresh")
+        allocation = f"uni_allocate_like({buffer}.data, {capacity} * sizeof({element}))" if self.arena_enabled else f"uni_allocate({capacity} * sizeof({element}))"
+        self.line(f"{element} *{fresh} = {allocation};")
+        self.line(f"if (!{fresh}) {{ {failure} }}")
+        self.line("else {")
+        self.indent += 1
+        old = self.fresh("old")
+        self.line(f"{element} *{old} = {buffer}.data;")
+        self.line(f"if ({buffer}.len) memcpy({fresh}, {old}, {buffer}.len * sizeof({element}));")
+        self.line(f"{buffer}.data = {fresh}; {buffer}.capacity = {capacity};")
+        self.line(f"uni_release({old});")
+        self.indent -= 1
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.line(f"if (!{result}.failed) {{ memcpy({buffer}.data + {buffer}.len, {source}.data, {count} * sizeof({element})); {buffer}.len = {needed}; }}")
+        self.indent -= 1
+        self.line("}")
+        return result
     def tag_is(self, value, ty, tag):
         """A C test that the enum value holds the variant with this tag."""
         niche = niche_tag(self.ir.records[ty.name])
@@ -1901,6 +1959,14 @@ class CBackend(NativeBoundsFacts):
                     self.scopes.current.add_owner(name, fty)
         elif k == "drop":
             self.destroy(self.env[n.value], n.attrs["type"])
+        elif k == "assign" and n.attrs.get("replaces_owner"):
+            lhs, rhs = n.children
+            ty = self.ty(lhs)
+            offered = self.expr(rhs)
+            place = self.capture_place(self.place(lhs), ty, "owner")
+            self.destroy(place, ty)
+            self.line(f"{place} = {offered};")
+            self.clear(offered, ty)
         elif k == "assign":
             lhs, rhs = n.children
             raw = self.byte_storage(lhs)
@@ -2227,7 +2293,10 @@ class CBackend(NativeBoundsFacts):
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
                      "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
-            bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
+            if uses_os_host(bodies):
+                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
+            else:
+                bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
@@ -2260,6 +2329,8 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + (Path(__file__).parent / "c_arena_read_runtime.h").read_text()
         if getattr(self, "uses_files", False):
             header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
+        if uses_os_host(bodies):
+            header += OS_HOST_C
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"

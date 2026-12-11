@@ -1,0 +1,118 @@
+module core.format_digits
+
+// Integer digit kernels. Each writes at out[at..] and returns the byte count.
+// The offset stands in for a mutable subslice, which the language does not
+// have yet. Too little room fails with "format: buffer full" and writes
+// nothing; at least the matching *_max() bytes of room cannot fail.
+// Maps onto base:format (freestanding: no allocation, no OS).
+
+export fn u64_decimal_max() -> usize { return 20 }
+export fn i64_decimal_max() -> usize { return 20 }
+export fn u64_hex_max() -> usize { return 16 }
+export fn u64_octal_max() -> usize { return 22 }
+export fn u64_binary_max() -> usize { return 64 }
+export fn scalar_utf8_max() -> usize { return 4 }
+
+fn buffer_full() -> !usize { return fail("format: buffer full") }
+
+fn decimal_length(value: u64) -> usize {
+    mut count: usize = 1
+    mut bound: u64 = 10
+    while value >= bound {
+        count += 1
+        if count == 20 { return count }
+        bound = bound * 10
+    }
+    return count
+}
+
+export fn decimal_u64(out: mut []u8, at: usize, value: u64) -> !usize {
+    let count = decimal_length(value)
+    if at > out.len or count > out.len - at { return buffer_full() }
+    // The guard above bounds end by out.len and "end > at + 1" keeps end >= 2,
+    // so no store needs a check.
+    mut rest = value
+    mut end = at + count
+    while end > at + 1 {
+        let pair = rest % 100
+        rest = rest / 100
+        out[end - 1] = 48 + (pair % 10) as u8
+        out[end - 2] = 48 + (pair / 10) as u8
+        end -= 2
+    }
+    // At most one digit is left, so this is an if, not a loop: a loop with an
+    // invariant store became a memset call per number in native code. The
+    // "% 10" is a no-op on that digit that lets Clang drop the narrowing and
+    // u8 overflow checks.
+    if end > at { out[end - 1] = 48 + (rest % 10) as u8 }
+    return count
+}
+
+export fn decimal_i64(out: mut []u8, at: usize, value: i64) -> !usize {
+    if value >= 0 { return decimal_u64(mut out, at, value as u64) }
+    // Negate value + 1 so the i64 minimum does not overflow.
+    let magnitude = ((0 - (value + 1)) as u64) + 1
+    // The digits go through decimal_u64's proven stores; it fails before
+    // writing anything, so the sign is written only once they fit.
+    if at >= out.len { return buffer_full() }
+    let digits = try decimal_u64(mut out, at + 1, magnitude)
+    out[at] = 45
+    return digits + 1
+}
+
+fn power_of_two(out: mut []u8, at: usize, value: u64, shift: u64, mask: u64, upper: bool) -> !usize {
+    mut count: usize = 1
+    mut probe = value >> shift
+    while probe != 0 {
+        count += 1
+        probe = probe >> shift
+    }
+    if at > out.len or count > out.len - at { return buffer_full() }
+    mut rest = value
+    mut end = at + count
+    while end > at {
+        let digit = (rest & mask) as u8
+        if digit < 10 { out[end - 1] = 48 + digit }
+        else if upper { out[end - 1] = 55 + digit }
+        else { out[end - 1] = 87 + digit }
+        rest = rest >> shift
+        end -= 1
+    }
+    return count
+}
+
+// Non-decimal radices print the two's-complement bits with no sign or prefix.
+export fn hex_lower_u64(out: mut []u8, at: usize, value: u64) -> !usize { return power_of_two(mut out, at, value, 4, 15, false) }
+export fn hex_upper_u64(out: mut []u8, at: usize, value: u64) -> !usize { return power_of_two(mut out, at, value, 4, 15, true) }
+export fn octal_u64(out: mut []u8, at: usize, value: u64) -> !usize { return power_of_two(mut out, at, value, 3, 7, false) }
+export fn binary_u64(out: mut []u8, at: usize, value: u64) -> !usize { return power_of_two(mut out, at, value, 1, 1, false) }
+
+export fn scalar_utf8(out: mut []u8, at: usize, scalar: u32) -> !usize {
+    mut room: usize = 0
+    if at < out.len { room = out.len - at }
+    if (scalar >= 55296 and scalar <= 57343) or scalar > 1114111 { return fail("format: invalid scalar value") }
+    if scalar < 128 {
+        if room < 1 { return buffer_full() }
+        out[at] = scalar as u8
+        return 1
+    }
+    if scalar < 2048 {
+        if room < 2 { return buffer_full() }
+        out[at] = (192 | (scalar >> 6)) as u8
+        out[at + 1] = (128 | (scalar & 63)) as u8
+        return 2
+    }
+    if scalar < 65536 {
+        if room < 3 { return buffer_full() }
+        out[at] = (224 | (scalar >> 12)) as u8
+        out[at + 1] = (128 | ((scalar >> 6) & 63)) as u8
+        out[at + 2] = (128 | (scalar & 63)) as u8
+        return 3
+    }
+    if room < 4 { return buffer_full() }
+    out[at] = (240 | (scalar >> 18)) as u8
+    out[at + 1] = (128 | ((scalar >> 12) & 63)) as u8
+    out[at + 2] = (128 | ((scalar >> 6) & 63)) as u8
+    out[at + 3] = (128 | (scalar & 63)) as u8
+    return 4
+}

@@ -179,6 +179,7 @@ function status(value) {
 }
 
 const utf8 = new TextDecoder('utf-8');
+const encodeStrings = text => new TextEncoder().encode(text);
 
 export function decodeOutput(bytes) {
   // Language output treats each leading BOM as text. Decoders differ on
@@ -202,6 +203,20 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     },
     write_bytes(ptr, length) {
       return io.write ? status(io.write(view(ptr, length))) : -1;
+    },
+    // os.args / os.env: return the payload length (-1 unset, -2 failure), copy at most capacity bytes.
+    args(ptr, capacity) {
+      const payload = encodeStrings((io.args ?? []).map(arg => arg + '\0').join(''));
+      view(ptr, Math.min(payload.length, capacity >>> 0)).set(payload.subarray(0, capacity >>> 0));
+      return payload.length;
+    },
+    env(namePtr, nameLength, ptr, capacity) {
+      const name = utf8.decode(view(namePtr, nameLength).slice());
+      const value = io.env && Object.hasOwn(io.env, name) ? io.env[name] : undefined;
+      if (value === undefined) return -1;
+      const payload = encodeStrings(value);
+      view(ptr, Math.min(payload.length, capacity >>> 0)).set(payload.subarray(0, capacity >>> 0));
+      return payload.length;
     },
     write_error(ptr, length) {
       return io.error ? status(io.error(view(ptr, length))) : -1;

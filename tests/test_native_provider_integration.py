@@ -223,6 +223,38 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         self.execute(source, optimize=True)
         self.sanitize_output()
 
+    def test_owning_field_replacement_returns_provider_blocks_once(self):
+        # The provider's own live count and ASan both see each replaced
+        # owner returned exactly once: no leak and no double release.
+        source = DECL + CONTROL + '''
+        type Holder { id: i32, bytes: Buffer(u8) }
+        fn regrow(h:mut Holder,p:mut Allocator,n:usize)->!void {h.bytes=try allocator_reserve(mut p,u8,n) return}
+        fn work()->!i32 {unsafe {
+            mut p=try native_allocator(custom_storage)
+            mut h=Holder{id:1,bytes:try allocator_reserve(mut p,u8,4)}
+            let live=fixture_live()
+            mut i:usize=0
+            while i<5 {
+                h.bytes=try allocator_reserve(mut p,u8,i+1)
+                assert_eq(fixture_live(),live)
+                i+=1
+            }
+            try regrow(mut h,mut p,9)
+            assert_eq(fixture_live(),live)
+            h.bytes=try buffer_reserve(u8,3)
+            assert_eq(fixture_live(),live-1)
+            return 39+(buffer_capacity(h.bytes) as i32)
+        }}
+        export fn probe()->i32 {
+            let result=work() catch -1
+            assert_eq(live_allocations(),0)
+            unsafe {assert_eq(fixture_live(),0) assert_eq(fixture_opens(),fixture_closes())}
+            return result
+        }
+        ''' + ADAPTERS
+        self.execute(source)
+        self.sanitize_output()
+
     def test_growth_refusal_preserves_owner_then_retries_exact_minimum(self):
         source = DECL + CONTROL + '''
         import "core:owned_list"

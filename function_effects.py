@@ -16,22 +16,22 @@ _KNOWN_NODES = frozenset({
     'member', 'index', 'slice', 'deref', 'cast', 'enum_is', 'enum_take',
     'enum_borrow', 'param',
 })
-_IO = frozenset({'print', 'write_stdout', 'write_stderr', 'read_host_file', 'write_host_file',
-                 'allocator_read_stdin', 'allocator_read_host_file', 'IO'})
+_IO = frozenset({'print', 'write_stdout', 'write_stderr', 'write_host_file',
+                 'allocator_read_stdin', 'allocator_read_host_file', 'os.args', 'os.env', 'IO'})
 _STATE_OBSERVATION = frozenset({'identity_token', 'live_allocations', '__time_monotonic_ns'})
 _ALLOCATE = frozenset({'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator',
                        'system_allocator', 'allocator_reserve',
                        'allocator_bytebuf_with_capacity', 'arena_reserve',
-                       'allocator_read_stdin', 'allocator_read_host_file',
-                       'buffer_push', 'buffer_grow', 'buffer_replace',
+                       'allocator_read_stdin', 'allocator_read_host_file', 'os.args', 'os.env',
+                       'buffer_push', 'buffer_grow', 'buffer_append', 'buffer_replace',
                        'buffer_swap_remove', 'bytebuf_reserve',
                        'bytebuf_append_slice'})
 _RELEASE = frozenset({'buffer_pop', 'buffer_replace', 'buffer_swap_remove',
                       'bytebuf_clear', 'arena_reset'})
 _ALLOCATOR_MUTATION = frozenset({'slab_push', 'slab_clear', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
-                                 'allocator_read_stdin', 'allocator_read_host_file',
+                                 'allocator_read_stdin', 'allocator_read_host_file', 'os.args', 'os.env',
                                  'arena_reserve', 'arena_reset', 'buffer_push',
-                                 'buffer_pop', 'buffer_grow', 'buffer_replace',
+                                 'buffer_pop', 'buffer_grow', 'buffer_append', 'buffer_replace',
                                  'buffer_swap_remove', 'bytebuf_reserve',
                                  'bytebuf_append_slice', 'bytebuf_clear'})
 _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
@@ -40,7 +40,7 @@ _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
     'closure_env_address', 'closure_env_read',
     'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
     'native_allocator', 'system_allocator', 'allocator_reserve',
-    'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow',
+    'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow', 'buffer_append',
     'buffer_replace', 'buffer_swap_remove', 'bytebuf_reserve',
     'bytebuf_append_slice', 'bytebuf_clear',
 }) | _IO | NUMERIC_INTRINSICS
@@ -104,6 +104,8 @@ def compute_function_effects(ir):
                 flags['may_release'] = True; reasons.add('owned-local-cleanup')
             if kind == 'drop' and _owned(node.attrs.get('type'), ir):
                 flags['may_release'] = True; reasons.add('owned-drop')
+            if kind == 'assign' and node.attrs.get('replaces_owner'):
+                flags['may_release'] = True; reasons.add('owned-field-replacement')
             if kind in _OWNED_VALUE_NODES and _owned(node.attrs.get('resolved'), ir):
                 if not (kind == 'prefix' and node.value in {'ref', 'mut'}):
                     flags['may_release'] = True; reasons.add('owned-temporary-cleanup')

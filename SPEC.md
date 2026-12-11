@@ -111,9 +111,43 @@ rejected if one has exclusive access. Mutable iteration blocks the original
 collection root; buffer iteration also blocks root access to keep its storage
 stable. These rules are conservative: disjoint indices are not proven independent.
 
+Disjoint field borrows: the block covers the iterated place's field path, not
+the whole root. A place's field path is the field names from its root binding up
+to the first index or dereference (`map.buckets[b].items` has path `buckets`).
+While a field-path iteration is active, another place of the same root may be
+read, written, mutably borrowed or iterated when the two paths differ at their
+first divergence (`map.keys` beside `map.buckets[b].items`). A path that is a
+prefix of the other overlaps: the root itself, the same field, and any sibling
+reached past an index (`map.buckets[1].seen` beside `map.buckets[0].items`)
+keep E112, and the origin checker keeps E172 for the same overlaps.
+
+Iteration through a reference (a `mut` parameter, or the element alias of an
+outer iteration) blocks only the walked path too. A read-only iteration whose
+elements are borrowed (`for pair in h.items` over owning elements) loans only
+`items`, so `h.tag` stays writable and `mut h.items` or a whole `mut h`
+keeps E172. A mutable iteration through an outer element alias
+(`for mut x in pair.left` inside `for mut pair in h.items`) holds `left`
+relative to `pair`: `pair.count` and a root field disjoint from the outer
+path (`h.tag`) stay accessible; `pair.left`, `pair` as a whole, and any
+place under the outer path reached from the root (`h.items[0].count`) overlap.
+
+The arguments of one call apply the same rule. A `mut` argument that names a
+field path of a view-free root (`mut p.right`) holds only that path for the
+call, so another argument may read, view, or mutably pass, a place whose path
+diverges from it (`p.left[0]`, a `[]i32` view of `p.left`, `mut p.count`, or
+the element of an active `for mut item in p.left`). Places under an element
+alias compare at the innermost alias both share, so `add(mut pair.count,
+pair.left[0])` and `swap(mut item, mut p.count)` are admitted. Paths are tracked only for
+the call's own arguments: a call nested inside an argument sees each outer
+root whole. An argument that reaches the whole root (`p`,
+`read(p)`), the same or a prefix path, or an index operand that reads the
+root (`p.left[p.count]`) still overlaps: E112 in the checker, E172 in the
+origin checker.
+
 Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
-the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
+the call shares its root, except at a field path that diverges from the `mut`
+argument's (disjoint field borrows above) (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,
@@ -173,6 +207,16 @@ owner requires `move name`; freshly constructed owning values transfer directly.
 including after generic specialization. Copyable aggregates retain independent value semantics.
 Consumed parameters own their values; slice parameters and mutable parameters
 borrow. A borrowed parameter cannot be moved out.
+
+An owning field of a record, reached from a live local, a mutable parameter or
+a mutable alias, possibly through buffer elements (`h.bytes = move fresh`,
+`rows[i].bytes = try fill(n)`), may be replaced with `=`. The right-hand side
+is evaluated first, so a failing `try` leaves the record intact; then the old
+owner is destroyed exactly once and the new one is stored. The new owner must be
+fresh or moved. Replacing a whole owning binding, or a field through a read-only
+place or view, stays rejected (E160/E110). When the place may hold Arena-backed
+storage, the destruction is a use of every Arena the old owner may come from:
+each local one must still be live at the assignment (E172).
 
 No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
@@ -470,13 +514,19 @@ slab brand proof covers it. Copying an owner, or an aggregate that contains
 one, out of a borrowed place stays E122, as does any projection of an owning
 buffer element that is not plain. A plain field of an owning element
 (`rows[0].inner`) copies out like the same field read through a `for` alias
-of that element; both are read-only, so assigning through them stays E110.
+of that element. Through a mutable buffer place the field is also written in
+place (`rows[0].count += 1`), so a group-by over `core.owned_list` needs one
+key lookup per row; through a read-only place or a `for` alias assigning
+stays E110.
 Read-only `for` iteration over a borrowed collection of plain elements copies
 each element out.
 
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
-are also rejected. Views cannot be stored in aggregates or error payloads. Analysis
+are also rejected. A view is stored in a record only as a view field borrowed from a named
+slice or array binding, pinned while the record is live, including view fields of generic
+records (docs/STORED-VIEWS.md; #122, #129). Views are still rejected in mutable bindings
+(E170), buffer and array elements, enum payloads and error payloads. Analysis
 is conservative at whole-binding granularity, including disjoint fields/indices;
 it does not prove that a runtime condition selects only one of several origins.
 
@@ -655,7 +705,10 @@ borrowing cannot insert an error tag or change element stride.
 `using C` gives access to the matching scoped context as `context`; compiled calls
 pass a hidden pointer. `with C = value` creates a scoped value. Each function has
 one declared context; different contexts may be nested. User contexts cannot own
-buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
+buffers yet. Mutable fields require `mut`. `IO` is bound from the `Host` that `main` takes,
+with `with IO = stdio(host)`; the literal `IO {}` is E141 outside `core.host` (#126). Its
+fields are still erased at run time: `read_stdin` and `write_stdout` use the fixed host
+imports and no backend reads a handle.
 
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
 `core.io.read_stream(ref Stream, space: mut Allocator) -> !Buffer(u8)` and
@@ -751,11 +804,15 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
   backend therefore sees an ordinary record value and behaves identically.
   `main` takes `()` or `(host: Host)`; any other parameter list is E143.
+- **Test Hosts.** A root `test "name" (host: Host) { ... }` block receives its
+  own `Host`, minted by the same adapter when the test runs, so tests reach
+  `stdio`, `os.args` and `core.fs` the way `main` does. A test takes `()` or
+  `(host: Host)`; any other parameter list is E143.
 - **Not exportable.** A token in a parameter of a public C or Wasm export
   (an entry-module `export fn`) is E143; a token in its result, including
   `!Stream`, is E144. The one exception is a leading `host: Host` on an
-  entry-module export: the host enters exports as it enters `main`, so the
-  same adapter mints it and removes it from the exported signature.
+  entry-module export: the host enters exports as it enters `main` and test
+  blocks, so the same adapter mints it and removes it from the exported signature.
 - **Prelude.** `Host` and `stdio` are in scope in every non-core module
   without an import (an explicit `import core.host.{Host, stdio}` still
   works). `core.host` is loaded only when a module names one of them, so
@@ -794,6 +851,9 @@ Fixtures: `tests/exit/host-capabilities.uni` (the corpus checks its
 `tests/test_host_capabilities.py`.
 
 ## Modules and target contract
+
+Crank is compiled ahead of time. There is no runtime `eval`, and no API, intrinsic or
+host import that compiles or loads source or code at run time.
 
 Selective imports resolve relative to the importer, with bundled `core.*` fallback.
 Only exported functions/types/enums/contexts are importable. A function declared
