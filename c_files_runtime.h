@@ -38,7 +38,7 @@ static int uni_file_input(uni_file file, uni_u8 *data, uni_u32 capacity) {
     if (ferror(file)) return -1;
     return (int)n;
 }
-static int uni_file_output(uni_file file, const uni_u8 *data, uni_u64 count) { return fwrite(data,1,count,file)!=count; }
+static int uni_file_output(uni_file file, const uni_u8 *data, uni_u64 count) { return count && fwrite(data,1,count,file)!=count; }
 static int uni_file_close(uni_file file) { return fclose(file)!=0; }
 #endif
 static uni_str uni_read_open_file(uni_file file, uni_u8 **out, uni_u64 *length) {

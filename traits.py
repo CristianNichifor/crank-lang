@@ -4,6 +4,7 @@ An impl method becomes an ordinary function named Trait__Type__method before
 module resolution, so every later pass and every backend sees plain functions
 and direct calls. See docs/TRAITS-DESIGN.md (branch docs/design-traits).
 """
+import copy
 import re
 
 from frontend import Diagnostic, Fault, Node, Ty, VOID
@@ -18,8 +19,12 @@ def parse_trait(parser, token):
     if parser.t.text != "{":
         raise Fault("E220", "Malformed trait declaration: trait parameters are not supported yet", parser.t)
     parser.expect("{")
-    methods = []
+    methods, types = [], []
     while parser.t.text != "}" and parser.t.kind != "eof":
+        if parser.t.text == "type":
+            # An associated type: each impl fixes it by the types its methods use.
+            parser.take(); types.append(parser.ident().text); parser.accept(";")
+            continue
         if parser.t.text != "fn":
             raise Fault("E220", "A trait body contains only method signatures", parser.t)
         parser.in_trait = True
@@ -31,7 +36,7 @@ def parse_trait(parser, token):
             methods[-1].attrs["trait_associated"] = True
         parser.accept(";")
     parser.expect("}")
-    return Node("trait", token, name.text, methods, {"supers": supers})
+    return Node("trait", token, name.text, methods, {"supers": supers, "types": tuple(types)})
 
 
 def parse_impl(parser, token):
@@ -83,6 +88,23 @@ def _shape(fn, self_type, skip=0):
     params = [(_subst(p.attrs["type"], self_type), p.attrs["mutable"], bool(p.attrs.get("readonly")),
                p.attrs["comptime"]) for p in fn.attrs["params"][skip:]]
     return params, _subst(fn.attrs["return"], self_type), fn.attrs["using"]
+
+
+def _same(have, want, names, bound):
+    if have is None or want is None: return have is want
+    if want.name in names and want.elem is None and not want.args:
+        return bound.setdefault(want.name, have) == have
+    return (have.name == want.name and have.size == want.size and len(have.args) == len(want.args)
+            and _same(have.elem, want.elem, names, bound)
+            and all(_same(a, b, names, bound) for a, b in zip(have.args, want.args)))
+
+
+def conforms(have, want, names, bound):
+    """An impl signature matches the trait's; each associated type is one type per impl."""
+    (have_params, have_return, have_using), (want_params, want_return, want_using) = have, want
+    return (have_using == want_using and len(have_params) == len(want_params)
+            and all(a[1:] == b[1:] and _same(a[0], b[0], names, bound) for a, b in zip(have_params, want_params))
+            and _same(have_return, want_return, names, bound))
 
 
 def source_name(name):
@@ -193,11 +215,11 @@ def expand(nodes, diagnostics, attrs):
             # A default method is the dispatcher with a body: a generic function
             # over Self, specialised for each type whose impl leaves it out.
             for m in n.children:
-                flags = {key: True for key in ("trait_default", "trait_associated") if m.attrs.get(key)}
+                flags = {key: True for key in ("trait_default", "trait_associated", "mut_return") if m.attrs.get(key)}
                 out.append(Node("fn", m.token, f"{n.value}__{m.value}", m.children, {
                     "params": [_type_parameter(m.token, "Self"), *m.attrs["params"]], "return": m.attrs["return"],
                     "using": m.attrs["using"], "constraints": [], "bounds": {"Self": [n.value]},
-                    "trait_dispatch": (n.value, m.value), **flags}))
+                    "trait_dispatch": (n.value, m.value), "trait_types": n.attrs["types"], **flags}))
             # The trait itself: its supertraits, and a name for impls without methods.
             out.append(Node("fn", n.token, f"{n.value}__", [], {
                 "params": [_type_parameter(n.token, "Self")], "return": VOID, "using": None, "constraints": [],
@@ -250,8 +272,9 @@ def expand(nodes, diagnostics, attrs):
         missing = [name for name in required if name not in provided and not required[name].attrs.get("trait_default")]
         if missing:
             report("E222", f"Impl of {n.value} for {self_type} is missing {', '.join(missing)}", n.token)
+        associated = {}
         for name, m in provided.items():
-            if _shape(m, self_type) != _shape(required[name], self_type):
+            if not conforms(_shape(m, self_type), _shape(required[name], self_type), trait.attrs["types"], associated):
                 report("E221", f"{name} does not match the signature in trait {n.value}", m.token); continue
             m.attrs["trait_impl"] = (n.value, name)
             _finish_method(m, n, self_type)
@@ -318,6 +341,35 @@ def implied(checker, traits):
 def bound_traits(checker, name):
     """The bounds of a type parameter of the current function, supertraits included."""
     return implied(checker, checker.current.attrs.get("bounds", {}).get(name, []))
+
+
+def associated_types(checker, fn):
+    """The associated types a bounded function can name: {"T.Item": ("T", trait, method)}.
+
+    method is one whose return type is the associated type, so an impl of the
+    trait for a concrete T fixes it."""
+    out = {}
+    for param, traits in fn.attrs.get("bounds", {}).items():
+        if param == "Self": continue
+        for trait in implied(checker, traits):
+            for (owner, method), dispatcher in checker.trait_dispatch.items():
+                if owner != trait: continue
+                for name in dispatcher.attrs.get("trait_types", ()):
+                    if dispatcher.attrs["return"] == Ty(name): out.setdefault(f"{param}.{name}", (param, trait, method))
+    return out
+
+
+def bind_associated(checker, fn, param, ty, mapping, site):
+    """At a call, fix the callee's param.Item types from the type argument ty."""
+    for name, (owner, trait, method) in associated_types(checker, fn).items():
+        if owner != param: continue
+        if ty.name in checker.generics:
+            mapping[name] = Ty(f"{ty.name}.{name.split('.', 1)[1]}")
+        else:
+            impl, bindings = impl_for(checker, (trait, method), ty, site.token)
+            # A place function (IterMut.item) has left the function table once checked.
+            fn = checker.functions[impl] if impl in checker.functions else checker.place_functions[impl][0]
+            mapping[name] = checker.substitute(fn.attrs["return"], bindings)
 
 
 def implements(checker, trait, ty):
@@ -418,3 +470,192 @@ def resolve_call(checker, n):
     # A generic impl is an ordinary generic function: pass its type arguments explicitly.
     types = [_type_node(found[name], callee.token, n) for name in impl_parameters(fn)]
     n.children = [Node("name", callee.token, fn.value), *types, *operands]
+
+
+ITER_METHODS = ("start", "has_item", "item", "advance")
+
+
+def lower_for(checker, n, ty):
+    """Rewrite for item in PLACE over an Iter type into the hand-written cursor loop.
+
+        let mut cursor = Iter.start(PLACE)
+        while Iter.has_item(PLACE, cursor) {
+            let item = Iter.item(PLACE, cursor)
+            cursor = Iter.advance(PLACE, cursor)
+            BODY
+        }
+
+    The calls resolve to the impl's functions like any other trait call, so no
+    backend sees an iterator. Advancing before BODY keeps continue correct.
+    """
+    source, token = n.children[0], n.token
+    scope = n.attrs.get("trait_scope")
+    wanted = "IterMut" if n.attrs["mutable"] else "Iter"
+    found = sorted(trait for trait, name in checker.trait_dispatch
+                   if name == "start" and source_name(trait) == wanted and (scope is None or trait in scope))
+    if n.attrs["mutable"] and not found:
+        checker.fail("E391", f"for mut requires the IterMut trait in scope for {show(checker, ty)}", n)
+    if n.attrs["mutable"] and ty.name in checker.generics:
+        # Only a for mut whose root is a parameter of type C marks its function
+        # for per-instance checking (mark_instance_checked); any other root
+        # reaches here in the once-checked generic body.
+        checker.fail("E391", f"for mut over the type parameter {ty.name} walks a parameter of that type", n,
+                     f"Take the collection as a parameter c: mut {ty.name} and loop over c.")
+    if not found or any((found[0], name) not in checker.trait_dispatch for name in ITER_METHODS):
+        checker.fail("E103", f"for requires an array, slice, buffer or a type that implements Iter, not {show(checker, ty)}", n)
+    if not implements(checker, found[0], ty):
+        checker.fail("E223", f"{show(checker, ty)} does not implement Iter", n)
+    root = checker.root(source)
+    if root is None or source.kind == "prefix":
+        checker.fail("E390", "for over an Iter type iterates a named place, which is read at every step", n,
+                     "Bind the collection with let first.")
+    if n.attrs["mutable"] and not found:
+        checker.fail("E391", f"for mut requires an IterMut impl for {show(checker, ty)}", n)
+    cursor = f"{n.value}__cursor_{token.line}_{token.col}"
+
+    def call(method, *operands):
+        return Node("call", token, children=[Node("member", token, method, [Node("name", token, found[0])]),
+                                             copy.deepcopy(source), *operands],
+                    attrs={"trait_scope": (found[0],)})
+    def name(): return Node("name", token, cursor)
+    start = Node("bind", token, cursor, [call("start")], {"mutable": True, "type": None})
+    item = Node("bind", token, n.value, [call("item", name())], {"mutable": False, "type": None})
+    step = Node("assign", token, "=", [name(), call("advance", name())])
+    if n.attrs["mutable"]:
+        # The item is an exclusive alias of PLACE for the rest of the body, so
+        # advance first: let next = advance(PLACE, c); let x = mut item(mut PLACE, c); c = next.
+        # The alias itself makes any other use of PLACE in the body E172.
+        following = f"{cursor}_next"
+        item = Node("bind", token, following, [call("advance", name())], {"mutable": False, "type": None})
+        borrowed = Node("prefix", token, "mut", [copy.deepcopy(source)])
+        alias = Node("call", token, children=[Node("member", token, "item", [Node("name", token, found[0])]),
+                                               borrowed, name()], attrs={"trait_scope": (found[0],)})
+        step = Node("bind", token, n.value, [Node("prefix", token, "mut", [alias])], {"mutable": False, "type": None})
+        n.attrs["body"] = [Node("assign", token, "=", [name(), Node("name", token, following)]), *n.attrs["body"]]
+    # The cursor is declared in the enclosing block, which inserts cursor_bind before the loop.
+    loop = Node("while", token, children=[call("has_item", name())],
+                attrs={"body": [item, step, *n.attrs["body"]], **({} if n.attrs["mutable"] else {"iteration_root": root})})
+    checker.stmt(start)
+    n.kind, n.value, n.children, n.attrs = "while", None, loop.children, {**loop.attrs, "cursor_bind": start}
+    checker.stmt(n)
+
+
+def _walks_parameter_mutably(body, places):
+    """True when a for mut in body walks a parameter whose type is a type parameter."""
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if node.kind == "for" and node.attrs.get("mutable"):
+            root = node.children[0]
+            while root.kind in {"member", "index"}: root = root.children[0]
+            if root.kind == "name" and root.value in places: return True
+        pending.extend(node.children)
+        for value in node.attrs.values():
+            if isinstance(value, list): pending.extend(v for v in value if isinstance(v, Node))
+    return False
+
+
+def mark_instance_checked(checker):
+    """Mark generic functions whose body has a for mut: each is checked per instance.
+
+    for mut x in c binds x to IterMut.item's place over c. That place is only
+    known once the impl for C is, so such a body is copied with its type
+    arguments substituted at every concrete call and checked as that copy.
+    """
+    for fn in checker.functions.values():
+        params = fn.attrs.get("params", [])
+        types = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
+        places = {p.value for p in params if not p.attrs["comptime"] and p.attrs["type"].name in types}
+        if fn.children and places and _walks_parameter_mutably(fn.children, places):
+            fn.attrs["instance_checked"] = True
+    # A generic that passes its own type parameter to one is copied per instance too,
+    # so every call of a marked function finally names a concrete type.
+    changed = True
+    while changed:
+        changed = False
+        for fn in checker.functions.values():
+            if fn.attrs.get("instance_checked") or not fn.children: continue
+            types = {p.value for p in fn.attrs.get("params", []) if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
+            if types and _forwards_type_parameter(checker, fn.children, types):
+                fn.attrs["instance_checked"] = changed = True
+
+
+def _forwards_type_parameter(checker, body, types):
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if node.kind == "call" and node.children and node.children[0].kind == "name":
+            callee = checker.functions.get(node.children[0].value)
+            if callee is not None and callee.attrs.get("instance_checked"):
+                operands = list(node.children[1:])
+                while operands:
+                    operand = operands.pop()
+                    if operand.kind == "name" and operand.value in types: return True
+                    operands.extend(operand.children)
+        pending.extend(node.children)
+        for value in node.attrs.values():
+            if isinstance(value, list): pending.extend(v for v in value if isinstance(v, Node))
+    return False
+
+
+def _mentions(ty, names):
+    if ty is None: return False
+    return (ty.name in names or ty.name.split(".", 1)[0] in names or _mentions(ty.elem, names)
+            or any(_mentions(arg, names) for arg in ty.args))
+
+
+def _substitute_types(checker, node, mapping, parameters):
+    pending = [node]
+    while pending:
+        n = pending.pop()
+        if n.kind == "name" and n.value in parameters:
+            spelled = _type_node(mapping[n.value], n.token, n)
+            n.kind, n.value, n.children = spelled.kind, spelled.value, spelled.children
+        for key, value in n.attrs.items():
+            if isinstance(value, Ty): n.attrs[key] = checker.substitute(value, mapping)
+            elif isinstance(value, list): pending.extend(v for v in value if isinstance(v, Node))
+            elif isinstance(value, dict): pending.extend(v for v in value.values() if isinstance(v, Node))
+        pending.extend(n.children)
+
+
+def instance_call(checker, n, fn, args):
+    """Route a call of an instance-checked generic to its concrete copy.
+
+    Returns the copy's name, declaration and runtime arguments; the copy is
+    appended to the program, so the check loop checks it after this caller.
+    """
+    from frontend import type_operand
+    params = fn.attrs["params"]
+    if len(params) != len(args): checker.fail("E108", f"{fn.value} expects {len(params)} arguments, found {len(args)}", n)
+    mapping = {}
+    for param, arg in zip(params, args):
+        if not param.attrs["comptime"]: continue
+        if param.attrs["type"] != Ty("Type"):
+            checker.fail("E391", f"{fn.value} has a for mut, so it takes only Type compile-time parameters yet", arg)
+        ty = checker.resolve_data_type(type_operand(arg), arg)
+        checker.valid_type(ty, arg)
+        if _mentions(ty, checker.generics):
+            checker.fail("E391", f"{fn.value} walks {param.value} with for mut, so it needs a concrete type, not {show(checker, ty)}", arg,
+                         "Call it from a function over the concrete collection type.")
+        mapping[param.value] = ty
+        check_bound(checker, fn, param, ty, arg)
+        bind_associated(checker, fn, param.value, ty, mapping, arg)
+    parameters = {p.value for p in params if p.attrs["comptime"]}
+    key = (fn.value, tuple((name, mapping[name]) for name in sorted(parameters)))
+    instances = checker.__dict__.setdefault("for_mut_instances", {})
+    if key not in instances:
+        instance = copy.deepcopy(fn)
+        name = f"{fn.value}__for_mut_{len(instances)}"
+        while name in checker.functions: name += "_"
+        instance.value = name
+        for attr in ("instance_checked", "bounds"): instance.attrs.pop(attr, None)
+        instance.attrs["params"] = [p for p in instance.attrs["params"] if not p.attrs["comptime"]]
+        _substitute_types(checker, instance, mapping, parameters)
+        checker.functions[name] = instance
+        checker.program.children.append(instance)
+        instances[key] = name
+    name = instances[key]
+    runtime = [arg for param, arg in zip(params, args) if not param.attrs["comptime"]]
+    n.children = [Node("name", n.children[0].token, name), *runtime]
+    n.attrs["callee"] = name
+    return name, checker.functions[name], runtime

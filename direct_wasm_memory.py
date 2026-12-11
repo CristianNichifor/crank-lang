@@ -10,6 +10,10 @@ guards against synchronous reentry into the same instance.
 """
 from frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS
 from liveness import expression_children
+from bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
+                          may_write_index, view_index_proven, array_index_proven, exact_step,
+                          stepped_facts, branch_facts, facts_after_statement,
+                          call_result_facts, callee_result_bounds, call_index_proven)
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
@@ -101,16 +105,31 @@ def trap_if(condition):
     return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
 
 
-def address_taken_bindings(fn, ir):
-    """Find named places whose address is requested anywhere in this function."""
+RAW_POINTER_ATTRS = frozenset(("raw_source", "raw_read", "raw_write", "raw_offset"))
+
+
+def address_taken_bindings(fn, ir, persistent=False):
+    """Find named places whose address is requested anywhere in this function.
+
+    With `persistent`, a place lent with `mut` straight to a call is left out:
+    the callee cannot keep the address, and the lend itself counts as a write
+    to the index facts (bounds_facts.may_write_wide). A ptr.of root is always
+    taken: the pointer outlives the call, so it also blocks index facts."""
     taken = set()
-    pending = list(fn.children)
+    pending = [(child, None) for child in fn.children]
     while pending:
-        node = pending.pop()
+        node, parent = pending.pop()
         if node.kind == "prefix" and node.value in {"mut", "move", "ref"}:
             target = node.children[0]
-            if target.kind == "name" and "binding" in target.attrs:
+            lent = persistent and node.value == "mut" and parent is not None and parent.kind == "call"
+            if target.kind == "name" and "binding" in target.attrs and not lent:
                 taken.add(target.attrs["binding"])
+        if node.kind == "cast" and "raw_source" in node.attrs:
+            # ptr.of / ptr.of_mut: the place's root lives in the frame.
+            root = node.children[0]
+            while root.kind in {"member", "index"}: root = root.children[0]
+            if root.kind == "name" and "binding" in root.attrs:
+                taken.add(root.attrs["binding"])
         if node.kind == "call":
             callee, args = ir.call_parts(node)
             function = ir.functions.get(callee)
@@ -118,9 +137,9 @@ def address_taken_bindings(fn, ir):
                 for parameter, argument in zip(function.attrs['params'], args):
                     if parameter.attrs.get('readonly') and argument.kind == 'name' and 'binding' in argument.attrs:
                         taken.add(argument.attrs['binding'])
-        pending.extend(expression_children(node))
-        pending.extend(node.attrs.get("body", ()))
-        pending.extend(node.attrs.get("else", ()))
+        pending.extend((child, node) for child in expression_children(node))
+        pending.extend((child, node) for child in node.attrs.get("body", ()))
+        pending.extend((child, node) for child in node.attrs.get("else", ()))
     return taken
 
 
@@ -134,6 +153,12 @@ def cacheable_mutable_scalar(fn, binding):
         node, parent = pending.pop()
         if node.attrs.get("borrow_alias"):
             return False
+        if node.kind == "cast" and "raw_source" in node.attrs:
+            # ptr.of reads and writes the frame slot, so a cached copy would go stale.
+            root = node.children[0]
+            while root.kind in {"member", "index"}: root = root.children[0]
+            if root.attrs.get("binding") == binding:
+                return False
         if node.kind == "prefix" and node.value in {"mut", "move", "ref"}:
             target = node.children[0]
             if target.attrs.get("binding") == binding and not (
@@ -162,174 +187,6 @@ def loop_slice_bindings(fn):
         pending.extend((child, in_loop) for child in node.attrs.get("body", ()))
         pending.extend((child, in_loop) for child in node.attrs.get("else", ()))
     return used
-
-
-def bound_facts(node, slice_fields, aliases=None, holds=True):
-    """(slice, index, k) binding triples where `node` proves `index + k < slice.len`.
-
-    `node` is taken as true, or as false when `holds` is off. Only
-    comparisons of `i` or `i + k` with `s.len`, and of `k` with `s.len - i`
-    (or a let bound to it, in `aliases`), count, with `i` a usize and `s` a
-    cached stable view whose length cannot change in the function. Every
-    operand is a checked usize, so a comparison that evaluated at all compares
-    the exact values. A fact is dropped when `node` uses its index as
-    anything but a plain read, since that use may run after the comparison.
-    """
-    aliases = aliases or {}
-
-    def usize_name(item):
-        return item.kind == "name" and "binding" in item.attrs and item.attrs["resolved"].name == "usize"
-
-    def literal(item):
-        return item.value if item.kind == "literal" and isinstance(item.value, int) and item.value >= 0 else None
-
-    def view_length(item):
-        return (item.kind == "member" and item.value == "len" and item.children[0].kind == "name"
-                and item.children[0].attrs.get("binding") in slice_fields)
-
-    def offset_index(item):
-        # `i` or `i + k` as (binding, k).
-        if usize_name(item):
-            return item.attrs["binding"], 0
-        if item.kind == "binary" and item.value == "+":
-            left, right = item.children
-            if usize_name(left) and literal(right) is not None:
-                return left.attrs["binding"], literal(right)
-            if usize_name(right) and literal(left) is not None:
-                return right.attrs["binding"], literal(left)
-        return None
-
-    def remaining(item):
-        # `s.len - i` or a let bound to it, as (slice, index).
-        if item.kind == "name" and item.attrs.get("binding") in aliases:
-            return aliases[item.attrs["binding"]]
-        if item.kind == "binary" and item.value == "-" and view_length(item.children[0]) and usize_name(item.children[1]):
-            return item.children[0].children[0].attrs["binding"], item.children[1].attrs["binding"]
-        return None
-
-    def compare(low, high, strict):
-        # `low < high` (strict) or `low <= high`.
-        slack = 0 if strict else 1
-        index = offset_index(low)
-        if index is not None and view_length(high) and index[1] >= slack:
-            return {(high.children[0].attrs["binding"], index[0], index[1] - slack)}
-        if index is not None and literal(high) is not None and literal(high) + slack > index[1]:
-            # `i + k < L` bounds `i` itself: a fixed array of at least that
-            # many elements needs no check (see proven_array_index).
-            return {(("limit", literal(high) + slack - index[1]), index[0], 0)}
-        span = remaining(high)
-        if span is not None and literal(low) is not None and literal(low) >= slack:
-            return {(span[0], span[1], literal(low) - slack)}
-        return set()
-
-    facts = set()
-    pending = [node]
-    while pending:
-        item = pending.pop()
-        if item.kind != "binary":
-            continue
-        if item.value == ("and" if holds else "or"):
-            pending.extend(item.children)
-            continue
-        left, right = item.children
-        relation = item.value if holds else {"<": ">=", ">": "<=", "<=": ">", ">=": "<"}.get(item.value)
-        if relation == "<":
-            facts |= compare(left, right, True)
-        elif relation == ">":
-            facts |= compare(right, left, True)
-        elif relation == "<=":
-            facts |= compare(left, right, False)
-        elif relation == ">=":
-            facts |= compare(right, left, False)
-    # A later operand of the same condition may still move the index.
-    return {fact for fact in facts if not may_write(node, fact[1])}
-
-
-def remaining_alias(node, slice_fields):
-    """(slice, index) when `node` is `let r = s.len - i` over a stable view."""
-    if node.kind != "bind" or node.attrs.get("mutable") or not node.children:
-        return None
-    value = node.children[0]
-    if not (value.kind == "binary" and value.value == "-"):
-        return None
-    length, index = value.children
-    if (length.kind == "member" and length.value == "len" and length.children[0].kind == "name"
-            and length.children[0].attrs.get("binding") in slice_fields
-            and index.kind == "name" and "binding" in index.attrs and index.attrs["resolved"].name == "usize"):
-        return length.children[0].attrs["binding"], index.attrs["binding"]
-    return None
-
-
-def sure_indexes(statement):
-    """Ids of `s[i]` reads the statement evaluates on every path before its body.
-
-    Only a usize name indexing a named view counts, reached through operators
-    that always evaluate their operands (the left side alone of and/or), and
-    only when no part of the evaluated expression may write the index."""
-    roots = statement.children[:1] if statement.kind in {"if", "while"} else (
-        statement.children if statement.kind in {"bind", "assign", "expr", "return"} else ())
-    found, pending = set(), list(roots)
-    while pending:
-        item = pending.pop()
-        if item.kind == "index":
-            source, index = item.children
-            if (source.kind == "name" and "binding" in source.attrs and index.kind == "name"
-                    and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
-                    and not any(may_write(root, index.attrs["binding"]) for root in roots)):
-                found.add(id(item))
-        elif item.kind == "binary":
-            pending.extend(item.children[:1] if item.value in {"and", "or"} else item.children)
-        elif item.kind == "cast" or (item.kind == "prefix" and item.value in {"-", "!", "not"}):
-            pending.extend(item.children)
-    return found
-
-
-def refuted_indexes(condition, statement, slice_fields):
-    """(slice, index, 0) facts that hold once `condition` evaluated to false.
-
-    A false `a or b or c` evaluated every disjunct, so an index check that a
-    disjunct always runs has passed. Only a usize name indexing a stable view
-    counts, and only when the statement cannot write the index."""
-    disjuncts, pending = [], [condition]
-    while pending:
-        item = pending.pop()
-        if item.kind == "binary" and item.value == "or":
-            pending.extend(item.children)
-        else:
-            disjuncts.append(item)
-    facts = set()
-    while disjuncts:
-        item = disjuncts.pop()
-        if item.kind == "index":
-            source, index = item.children
-            if (source.kind == "name" and source.attrs.get("binding") in slice_fields and index.kind == "name"
-                    and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
-                    and not may_write(statement, index.attrs["binding"])):
-                facts.add((source.attrs["binding"], index.attrs["binding"], 0))
-        elif item.kind == "binary":
-            disjuncts.extend(item.children[:1] if item.value in {"and", "or"} else item.children)
-        elif item.kind == "cast" or (item.kind == "prefix" and item.value in {"-", "!", "not"}):
-            disjuncts.extend(item.children)
-    return facts
-
-
-def may_write(node, binding):
-    """Whether `binding` appears anywhere other than as a plain read.
-
-    Reads are an index operand or a binary operand; every other use (an
-    assignment target, a call argument, a borrow) may change it.
-    """
-    pending = [(node, None)]
-    while pending:
-        item, parent = pending.pop()
-        if item.kind == "name" and item.attrs.get("binding") == binding:
-            if not (parent is not None and parent.kind in {"index", "binary"}
-                    and (parent.kind != "index" or parent.children[1] is item)):
-                return True
-        pending.extend((child, item) for child in expression_children(item))
-        pending.extend((child, item) for child in item.attrs.get("body", ()))
-        pending.extend((child, item) for child in item.attrs.get("else", ()))
-    return False
 
 
 def stable_view_bindings(fn, address_taken):
@@ -478,6 +335,8 @@ class MemoryEmitter(FunctionEmitter):
         # env holds either a Wasm local index or bytecode for a memory address.
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
+        # Bindings no index fact may rest on (see address_taken_bindings).
+        self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True)
         self.slice_fields = {}
         # (slice, index, k) triples with `index + k` known below the length,
         # and lets bound to `slice.len - index`.
@@ -950,7 +809,11 @@ class MemoryEmitter(FunctionEmitter):
 
     def block(self, body):
         self.cleanup.push()
-        code = super().block(body) + self.emit_unwind(len(self.cleanup) - 1)
+        code = super().block(body)
+        # A block ending in return/break/continue unwound on that exit; a
+        # block-end unwind after it could never execute.
+        if not body or body[-1].kind not in {"return", "break", "continue"}:
+            code += self.emit_unwind(len(self.cleanup) - 1)
         self.cleanup.pop()
         return code
 
@@ -1166,7 +1029,59 @@ class MemoryEmitter(FunctionEmitter):
         code += result + length + store(Ty("usize"), self.layout(target).offset("len"))
         return code + result
 
+    def raw_pointer(self, n):
+        """Lower base:ptr operations to linear-memory access (UNSAFE-MODEL-DESIGN 10).
+
+        A pointer is a usize word holding a wasm32 address. ptr.of takes the
+        frame slot of an address-taken local (address_taken_bindings) or the
+        data address of an array or slice. Accesses check null only, like
+        emitted C; ptr.write evaluates the pointer, the value, then the check.
+        Returns None for nodes that keep their ordinary lowering.
+        """
+        attrs = n.attrs
+        wrap = OP["i32.wrap_i64"]
+        if n.kind == "cast" and "raw_source" in attrs:
+            place = n.children[0]
+            if attrs["raw_aggregate"]:
+                ty = place.attrs["resolved"]
+                base = self.base_place(place)
+                address = base if ty.name == "array" else self.data(base, ty)
+            else:
+                address = self.place(place)
+            return address + OP["i64.extend_i32_u"]
+        if "raw_read" in attrs and n.kind in {"cast", "binary"}:
+            ty = BOOL if n.kind == "binary" else attrs["resolved"]
+            at = self.local(Ty("usize"))
+            code = self.expr(n.children[0].children[1]) + local_set(at)
+            code += trap_if(local_get(at) + OP["i64.eqz"])
+            return code + self.read(local_get(at) + wrap, ty)
+        if n.kind == "call" and "raw_write" in attrs:
+            evaluated, checked = n.children[1].children
+            value_node = evaluated.children[0]
+            if "raw_value" in value_node.attrs: value_node = value_node.children[0]
+            ty = value_node.attrs["resolved"]
+            at, value = self.local(Ty("usize")), self.local(ty)
+            code = self.expr(checked.children[0].children[1]) + local_set(at)
+            code += self.expr(value_node) + local_set(value)
+            code += trap_if(local_get(at) + OP["i64.eqz"])
+            return code + self.write(local_get(at) + wrap, local_get(value), ty)
+        if n.kind == "cast" and attrs.get("raw_offset"):
+            address_node, moved = n.children[0].children
+            count_node = moved.children[1].children[1].children[0]
+            at, count = self.local(Ty("usize")), self.local(Ty("i64"))
+            # The count first, then the address, as on the interpreter and C.
+            code = self.index_value(count_node) + local_set(count)
+            code += self.expr(address_node) + local_set(at)
+            code += trap_if(local_get(at) + OP["i64.eqz"] + local_get(count) + const(0, "i64")
+                            + OP["i64.ne"] + OP["i32.and"])
+            return (code + local_get(at) + local_get(count) + const(attrs["raw_offset"], "i64")
+                    + OP["i64.mul"] + OP["i64.add"])
+        return None
+
     def expr(self, n):
+        if n.kind in {"cast", "binary", "call"} and n.attrs.keys() & RAW_POINTER_ATTRS:
+            raw = self.raw_pointer(n)
+            if raw is not None: return raw
         if n.kind == "binary" and n.value == "and":
             left, right = n.children
             code = self.expr(left) + OP["if"] + VALTYPE["i32"]
@@ -2088,22 +2003,36 @@ class MemoryEmitter(FunctionEmitter):
             return self.place(actual)
         return self.expr(actual)
 
+    def may_write_index(self, node, binding):
+        return may_write_index(node, binding, self.fact_blockers)
+
+    def result_below_parameters(self, call):
+        """Parameter positions whose length bounds the result of `call` (see bounds_facts)."""
+        return callee_result_bounds(call, self.backend.ir, self.__dict__.setdefault("result_bounds", {}))
+
+    def enter_branch(self, n, holds):
+        """Add the facts of the then-branch (holds) or else-branch of the if `n`."""
+        saved = self.proven
+        if not n.attrs.get("match_scope"):
+            self.proven = saved | branch_facts(n, self.slice_fields, self.remaining, holds)
+        return saved
+
+    def leave_branch(self, saved):
+        self.proven = saved
+
     def statement(self, n):
-        self.exact_step = None
-        if (n.kind == "assign" and n.value == "+=" and n.children[0].kind == "name"
-                and n.children[0].attrs["resolved"].name == "usize"
-                and n.children[1].kind == "literal" and type(n.children[1].value) is int
-                and any(fact[1] == n.children[0].attrs.get("binding") and 0 <= n.children[1].value <= fact[2] + 1
-                        for fact in self.proven)):
-            # `i + k < len` holds and a length fits its type, so the step
-            # cannot overflow.
-            self.exact_step = n
+        # `i + k < len` holds and a length fits its type, so the step cannot
+        # overflow (see bounds_facts.exact_step).
+        self.exact_step = n if exact_step(n, self.proven) else None
+        stepped = stepped_facts(n, self.proven, self.fact_blockers)
+        outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
-        self.proven = {fact for fact in self.proven if not may_write(n, fact[1])}
-        self.remaining = {key: span for key, span in self.remaining.items() if not may_write(n, span[1])}
+        written = self.may_write_index
+        self.proven = {fact for fact in self.proven if not written(n, fact[1])}
+        self.remaining = {key: span for key, span in self.remaining.items() if not written(n, span[1])}
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
-                                  if not may_write(n, key[1])}
+                                  if not written(n, key[1])}
         code = self.cache_element_addresses(n)
         # Facts found inside a nested body never outlive it.
         saved, saved_addresses = self.proven, self.element_addresses
@@ -2111,15 +2040,14 @@ class MemoryEmitter(FunctionEmitter):
             self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining))
         code += self.statement_body(n)
         # An index that was checked on every path through the statement stays
-        # below the length until something may write it.
-        learned = {fact for fact in self.learned if not may_write(n, fact[1])}
-        self.learned = set()
-        self.proven, self.pending_loop_facts, self.element_addresses = saved | learned, None, saved_addresses
-        body = n.attrs.get("body") or ()
-        if n.kind == "if" and not n.attrs.get("else") and body and body[-1].kind == "return":
-            # Past `if c { ...; return }` the condition was false.
-            self.proven = (saved | learned | refuted_indexes(n.children[0], n, self.slice_fields)
-                           | bound_facts(n.children[0], self.slice_fields, self.remaining, holds=False))
+        # below the length until something may write it. A nested statement
+        # keeps its own checked reads, so restore the enclosing ones.
+        learned = {fact for fact in self.learned if not written(n, fact[1])}
+        self.sure_indexes, self.learned = outer_sure, outer_learned
+        self.pending_loop_facts, self.element_addresses = None, saved_addresses
+        results = call_result_facts(n, self.slice_fields, self.result_below_parameters) if self.slice_fields else set()
+        self.proven = set(facts_after_statement(n, saved | learned | stepped | results, self.slice_fields,
+                                                self.remaining, written))
         alias = remaining_alias(n, self.slice_fields)
         if alias is not None:
             self.remaining[n.attrs["binding"]] = alias
@@ -2127,19 +2055,13 @@ class MemoryEmitter(FunctionEmitter):
 
     def proven_index(self, source, index):
         """The unchecked i64 index when a fact puts it below the length, else None."""
-        slice_binding = source.attrs.get("binding")
-        if index.kind == "name":
-            name, offset = index, 0
-        elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
-              and index.children[1].kind == "literal" and isinstance(index.children[1].value, int)):
-            name, offset = index.children[0], index.children[1].value
-        else:
-            return None
-        if name.attrs["resolved"].name != "usize" or not any(
-                fact[0] == slice_binding and fact[1] == name.attrs.get("binding") and fact[2] >= offset >= 0
-                for fact in self.proven):
+        if call_index_proven(source.attrs.get("binding"), index, self.result_below_parameters):
+            return self.index_value(index)
+        parsed = view_index_proven(self.proven, source.attrs.get("binding"), index)
+        if parsed is None:
             return None
         # `index + offset < len` holds, so the checked addition cannot overflow.
+        name, offset = parsed
         code = self.index_value(name)
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
@@ -2186,25 +2108,16 @@ class MemoryEmitter(FunctionEmitter):
         """The unchecked i64 index into a fixed array of `size` elements, else None.
 
         A literal index below the size, or a usize `i` or `i + k` that a
-        fact `i < limit` keeps below it.
+        fact `i < limit` keeps below it (see bounds_facts.array_index_proven).
         """
+        if not array_index_proven(self.proven, index, size, self.fact_blockers):
+            return None
         if index.kind == "literal":
-            if isinstance(index.value, int) and not isinstance(index.value, bool) and 0 <= index.value < size:
-                return self.index_value(index)
-            return None
-        if index.kind == "name":
-            name, offset = index, 0
-        elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
-              and index.children[1].kind == "literal" and isinstance(index.children[1].value, int)):
-            name, offset = index.children[0], index.children[1].value
-        else:
-            return None
-        if (name.attrs["resolved"].name != "usize" or offset < 0
-                or name.attrs.get("binding") in self.address_taken) or not any(
-                isinstance(fact[0], tuple) and fact[0][0] == "limit" and fact[1] == name.attrs.get("binding")
-                and fact[0][1] + offset <= size for fact in self.proven):
-            return None
+            return self.index_value(index)
         # `index + offset < size` holds, so the checked addition cannot overflow.
+        if index.kind == "name":
+            return self.index_value(index)
+        name, offset = index.children[0], index.children[1].value
         code = self.index_value(name)
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 

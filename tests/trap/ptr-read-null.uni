@@ -1,0 +1,12 @@
+// expect: R030
+import "base:ptr"
+
+fn main() -> i32 {
+    let p = ptr.null(i32)
+    print(1)
+    unsafe {
+        let v = ptr.read(p)
+        print(v)
+    }
+    return 0
+}

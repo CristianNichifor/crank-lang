@@ -1,0 +1,17 @@
+// expect: R032
+import "base:ptr"
+
+fn escape() -> Ptr(i64) {
+    let local: i64 = 5
+    unsafe {
+        return ptr.of(ref local)
+    }
+}
+
+fn main() -> i32 {
+    let p = escape()
+    unsafe {
+        print(ptr.read(p))
+    }
+    return 0
+}

@@ -1,0 +1,19 @@
+// expect: 1 R035
+import "base:ptr"
+
+fn look(x: ref i32, p: MutPtr(i32)) -> i32 {
+    unsafe {
+        print(ptr.read(p))
+        ptr.write(p, 5)
+    }
+    return x
+}
+
+fn main() -> i32 {
+    mut a: i32 = 1
+    unsafe {
+        let p = ptr.of_mut(mut a)
+        print(look(a, p))
+    }
+    return 0
+}

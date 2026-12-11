@@ -351,7 +351,8 @@ class OwnedLoweringTests(unittest.TestCase):
 
         source = '''
             fn main()->i32 { return helper(7) }
-            fn helper(value:i32)->i32 { unsafe { return value } }
+            fn helper(value:i32)->i32 { return value }
+            fn native(a:mut NativeAllocator)->i32 { return 1 }
         '''
         clone_checker = self.checked(source)
         owned_checker = self.checked(source)

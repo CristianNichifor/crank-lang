@@ -1,0 +1,23 @@
+module main
+import base.iter.{IterMut}
+type Stack(comptime T: Type) { items: Buffer(T), len: usize }
+impl(comptime T: Type) IterMut for Stack(T) {
+    fn start(self: ref Stack(T)) -> usize { return 0 }
+    fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.len }
+    fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
+    fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
+}
+fn main() -> !void {
+    mut items = try buffer_reserve(i64, 4)
+    try buffer_push(mut items, 1)
+    try buffer_push(mut items, 2)
+    try buffer_push(mut items, 3)
+    mut stack = Stack(i64) { items: move items, len: 3 }
+    for mut x in stack { x = x * 10 + 1 }
+    mut i: usize = 0
+    while i < stack.len {
+        print(stack.items[i])
+        i += 1
+    }
+    return
+}

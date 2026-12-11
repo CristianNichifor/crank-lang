@@ -9,7 +9,12 @@ import copy
 import math
 import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
+from frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token, RAW_POINTER_TYPES
+ADDRESS_WORD = Ty("usize")
+
+
+def _mentions_raw_pointer(ty):
+    return ty is not None and (ty.name in RAW_POINTER_TYPES or _mentions_raw_pointer(ty.elem))
 
 _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
 
@@ -136,9 +141,26 @@ class Lowerer:
         self._active_source_function = None
         self._reuse_target_is_leaf = {}
 
+    @property
+    def erase_raw_pointers(self):
+        """base:ptr erases Ptr/MutPtr to an address word; base:c keeps C pointers.
+
+        A program with extern "C" functions passes pointers to C, so they keep
+        their pointer type and the C backend spells them as C pointers. Mixing
+        base:ptr storage with extern "C" in one program is not lowered yet.
+        """
+        cached = getattr(self, "_erase_raw_pointers", None)
+        if cached is None:
+            functions = getattr(self.checker, "functions", {})
+            cached = not any(fn.attrs.get("foreign") for fn in functions.values())
+            self._erase_raw_pointers = cached
+        return cached
     def subst(self, value, mapping):
         if isinstance(value, Ty):
             if value.name in mapping: return mapping[value.name]
+            if value.name in RAW_POINTER_TYPES and self.erase_raw_pointers:
+                # Lowered storage: a raw pointer is a 64-bit address word.
+                return ADDRESS_WORD
             # Concrete atomic types are immutable and have no children, affine
             # length or application to substitute/resolve. Reuse them rather
             # than allocating another identical Ty for every IR annotation.
@@ -205,9 +227,24 @@ class Lowerer:
         else:
             fn = replayed
         self.ir.functions[key] = fn
-        self.pending.append((fn, mapping, replayed is not None))
+        self.pending.append((fn, self._with_associated_types(original, mapping, site), replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
         return key
+
+    def _with_associated_types(self, original, mapping, site):
+        """Bind T.Item of each bounded parameter to the type its impl fixes for this instance."""
+        if not mapping or not original.attrs.get("bounds"): return mapping
+        from traits import associated_types, impl_for
+        found = associated_types(self.checker, original)
+        if not found: return mapping
+        mapping = dict(mapping)
+        for name, (param, trait, method) in found.items():
+            impl, bindings = impl_for(self.checker, (trait, method), mapping[param], site or original.token)
+            # A place function (IterMut.item) has left the function table once checked.
+            fn = (self.checker.functions[impl] if impl in self.checker.functions
+                  else self.checker.place_functions[impl][0])
+            mapping[name] = self.subst(fn.attrs["return"], bindings)
+        return mapping
 
     def _record_reuse_recipe(self, original, mapping, site, generated_name):
         if self._function_reuse is None or self._active_source_function is None:
@@ -384,6 +421,9 @@ class Lowerer:
                                     f"Previous declaration at {old.token.file}:{old.token.line}")
                     symbols[symbol] = (signature, fn)
                     self.ir.foreign_functions[name] = copy.deepcopy(fn)
+                    # A callback body is also a guest function; the backend wraps it
+                    # in the C symbol (c_interop.callback_wrapper).
+                    if fn.attrs.get("callback"): self.specialize(name, {})
                     continue
                 if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
                     self.specialize(name, {})
@@ -425,8 +465,13 @@ class Lowerer:
         # Recheck the concrete specializations, including operators whose legality
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
+        for record in self.ir.records.values():
+            if not self.erase_raw_pointers: break
+            for member in record.children:
+                if isinstance(member.attrs.get("type"), Ty) and _mentions_raw_pointer(member.attrs["type"]):
+                    member.attrs["type"] = self.subst(member.attrs["type"], {})
         program = Node("program", self.checker.program.token,
-                       children=[*self.ir.records.values(), *self.ir.native_providers.values(), *self.ir.foreign_functions.values(), *self.ir.functions.values()])
+                       children=[*self.ir.records.values(), *self.ir.native_providers.values(), *(fn for fn in self.ir.foreign_functions.values() if not fn.attrs.get('callback')), *self.ir.functions.values()])
         if self.data.concrete:
             self.data.check_storage_depth(program)
         checked = Checker(program, _analysis_reuse=self._function_reuse)

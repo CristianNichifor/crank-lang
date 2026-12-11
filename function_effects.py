@@ -19,7 +19,7 @@ _KNOWN_NODES = frozenset({
 _IO = frozenset({'print', 'write_stdout', 'write_stderr', 'read_host_file', 'write_host_file',
                  'allocator_read_stdin', 'allocator_read_host_file', 'IO'})
 _STATE_OBSERVATION = frozenset({'identity_token', 'live_allocations'})
-_ALLOCATE = frozenset({'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'native_allocator',
+_ALLOCATE = frozenset({'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator',
                        'system_allocator', 'allocator_reserve',
                        'allocator_bytebuf_with_capacity', 'arena_reserve',
                        'allocator_read_stdin', 'allocator_read_host_file',
@@ -38,7 +38,7 @@ _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
     'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'f64_to_bits', 'f32_to_bits', 'buffer', 'identity_token',
     'live_allocations', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
     'closure_env_address', 'closure_env_read',
-    'arena', 'arena_from_slice', 'arena_reserve', 'arena_remaining', 'arena_reset',
+    'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
     'native_allocator', 'system_allocator', 'allocator_reserve',
     'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow',
     'buffer_replace', 'buffer_swap_remove', 'bytebuf_reserve',

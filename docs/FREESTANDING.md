@@ -7,8 +7,9 @@ a stack-usage proof or a real-time guarantee.
 ## Build contract
 
 Use `--profile freestanding --target wasm`, with either the direct or Clang Wasm
-backend. The default profile remains `hosted`. Native and combined targets reject
-the freestanding profile rather than silently producing a hosted executable.
+backend, or `--target native` for a relocatable object (below). The default
+profile remains `hosted`. The combined target rejects the freestanding profile
+rather than silently producing a hosted executable.
 
 The profile starts from public exports, the main entry point and test entry
 points in concrete typed IR. It includes their transitive callees, checking all
@@ -32,6 +33,64 @@ The build checks the emitted Wasm structurally for zero imports and absence of
 `module.json` as the export manifest. The evidence includes the profile, roots,
 reachable and excluded functions, and artifact checks. It is evidence for the
 specific emitted artifact, not a general proof about arbitrary Wasm extensions.
+
+## Native freestanding objects and `--no-trap` (kernel slice K0)
+
+`--profile freestanding --target native` emits `module.c` and one object,
+`module.o`, compiled with `-std=gnu11 -ffreestanding -fno-builtin -nostdlib`
+and no `main`. The build checks the artifact and writes
+`module.freestanding.json`:
+
+- the preprocessor's dependency list names no header (E721 otherwise);
+- `nm -u module.o` lists nothing outside `memcpy`, `memset`, `memmove` and
+  `memcmp`, the routines a freestanding C compiler may call itself (E721
+  otherwise);
+- `trap_instructions` counts `ud2`/`brk`/`udf` in `objdump -d`.
+
+`--no-trap` (every backend) makes every operation whose emitted check could
+trap a compile error, E720, reported at the operator, unless the compiler
+proves it safe. Proven today: an operation the backend already emits without
+a check, a right shift by an integer literal below the width, a division or
+remainder by a positive integer literal (not `-1` for signed types), and an
+`int.wrapping_shift_left`/`rotate_*` count given as a literal. A shift left
+that may lose bits is spelled `int.wrapping_shift_left`. A no-trap native
+object must then hold zero trap instructions; the build fails otherwise.
+Direct Wasm applies the same rule (the C emitter decides what is proven, so
+both backends accept the same programs) and writes `module.no-trap.json`
+with its remaining `unreachable` and integer division instruction counts;
+the `unreachable` directly after a `return` is a stack-typing filler no path
+executes and is counted apart. `examples/freestanding-mix-checksum.uni` and
+`examples/freestanding-kernel.uni` both build this way.
+
+The arena runtime's own checks (a token no live arena issued, a reset or
+destroy with live allocations, a double release) are cases the checker
+already proves unreachable. A no-trap object defines `UNI_NO_TRAP`, and
+there a failed check refuses the operation instead of trapping: the lookup
+finds no slot, an allocation fails through its ordinary `try`, and a reset,
+destroy or release leaves memory as it was rather than reusing it. So an
+embedder region from `arena_from_address` builds in the kernel target
+(`examples/kernel-allocator-hook.uni`, `examples/kernel-arena-reuse.uni`).
+
+`base:atomic` lowers to the compiler's `__atomic_*` builtins, which need no
+header, so a native freestanding object passes E721 with atomic cells; the
+kernel target still rejects `base:atomic` (E767).
+
+Native allocator providers (`extern "C" allocator`, `NativeAllocator`) never
+reach a freestanding object, so their runtime keeps its traps rather than
+gaining `UNI_NO_TRAP` refusals: `c_provider_runtime.h` includes
+`<stdlib.h>` and aborts on a broken provider contract, a hosted operation.
+The freestanding profile already filters them (E212); the kernel target
+reports E721 at the declaration or the first `NativeAllocator` use, before
+the `--foreign-object` opt-in is consulted, and `c_provider_domains.h` stops
+with an `#error` under `UNI_FREESTANDING` should any emission path bypass
+that check. A kernel module takes memory from the embedder with
+`arena_from_address` instead (`tests/test_kernel_k4.py`).
+
+`python3 kernel_k0_checks.py ubsan` compiles the emitted C of every positive
+differential-corpus fixture with GCC `-fsanitize=undefined
+-fno-sanitize-recover=undefined`, runs it and requires the Clang executable's
+exit status and stdout. `python3 kernel_k0_checks.py reproducible` builds
+the same fixtures from two checkout paths and requires byte-identical C.
 
 ## What the boundary does not promise
 

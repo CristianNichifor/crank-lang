@@ -8,6 +8,9 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
+_BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.uni").resolve()
+from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
+from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
 from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
@@ -118,6 +121,10 @@ def bundled_core(path):
 # from core/ until the files move; base: admits only the freestanding modules.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"})
+# Modules the compiler provides without a source file. Each member maps to an
+# intrinsic symbol that no source spelling can produce (E207 reserves "@").
+COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
+                    "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS}}
 # vendor: is reserved and ships no binding yet, so it stays an unknown collection.
 RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
 # project: is implicit: the directory of the nearest crank.toml at or above the
@@ -237,7 +244,7 @@ def parse_import(node, named=None):
             raise Fault("E291", f"Unknown collection {collection}", node.token,
                         "Known collections: " + ", ".join(sorted({*COLLECTION_ROOTS, *roots}))
                         + "; name a root with --collection name=dir or crank.toml")
-    if collection == "base" and module_path not in BASE_MODULES:
+    if collection == "base" and module_path not in BASE_MODULES and f"base:{module_path}" not in COMPILER_MODULES:
         raise Fault("E292", f"Module {module_path} is not part of base:", node.token,
                     f'base: holds only freestanding modules; import "core:{module_path}"')
     module_name = f"{collection}:{module_path}"
@@ -260,7 +267,7 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     local_is_file = target.is_file()
     if observe is not None:
         observe(target, local_is_file)
-    if not local_is_file and module_name.startswith("core."):
+    if not local_is_file and module_name.startswith(("core.", "base.")):
         target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
     return target
 
@@ -448,6 +455,9 @@ class ModuleLoader:
                 self._stamp_declaration_identities(program, identity)
         index = len(self.modules)
         for node in program.children: node.attrs["module_id"] = index
+        if Path(path).resolve() == _BASE_ATOMIC:
+            # Cell access outside the atomic operations is E764, not the generic E206.
+            for node in program.children: node.attrs["base_atomic"] = True
         decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}
         renamed = {
             name: f"@template_{index}_{name}" if node.attrs.get("type_params") else (
@@ -474,6 +484,8 @@ class ModuleLoader:
         for n in decls.values():
             if n.attrs.get("export_core") and not in_core and not n.attrs.get("pub_package"):
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
+            if (n.attrs.get("foreign") or n.attrs.get("c_layout")) and in_core:
+                self.error("E374", 'core: modules cannot declare extern "C" functions or types', n.token)
         self.core_only[path] = {name for name, n in decls.items() if n.attrs.get("export_core")}
         for name, node in decls.items():
             if node.kind == "fn":
@@ -489,14 +501,18 @@ class ModuleLoader:
         for n in program.children:
             if n.kind != "import": continue
             module_name, names, namespace = parse_import(n, self.named_collections)
-            target = self.resolve_import(path, module_name)
-            symbols = self.visit(target, import_token=n.token)
-            if names and not in_core and module_name.startswith("core.") and bundled_core(target):
-                self.selective_core_imports.append((n.token, module_name, names))
-            # Names the target exports only to its package, hidden from this importer.
-            package_only = self.core_only[Path(target).resolve()]
-            if package_only and same_package(path, Path(target).resolve()): package_only = frozenset()
-            scope = "core.* modules" if bundled_core(target) else "modules in its package"
+            if module_name in COMPILER_MODULES:
+                # Compiler-provided module: its members are intrinsics, not source.
+                symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
+            else:
+                target = self.resolve_import(path, module_name)
+                symbols = self.visit(target, import_token=n.token)
+                if names and not in_core and module_name.startswith("core.") and bundled_core(target):
+                    self.selective_core_imports.append((n.token, module_name, names))
+                # Names the target exports only to its package, hidden from this importer.
+                package_only = self.core_only[Path(target).resolve()]
+                if package_only and same_package(path, Path(target).resolve()): package_only = frozenset()
+                scope = "core.* modules" if bundled_core(target) else "modules in its package"
             if namespace is not None:
                 if namespace in namespaces or namespace in imported or namespace in renamed:
                     self.error("E293", f"Namespace {namespace} conflicts with another module symbol", n.token,
@@ -551,18 +567,27 @@ class ModuleLoader:
             for c in n.attrs.get("fields", {}).values(): bind_namespace_members(c)
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public)
         trait_ids = tuple(sorted(trait_scope.values()))
+        # for-in over a user type resolves the Iter trait this module can see.
+        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iter", "IterMut"})
+        # Importing IterMut alone must not hide Iter from read-only for loops,
+        # which resolved it with no import before IterMut existed.
+        siblings = {trait[:-len("IterMut")] + "Iter" for trait in iter_ids if trait.endswith("__IterMut")}
+        iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
             if t.name in alias_imports and t.name not in parameters and t.elem is None and t.size is None and not t.args:
                 return alias_imports[t.name]
-            if "." in t.name:
+            if "." in t.name and t.name.split(".")[0] not in parameters:
                 namespace, member = t.name.split(".", 1)
                 name = qualified(namespace, member, context.token)
                 known = True
             else:
+                # T.Item, an associated type of a type parameter, stays as written.
                 name = t.name if t.name in parameters else mapping.get(t.name, t.name)
                 known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
-                         or t.elem is not None or t.name in resolved_symbols)
+                         or t.elem is not None or t.name in resolved_symbols
+                         or t.name in RAW_POINTER_TYPES or t.name in {"Opaque", "CFn"}
+                         or t.name.split(".")[0] in parameters)
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)
@@ -606,6 +631,8 @@ class ModuleLoader:
                 strict = True
             elif n.kind == "fn":
                 parameters = {param.value for param in n.attrs["params"] if param.attrs["comptime"]}
+                # A trait's associated types are names of its signatures only.
+                parameters |= set(n.attrs.get("trait_types", ()))
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
                                           for param in n.attrs["params"])
             if strict and n.kind == "record" and "instance_type" not in n.attrs and (
@@ -622,6 +649,7 @@ class ModuleLoader:
             if strict and not entry and n.kind == "with" and n.value not in mapping and n.value != "IO":
                 self.error("E102", f"Unknown context {n.value} in this module", n.token)
             if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
+            if n.kind == "for" and iter_ids: n.attrs["trait_scope"] = iter_ids
             if n.kind == "call":
                 callee, *arguments = n.children
                 if callee.kind == "name" and callee.value in resolved_symbols:
@@ -719,10 +747,13 @@ class ModuleLoader:
                 if entry and n.attrs.get("export"): n.attrs["public_name"]=original
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
-        from traits import _shape, impl_parameters, impl_self_type
+        from traits import _shape, conforms, impl_parameters, impl_self_type
+        associated = {}
         for method, dispatcher, trait in trait_checks:
             self_type = impl_self_type(method)
-            if _shape(method, self_type, len(impl_parameters(method))) != _shape(dispatcher, self_type, 1):
+            bound = associated.setdefault((method.attrs["trait_impl"][0], str(self_type)), {})
+            if not conforms(_shape(method, self_type, len(impl_parameters(method))), _shape(dispatcher, self_type, 1),
+                            dispatcher.attrs.get("trait_types", ()), bound):
                 self.error("E221", f"{method.attrs['trait_impl'][1]} does not match the signature in trait {trait}", method.token)
         self.active.pop()
         return public

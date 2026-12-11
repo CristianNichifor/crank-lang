@@ -1,0 +1,13 @@
+import "base:ptr"
+
+fn main() -> i32 {
+    print(ptr.size_of(u8))
+    print(ptr.size_of(u16))
+    print(ptr.size_of(f64))
+    print(ptr.align_of(u32))
+    print(ptr.align_of(bool))
+    print(ptr.is_null(ptr.null(u8)))
+    print(ptr.address(ptr.null(i64)))
+    print(ptr.equal(ptr.null(u32), ptr.null(u32)))
+    return 0
+}

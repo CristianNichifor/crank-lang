@@ -241,10 +241,11 @@ a read-only view shared by both tasks, section 4.)
 
 ### 5.1 Native C
 
-- `base:atomic` reachable: the emitted C includes `<stdatomic.h>` (a
-  freestanding header in C11, so the native freestanding target of
-  KERNEL-SUITABILITY.md K0 keeps it). Not reachable: no include, and emitted
-  C is byte-identical to today.
+- `base:atomic` reachable: each operation is a GCC/Clang `__atomic_*`
+  builtin on the cell's plain storage, so no header is included and a native
+  freestanding object (KERNEL-SUITABILITY.md K0, which rejects every header
+  with E721) can hold atomic cells. The kernel target (`--no-trap`) still
+  rejects `base:atomic` with E767. Not reachable: emitted C is unchanged.
 - `Cell(T)` is `_Atomic(T)` storage; `atomic.cell` is
   `atomic_init` or a constant initializer.
 - Each operation is one `atomic_*_explicit` call with the matching
@@ -256,19 +257,26 @@ a read-only view shared by both tasks, section 4.)
   `_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, ...)` (and the matching
   macro per width) in the emitted C, mapped to E766 at the Crank line. This
   also guarantees no `libatomic` dependency.
-- Expected instructions, from the standard C11 mappings (**unverified**,
-  checked by slice S3's disassembly test): x86-64 `relaxed`/`seq_cst`
-  load is `mov`; `seq_cst` store is `xchg`; RMW is `lock`-prefixed.
-  AArch64 `seq_cst` load is `ldar`, store `stlr`, RMW `ldaddal`/`casal`
-  with LSE.
+- Expected instructions (verified 2026-12-10 with clang 22.1.8, `-O2
+  -ffreestanding`, `llvm-objdump -d` on a 64-bit `_Atomic` probe; slice
+  S3 keeps this as a CI disassembly test): x86-64 `relaxed` and `seq_cst`
+  load are both `movq`; `seq_cst` store is `xchgq`; `fetch_add` is
+  `lock xaddq`; strong compare-exchange is `lock cmpxchgq`. AArch64 with
+  `-march=armv8.1-a` (LSE): `seq_cst` load `ldar`, `relaxed` load
+  `ldr`, `seq_cst` store `stlr`, `fetch_add` `ldaddal`, compare-exchange
+  `casal`. `_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2)` holds for both.
 
 ### 5.2 Clang Wasm
 
 - Without `core:thread`: compiled as today, without `-matomics`. LLVM's
   WebAssembly backend then lowers atomics to plain accesses for a
-  single-threaded module (**unverified**: the "strip atomics" step when the
-  `atomics` feature is off; S1 checks it by asserting no `0xFE`-prefixed
-  opcode in the module). Imports, memory flags and size are unchanged.
+  single-threaded module (verified 2026-12-10, clang 22.1.8,
+  `--target=wasm32 -O2` without `-matomics`: `atomic_fetch_add` becomes
+  `i64.load`/`i64.add`/`i64.store`, `atomic_load`/`atomic_store` become
+  `i32.load`/`i32.store`, strong compare-exchange becomes
+  `i32.load`/`i32.eq`/`select`/`i32.store`, and `atomic_thread_fence`
+  emits nothing; no `0xFE` byte decodes as an opcode). Imports, memory
+  flags and size are unchanged.
 - With `core:thread` (concurrency slice C6): `-matomics -mbulk-memory
   -pthread`, linked with `--shared-memory --import-memory` and
   `--max-memory` derived from `--memory-limit`. Every ordering becomes the
@@ -283,9 +291,17 @@ a read-only view shared by both tasks, section 4.)
 - With shared memory (after concurrency C6): `wasm_binary.py` gains the
   `0xFE` prefix, the shared flag on the memory limits, and the opcodes
   `*.atomic.load`, `*.atomic.store`, `*.atomic.rmw.{add,sub,and,or,xor,xchg,cmpxchg}`
-  in widths 8/16/32/64 and `atomic.fence` (**unverified** opcode values;
-  S3 takes them from the threads proposal text and checks them with an
-  independent decoder). Narrow signed types use the `_u` forms followed
+  in widths 8/16/32/64 and `atomic.fence`. Opcode values checked
+  2026-12-10 against clang 22.1.8 `-matomics` output decoded by
+  `llvm-objdump` (prefix `0xFE`, then): `atomic.fence` `0x03` (followed
+  by a zero byte), `i32.atomic.load` `0x10`, `i64.atomic.load` `0x11`,
+  `i32.atomic.load8_u` `0x12`, `i32.atomic.load16_u` `0x13`,
+  `i32.atomic.store` `0x17`, `i64.atomic.store` `0x18`,
+  `i32.atomic.store8` `0x19`, `i32.atomic.rmw.add` `0x1E`,
+  `i64.atomic.rmw.add` `0x1F`, `i32.atomic.rmw8.add_u` `0x20`,
+  `i32.atomic.rmw.xchg` `0x41`, `i32.atomic.rmw.cmpxchg` `0x48`,
+  `i64.atomic.rmw.cmpxchg` `0x49`. S3 still checks the full table with an
+  independent decoder. Narrow signed types use the `_u` forms followed
   by `i32.extend8_s`/`extend16_s` (or the `i64` forms). The memarg
   alignment equals the natural alignment, which the layout of section 3
   guarantees. `checked_add` is a `cmpxchg` loop in a Wasm `loop` block.
@@ -414,6 +430,68 @@ the existing benchmark programs are byte-identical.
 | S4 | Litmus model side: format, translator, herd7 table | S1 | translator output for all ten tests is committed; herd7 RC11 table committed and reproduced by the optional job |
 | S5 | Shared-memory lowering: native under `core:thread`, Clang Wasm `-matomics`, Direct Wasm `0xFE` encoder | concurrency C4 and C6, S4 | hardware litmus runs: zero outcomes outside the S4 table over a fixed iteration count per test on native x86-64, native AArch64 (CI) and Node workers for both Wasm backends; ThreadSanitizer clean on cell fixtures; runtime counters (`live_allocations()`, identity tokens) switched to `relaxed` cells only in `core:thread` artifacts |
 | S6 | `core:sync` (mutex, once, wait/notify) on `unsafe` acquire/release and futex / `memory.atomic.wait32` | S5, its own design | separate design document; litmus MP/WRC with acquire/release on the mutex implementation pass on all hardware targets |
+
+S1 progress (2026-12-10, branch `feat/atomics-s1`): `base/atomic.uni` gives
+the single-thread reference semantics of `cell`, `load`, `store`, `swap`,
+`compare_exchange` and `wrapping_add` (all `T`) with
+`Order { relaxed, seq_cst }`; `tests/pass/atomic-cell.uni` agrees on the
+interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
+with today's loader as `import base.atomic.{...}`, which maps onto
+`base:atomic`. Differences from section 3 that the rest of S1 removes:
+mutating operations take `mut` cells (not read-only borrows), unit
+variants are written `Order.relaxed()`, and `load` takes `ref Cell(T)`
+(the existing read-only borrow). Native C lowers
+each operation to a compiler `__atomic_*` builtin on the cell's storage
+(originally C11 `stdatomic.h`; the builtins need no header, so native
+freestanding objects pass E721); Clang Wasm keeps
+the plain body under `#ifdef __wasm__` while memory is not shared. A
+release native build of `tests/pass/atomic-cell.uni` disassembles
+(`objdump -d`) to `xchg` for a `seq_cst` store or swap, `mov` for a
+`relaxed` store, `mov` for every load, `lock xadd` for `wrapping_add` and `lock cmpxchg` for
+`compare_exchange`. `Order` also names `acquire`, `release` and
+`acq_rel`, which need `unsafe`; see the S2 follow-up below for how they
+lower. E760
+(`atomic-cell-float.uni`), E762 (`atomic-order-runtime.uni`), E763
+(`atomic-order-unsafe.uni`, `atomic-order-load-release.uni`) and E768
+(`atomic-cell-foreign.uni`) are checked. E765 rejects `Ptr`/`MutPtr` of a
+cell or of storage holding one, in a type, `ptr.null`, `ptr.size_of` and
+`ptr.from_address` (`atomic-cell-pointer.uni`, `atomic-cell-pointer-record.uni`,
+`atomic-cell-pointer-null.uni`, `atomic-cell-device-address.uni`). E767
+rejects a reachable `base:atomic` call in the kernel target, a native
+`--profile freestanding --no-trap` build
+(`tests/kernel-reject/atomic-cell-kernel-target.uni`, run by
+`tests/test_kernel_k2.py`); its `vendor:linux` half waits for that
+collection. Projection, equality, printing and destructuring of a cell
+outside the module are E764 (`tests/reject/atomic-cell-projection.uni`,
+`atomic-cell-equality.uni`); binding or assigning a cell, or a record
+holding one, from a place is E761 (`atomic-cell-copy.uni`,
+`atomic-cell-field-copy.uni`). The `wrapping_add` intrinsic now wraps at
+every integer width (`tests/pass/wrapping-add-widths.uni`), and
+`atomic.wrapping_add` reaches it through `base/wrapping.uni`. The Wasm
+modules for that test decode with `llvm-objdump -d` to no atomic opcode
+and have no shared memory flag (Direct Wasm limits `01 01 01`, Clang Wasm
+`00 01`).
+
+S1 follow-up (2026-12-10, branch `feat/atomics-s2`): native C maps each
+`Order` member to the C11 memory order of the same name by variant name, so
+reordering the enum cannot change the emitted ordering. `acquire`,
+`release` and `acq_rel` keep their own order instead of being raised to
+`seq_cst`; an ordering C11 forbids for an operation (a `release` load, an
+`acquire` store, a `release` compare-exchange failure) is already E763 and
+would fall back to `seq_cst`. E760 now also covers written types: a field,
+local or parameter typed `Cell(f32)` or `Cell(Point)` is rejected wherever
+the concrete cell type is formed (`atomic-cell-field-float.uni`,
+`atomic-cell-param-record.uni`); a generic `Cell(T)` waits for its
+argument. `tests/native-atomics/orderings.uni` (native only, since `unsafe`
+is E212 elsewhere) cross-compiles with `clang --target=aarch64-linux-gnu
+-O2 -fno-inline` and disassembles with `llvm-objdump -d` to `ldar`/`stlr`
+for the acquire load and release store, `ldaxr`/`stlxr` for the `acq_rel`
+`wrapping_add` and `compare_exchange`, and `ldxrb`/`stlxrb` for the
+`release` swap on `armv8-a`; on `armv8.1-a` (LSE) the same calls are
+`ldaddal`, `casal` and `swplb`. `tests/test_atomics.py` checks these
+sequences when Clang and llvm-objdump are present. The x86-64 glibc
+headers need `-D__float128='long double'` for this cross-compile, because
+there is no AArch64 sysroot on the build host.
 
 ## 10. Open questions, with a recommendation each
 

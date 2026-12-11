@@ -24,6 +24,7 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
 import wasm_numeric
 from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, tee_pairs
 import wasm_inline
+from native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
 from call_count_sums import module_call_count_additions
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
@@ -40,6 +41,7 @@ class FloatFormatterRequired(Exception):
 
 
 class DirectWasmBackend:
+    no_trap = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
                  wasi=False):
@@ -248,7 +250,7 @@ class DirectWasmBackend:
                                                  memory_limit=self.memory_limit))
 
     def validate(self):
-        statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
+        statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue", "unsafe"}
         expressions = {"literal", "name", "function_ref", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
@@ -266,6 +268,10 @@ class DirectWasmBackend:
             if n.kind == "prefix" and n.value == "mut":
                 expression(n.children[0])
                 return
+            if n.kind == "cast" and "raw_source" in n.attrs:
+                # ptr.of gives its place a frame slot in linear memory; safe
+                # code never reaches here, so its lowering stays unchanged.
+                self.memory = True
             self.type(n.attrs["resolved"], n, allow_void=True)
             if n.kind == "literal" and n.attrs["resolved"].name == "str":
                 self.intern_string(n.value, n)
@@ -652,6 +658,7 @@ class FunctionEmitter:
         return code + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
 
     EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}
+    PROVEN_OPS = {">>": "shr", "/": "div", "%": "rem"}
     INTEGERS = frozenset({"i32", "i64", "u8", "u32", "u64", "usize"})
 
     def value_range(self, n):
@@ -672,6 +679,8 @@ class FunctionEmitter:
         elif n.kind == "name":
             slot = self.env.get(n.value)
             if type(slot) is int: found = self.__dict__.get("slot_ranges", {}).get(slot)
+        elif n.kind == "cast" and "target_pointer_words" in n.attrs:
+            found = (4 * n.attrs["target_pointer_words"],) * 2
         elif n.kind == "cast":
             found = self.value_range(n.children[0])
         elif n.kind == "binary" and n.value in self.EXACT_OPS:
@@ -801,6 +810,8 @@ class FunctionEmitter:
                 code += local_get(x) + c(shift) + op("shr_u") + c(mask) + op("and")
                 code += local_get(x) + c(mask) + op("and") + c(shift) + op("shl") + op("or") + local_set(x)
             return code + local_get(x) + c(bits // 2) + op("rotl")
+        if name == "int.wrapping_shift_left" and literal_count(args, bits) is not None:
+            return self.eager(args) + op("shl")
         if name == "int.wrapping_shift_left":
             code, (value, count) = self.eager_slots(args)
             code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
@@ -855,6 +866,8 @@ class FunctionEmitter:
             overflow = local_get(b) + c(minimum) + OP["i64.eq"] + general + local_get(a) + c(-1) + OP["i64.eq"] + OP["select"]
             clamp = c(minimum) + c(maximum) + local_get(a) + local_get(b) + OP["i64.xor"] + c(0) + OP["i64.lt_s"] + OP["select"]
             return code + clamp + local_get(r) + overflow + OP["select"]
+        if name in {"int.rotate_left", "int.rotate_right"} and literal_count(args, bits) is not None:
+            return self.eager(args) + op("rotl" if name == "int.rotate_left" else "rotr")
         if name in {"int.rotate_left", "int.rotate_right"}:
             code, (value, count) = self.eager_slots(args)
             code += local_get(count) + const(64 if carrier == "i64" else 32, carrier) + OP[f"{carrier}.ge_u"]
@@ -901,6 +914,11 @@ class FunctionEmitter:
             callee, *args = n.children
             return self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
         if n.kind == "cast":
+            if "raw_source" in n.attrs:
+                raise Fault("E130", f"ptr.{n.attrs['raw_source']} has no lowering on Direct Wasm yet; run it with the interpreter", n.token)
+            if "target_pointer_words" in n.attrs:
+                # wasm32: a pointer is one 4-byte word.
+                return self.literal(4 * n.attrs["target_pointer_words"], ty, n)
             source = n.children[0]
             fits = self.value_range(source) if ty.name in self.INTEGERS else None
             if fits is not None:
@@ -944,6 +962,11 @@ class FunctionEmitter:
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
+            if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_operator(n, ty.name):
+                # A literal operand proves the check; the instruction cannot trap.
+                width, signed = self.backend.type(ty, n), ty.name.startswith("i")
+                instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
+                return self.expr(left) + self.expr(right) + OP[f"{width}.{instruction}"]
             if n.value in {"+", "-", "*"} and self.exact(n):
                 # The operand ranges keep the exact result inside the type,
                 # so the wrapping instruction cannot wrap.
@@ -965,6 +988,8 @@ class FunctionEmitter:
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load" if width == 8 else "i32.load")
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty)
             code = self.eager(args)
+            if name == "wrapping_add" and ty.name in {"i32", "u32", "u8"}:
+                return code + OP["i32.add"] + (const(255, "i32") + OP["i32.and"] if ty.name == "u8" else b"")
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
@@ -980,6 +1005,13 @@ class FunctionEmitter:
 
     def loop_condition(self, node):
         return self.expr(node)
+
+    def enter_branch(self, n, holds):
+        """Hook before the then-branch (holds) or else-branch of the if `n`; returns state for leave_branch."""
+        return None
+
+    def leave_branch(self, state):
+        """Hook after a branch entered with enter_branch."""
 
     def block(self, body):
         previous = self.env.copy()
@@ -1064,6 +1096,8 @@ class FunctionEmitter:
 
     def statement(self, n):
         k = n.kind
+        if k == "unsafe":
+            return self.block(n.attrs["body"])
         if k == "bind":
             code = self.expr(n.children[0])
             found = None if n.attrs.get("mutable") else self.value_range(n.children[0])
@@ -1114,9 +1148,14 @@ class FunctionEmitter:
             narrowed = self.branch_range(n.children[0])
             if narrowed is not None:
                 self.slot_ranges = {**outer, narrowed[0]: narrowed[1]}
+            facts = self.enter_branch(n, True)
             code += self.block(n.attrs["body"])
+            self.leave_branch(facts)
             self.slot_ranges = outer
-            if n.attrs["else"]: code += OP["else"] + self.block(n.attrs["else"])
+            if n.attrs["else"]:
+                facts = self.enter_branch(n, False)
+                code += OP["else"] + self.block(n.attrs["else"])
+                self.leave_branch(facts)
             self.labels.pop()
             return code + OP["end"]
         if k == "while":
@@ -1137,32 +1176,37 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
-          _owned_lowering=False, wasi=False, recompile=None):
+          _owned_lowering=False, wasi=False, recompile=None, no_trap=False):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi)."""
     try:
         return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
-                      can_recompile=recompile is not None)
+                      can_recompile=recompile is not None, no_trap=no_trap)
     except FloatFormatterRequired:
         if recompile is None:
             from wasi_target import float_output_error
             raise float_output_error() from None
         return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
-                      _owned_lowering=_owned_lowering, wasi=wasi)
+                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
-           memory_limit=None, can_recompile=False):
+           memory_limit=None, can_recompile=False, no_trap=False):
     validate_profile(profile, "wasm")
     from wasi_target import validate_wasi
     validate_wasi(wasi, "wasm", profile)
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     validate_memory_limit(memory_limit)
     wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, "wasm")
+    if no_trap:
+        # One no-trap rule for every backend: the C emitter decides what is proven.
+        from backend import reject_trapping_operations
+        reject_trapping_operations(checker, profile)
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
+    emitter.no_trap = no_trap
     emitter.can_recompile = can_recompile
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
@@ -1188,6 +1232,10 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
     else:
         artifacts = _write_artifacts(output, binary, manifest, emitter.ir)
+    if no_trap:
+        artifacts.append(no_trap_wasm_evidence(output, binary))
+    else:
+        (output / NO_TRAP_ARTIFACT).unlink(missing_ok=True)
     if profile == "hosted":
         (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
     if wasm_memory_pages is None:

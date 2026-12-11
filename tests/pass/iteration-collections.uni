@@ -1,0 +1,45 @@
+module main
+import base.iter.{Iter}
+import core.text.{Text, from_slice, as_bytes}
+import core.map.{Map, new, add, len}
+type Stack(comptime T: Type) { items: Buffer(T) }
+impl(comptime T: Type) Iter for Stack(T) {
+    fn start(self: ref Stack(T)) -> usize { return 0 }
+    fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.items.len }
+    fn item(self: ref Stack(T), cursor: usize) -> ref T { return ref self.items[cursor] }
+    fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
+}
+fn main() -> !void {
+    let word = [5]u8 {104, 101, 108, 108, 111}
+    mut items = try buffer_reserve(Text, 3)
+    try buffer_push(mut items, try from_slice(word.view()))
+    try buffer_push(mut items, try from_slice(word[0..2]))
+    try buffer_push(mut items, try from_slice(word[0..0]))
+    let stack = Stack(Text) { items: move items }
+    mut bytes: usize = 0
+    for text in stack {
+        if as_bytes(text).len == 0 { continue }
+        bytes += as_bytes(text).len + stack.items.len
+    }
+    print(bytes)
+    mut map = try new(i32, 2)
+    let none = try new(i32, 0)
+    for entry in none { print(entry.value) }
+    mut k: usize = 0
+    while k < 5 {
+        try add(i32, mut map, word[0..k + 1], (k as i32) + 1)
+        k += 1
+    }
+    mut keys: usize = 0
+    mut values: i32 = 0
+    mut seen: usize = 0
+    for entry in map {
+        keys += as_bytes(entry.key).len
+        values += entry.value * entry.value
+        seen += 1
+    }
+    print(keys)
+    print(values)
+    print(seen == len(i32, mut map))
+    return
+}

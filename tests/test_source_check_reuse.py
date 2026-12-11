@@ -37,12 +37,12 @@ def observe():
         seen['checks'].append(checker)
         return check(checker)
 
-    def observed_block(checker, body):
+    def observed_block(checker, body, *rest):
         current = checker.current
         if checker is seen['checks'][0] and current.children is body:
             seen['source'].append(current.value)
             bodies[id(body)] = current.value
-        return block(checker, body)
+        return block(checker, body, *rest)
 
     def observed_lower(lowerer, node, mapping):
         if node.kind == 'fn':
@@ -228,9 +228,9 @@ class SourceCheckReuseTests(unittest.TestCase):
                 lib.write_text(library)
                 assert_warm()
 
-            # The unsafe generic never specializes and is visited after helper.
+            # The native-only generic never specializes and is visited after helper.
             # Its evidence must still veto any early reservation in the request.
-            lib.write_text(library + 'fn hidden(comptime T:Type,x:T)->T { unsafe { return x } }\n')
+            lib.write_text(library + 'fn hidden(comptime T:Type,x:T,a:mut NativeAllocator)->T { return x }\n')
             native, seen = compile_observed(session, path)
             assert seen['source'] == ['m1__helper', 'm1__hidden', 'leaf', 'main'], summarized(seen)
             assert not seen['thaw'] and not seen['capture'], summarized(seen)

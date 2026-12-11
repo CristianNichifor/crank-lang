@@ -212,7 +212,7 @@ void *memset(void *dst, int value, __SIZE_TYPE__ n) {
     for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = (unsigned char)value;
     return dst;
 }
-#else
+#elif !defined(UNI_FREESTANDING)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -267,7 +267,7 @@ static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) {
     if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
 }
 #endif
-#ifdef __wasm__
+#if defined(__wasm__) || defined(UNI_FREESTANDING)
 static __attribute__((unused)) void uni_trap(void) { __builtin_trap(); }
 #else
 /* Output printed before a trap stays observable, as in Wasm and the interpreter. */
@@ -369,11 +369,11 @@ static __attribute__((unused)) int uni_input(uni_u8 *data, uni_u32 capacity) {
     return (int)n;
 }
 static __attribute__((unused)) int uni_output(const uni_u8 *data, uni_u32 count) {
-    if (fwrite(data,1,count,stdout)!=count || fflush(stdout)) return -1;
+    if ((count && fwrite(data,1,count,stdout)!=count) || fflush(stdout)) return -1;
     return 0;
 }
 static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 count) {
-    if (fwrite(data,1,count,stderr)!=count || fflush(stderr)) return -1;
+    if ((count && fwrite(data,1,count,stderr)!=count) || fflush(stderr)) return -1;
     return 0;
 }
 #endif

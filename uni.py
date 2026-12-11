@@ -237,7 +237,9 @@ def main():
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
-                   help="Freestanding requires --target wasm and prohibits host I/O and allocation")
+                   help="Freestanding requires --target wasm or native and prohibits host I/O and allocation")
+    s.add_argument("--no-trap", action="store_true",
+                   help="Reject every operation that could trap unless proven safe (E720)")
     s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
                    help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
@@ -246,6 +248,8 @@ def main():
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--foreign-header", action="append", default=[], metavar="PATH",
+                   help="Check the generated C declarations against this C header (repeatable, native only)")
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
@@ -362,6 +366,8 @@ def main():
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
+            if args.foreign_header and args.target != "native":
+                raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
             if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
@@ -389,7 +395,7 @@ def main():
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
-                                     _owned_lowering=True, wasi=args.wasi, recompile=recompile)
+                                     _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile)
             else:
                 import backend
                 from backend import build
@@ -400,6 +406,7 @@ def main():
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
+                                     foreign_headers=args.foreign_header, no_trap=args.no_trap,
                                      foreign_bitcode=args.foreign_bitcode,
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)

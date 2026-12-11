@@ -1,0 +1,10 @@
+// expect: E375
+import "base:c"
+
+extern "C" fn first(a: Ptr(Opaque)) -> i32 {
+    return c.read(c.cast(a, i32))
+}
+
+fn main() -> i32 {
+    return 0
+}

@@ -1,0 +1,10 @@
+// expect: E215
+import "base:c"
+
+extern "C" fn plain(x: i32) -> i32;
+extern "C" fn take(f: CFn(fn(i32) -> i32));
+
+fn main() -> i32 {
+    unsafe { take(c.function_of(plain)) }
+    return 0
+}

@@ -1,0 +1,13 @@
+// expect: E122
+import "base:ptr"
+
+fn make() -> i32 {
+    return 3
+}
+
+fn main() -> i32 {
+    unsafe {
+        let p = ptr.of(ref make())
+    }
+    return 0
+}

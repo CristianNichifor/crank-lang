@@ -4,7 +4,7 @@ Build from a private parsed module before loader rewriting. Token spellings are
 hashed without trivia/locations; exact source and diagnostic revisions are kept
 separately. No AST/checker/IR object is retained in the frozen records.
 """
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
@@ -223,14 +223,16 @@ def build_module_identity(path, source, program, *, source_sha256=None, _tokens=
             else:
                 break
         starts.append(index)
-    starts.append(len(tokens))
+    # A trait method fn can follow later declarations in the AST while its tokens
+    # sit inside the trait body, so a span ends at the next start in source order.
+    boundaries = sorted({*starts, len(tokens)})
     names = Counter(('test' if n.kind == 'test' else 'declaration', n.value)
                     for n in program.children if n.kind in _DECLARATIONS)
     occurrences, declarations = Counter(), []
     for index, node in enumerate(program.children):
         if node.kind not in _DECLARATIONS:
             continue
-        selected = tokens[starts[index]:starts[index + 1]]
+        selected = tokens[starts[index]:boundaries[bisect_right(boundaries, starts[index])]]
         if not selected:
             raise ValueError('Declaration has no source token span')
         namespace = 'test' if node.kind == 'test' else 'declaration'

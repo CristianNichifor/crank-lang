@@ -1,0 +1,12 @@
+// expect: E215
+import "base:c"
+
+extern "C" fn on_item(x: i64) -> i32 {
+    return 0
+}
+extern "C" fn take(f: CFn(fn(i32) -> i32));
+
+fn main() -> i32 {
+    unsafe { take(c.function_of(on_item)) }
+    return 0
+}

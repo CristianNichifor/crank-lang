@@ -1,0 +1,16 @@
+// expect: E112
+import base.iter.{Iter}
+type Stack(comptime T: Type) { items: Buffer(T) }
+impl(comptime T: Type) Iter for Stack(T) {
+    fn start(self: ref Stack(T)) -> usize { return 0 }
+    fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.items.len }
+    fn item(self: ref Stack(T), cursor: usize) -> ref T { return ref self.items[cursor] }
+    fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
+}
+fn main() -> !void {
+    mut items = try buffer_reserve(u32, 2)
+    try buffer_push(mut items, 7)
+    mut s = Stack(u32) { items: move items }
+    for v in s { try buffer_push(mut s.items, v) }
+    return
+}

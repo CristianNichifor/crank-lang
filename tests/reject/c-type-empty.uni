@@ -1,0 +1,6 @@
+// expect: E213
+extern "C" type Empty {}
+
+fn main() -> i32 {
+    return 0
+}

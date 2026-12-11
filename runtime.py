@@ -19,6 +19,33 @@ class FunctionValue:
     name: str
 
 
+_WRAP_BITS = {"i32": 32, "u32": 32, "u8": 8, "i64": 64, "u64": 64, "usize": 64}
+# Raw pointer traps of the interpreter allocation model (UNSAFE-MODEL-DESIGN section 6).
+RAW_ACCESS_TRAPS = {"R030": "Access through a pointer with no allocation",
+                    "R031": "Pointer offset is outside its allocation",
+                    "R032": "Access after the allocation ended",
+                    "R033": "Misaligned pointer access",
+                    "R034": "Read of unwritten memory",
+                    "R035": "Raw access conflicts with a live loan"}
+# Interpreter addresses start above zero and leave a gap after each
+# allocation, so one past its end never lands inside the next one.
+RAW_FIRST_ADDRESS = 0x10000
+RAW_ALLOCATION_GAP = 16
+
+
+@dataclass
+class RawAllocation:
+    """Storage a ptr.of or ptr.of_mut pointer was derived from (provenance)."""
+    base: int
+    size: int
+    places: list
+    root: object
+    live: bool = True
+    align: int = 1
+    depth: int = 0  # call depth that last derived a pointer to it
+    @property
+    def end(self): return self.base + self.size * len(self.places)
+
 @dataclass(frozen=True)
 class EnvPointer:
     """An own fn environment word: element 0 of the arena environment buffer."""
@@ -270,7 +297,10 @@ class Interpreter:
             bits = 64 if ty.name == "usize" else int(ty.name[1:])
             low = 0 if ty.name.startswith("u") else -(1 << (bits - 1))
             high = (1 << bits) - 1 if low == 0 else (1 << (bits - 1)) - 1
-            if not low <= value <= high: raise Fault("R002", f"Integer overflow for {ty}: {value}", n.token)
+            if not low <= value <= high:
+                if "raw_access_trap" in n.attrs:
+                    raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
+                raise Fault("R002", f"Integer overflow for {ty}: {value}", n.token)
             return value
         if ty.name == "slice": return view_of(value)
         if ty.name == "array": return [self.coerce(v, ty.elem, n) for v in value]
@@ -368,7 +398,8 @@ class Interpreter:
                         if value.owner is resources: self.release(value)
             finally:
                 self.resource_scopes.pop()
-                self.scopes.pop()
+                ended = self.scopes.pop()
+                if self.__dict__.get("_raw_allocations"): self.end_raw_allocations(ended)
     def mark_bound(self, value, bound):
         if isinstance(value, (Buffer, Arena)):
             value.bound = bound
@@ -538,6 +569,8 @@ class Interpreter:
                 try: self.block(n.attrs["body"], {n.value: element})
                 except Continue: continue
                 except Break: break
+        elif n.kind == "unsafe":
+            self.block(n.attrs["body"])
         elif n.kind == "with":
             self.capabilities.append((n.value, copy.deepcopy(self.expr(n.children[0]))))
             try: self.block(n.attrs["body"])
@@ -599,7 +632,13 @@ class Interpreter:
             if not 0 <= start <= end <= len(source): raise Fault("R004", "Range is outside its backing storage", n.token)
             return view_of(source, start, end)
         if k == "index": return self.ref(n).get()
-        if k == "cast": return self.coerce(self.expr(n.children[0]), n.attrs["type"], n)
+        if k == "cast":
+            attrs = n.attrs
+            if "raw_address" in attrs or "raw_read" in attrs:
+                if "raw_source" in attrs: return self.raw_source(n)
+                if "raw_offset" in attrs: return self.raw_offset(n)
+                if "raw_read" in attrs: return self.raw_read(n)
+            return self.coerce(self.expr(n.children[0]), attrs["type"], n)
         if k == "prefix":
             if n.value == "move":
                 cell=self.ref(n.children[0]); value=cell.get()
@@ -617,6 +656,7 @@ class Interpreter:
             if n.value == "-": return -v
             if n.value == "!": return not v
         if k == "binary":
+            if n.value == "!=" and "raw_read" in n.attrs: return bool(self.raw_read(n))
             a = self.expr(n.children[0])
             if n.value == "catch":
                 right = n.children[1]
@@ -634,10 +674,131 @@ class Interpreter:
                 # Wraps like the compiled backends; unreachable below 2^63 calls.
                 return wrap(a + b, self.resolve(n.attrs["resolved"]).name)
             return self.binary(n.value, a, b, n)
-        if k == "call": return self.call(n)
+        if k == "call":
+            if "raw_write" in n.attrs: return self.raw_write(n)
+            return self.call(n)
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
+    # Raw pointer allocation model (UNSAFE-MODEL-DESIGN sections 5.3 and 7).
+    # The checker lowers every base:ptr operation to address-word arithmetic
+    # that the compiled backends run; the attributes it leaves let the
+    # interpreter give each address its allocation and trap R030-R032.
+    @property
+    def raw_allocations(self):
+        return self.__dict__.setdefault("_raw_allocations", [])
+    def raw_trap(self, code, n):
+        raise Fault(code, RAW_ACCESS_TRAPS[code], n.token)
+    def raw_root(self, place):
+        while place.kind in {"member", "index"}: place = place.children[0]
+        if place.kind != "name": return None
+        cell = self.cell(place.value, place)
+        # Only owned storage ends with its scope; a by-reference parameter
+        # aliases its caller's storage, which outlives the callee.
+        return cell if type(cell) is Cell else None
+    def raw_source(self, n):
+        place_node = n.children[0]
+        place = self.ref(place_node)
+        size = n.attrs["raw_element_size"]
+        if n.attrs["raw_aggregate"]:
+            storage = place.get()
+            places, key = [Ref(storage, i) for i in range(len(storage))], ("elements", id(storage))
+        else:
+            storage = place
+            places = [place]
+            key = ("place", id(place.container), place.key) if type(place) is Ref else ("place", id(place))
+        memo = self.__dict__.setdefault("_raw_by_storage", {})
+        found = memo.get(key)
+        if found is not None and found[0].live:
+            # Taking the address again through a loan makes the pointer that
+            # loan's own (A3), so it no longer conflicts with it (R035).
+            found[0].depth = max(found[0].depth, self.depth)
+            return found[0].base
+        allocations = self.raw_allocations
+        base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
+        base += -base % 16
+        allocation = RawAllocation(base, size, places, self.raw_root(place_node),
+                                   align=n.attrs.get("raw_element_align", size), depth=self.depth)
+        allocations.append(allocation)
+        memo[key] = (allocation, storage)  # storage keeps the id stable
+        return base
+    def end_raw_allocations(self, ended):
+        cells = {id(cell) for cell in ended.values()}
+        for allocation in self.raw_allocations:
+            if allocation.live and id(allocation.root) in cells: allocation.live = False
+    def raw_find(self, address, one_past=False):
+        for allocation in self.raw_allocations:
+            if allocation.base <= address < allocation.end or (one_past and address == allocation.end):
+                return allocation
+        return None
+    @staticmethod
+    def raw_overlaps(loan, place):
+        if loan is place: return True
+        if type(place) is not Ref: return False
+        if type(loan) is Ref and loan.container is place.container and loan.key == place.key: return True
+        # An element of a lent array or field of a lent record.
+        return isinstance(place.container, (list, dict)) and loan.get() is place.container
+    def raw_check_loans(self, allocation, place, write, n):
+        """R035: raw access to storage a live checked loan holds (A1, A2).
+
+        A loan is a mut or ref parameter of a running call. Pointers derived
+        inside that call reach the storage through the loan and do not
+        conflict; older pointers do, for any access under a mut loan and for
+        writes under a read-only one.
+        """
+        for depth, held in self.__dict__.get("_raw_loans", ()):
+            if allocation.depth > depth: continue
+            for loan, mutable in held:
+                if (mutable or write) and self.raw_overlaps(loan, place): self.raw_trap("R035", n)
+    def raw_place(self, address, n, write=False):
+        if address == 0: self.raw_trap("R030", n)
+        allocation = self.raw_find(address)
+        if allocation is None:
+            self.raw_trap("R031" if self.raw_find(address, one_past=True) else "R030", n)
+        if not allocation.live: self.raw_trap("R032", n)
+        # The base is 16-byte aligned, so the address alone decides alignment
+        # (R033); an aligned address inside an element is still outside every
+        # place the allocation holds (R031).
+        if address % allocation.align: self.raw_trap("R033", n)
+        index, between = divmod(address - allocation.base, allocation.size)
+        if between: self.raw_trap("R031", n)
+        place = allocation.places[index]
+        if self.__dict__.get("_raw_loans"): self.raw_check_loans(allocation, place, write, n)
+        return place
+    def raw_read(self, n):
+        # cast(T)[1 / address] or (1 / address) != 0 for bool
+        address = self.expr(n.children[0].children[1])
+        value = self.raw_place(address, n).get()
+        # A place that was never given a value is unwritten memory (I1).
+        if value is None: self.raw_trap("R034", n)
+        return value
+    def raw_write(self, n):
+        # assert((value or true) and (1 / address == 0)): strict left to
+        # right, so the pointer, then the value, then the access check.
+        evaluated, checked = n.children[1].children
+        value_node = evaluated.children[0]
+        if "raw_value" in value_node.attrs: value_node = value_node.children[0]
+        address = self.expr(checked.children[0].children[1])
+        value = self.expr(value_node)
+        self.raw_place(address, n, write=True).set(value)
+        return None
+    def raw_offset(self, n):
+        # cast(P)[address + 0 / (1 >> count)]
+        address_node, moved = n.children[0].children
+        count = self.expr(moved.children[1].children[1].children[0])
+        address = self.expr(address_node)
+        size = n.attrs["raw_offset"]
+        if address == 0 or not size:
+            if count: self.raw_trap("R031", n)
+            return address
+        allocation = self.raw_find(address, one_past=True)
+        if allocation is None: self.raw_trap("R030", n)
+        if not allocation.live: self.raw_trap("R032", n)
+        moved_to = address + count * size
+        if not allocation.base <= moved_to <= allocation.end: self.raw_trap("R031", n)
+        return moved_to
     def binary(self, op, a, b, n):
         if op in {"/", "%"} and b == 0:
+            if "raw_access_trap" in n.attrs:
+                raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
             if type(a) is float or type(b) is float:
                 # IEEE 754: Python raises instead of giving an infinity or NaN.
                 if a != a or a == 0: return math.nan
@@ -647,6 +808,8 @@ class Interpreter:
             ty = self.resolve(n.children[0].attrs["resolved"])
             bits = 64 if ty.name == "usize" else int(ty.name[1:])
             if not 0 <= b < bits:
+                if "raw_access_trap" in n.attrs:
+                    raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
                 raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
         if op == "+": return a + b
         if op == "-": return a - b
@@ -745,6 +908,51 @@ class Interpreter:
             self.live += 1
             self.heap_take(owner, capacity * stride)
         self.transfer(owner, self.resource_scopes[-1])
+        return result
+
+    def numeric_intrinsic(self, name, values, type_name, n):
+        """base:int and base:float operations on Python values."""
+        if name == "float.sqrt":
+            x = values[0]
+            root = math.nan if x < 0 or x != x else math.sqrt(x)
+            return struct.unpack("f", struct.pack("f", root))[0] if type_name == "f32" else root
+        bits = int(type_name[1:])
+        mask = (1 << bits) - 1
+        raw = values[0] & mask
+        signed = type_name.startswith("i")
+        low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name in {"int.checked_add", "int.checked_sub", "int.checked_mul"}:
+            a, b = values
+            exact = a + b if name == "int.checked_add" else a - b if name == "int.checked_sub" else a * b
+            return Result(exact) if low <= exact <= high else Result(error="integer overflow")
+        if name in {"int.saturating_add", "int.saturating_sub", "int.saturating_mul"}:
+            a, b = values
+            exact = a + b if name == "int.saturating_add" else a - b if name == "int.saturating_sub" else a * b
+            return min(max(exact, low), high)
+        if name in {"int.floor_div", "int.floor_rem"}:
+            a, b = values
+            if b == 0: raise Fault("R005", "Division by zero", n.token)
+            if name == "int.floor_rem": return a % b
+            if not low <= a // b <= high: raise Fault("R002", f"Integer overflow for {type_name}: {a // b}", n.token)
+            return a // b
+        if name in {"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"}:
+            if name == "int.byte_swap": result = int.from_bytes(raw.to_bytes(bits // 8, "little"), "big")
+            elif name == "int.count_ones": result = raw.bit_count()
+            elif name == "int.leading_zeros": result = bits - raw.bit_length()
+            else: result = bits if raw == 0 else (raw & -raw).bit_length() - 1
+        else:
+            b = values[1]
+            if name in {"int.rotate_left", "int.rotate_right"}:
+                if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
+                count = b if name == "int.rotate_left" else (bits - b) % bits
+                result = ((raw << count) | (raw >> (bits - count))) & mask
+            elif name == "int.wrapping_shift_left":
+                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                result = (raw << b) & mask
+            else:
+                a = values[0]
+                result = (a + b if name == "int.wrapping_add" else a - b if name == "int.wrapping_sub" else a * b) & mask
+        if type_name.startswith("i") and result >> (bits - 1): result -= 1 << bits
         return result
 
     def read_into(self, target, raw):
@@ -846,6 +1054,9 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
+        if name == "arena_from_address":
+            # The interpreter has no memory at a raw address.
+            return Result(error="allocation failed")
         if name in {"read_host_file", "allocator_read_host_file"}:
             path = bytes(self.expr(args[-1]))
             if 0 in path: return Result(error="file open failed")
@@ -1139,7 +1350,10 @@ class Interpreter:
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = [self.expr(arg) for arg in args]
-            return (a + b if name == "wrapping_add" else a * b) & 0xFFFFFFFFFFFFFFFF
+            width = _WRAP_BITS.get(self.resolve(n.attrs["resolved"]).name, 64) if name == "wrapping_add" else 64
+            value = (a + b if name == "wrapping_add" else a * b) & ((1 << width) - 1)
+            signed = name == "wrapping_add" and self.resolve(n.attrs["resolved"]).name.startswith("i")
+            return value - (1 << width) if signed and value >> (width - 1) else value
         if name in {"f64_to_bits", "f32_to_bits"}:
             fmt = "<d" if name == "f64_to_bits" else "<f"
             return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
@@ -1181,6 +1395,16 @@ class Interpreter:
                 bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
             elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
             else: bindings[p.value] = Cell(copy.deepcopy(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg)))
+        if self.__dict__.get("_raw_allocations"):
+            # Raw pointers exist, so record this call's checked loans (R035).
+            loans = [(bindings[p.value], bool(p.attrs["mutable"])) for p in fn.attrs["params"]
+                     if p.value in bindings and p.attrs["type"].name != "slice"
+                     and (p.attrs["mutable"] or p.attrs.get("readonly"))]
+            if loans:
+                stack = self.__dict__.setdefault("_raw_loans", [])
+                stack.append((self.depth, loans))
+                try: return self.invoke(fn, bindings, mapping)
+                finally: stack.pop()
         return self.invoke(fn, bindings, mapping)
     def format(self, value, ty):
         ty=self.resolve(ty)
