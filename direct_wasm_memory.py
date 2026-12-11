@@ -13,7 +13,8 @@ from liveness import expression_children
 from bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
-                          call_result_facts, callee_result_bounds, call_index_proven)
+                          call_result_facts, callee_result_bounds, call_index_proven, is_floor, only_lowers,
+                          length_fact, descriptor_untouched)
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
@@ -496,6 +497,15 @@ class MemoryEmitter(FunctionEmitter):
                 address = self.slot(ty)
                 self.env[p.value] = address
                 self.setup += self.write(address, local_get(i), ty)
+                if (ty.name == "slice" and not p.attrs.get("readonly") and not self.owns(ty)
+                        and p.attrs["binding"] in loop_slices and p.attrs["binding"] not in self.address_taken
+                        and descriptor_untouched(fn, p.attrs["binding"])):
+                    # Only element accesses and `.len` use the binding, so the
+                    # copied descriptor never changes: hold its fields in locals.
+                    data, length = self.local(Ty("u32")), self.local(Ty("usize"))
+                    self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
+                    self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+                    self.slice_fields[p.attrs["binding"]] = (data, length)
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
@@ -2636,7 +2646,9 @@ class MemoryEmitter(FunctionEmitter):
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
         written = self.may_write_index
-        self.proven = {fact for fact in self.proven if not written(n, fact[1])}
+        # An upper bound survives a statement that only lowers its index.
+        self.proven = {fact for fact in self.proven if not written(n, fact[1])
+                       or (not is_floor(fact) and only_lowers(n, fact[1], self.fact_blockers))}
         self.remaining = {key: span for key, span in self.remaining.items() if not written(n, span[1])}
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
                                   if not written(n, key[1])}
@@ -2655,6 +2667,9 @@ class MemoryEmitter(FunctionEmitter):
         results = call_result_facts(n, self.slice_fields, self.result_below_parameters) if self.slice_fields else set()
         self.proven = set(facts_after_statement(n, saved | learned | stepped | results, self.slice_fields,
                                                 self.remaining, written))
+        length = length_fact(n, self.slice_fields)
+        if length is not None and length[1] not in self.fact_blockers:
+            self.proven.add(length)
         alias = remaining_alias(n, self.slice_fields)
         if alias is not None:
             self.remaining[n.attrs["binding"]] = alias
@@ -2667,9 +2682,12 @@ class MemoryEmitter(FunctionEmitter):
         parsed = view_index_proven(self.proven, source.attrs.get("binding"), index)
         if parsed is None:
             return None
-        # `index + offset < len` holds, so the checked addition cannot overflow.
+        # `index + offset < len` holds, so the checked addition cannot overflow;
+        # a negative offset comes with a floor that rules out the wrap.
         name, offset = parsed
         code = self.index_value(name)
+        if offset < 0:
+            return code + const(-offset, "i64") + OP["i64.sub"]
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
     @staticmethod

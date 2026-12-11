@@ -595,9 +595,12 @@ it names (`may_write`: assignment, `mut` lending, address capture), so a
 fact never survives a write it cannot see.
 
 Index proofs (Direct Wasm, `direct_wasm_memory.py`) record `(view, i, k)`,
-meaning `i + k < view.len`, for a usize local `i` and a cached stable view
-whose length cannot change in the function; or `(("limit", L), i, 0)`,
-meaning `i < L`.
+meaning `i + k < view.len` (`k = -1` for `i <= view.len`), for a usize
+local `i` and a cached stable view whose length cannot change in the
+function; `(("limit", L), i, 0)`, meaning `i < L`; or
+`(("lower", L), i, 0)`, meaning `i >= L`. A mutable slice parameter used
+only for element access and `.len` is a stable view: its elements may
+change, its descriptor cannot.
 
 - Dominating length tests (`bound_facts`): a condition `i < s.len`,
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`
@@ -631,6 +634,16 @@ meaning `i < L`.
   facts enter the body only after the condition held in that iteration.
 - Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
   cannot overflow, because the result is at most a length.
+- Floors and descending indexes: `L < i`, `L <= i` (L ≥ 1) or `j + L < i`
+  with `j` a usize records `i >= L + 1` (`i >= L`) in the guarded region.
+  `mut i = s.len` or `i = s.len` records `(s, i, -1)`. `s[i - c]` with
+  `c >= 1` is then unchecked, with no subtraction check either, under
+  `i >= L` with `L >= c` and `(s, i, k)` with `k >= -c`. `i += k` keeps a
+  floor; `i -= k` lowers it by `k`.
+- Lowering writes: an upper fact (a length or limit fact, not a floor)
+  survives a statement whose only writes of `i` are checked usize
+  `i -= x`, since each either lowers `i` or traps. A loop that only counts
+  down therefore keeps `i <= s.len` from before the loop.
 
 Slab brand proofs (all compiled backends; `origins.py` `Brands`, marked
 `proof="slab-brand"` on the IR index node, checked by `ir_verify.py`) record
