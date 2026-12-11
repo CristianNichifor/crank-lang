@@ -1,0 +1,79 @@
+error ParseError {
+    Empty = "empty input",
+    BadDigit,
+    TooLong,
+}
+
+type Pair { low: u32, high: u64 }
+
+fn pick(n: u32) -> ParseError {
+    if n == 0 { return ParseError.Empty() }
+    if n == 1 { return ParseError.BadDigit() }
+    return ParseError.TooLong()
+}
+
+fn raised(n: u32) -> ParseError!u64 {
+    let wide: u64 = 1000000000000
+    if n > 2 { return wide + n as u64 }
+    let kind = pick(n)
+    return fail(kind)
+}
+
+fn forwarded(n: u32) -> ParseError!u64 {
+    let value = try raised(n)
+    return value + 1
+}
+
+fn pair(n: u32) -> ParseError!Pair {
+    if n == 0 { return fail(pick(1)) }
+    let high = try forwarded(n)
+    return Pair {low: n, high: high}
+}
+
+fn low(n: u32) -> ParseError!u32 {
+    let p = try pair(n)
+    return p.low
+}
+
+fn nothing(n: u32) -> ParseError!void {
+    let p = try pair(n)
+    if p.low > 100 { return fail(ParseError.TooLong()) }
+    return
+}
+
+fn code(n: u32) -> i32 {
+    let stored = raised(n)
+    if stored == raised(0) { return 1 }
+    if stored == raised(1) { return 2 }
+    if stored == raised(2) { return 3 }
+    if stored == raised(n) { return 0 }
+    return -1
+}
+
+test "typed results keep their code in storage" {
+    assert_eq(code(0), 1)
+    assert_eq(code(1), 2)
+    assert_eq(code(2), 3)
+    assert_eq(code(9), 0)
+    assert_eq(forwarded(5) catch 0, 1000000000006)
+    assert_eq(forwarded(1) catch 7, 7)
+    assert_eq(low(4) catch 0, 4)
+    assert_eq(low(0) catch 99, 99)
+    assert_eq(low(2) catch 98, 98)
+}
+
+fn main() -> i32 {
+    print(code(0))
+    print(code(1))
+    print(code(2))
+    print(code(9))
+    print(forwarded(5) catch 0)
+    print(forwarded(1) catch 7)
+    print(low(4) catch 0)
+    print(low(0) catch 99)
+    print(low(2) catch 98)
+    nothing(3) catch print(1)
+    nothing(0) catch print(2)
+    nothing(200) catch print(3)
+    return 0
+}

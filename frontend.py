@@ -221,7 +221,7 @@ class Ty:
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
         if self.size == "id": return f"Id({self.elem})"
         if self.size in {"task.Cancel", "time.Clock"}: return self.size
-        if self.name == "error": return f"!{self.elem}"
+        if self.name == "error": return f"{self.size or ''}!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.name == "fn" and self.size == "own": return f"own fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
         if self.name == "fn": return f"fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
@@ -984,6 +984,7 @@ class Parser:
         return t
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
+        if self.t.text == "error": raise Fault("E002", "error is a reserved word", self.t)
         return self.take()
     def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
@@ -1039,6 +1040,7 @@ class Parser:
             while self.accept(","): args.append(self.typ())
             self.expect(")")
             return Ty(name, args=tuple(args))
+        if self.accept("!"): return Ty("error", self.typ(), Ty(name))
         return Ty(name)
     def type_parameters(self):
         parameters = []
@@ -1064,7 +1066,7 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "pub", "type", "enum", "context", "test", "module", "import", "keypolicy", "const", "trait", "impl"}: self.take()
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "pub", "type", "enum", "error", "context", "test", "module", "import", "keypolicy", "const", "trait", "impl"}: self.take()
         exports = {}
         if any(n.kind in _MODULE_CONSTANT_KINDS for n in nodes):
             nodes = resolve_aliases_and_constants(nodes, self.diagnostics, exports)
@@ -1102,6 +1104,27 @@ class Parser:
                 n.attrs["export_core"] = True
                 if pub: n.attrs["pub_package"] = True
             return n
+        if t.text == "error":
+            # An error enum: payload-free variants with optional static messages.
+            name = self.ident().text
+            self.expect("{"); variants = []; seen = set(); messages = set()
+            while self.t.text != "}" and self.t.kind != "eof":
+                v = self.ident()
+                if self.t.text == "(": raise Fault("E310", "Error enum variants cannot carry a payload", v)
+                if v.text in seen: raise Fault("E310", f"Duplicate error variant {v.text}", v)
+                seen.add(v.text); message = f"{name}.{v.text}"
+                if self.accept("="):
+                    literal = self.expr(record=False)
+                    if literal.kind != "literal" or type(literal.value) is not str:
+                        raise Fault("E310", "An error variant message must be a string literal", v)
+                    message = literal.value
+                if message in messages: raise Fault("E310", f"Duplicate error message {message!r}", v)
+                messages.add(message)
+                variants.append(Node("variant_decl",v,v.text,attrs={"type":VOID,"message":message}))
+                self.accept(","); self.accept(";")
+            self.expect("}")
+            if not 1 <= len(variants) <= 65535: raise Fault("E310", "An error enum declares 1 to 65535 variants", t)
+            return Node("enum",t,name,variants,{"error_enum":True})
         if t.text == "enum":
             name = self.ident().text
             attrs = self.type_parameters()
@@ -1573,6 +1596,15 @@ class Binding:
     # The declaring node, recorded only for an index sink (editor tooling).
     site: object = field(default=None, compare=False, repr=False)
 
+def error_messages(records, ty):
+    """Static messages of the error enum of E!T, indexed by code - 1; None for !T."""
+    if ty.name != "error" or ty.size is None: return None
+    return [variant.attrs["message"] for variant in records[ty.size.name].children]
+
+def entry_result(ty):
+    """main returns void, i32, or an error union of either."""
+    return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
+
 class Checker:
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
                  _owned_generic_data=False):
@@ -1624,6 +1656,13 @@ class Checker:
         # return_annotation(token, name, declarations); the compiler never does.
         self.index_sink = None
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def error_enum(self, ty, node):
+        """The declaration behind the E of a typed union E!T; None for !T."""
+        if not ty.size: return None
+        declaration = self.records.get(ty.size.name)
+        if declaration is None or not declaration.attrs.get("error_enum"):
+            self.fail("E313", f"{ty.size} is not an error enum", node, "Declare it with error Name { ... }, or use !T.")
+        return declaration
     def index_declaration(self, name, binding, site):
         """Report a binding's declaring node to the index sink.
 
@@ -1831,6 +1870,7 @@ class Checker:
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
     def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
+        if ty.name == "error" and ty.size: self.error_enum(ty, node)
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
                 self.fail("E172", "Borrowed results cannot be nested or stored in value types", node)
@@ -2309,6 +2349,14 @@ class Checker:
                 self._disjoint_iteration_names = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
+                if self.ret.name == "error" and self.ret.size:
+                    try:
+                        self.error_enum(self.ret, n)
+                        if n.kind == "fn" and n.attrs.get("export"):
+                            # The public C and Wasm ABI carries scalars only.
+                            self.diagnostics.append(Fault("E317", f"An exported function cannot return {self.ret}", n.token,
+                                "Errors do not cross the C boundary; export a scalar adapter that catches the error.").diagnostic)
+                    except Fault as e: self.diagnostics.append(e.diagnostic); self.ret = Ty("error", self.ret.elem)
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
                 if n.attrs.get("bounds") and self.trait_dispatch:
@@ -2735,7 +2783,7 @@ class Checker:
                 self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
                           "Copy the elements into owned storage inside the unsafe block.")
             if n.children: self.expect_type(self.ret, got, n.children[0])
-            elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
+            elif self.ret != VOID and (self.ret.name != "error" or self.ret.elem != VOID): self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind == "expr" and self.sequence_ptr_write(n):
             self.stmt(n)
         elif n.kind in {"expr", "defer"}:
@@ -3080,6 +3128,9 @@ class Checker:
             if n.value == "try":
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
                 if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
+                if ty.size != self.ret.size:
+                    self.fail("E311", f"try would change the error type from {ty.size or 'a string'} to {self.ret.size or 'a string'}", n,
+                              "Handle the error with catch and fail with a value of the function's own error type.")
                 return ty.elem
             ty = self.read_through(source, ty)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
@@ -3851,8 +3902,16 @@ class Checker:
                     self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
                 self.expect_type(types[0], types[1], args[1]); return VOID
             if name == "fail" and len(args) == 1:
-                self.expect_type(STRING, types[0], args[0])
                 if self.ret.name != "error": self.fail("E151", "fail requires an error-returning function", n)
+                given = self.records.get(types[0].name)
+                if self.ret.size:
+                    declaration = self.error_enum(self.ret, n)
+                    if types[0] != self.ret.size:
+                        self.fail("E312", f"fail expects a value of {self.ret.size}, found {types[0]}", args[0])
+                    return self.ret
+                if given is not None and given.attrs.get("error_enum"):
+                    self.fail("E312", f"fail expects a string in a function returning {self.ret}, found {types[0]}", args[0])
+                self.expect_type(STRING, types[0], args[0])
                 return self.ret
             if name == "sqrt" and len(args) == 1:
                 self.expect_type(FLOAT, types[0], args[0]); return FLOAT

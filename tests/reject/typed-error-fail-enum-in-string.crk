@@ -1,0 +1,4 @@
+// expect: E312
+error A { X }
+fn f() -> !i32 { return fail(A.X()) }
+fn main() -> i32 { return f() catch 0 }

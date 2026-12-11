@@ -1,0 +1,5 @@
+// expect: E311
+error A { X }
+fn f() -> !i32 { return fail("x") }
+fn g() -> A!i32 { return try f() }
+fn main() -> i32 { return g() catch 0 }

@@ -257,6 +257,10 @@ class BackendLayouts:
             if ty.name == 'buffer':
                 fields += (Field('capacity', SCALARS['u64']),)
             return Struct(fields)
+        if ty.name == 'error' and ty.size is not None:
+            # Typed union: the flag word holds the error code, 0 for success.
+            return Struct((Field('failed', SCALARS['u32']),
+                           Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))))
         if ty.name == 'error':
             return Struct((Field('failed', C_INT), Field('error', Reference(Ty('str'))),
                            Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))))
