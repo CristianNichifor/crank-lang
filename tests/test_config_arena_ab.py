@@ -1,6 +1,8 @@
 """Paired config-arena A/B harness: schedule, shared hosts and guest trace checks."""
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import benchmark_config_arena_ab as ab
 
@@ -31,6 +33,59 @@ class ScheduleTests(unittest.TestCase):
         snapshots['candidate']['sources']['wasm-runtime.mjs'] = 'y'
         with self.assertRaises(AssertionError):
             ab.changed_sources(snapshots)
+
+    def test_host_adapter_may_only_change_env_imports(self):
+        base = 'head\n  const imports = {env: {\n    read() {},\n  }};\ntail\n'
+        added = base.replace('    read() {},\n', '    read() {},\n    file_open() {},\n')
+        self.assertTrue(ab.imports_only_changed(base, added))
+        self.assertTrue(ab.imports_only_changed(base, base.replace('    read() {},\n', '')))
+        self.assertTrue(ab.imports_only_changed(base, base.replace('read() {}', 'read(a) { return a; }')))
+        self.assertFalse(ab.imports_only_changed(base, base.replace('tail', 'tail2')))
+        self.assertFalse(ab.imports_only_changed(base, base.replace('  }};', '  }, x};')))
+        self.assertFalse(ab.imports_only_changed(base, base + 'extra\n'))
+        with tempfile.TemporaryDirectory() as folder:
+            trees = {v: Path(folder) / v for v in ab.VARIANTS}
+            for variant, text in zip(ab.VARIANTS, (base, added)):
+                trees[variant].mkdir()
+                (trees[variant] / 'wasm-runtime.mjs').write_text(text)
+            same = {name: 'x' for name in ab.SHARED}
+            snapshots = {'baseline': {'sources': dict(same)},
+                         'candidate': {'sources': {**same, 'wasm-runtime.mjs': 'y'}}}
+            self.assertEqual(ab.changed_sources(snapshots, trees), ['wasm-runtime.mjs'])
+            (trees['candidate'] / 'wasm-runtime.mjs').write_text(base + 'extra\n')
+            with self.assertRaises(AssertionError):
+                ab.changed_sources(snapshots, trees)
+
+    def test_workload_may_only_change_its_io_binding(self):
+        base = ('import core.owned_list.{List}\n\nfn work() -> i32 {\n    return 1\n}\n\n'
+                'fn main() -> !i32 {\n    with IO = IO {} {\n        return work()\n    }\n}\n')
+        host = (base.replace('{List}\n', '{List}\nimport core.host.{Host, stdio}\n')
+                .replace('fn main()', 'fn main(host: Host)').replace('IO {} {', 'stdio(host) {'))
+        self.assertTrue(ab.entry_only_changed(base, host))
+        self.assertTrue(ab.entry_only_changed(base, host.replace('stdio(host)', 'core.host.stdio(host)')))
+        for changed in (host.replace('return 1', 'return 2'), host.replace('return work()', 'return 1'),
+                        host.replace('stdio(host) {', 'stdio(warm(host)) {'),
+                        host.replace('fn work()', 'fn main()'), host + 'fn extra() {}\n'):
+            with self.subTest(changed=changed):
+                self.assertFalse(ab.entry_only_changed(base, changed))
+        with tempfile.TemporaryDirectory() as folder:
+            trees = {v: Path(folder) / v for v in ab.VARIANTS}
+            for variant, text in zip(ab.VARIANTS, (base, host)):
+                (trees[variant] / 'examples').mkdir(parents=True)
+                (trees[variant] / ab.WORKLOAD).write_text(text)
+            same = {name: 'x' for name in ab.SHARED}
+            snapshots = {'baseline': {'sources': dict(same)},
+                         'candidate': {'sources': {**same, ab.WORKLOAD: 'y'}}}
+            self.assertEqual(ab.changed_sources(snapshots, trees), [ab.WORKLOAD])
+            (trees['candidate'] / ab.WORKLOAD).write_text(host.replace('return 1', 'return 2'))
+            with self.assertRaises(AssertionError):
+                ab.changed_sources(snapshots, trees)
+
+    def test_workload_calls_keep_only_the_workload_module(self):
+        counts = {'raw': {'calls': {'examples.config-arena-report.main': 1,
+                                    'examples.config-arena-report.emit': 1, 'core.host.stdio': 1}}}
+        self.assertEqual(ab.workload_calls(counts), {'examples.config-arena-report.main': 1,
+                                                     'examples.config-arena-report.emit': 1})
 
 
 class GuestTraceTests(unittest.TestCase):
