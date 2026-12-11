@@ -9,7 +9,7 @@ from frontend import (
 )
 
 
-PROFILES = ("hosted", "freestanding")
+PROFILES = ("hosted", "bounded", "freestanding")
 _PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits", "view",
                     "closure_env_address", "closure_env_read"} | NUMERIC_INTRINSICS
 _ALLOCATION_INTRINSICS = {
@@ -29,6 +29,24 @@ def validate_profile(profile, target):
         raise ValueError(f"Unknown resource profile: {profile}")
     if profile == "freestanding" and target not in {"wasm", "native"}:
         raise ValueError("The freestanding profile requires --target wasm or --target native")
+
+
+def validate_memory_bound(profile, memory_limit, wasm_memory_pages=None):
+    """E810: bounded is the hosted allocator under --memory-limit, so it needs one."""
+    if profile != "bounded":
+        return
+    if wasm_memory_pages is not None:
+        raise ValueError("E810 the bounded profile takes --memory-limit, not --wasm-memory-pages, "
+                         "which fixes pages with no byte accounting")
+    if memory_limit is None:
+        raise ValueError("E810 the bounded profile requires --memory-limit, e.g. --memory-limit 64MiB")
+    validate_memory_limit(memory_limit)
+
+
+def emitted_profile(profile):
+    """The profile the emitters see: bounded emits the hosted runtime, and the
+    --memory-limit accounting it requires is what bounds it."""
+    return "hosted" if profile == "bounded" else profile
 
 
 def validate_wasm_memory_pages(pages, target):
@@ -101,6 +119,97 @@ def validate_memory_limit(limit):
         raise ValueError("--memory-limit must be a positive byte count below 2^63")
 
 
+def _call_chain(parents, name, callee=None):
+    """Entry point -> ... -> name (-> callee): how a rejected function is reached."""
+    chain = [name]
+    while parents.get(chain[-1]) is not None:
+        chain.append(parents[chain[-1]])
+    chain.reverse()
+    if callee is not None:
+        chain.append(callee)
+    return " -> ".join(chain)
+
+
+# base: files that must reach no OS, libc or system-heap intrinsic, by
+# collection name and path from the repository root (docs/COLLECTIONS.md).
+# base:pool and base:fixed_buffers still allocate from the system heap; each
+# joins this table once it takes its storage from an allocator parameter.
+CHECKED_BASE_MODULES = {"base:views": "core/views.crk", "base:atomic": "base/atomic.crk",
+                "base:iter": "base/iter.crk", "base:wrapping": "base/wrapping.crk"}
+PENDING_BASE_MODULES = {"base:pool": "core/pool.crk", "base:fixed_buffers": "core/fixed_buffers.crk"}
+_REGION_INTRINSICS = {"arena_reserve", "arena_remaining", "arena_reset"}
+
+
+def hosted_intrinsics():
+    """Intrinsics backed by the OS, libc or the system heap: what base: may not reach."""
+    return ((_ALLOCATION_INTRINSICS - _REGION_INTRINSICS) | BUFFER_INDEXED_MUTATION_INTRINSICS
+            | BYTEBUF_INTRINSICS | _HOST_INTRINSICS | {"buffer_capacity"})
+
+
+def check_base_modules(ir, base_modules=None):
+    """E740: reject a base: function whose call graph reaches a hosted intrinsic.
+
+    Every build runs it under every profile; a program that compiles no base:
+    function pays one pass over its function table. E740 is the first code of
+    the base-profile block E740-E749."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent
+    table = CHECKED_BASE_MODULES if base_modules is None else base_modules
+    names = {str((root / path).resolve()): name for name, path in table.items()}
+
+    resolved = {"": None}
+
+    def owner(name):
+        token_file = str(getattr(ir.functions[name].token, "file", "") or "")
+        if token_file not in resolved:
+            resolved[token_file] = names.get(str(Path(token_file).resolve()))
+        return resolved[token_file]
+
+    starts = [name for name in ir.functions if owner(name) is not None]
+    if not starts:
+        return
+    hosted = hosted_intrinsics()
+    # A visit is (function, base module it runs on behalf of); the program
+    # roots come first so a chain starts at the entry point when one calls in.
+    roots = dict.fromkeys([*(["main"] if "main" in ir.functions else []),
+                           *(fn.value for fn in ir.tests), *ir.exports.values()])
+    pending = [(name, owner(name)) for name in roots if name in ir.functions]
+    unrooted = [(name, owner(name)) for name in reversed(starts)]
+    parents = dict.fromkeys(pending)
+    index = 0
+    while index < len(pending) or unrooted:
+        if index == len(pending):
+            # A base function no entry point calls is still checked.
+            visit = unrooted.pop()
+            if visit in parents:
+                continue
+            parents[visit] = None
+            pending.append(visit)
+        visit = pending[index]
+        index += 1
+        name, module = visit
+        nodes = list(reversed(ir.functions[name].children))
+        while nodes:
+            node = nodes.pop()
+            if node.kind == "call":
+                callee, _ = ir.call_parts(node)
+                if callee in ir.functions:
+                    target = (callee, module or owner(callee))
+                    if target not in parents:
+                        parents[target] = visit
+                        pending.append(target)
+                elif module is not None and callee in hosted:
+                    chain = [callee]
+                    while visit is not None:
+                        chain.append(visit[0])
+                        visit = parents[visit]
+                    raise Fault("E740", f"{module} must stay freestanding but reaches hosted intrinsic "
+                                f"{callee}; call chain: {' -> '.join(reversed(chain))}", node.token)
+            nodes.extend(reversed([
+                *expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ()),
+            ]))
+
+
 def has_wasm_evidence(output):
     return (output / PROFILE_ARTIFACT).exists() or (output / MEMORY_ARTIFACT).exists()
 
@@ -118,11 +227,13 @@ def prepare_freestanding(ir):
     ])
     pending = list(roots)
     reachable = set(roots)
+    parents = dict.fromkeys(roots)
     checked_types = set()
     used_records = set()
 
-    def reject(node, detail):
-        raise Fault("P001", f"Freestanding profile: {detail} in reachable function {fn.value}", node.token)
+    def reject(node, detail, callee=None):
+        raise Fault("P001", f"Freestanding profile: {detail} in reachable function {fn.value}"
+                    f"; call chain: {_call_chain(parents, fn.value, callee)}", node.token)
 
     def check_type(ty, node):
         types = [ty]
@@ -160,19 +271,20 @@ def prepare_freestanding(ir):
                 if callee in ir.functions:
                     if callee not in reachable:
                         reachable.add(callee)
+                        parents[callee] = name
                         pending.append(callee)
                 elif callee in _ALLOCATION_INTRINSICS:
-                    reject(node, f"allocation intrinsic {callee} is unavailable")
+                    reject(node, f"allocation intrinsic {callee} is unavailable", callee)
                 elif callee in BUFFER_INDEXED_MUTATION_INTRINSICS:
-                    reject(node, f"buffer mutation intrinsic {callee} is unavailable")
+                    reject(node, f"buffer mutation intrinsic {callee} is unavailable", callee)
                 elif callee in BYTEBUF_INTRINSICS:
-                    reject(node, f"ByteBuf intrinsic {callee} is unavailable")
+                    reject(node, f"ByteBuf intrinsic {callee} is unavailable", callee)
                 elif callee == "buffer_capacity":
-                    reject(node, "buffer capacity inspection is unavailable")
+                    reject(node, "buffer capacity inspection is unavailable", callee)
                 elif callee in _HOST_INTRINSICS:
-                    reject(node, f"host intrinsic {callee} is unavailable")
+                    reject(node, f"host intrinsic {callee} is unavailable", callee)
                 elif callee not in _PURE_INTRINSICS:
-                    reject(node, f"intrinsic {callee} has no freestanding effect contract")
+                    reject(node, f"intrinsic {callee} has no freestanding effect contract", callee)
             for key in ("type", "resolved"):
                 ty = node.attrs.get(key)
                 if isinstance(ty, Ty):
@@ -198,6 +310,7 @@ def _prepare_fixed_regions(ir):
     roots = dict.fromkeys([*(["main"] if "main" in ir.functions else []),
                            *(fn.value for fn in ir.tests), *ir.exports.values()])
     pending, reachable, nodes_by_function = list(roots), set(roots), {}
+    parents = dict.fromkeys(roots)
     found = False
     for name in pending:
         nodes, stack = [], list(reversed(ir.functions[name].children))
@@ -207,14 +320,15 @@ def _prepare_fixed_regions(ir):
                 callee, _ = ir.call_parts(node)
                 found |= callee in {"arena_from_slice", "arena_from_address"}
                 if callee in ir.functions and callee not in reachable:
-                    reachable.add(callee); pending.append(callee)
+                    reachable.add(callee); parents[callee] = name; pending.append(callee)
             stack.extend(reversed([*expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ())]))
         nodes_by_function[name] = nodes
     if not found: return None
     used_records, checked = set(), set()
     current = None
     def reject(node, detail):
-        raise Fault("P001", f"Freestanding fixed-region profile: {detail} in reachable function {current.value}", node.token)
+        raise Fault("P001", f"Freestanding fixed-region profile: {detail} in reachable function {current.value}"
+                    f"; call chain: {_call_chain(parents, current.value)}", node.token)
     def check_type(ty, node):
         stack = [ty]
         while stack:
@@ -482,6 +596,39 @@ def write_profile_evidence(output, backend, reachability, binary, verified):
         "target": "wasm", "wasm_backend": backend, **reachability,
         "wasm": {**verified, **runtime, "sha256": sha256(binary).hexdigest()},
     }
+    artifact.write_text(json.dumps(evidence, indent=2) + "\n")
+    return artifact
+
+
+# What --memory-limit bounds on each target, recorded so the native bound,
+# which is weaker, is never read as equal to the Wasm one.
+BOUND_SCOPE = {
+    "native": "live heap bytes, each block rounded up to 16; stack and static data are outside the bound",
+    "wasm": "live heap bytes, each block rounded up to 16, inside fixed linear memory "
+            "(static data, stack and heap) of the recorded page count",
+}
+
+
+def write_bounded_evidence(output, *, target, memory_limit, artifacts, wasm_backend=None):
+    """module.profile.json of a bounded build: profile, providers, bound and artifact hashes."""
+    from pathlib import Path
+    output = Path(output)
+    hashes = {}
+    for path in artifacts:
+        path = Path(path)
+        if path.name not in {PROFILE_ARTIFACT, MEMORY_ARTIFACT} and path.is_file():
+            hashes[path.name] = sha256(path.read_bytes()).hexdigest()
+    targets = ["native", "wasm"] if target == "both" else [target]
+    bound = {"bytes": memory_limit, "covers": {name: BOUND_SCOPE[name] for name in targets}}
+    wasm = output / "module.wasm"
+    if "wasm" in targets and wasm.is_file():
+        bound["wasm_pages"] = wasm_initial_pages(wasm.read_bytes())
+    evidence = {
+        "format": "unified.resource-profile.v1", "profile": "bounded", "targets": targets,
+        **({"wasm_backend": wasm_backend} if wasm_backend is not None else {}),
+        "providers": ["system"], "memory_bound": bound, "artifacts": dict(sorted(hashes.items())),
+    }
+    artifact = output / PROFILE_ARTIFACT
     artifact.write_text(json.dumps(evidence, indent=2) + "\n")
     return artifact
 

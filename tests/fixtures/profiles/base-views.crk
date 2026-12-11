@@ -1,0 +1,10 @@
+import "base:views"
+
+export fn probe() -> usize {
+    mut data = [4]u8 {32, 65, 66, 32}
+    return views.trim_ascii(data[0..4]).len
+}
+
+test "trim drops the outer spaces" {
+    assert_eq(probe(), 2)
+}

@@ -1,0 +1,7 @@
+// expect: E740 when base_leak.crk is listed as a base: module
+import "project:base_leak"
+
+fn main() -> !i32 {
+    print(try base_leak.padded(3))
+    return 0
+}

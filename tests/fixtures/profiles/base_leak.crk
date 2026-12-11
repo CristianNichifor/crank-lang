@@ -1,0 +1,6 @@
+fn reserve(count: usize) -> !usize {
+    let storage = try buffer_fill(count, 0 as u8)
+    return storage.len
+}
+
+export fn padded(count: usize) -> !usize { return try reserve(count + 1) }
