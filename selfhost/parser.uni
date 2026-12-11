@@ -1,7 +1,7 @@
 module selfhost.parser
 
 import lexer.{Token, lex}
-import core.owned_list.{List, with_capacity, push, len, as_slice}
+import "core:owned_list"
 
 export type Node {
     kind: u8
@@ -22,8 +22,8 @@ export type ParseResult {
     error_end: usize
     error_line: usize
     error_col: usize
-    nodes: List(Node)
-    edges: List(usize)
+    nodes: owned_list.List(Node)
+    edges: owned_list.List(usize)
     root: usize
 }
 
@@ -32,8 +32,8 @@ type State {
     failed: bool
     error_code: u8
     error_token: usize
-    nodes: List(Node)
-    edges: List(usize)
+    nodes: owned_list.List(Node)
+    edges: owned_list.List(usize)
 }
 
 fn trivia(kind: u8) -> bool { return kind == 0 or kind == 1 or kind == 2 }
@@ -144,20 +144,20 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
 
 fn append_node(state: mut State, kind: u8, token_index: usize, aux_token_index: usize,
     value_code: usize, value_type: u8, first_child: usize, child_count: usize) -> !usize {
-    if len(Node, mut state.nodes) >= 65536 {
+    if owned_list.len(Node, mut state.nodes) >= 65536 {
         mark_error(mut state, 4, token_index)
         return 0
     }
-    let index = len(Node, mut state.nodes)
-    try push(Node, mut state.nodes, Node { kind: kind, token_index: token_index,
+    let index = owned_list.len(Node, mut state.nodes)
+    try owned_list.push(Node, mut state.nodes, Node { kind: kind, token_index: token_index,
             aux_token_index: aux_token_index, value_code: value_code, type_code: value_type,
             first_child: first_child, child_count: child_count })
     return index
 }
 
 fn append_edge(state: mut State, child: usize, token_index: usize) -> !void {
-    if len(usize, mut state.edges) >= 65536 { mark_error(mut state, 4, token_index); return }
-    try push(usize, mut state.edges, child)
+    if owned_list.len(usize, mut state.edges) >= 65536 { mark_error(mut state, 4, token_index); return }
+    try owned_list.push(usize, mut state.edges, child)
     return
 }
 
@@ -171,7 +171,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     if token.kind == 3 {
         take(tokens, mut state)
         left_kind = 6
-        let edge_pos = len(usize, mut state.edges)
+        let edge_pos = owned_list.len(usize, mut state.edges)
         left = try append_node(mut state, left_kind, token_index, token_index, 0, 0,
             edge_pos, 0)
     } else if token.kind == 5 and (is_text(source, tokens, token_index, 288230377853907572) or is_text(source, tokens, token_index, 360288405917819238)) {
@@ -180,14 +180,14 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
         let truth = is_text(source, tokens, token_index, 288230377853907572)
         mut boolean_value: usize = 0
         if truth { boolean_value = 1 }
-        let edge_pos = len(usize, mut state.edges)
+        let edge_pos = owned_list.len(usize, mut state.edges)
         left = try append_node(mut state, left_kind, token_index, token_index,
             boolean_value, 9,
             edge_pos, 0)
     } else if token.kind == 6 and (is_text(source, tokens, token_index, 72057594037927981) or is_text(source, tokens, token_index, 72057594037927969)) {
         take(tokens, mut state)
         let child = try expr(source, tokens, mut state, 12, depth + 1)
-        let first = len(usize, mut state.edges)
+        let first = owned_list.len(usize, mut state.edges)
         try append_edge(mut state, child, token_index)
         left_kind = 10
         left = try append_node(mut state, left_kind, token_index, token_index, 0, 0, first, 1)
@@ -195,7 +195,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
         take(tokens, mut state)
         left = try expr(source, tokens, mut state, 0, depth + 1)
         expect(source, tokens, mut state, 72057594037927977)
-        let node_view = as_slice(Node, state.nodes)
+        let node_view = owned_list.as_slice(Node, state.nodes)
         if left < node_view.len { left_kind = node_view[left].kind }
     } else if token.kind == 4 or is_text(source, tokens, token_index, 216172782121742964) or
     is_text(source, tokens, token_index, 216172782121416045) or is_text(source, tokens, token_index, 288230377853972333) or
@@ -209,7 +209,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     } else if token.kind == 5 {
         take(tokens, mut state)
         left_kind = 8
-        let edge_pos = len(usize, mut state.edges)
+        let edge_pos = owned_list.len(usize, mut state.edges)
         left = try append_node(mut state, left_kind, token_index, token_index, 0, 0,
             edge_pos, 0)
     } else {
@@ -224,15 +224,15 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
         if is_text(source, tokens, next, 72057594037927976) and 14 >= minimum {
             if left_kind != 8 { mark_error(mut state, 9, next); return left }
             let open = take(tokens, mut state)
-            mut args = try with_capacity(usize, 0)
+            mut args = try owned_list.with_capacity(usize, 0)
             while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
-                if len(usize, mut args) >= 256 {
+                if owned_list.len(usize, mut args) >= 256 {
                     let at_limit = current(tokens, mut state)
                     mark_error(mut state, 4, at_limit)
                     break
                 }
                 let arg = try expr(source, tokens, mut state, 0, depth + 1)
-                try push(usize, mut args, arg)
+                try owned_list.push(usize, mut args, arg)
                 let after = current(tokens, mut state)
                 if is_text(source, tokens, after, 72057594037927980) {
                     take(tokens, mut state)
@@ -240,10 +240,10 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
                 } else { break }
             }
             expect(source, tokens, mut state, 72057594037927977)
-            let first = len(usize, mut state.edges)
+            let first = owned_list.len(usize, mut state.edges)
             try append_edge(mut state, left, open)
-            for arg in as_slice(usize, args) { try append_edge(mut state, arg, open) }
-            let count = len(usize, mut args) + 1
+            for arg in owned_list.as_slice(usize, args) { try append_edge(mut state, arg, open) }
+            let count = owned_list.len(usize, mut args) + 1
             left = try append_node(mut state, 9, open, open, 0, 0, first, count)
             left_kind = 9
             continue
@@ -267,7 +267,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
         if precedence < minimum { break }
         take(tokens, mut state)
         let right = try expr(source, tokens, mut state, precedence + 1, depth + 1)
-        let first = len(usize, mut state.edges)
+        let first = owned_list.len(usize, mut state.edges)
         try append_edge(mut state, left, next)
         try append_edge(mut state, right, next)
         left = try append_node(mut state, 11, next, next, 0, 0, first, 2)
@@ -292,7 +292,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
         }
         expect(source, tokens, mut state, 72057594037927997)
         let value = try expr(source, tokens, mut state, 0, depth + 1)
-        let first = len(usize, mut state.edges)
+        let first = owned_list.len(usize, mut state.edges)
         try append_edge(mut state, value, start)
         let node = try append_node(mut state, 4, name_index, name_index, 0, declared, first, 1)
         let semi = current(tokens, mut state)
@@ -303,10 +303,10 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
         take(tokens, mut state)
         let next = current(tokens, mut state)
         mut count: usize = 0
-        mut first = len(usize, mut state.edges)
+        mut first = owned_list.len(usize, mut state.edges)
         if !is_text(source, tokens, next, 72057594037928061) and !is_text(source, tokens, next, 72057594037927995) and tokens[next].line <= tokens[start].line {
             let value = try expr(source, tokens, mut state, 0, depth + 1)
-            first = len(usize, mut state.edges)
+            first = owned_list.len(usize, mut state.edges)
             try append_edge(mut state, value, start)
             count = 1
         }
@@ -337,7 +337,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
 
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
     let first_token = current(tokens, mut state)
-    mut roots = try with_capacity(usize, 0)
+    mut roots = try owned_list.with_capacity(usize, 0)
     mut count: usize = 0
     while !state.failed and tokens[current(tokens, mut state)].kind != 8 {
         let start = current(tokens, mut state)
@@ -355,8 +355,8 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
         let keyword = take(tokens, mut state)
         let name = identifier(tokens, mut state)
         expect(source, tokens, mut state, 72057594037927976)
-        mut param_nodes = try with_capacity(usize, 0)
-        mut body_nodes = try with_capacity(usize, 0)
+        mut param_nodes = try owned_list.with_capacity(usize, 0)
+        mut body_nodes = try owned_list.with_capacity(usize, 0)
         mut params: usize = 0
         while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
             if params >= 256 {
@@ -374,9 +374,9 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
             let type_index = current(tokens, mut state)
             let code = type_code(source, tokens, type_index, false, mut state)
             take(tokens, mut state)
-            let edge_pos = len(usize, mut state.edges)
+            let edge_pos = owned_list.len(usize, mut state.edges)
             let node = try append_node(mut state, 3, param_name, param_name, 0, code, edge_pos, 0)
-            try push(usize, mut param_nodes, node)
+            try owned_list.push(usize, mut param_nodes, node)
             params += 1
             if is_text(source, tokens, current(tokens, mut state), 72057594037927980) {
                 take(tokens, mut state)
@@ -397,16 +397,16 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
         while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037928061) and
         tokens[current(tokens, mut state)].kind != 8 {
             let statement_node = try statement(source, tokens, mut state, 0)
-            if !state.failed { try push(usize, mut body_nodes, statement_node) }
+            if !state.failed { try owned_list.push(usize, mut body_nodes, statement_node) }
         }
         expect(source, tokens, mut state, 72057594037928061)
-        let body_count = len(usize, mut body_nodes)
-        let params_first = len(usize, mut state.edges)
-        for param in as_slice(usize, param_nodes) { try append_edge(mut state, param, keyword) }
-        for body_node in as_slice(usize, body_nodes) { try append_edge(mut state, body_node, keyword) }
+        let body_count = owned_list.len(usize, mut body_nodes)
+        let params_first = owned_list.len(usize, mut state.edges)
+        for param in owned_list.as_slice(usize, param_nodes) { try append_edge(mut state, param, keyword) }
+        for body_node in owned_list.as_slice(usize, body_nodes) { try append_edge(mut state, body_node, keyword) }
         let fn_node = try append_node(mut state, 2, keyword, name, params, return_code,
             params_first, params + body_count)
-        try push(usize, mut roots, fn_node)
+        try owned_list.push(usize, mut roots, fn_node)
         count += 1
     }
     if !state.failed and count == 0 and tokens[current(tokens, mut state)].kind == 8 {
@@ -414,8 +414,8 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
         mark_error(mut state, 2, empty_token)
     }
     if state.failed { return 0 }
-    let first = len(usize, mut state.edges)
-    for root in as_slice(usize, roots) { try append_edge(mut state, root, first_token) }
+    let first = owned_list.len(usize, mut state.edges)
+    for root in owned_list.as_slice(usize, roots) { try append_edge(mut state, root, first_token) }
     let program = try append_node(mut state, 1, first_token, first_token, 0, 0, first, count)
     return program
 }
@@ -435,7 +435,7 @@ fn direct_error(code: u8, start: usize, end: usize, line_no: usize, column: usiz
     return ParseResult { ok: false, error_code: code, error_token: 18446744073709551615,
         error_span_direct: true, error_start: start, error_end: end,
         error_line: line_no, error_col: column,
-        nodes: try with_capacity(Node, 0), edges: try with_capacity(usize, 0), root: 0 }
+        nodes: try owned_list.with_capacity(Node, 0), edges: try owned_list.with_capacity(usize, 0), root: 0 }
 }
 
 export fn parse(source: []u8) -> !ParseResult {
@@ -450,9 +450,9 @@ export fn parse(source: []u8) -> !ParseResult {
         input_check += 1
     }
     let scanned = try lex(source)
-    let token_view = as_slice(Token, scanned)
+    let token_view = owned_list.as_slice(Token, scanned)
     mut state = State { pos: 0, failed: false, error_code: 0, error_token: 0,
-        nodes: try with_capacity(Node, 32), edges: try with_capacity(usize, 64) }
+        nodes: try owned_list.with_capacity(Node, 32), edges: try owned_list.with_capacity(usize, 64) }
     for token in token_view {
         if state.failed { break }
         if token.kind == 7 {

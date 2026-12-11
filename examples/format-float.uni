@@ -1,13 +1,13 @@
 module tests.format_float_driver
 
-import core.format_float.{append_f64_bits}
+import "core:format_float"
 
 fn render() -> !void using IO {
     let input = try read_stdin()
     mut out = try buffer_reserve(u8, input.len / 8 * 32 + 64)
     mut at: usize = 0
     while at + 8 <= input.len {
-        try append_f64_bits(mut out, load_u64_le(input[0..input.len], at))
+        try format_float.append_f64_bits(mut out, load_u64_le(input[0..input.len], at))
         try buffer_push(mut out, 10 as u8)
         at += 8
     }

@@ -11,7 +11,7 @@ fn text_bytes(text: ref core_text.Text) -> []u8 {
 }
 
 fn payload(entry: ref Entry) -> []u8 {
-    return entry.bytes.view()
+    return view(entry.bytes)
 }
 
 fn work() -> !i32 {
@@ -33,9 +33,9 @@ fn work() -> !i32 {
     assert_eq(owned_list.len_readonly(Entry, entries), 1)
 
     mut arena = try arena(128)
-    let rooted = try arena_text.from_slice(mut arena, [2]u8 {66, 67}.view())
+    let rooted = try arena_text.from_slice(mut arena, view([2]u8 {66, 67}))
     let borrowed = text_bytes(rooted)
-    assert_eq(borrowed, [2]u8 {66, 67}.view())
+    assert_eq(borrowed, view([2]u8 {66, 67}))
     // Both views have ended before transferring the Text's ownership.
     let bytes = core_text.into_bytes(move text)
     assert_eq(bytes[0], 65 as u8)

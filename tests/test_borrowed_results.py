@@ -207,24 +207,24 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_key_map_queries_end_while_stored_key_and_empty_value_borrows_live(self):
         self.compare('''
-            import core.key_map.{Map,new,add,get_ref,get_key_ref,take}
+            import "core:key_map"
             fn hash(key:ref Buffer(u8))->u64{return 0}
-            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return a.view()==b.view()}
+            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return view(a)==view(b)}
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->!i32 {
-                mut map=try new(Buffer(u8),Buffer(u8),Bytes,8)
+                mut map=try key_map.new(Buffer(u8),Buffer(u8),Bytes,8)
                 let a=try buffer_fill(1,1 as u8) let empty=try buffer_reserve(u8,0)
-                try add(Buffer(u8),Buffer(u8),Bytes,mut map,move a,move empty)
+                try key_map.add(Buffer(u8),Buffer(u8),Bytes,mut map,move a,move empty)
                 let b=try buffer_fill(1,2 as u8) let value=try buffer_fill(1,9 as u8)
-                try add(Buffer(u8),Buffer(u8),Bytes,mut map,move b,move value)
+                try key_map.add(Buffer(u8),Buffer(u8),Bytes,mut map,move b,move value)
                 let query=try buffer_fill(1,1 as u8)
-                let found=try get_ref(Buffer(u8),Buffer(u8),Bytes,map,query)
+                let found=try key_map.get_ref(Buffer(u8),Buffer(u8),Bytes,map,query)
                 let other_query=try buffer_fill(1,1 as u8)
-                let key=try get_key_ref(Buffer(u8),Buffer(u8),Bytes,map,other_query)
+                let key=try key_map.get_key_ref(Buffer(u8),Buffer(u8),Bytes,map,other_query)
                 assert_eq(live_allocations(),5)
                 assert_eq(found.len,0) assert_eq(key[0],1 as u8)
                 let final_query=try buffer_fill(1,1 as u8)
-                let owned=try take(Buffer(u8),Buffer(u8),Bytes,mut map,final_query)
+                let owned=try key_map.take(Buffer(u8),Buffer(u8),Bytes,mut map,final_query)
                 assert_eq(owned.len,0)
                 return 71
             }
@@ -233,17 +233,17 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_map_missing_value_is_distinct_from_present_empty_owner(self):
         self.compare('''
-            import core.map.{Map,new,add,get_ref,get_key_ref}
-            import core.text.{as_bytes}
+            import "core:map" as core_map
+            import "core:text"
             fn work()->!i32 {
-                mut map=try new(Buffer(u8),8)
+                mut map=try core_map.new(Buffer(u8),8)
                 let empty=try buffer_reserve(u8,0)
-                try add(Buffer(u8),mut map,[1]u8{97},move empty)
-                let found=try get_ref(Buffer(u8),map,[1]u8{97})
-                let stored_key=try get_key_ref(Buffer(u8),map,[1]u8{97})
-                assert_eq(found.len,0) assert_eq(as_bytes(stored_key),[1]u8{97})
-                let missing=get_ref(Buffer(u8),map,[1]u8{98})
-                let fallback=missing catch try get_ref(Buffer(u8),map,[1]u8{97})
+                try core_map.add(Buffer(u8),mut map,[1]u8{97},move empty)
+                let found=try core_map.get_ref(Buffer(u8),map,[1]u8{97})
+                let stored_key=try core_map.get_key_ref(Buffer(u8),map,[1]u8{97})
+                assert_eq(found.len,0) assert_eq(text.as_bytes(stored_key),[1]u8{97})
+                let missing=core_map.get_ref(Buffer(u8),map,[1]u8{98})
+                let fallback=missing catch try core_map.get_ref(Buffer(u8),map,[1]u8{97})
                 assert_eq(fallback.len,0)
                 return 73
             }
@@ -267,20 +267,20 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_key_set_query_can_drop_while_stored_key_remains_borrowed(self):
         self.compare('''
-            import core.key_set.{Set,create,insert,get_ref,remove}
+            import "core:key_set"
             fn hash(key:ref Buffer(u8))->u64{return 0}
             fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return a.view()==b.view()}
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->!i32 {
-                mut set=try create(Buffer(u8),Bytes,8)
+                mut set=try key_set.create(Buffer(u8),Bytes,8)
                 let key=try buffer_fill(1,7 as u8)
-                assert(try insert(Buffer(u8),Bytes,mut set,move key))
+                assert(try key_set.insert(Buffer(u8),Bytes,mut set,move key))
                 let query=try buffer_fill(1,7 as u8)
-                let stored=try get_ref(Buffer(u8),Bytes,set,query)
+                let stored=try key_set.get_ref(Buffer(u8),Bytes,set,query)
                 assert_eq(live_allocations(),3)
                 assert_eq(stored[0],7 as u8)
                 let again=try buffer_fill(1,7 as u8)
-                assert(remove(Buffer(u8),Bytes,mut set,again))
+                assert(key_set.remove(Buffer(u8),Bytes,mut set,again))
                 return 79
             }
             export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}

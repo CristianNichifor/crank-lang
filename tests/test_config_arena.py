@@ -131,16 +131,16 @@ class ArenaConfigTests(unittest.TestCase):
         # Whole-input validation still owns the parser diagnostic, the
         # slice-keyed map entry points still reject invalid keys, and the
         # owned-key insert the index uses validates its moved buffer.
-        source = '''import core.config_arena.{parse,ParseResult,DiagnosticKind}
-import core.map.{new_in,add_in,set_in,add_bytes_in,get,len}
+        source = '''import "core:config_arena"
+import "core:map"
 fn invalid_utf8()->!void {return fail("invalid UTF-8")}
 fn duplicate()->!void {return fail("duplicate key")}
 fn rejected(space:mut Arena,input:[]u8)->!usize {
-    let parsed=try parse(mut space,input)
+    let parsed=try config_arena.parse(mut space,input)
     match move parsed {
-        ParseResult.Parsed(rows) { return fail("accepted invalid UTF-8") }
-        ParseResult.Invalid(problem) {
-            assert_eq(problem.kind,DiagnosticKind.InvalidUtf8())
+        config_arena.ParseResult.Parsed(rows) { return fail("accepted invalid UTF-8") }
+        config_arena.ParseResult.Invalid(problem) {
+            assert_eq(problem.kind,config_arena.DiagnosticKind.InvalidUtf8())
             assert_eq(problem.start,0)
             assert_eq(problem.end,input.len)
             return 1
@@ -161,19 +161,19 @@ fn work()->!i32 {
     total+=try rejected(mut space,[12]u8 {91,115,93,10,237,160,128,61,34,120,34,10}.view())
     total+=try rejected(mut space,[10]u8 {97,61,34,49,34,10,35,32,226,130}.view())
     total+=try rejected(mut space,[16]u8 {97,61,34,49,34,10,97,61,34,50,34,10,244,144,128,128}.view())
-    mut index=try new_in(usize,mut space,1)
-    assert(add_in(usize,mut space,mut index,[2]u8 {195,40}.view(),1)==invalid_utf8())
-    assert(set_in(usize,mut space,mut index,[1]u8 {128}.view(),2)==invalid_utf8())
+    mut index=try map.new_in(usize,mut space,1)
+    assert(map.add_in(usize,mut space,mut index,[2]u8 {195,40}.view(),1)==invalid_utf8())
+    assert(map.set_in(usize,mut space,mut index,[1]u8 {128}.view(),2)==invalid_utf8())
     let bad=try owned(mut space,195,40,2)
-    assert(add_bytes_in(usize,mut space,mut index,move bad,3)==invalid_utf8())
-    assert_eq(len(usize,mut index),0)
+    assert(map.add_bytes_in(usize,mut space,mut index,move bad,3)==invalid_utf8())
+    assert_eq(map.len(usize,mut index),0)
     let first=try owned(mut space,97,0,1)
-    try add_bytes_in(usize,mut space,mut index,move first,7)
+    try map.add_bytes_in(usize,mut space,mut index,move first,7)
     let again=try owned(mut space,97,0,1)
-    assert(add_bytes_in(usize,mut space,mut index,move again,8)==duplicate())
-    assert(add_in(usize,mut space,mut index,[1]u8 {97}.view(),9)==duplicate())
-    assert_eq(len(usize,mut index),1)
-    assert_eq(try get(usize,mut index,[1]u8 {97}.view()),7)
+    assert(map.add_bytes_in(usize,mut space,mut index,move again,8)==duplicate())
+    assert(map.add_in(usize,mut space,mut index,[1]u8 {97}.view(),9)==duplicate())
+    assert_eq(map.len(usize,mut index),1)
+    assert_eq(try map.get(usize,mut index,[1]u8 {97}.view()),7)
     return total as i32
 }
 export fn probe()->i32 {
@@ -186,28 +186,28 @@ export fn probe()->i32 {
     def test_collection_extraction_and_iteration_keep_arena_dependencies(self):
         helper = helpers.ArenaDomainTests()
         sources = [
-            '''import core.owned_list.{with_capacity_in,push,pop}
+            '''import "core:owned_list"
             fn work()->!void {mut a=try arena(1024)
-                mut list=try with_capacity_in(Buffer(u8),mut a,1)
-                try push(Buffer(u8),mut list,try arena_reserve(mut a,u8,1))
-                let extracted=try pop(Buffer(u8),mut list)
+                mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,1)
+                try owned_list.push(Buffer(u8),mut list,try arena_reserve(mut a,u8,1))
+                let extracted=try owned_list.pop(Buffer(u8),mut list)
                 arena_reset(mut a) print(extracted.len) return}''',
-            '''import core.map.{new_in,add_in,take}
+            '''import "core:map"
             fn work()->!void {mut a=try arena(2048)
-                mut table=try new_in(Buffer(u8),mut a,1)
+                mut table=try map.new_in(Buffer(u8),mut a,1)
                 let child=try arena_reserve(mut a,u8,1)
-                try add_in(Buffer(u8),mut a,mut table,[1]u8{97},move child)
-                let extracted=try take(Buffer(u8),mut table,[1]u8{97})
+                try map.add_in(Buffer(u8),mut a,mut table,[1]u8{97},move child)
+                let extracted=try map.take(Buffer(u8),mut table,[1]u8{97})
                 arena_reset(mut a) print(extracted.len) return}''',
-            '''import core.arena_text.{from_slice}
-            import core.text.{into_bytes}
+            '''import "core:arena_text"
+            import "core:text" as core_text
             fn work()->!void {mut a=try arena(128)
-                let text=try from_slice(mut a,[1]u8{97}) let bytes=into_bytes(move text)
+                let text=try arena_text.from_slice(mut a,[1]u8{97}) let bytes=core_text.into_bytes(move text)
                 arena_reset(mut a) print(bytes.len) return}''',
-            '''import core.set.{create_in,insert_in,has}
-            fn work()->!void {mut a=try arena(1024) mut words=try create_in(mut a,1)
-                assert(try insert_in(mut a,mut words,[1]u8{97}))
-                arena_reset(mut a) assert(has(mut words,[1]u8{97})) return}''',
+            '''import "core:set"
+            fn work()->!void {mut a=try arena(1024) mut words=try set.create_in(mut a,1)
+                assert(try set.insert_in(mut a,mut words,[1]u8{97}))
+                arena_reset(mut a) assert(set.has(mut words,[1]u8{97})) return}''',
             '''fn work()->!void {mut a=try arena(128) mut rows=try arena_reserve(mut a,i32,1)
                 try buffer_push(mut rows,1)
                 for mut row in rows {arena_reset(mut a)} return}''',

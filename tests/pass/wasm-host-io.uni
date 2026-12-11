@@ -1,4 +1,4 @@
-import core.host.{Host, stdio}
+import "core:host" as core_host
 type Entry { flag: bool, nums: [2]i32 }
 enum Item { Empty, Value(Entry) }
 
@@ -8,8 +8,8 @@ fn read_len() -> !usize using IO {
 }
 fn expected_input_error() -> !usize { return fail("input read failed") }
 fn expected_limit_error() -> !usize { return fail("allocation failed") }
-export fn length(host: Host) -> i64 {
-    with IO = stdio(host) {
+export fn length(host: core_host.Host) -> i64 {
+    with IO = core_host.stdio(host) {
         let n = read_len()
         assert_eq(live_allocations(), 0)
         if n == expected_input_error() { return -1 }
@@ -21,8 +21,8 @@ export fn probe() -> i32 { return 73 }
 export fn text() { print("ready") }
 fn write_result() -> !void using IO { return write_stdout([1]u8 {42}) }
 fn expected_write_error() -> !void { return fail("output write failed") }
-export fn write_failed(host: Host) -> bool {
-    with IO = stdio(host) { return write_result() == expected_write_error() }
+export fn write_failed(host: core_host.Host) -> bool {
+    with IO = core_host.stdio(host) { return write_result() == expected_write_error() }
 }
 fn echo() -> !void using IO {
     let bytes = try read_stdin()
@@ -41,19 +41,19 @@ fn formatted() -> !void {
     print("\ufeffhé\u0000🙂", true, false, 255 as u8, -2147483648, max32)
     print(min64, max64, 42 as usize)
     print(-0.0, 1.5 as f32, 1e-8, 1e20, 1.001953125 as f32, 1.00000762939453125)
-    print([0]i32 {}, b, b.view(), row, Item.Empty(), Item.Value(row))
+    print([0]i32 {}, b, view(b), row, Item.Empty(), Item.Value(row))
     print()
     return
 }
 export fn format_values() { formatted() catch assert(false) assert_eq(live_allocations(), 0) }
-fn main(host: Host) -> !void {
-    with IO = stdio(host) { try echo() }
+fn main(host: core_host.Host) -> !void {
+    with IO = core_host.stdio(host) { try echo() }
     assert_eq(live_allocations(), 0)
     return
 }
 test "format numeric and aggregate values in evaluation order" { format_values() }
-export fn split_text(host: Host) {
-    with IO = stdio(host) {
+export fn split_text(host: core_host.Host) {
+    with IO = core_host.stdio(host) {
         write_stdout([2]u8 {239, 187}) catch assert(false)
         write_stdout([2]u8 {191, 240}) catch assert(false)
         write_stdout([3]u8 {159, 153, 130}) catch assert(false)

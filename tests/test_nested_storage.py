@@ -84,11 +84,11 @@ class NestedStorageHeightTests(unittest.TestCase):
     def test_generic_specialization_checks_the_substituted_element(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'main.uni'
-            prefix = 'import core.owned_list.{List,new}\n' + chain(32)
+            prefix = 'import "core:owned_list"\n' + chain(32)
             # List(T) adds its own generic-data storage levels; stay well inside them.
-            path.write_text(prefix + 'fn main() -> !void { let l = try new(L20) return }\n')
+            path.write_text(prefix + 'fn main() -> !void { let l = try owned_list.new(L20) return }\n')
             checked(path)
-            path.write_text(prefix + 'fn main() -> !void { let l = try new(L32) return }\n')
+            path.write_text(prefix + 'fn main() -> !void { let l = try owned_list.new(L32) return }\n')
             with self.assertRaises(Exception) as caught:
                 checked(path)
             self.assertEqual(getattr(getattr(caught.exception, 'diagnostic', None), 'code', None), 'E183')
@@ -101,8 +101,8 @@ class NestedStorageHeightTests(unittest.TestCase):
         self.accepted(chain(31) + use('L31'))
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'main.uni'
-            path.write_text('import core.owned_list.{List,new}\n' + chain(31)
-                            + 'fn main() -> !void { let l = try new(L31) return }\n')
+            path.write_text('import "core:owned_list"\n' + chain(31)
+                            + 'fn main() -> !void { let l = try owned_list.new(L31) return }\n')
             with self.assertRaises(Exception) as caught:
                 checked(path)
             self.assertEqual(getattr(getattr(caught.exception, 'diagnostic', None), 'code', None), 'E183')

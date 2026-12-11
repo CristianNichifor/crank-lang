@@ -1,6 +1,6 @@
 module main
 import base.iter.{IterMut}
-import core.map.{Map, new, add}
+import "core:map" as core_map
 type Stack(comptime T: Type) { items: Buffer(T), len: usize }
 impl(comptime T: Type) IterMut for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
@@ -22,10 +22,10 @@ fn main() -> !void {
     fill(Stack(i64), mut stack, 4)
     print(stack.items[0] + stack.items[1])
     let word = [2]u8 {97, 98}
-    mut map = try new(i32, 2)
-    try add(i32, mut map, word[0..1], 1)
-    try add(i32, mut map, word[0..2], 2)
-    fill(Map(i32), mut map, 9)
+    mut map = try core_map.new(i32, 2)
+    try core_map.add(i32, mut map, word[0..1], 1)
+    try core_map.add(i32, mut map, word[0..2], 2)
+    fill(core_map.Map(i32), mut map, 9)
     mut total: i32 = 0
     for entry in map { total += entry.value }
     print(total)

@@ -13,9 +13,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from check_wasi import wasi_command  # noqa: E402
 
-PROGRAM = """import core.host.{Host, stdio}
+PROGRAM = """import "core:host" as core_host
 fn unset() -> !Buffer(u8) { return fail("environment variable not set") }
-fn show(host: ref Host) -> !void using IO {
+fn show(host: ref core_host.Host) -> !void using IO {
     mut system = system_allocator()
     let args = try os.args(host, mut system)
     print("args", args.len)
@@ -29,8 +29,8 @@ fn show(host: ref Host) -> !void using IO {
     if os.env(host, mut system, key) == unset() { print("missing") }
     return
 }
-fn main(host: Host) -> !void {
-    with IO = stdio(host) { try show(host) }
+fn main(host: core_host.Host) -> !void {
+    with IO = core_host.stdio(host) { try show(host) }
     assert_eq(live_allocations(), 0)
     return
 }

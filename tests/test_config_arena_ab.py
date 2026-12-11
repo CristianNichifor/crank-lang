@@ -103,9 +103,18 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(ab.wasm_imports({'node': shutil.which('node')}, path), {'env.number'})
 
     def test_workload_may_only_change_its_io_binding(self):
-        base = ('import core.owned_list.{List}\n\nfn work() -> i32 {\n    return 1\n}\n\n'
-                'fn main() -> !i32 {\n    with IO = IO {} {\n        return work()\n    }\n}\n')
-        host = (base.replace('{List}\n', '{List}\nimport core.host.{Host, stdio}\n')
+        base = ('import "core:owned_list"\n'
+                '\n'
+                'fn work() -> i32 {\n'
+                '    return 1\n'
+                '}\n'
+                '\n'
+                'fn main() -> !i32 {\n'
+                '    with IO = IO {} {\n'
+                '        return work()\n'
+                '    }\n'
+                '}\n')
+        host = (base.replace('{owned_list.List}\n', '{List}\nimport core.host.{Host, stdio}\n')
                 .replace('fn main()', 'fn main(host: Host)').replace('IO {} {', 'stdio(host) {'))
         self.assertTrue(ab.entry_only_changed(base, host))
         self.assertTrue(ab.entry_only_changed(base, host.replace('stdio(host)', 'core.host.stdio(host)')))
@@ -128,12 +137,18 @@ class ScheduleTests(unittest.TestCase):
                 ab.changed_sources(snapshots, trees)
 
     def test_workload_may_qualify_selectively_imported_names(self):
-        base = ('import core.config_arena.{parse,ParseResult}\nimport core.owned_list.{List}\n\n'
-                'fn run(xs: List(u8)) -> u8 {\n    match parse(xs) {\n        ParseResult.Parsed(v) { return v }\n    }\n}\n')
-        qualified = (base.replace('import core.config_arena.{parse,ParseResult}', 'import "core:config_arena"')
-                     .replace('import core.owned_list.{List}', 'import "core:owned_list"')
-                     .replace('List(u8)', 'owned_list.List(u8)').replace('match parse', 'match config_arena.parse')
-                     .replace('ParseResult.Parsed', 'config_arena.ParseResult.Parsed'))
+        base = ('import "core:config_arena"\n'
+                'import "core:owned_list"\n'
+                '\n'
+                'fn run(xs: owned_list.List(u8)) -> u8 {\n'
+                '    match config_arena.parse(xs) {\n'
+                '        config_arena.ParseResult.Parsed(v) { return v }\n'
+                '    }\n'
+                '}\n')
+        qualified = (base.replace('import "core:config_arena"', 'import "core:config_arena"')
+                     .replace('import "core:owned_list"', 'import "core:owned_list"')
+                     .replace('owned_list.List(u8)', 'owned_list.List(u8)').replace('match parse', 'match config_arena.parse')
+                     .replace('config_arena.ParseResult.Parsed', 'config_arena.ParseResult.Parsed'))
         self.assertTrue(ab.entry_only_changed(base, qualified))
         for changed in (qualified.replace('config_arena.parse(xs)', 'config_arena.parse(ys)'),
                         qualified.replace('config_arena.parse', 'owned_list.parse'),

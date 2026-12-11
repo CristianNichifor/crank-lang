@@ -1,5 +1,5 @@
 module examples.packet_report
-import core.host.{Host, stdio}
+import "core:host" as core_host
 
 type PacketReport {
     frames: usize
@@ -39,8 +39,8 @@ fn summarize(data: []u8) -> !PacketReport {
     return PacketReport {frames: frames, payload_bytes: payload_bytes, by_tag: by_tag, digest: digest}
 }
 
-fn main(host: Host) -> !void {
-    with IO = stdio(host) {
+fn main(host: core_host.Host) -> !void {
+    with IO = core_host.stdio(host) {
         let input = try read_stdin()
         let report = try summarize(input)
         print("frames", report.frames, "bytes", report.payload_bytes,

@@ -1,7 +1,7 @@
 module examples.utf8_echo
 
 import "core:utf8"
-import core.host.{Host, stdio}
+import "core:host" as core_host
 
 fn validate_and_echo() -> !void using IO {
     let input = try read_stdin()
@@ -10,8 +10,8 @@ fn validate_and_echo() -> !void using IO {
     return
 }
 
-fn main(host: Host) -> !void {
-    with IO = stdio(host) {
+fn main(host: core_host.Host) -> !void {
+    with IO = core_host.stdio(host) {
         let result = validate_and_echo()
         assert_eq(live_allocations(), 0)
         try result

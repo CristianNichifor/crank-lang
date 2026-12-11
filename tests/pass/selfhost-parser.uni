@@ -1,15 +1,15 @@
 import selfhost.parser.{Node, parse}
 import selfhost.lexer.{Token, lex}
-import core.owned_list.{as_slice, len_readonly}
+import "core:owned_list"
 
 fn parse_valid() -> !void {
     let bytes = [28]u8 {102, 110, 32, 118, 97, 108, 117, 101, 40, 41, 45, 62, 105, 51, 50, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 55, 32, 125}
-    let source = bytes.view()
+    let source = view(bytes)
     let result = try parse(source)
     assert(result.ok)
-    assert_eq(len_readonly(Node, result.nodes), 4)
-    let nodes = as_slice(Node, result.nodes)
-    let edges = as_slice(usize, result.edges)
+    assert_eq(owned_list.len_readonly(Node, result.nodes), 4)
+    let nodes = owned_list.as_slice(Node, result.nodes)
+    let edges = owned_list.as_slice(usize, result.edges)
     assert_eq(nodes[result.root].kind, 1)
     assert_eq(nodes[result.root].child_count, 1)
     let function_index = edges[nodes[result.root].first_child]
@@ -31,13 +31,13 @@ fn parse_valid() -> !void {
 
 fn parse_invalid() -> !void {
     let bytes = [31]u8 {102, 110, 32, 98, 97, 100, 40, 120, 32, 105, 51, 50, 41, 45, 62, 105, 51, 50, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 125}
-    let source = bytes.view()
+    let source = view(bytes)
     let result = try parse(source)
     assert(!result.ok)
     assert_eq(result.error_code, 2)
     // Error is anchored to the unexpected type token after the parameter name.
     let tokens = try lex(source)
-    let token = as_slice(Token, tokens)[result.error_token]
+    let token = owned_list.as_slice(Token, tokens)[result.error_token]
     assert_eq(token.start, 9)
     return
 }

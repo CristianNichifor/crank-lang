@@ -1,13 +1,13 @@
-import core.host.{Host, stdio}
-fn count(host: ref Host) -> !void {
+import "core:host" as core_host
+fn count(host: ref core_host.Host) -> !void {
     mut system = system_allocator()
     let args = try os.args(host, mut system)
     assert_eq(args.len, 0)
     return
 }
-test "host in a test" (host: Host) {
+test "host in a test" (host: core_host.Host) {
     assert(count(host) == count(host))
-    with IO = stdio(host) { print("printed from a test") }
+    with IO = core_host.stdio(host) { print("printed from a test") }
 }
 test "plain test" {
     assert_eq(1 + 1, 2)

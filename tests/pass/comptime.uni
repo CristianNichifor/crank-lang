@@ -1,4 +1,4 @@
-import core.shapes.{array_sum}
+import "core:shapes"
 
 fn identity(comptime T: Type, comptime N: usize, data: [N]T) -> [N]T {
     return data
@@ -28,7 +28,7 @@ test "mixed type and integer parameters import and preserve value semantics" {
     fill(3, mut data)
     assert(copied == [3]i32 {1, 2, 3})
     assert(data == [3]i32 {7, 7, 7})
-    assert(array_sum(3, copied) == 6)
+    assert(shapes.array_sum(3, copied) == 6)
     assert(normalized(1, copied) == copied)
 }
 test "constraints use intervals and matching relations" {

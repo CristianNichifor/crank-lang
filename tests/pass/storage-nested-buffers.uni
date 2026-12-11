@@ -1,9 +1,9 @@
 // Next stage: Buffer(Buffer(...)) storage through core.owned_list, zero-prefix
 // reservations, failed offers, growth failure and propagated construction errors.
-import core.owned_list.{List, new, with_capacity, push, pop, len}
+import "core:owned_list"
 
 type Item { n: i32, bytes: Buffer(u8) }
-type Grid { cells: List(Buffer(u8)), groups: List(Buffer(Item)) }
+type Grid { cells: owned_list.List(Buffer(u8)), groups: owned_list.List(Buffer(Item)) }
 
 fn full() -> !void { return fail("buffer full") }
 fn oom() -> !void { return fail("allocation failed") }
@@ -21,10 +21,10 @@ fn group(n: i32, fail_second: bool) -> !Buffer(Item) {
 }
 
 fn work() -> !i32 {
-    mut grid = Grid {cells: try new(Buffer(u8)), groups: try with_capacity(Buffer(Item), 0)}
+    mut grid = Grid {cells: try owned_list.new(Buffer(u8)), groups: try owned_list.with_capacity(Buffer(Item), 0)}
     assert_eq(live_allocations(), 0)
-    try push(Buffer(u8), mut grid.cells, try cell(5, 3))
-    try push(Buffer(u8), mut grid.cells, try cell(6, 1))
+    try owned_list.push(Buffer(u8), mut grid.cells, try cell(5, 3))
+    try owned_list.push(Buffer(u8), mut grid.cells, try cell(6, 1))
     // List slab plus two cells.
     assert_eq(live_allocations(), 3)
     let before = live_allocations()
@@ -40,16 +40,16 @@ fn work() -> !i32 {
     assert(buffer_grow(mut grid.groups.storage, 18446744073709551615) == oom())
     assert_eq(grid.groups.storage.len, 1)
     assert_eq(live_allocations(), 7)
-    let popped_cell = try pop(Buffer(u8), mut grid.cells)
+    let popped_cell = try owned_list.pop(Buffer(u8), mut grid.cells)
     // The popped cell stays owned and is read below.
     assert_eq(live_allocations(), 7)
-    let popped_group = try pop(Buffer(Item), mut grid.groups)
+    let popped_group = try owned_list.pop(Buffer(Item), mut grid.groups)
     assert_eq(live_allocations(), 7)
     assert_eq(popped_group[1].n, 21)
     assert_eq(popped_group[1].bytes[0], 2)
     assert_eq(popped_cell[0], 6)
     assert_eq(grid.cells.storage[0][0], 5)
-    return popped_group[0].n + (popped_cell[0] as i32) + (len(Buffer(u8), mut grid.cells) as i32)
+    return popped_group[0].n + (popped_cell[0] as i32) + (owned_list.len(Buffer(u8), mut grid.cells) as i32)
 }
 
 fn main() -> !void {

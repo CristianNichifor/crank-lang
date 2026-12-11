@@ -90,7 +90,7 @@ DIRECT_REQUIRED = {
     "tests/pass/storage-nested-containers.uni", "tests/pass/storage-nested-buffers.uni",
     "tests/pass/private-fields.uni", "tests/pass/private-fields-local.uni",
     "tests/pass/record-destructure.uni", "tests/exit/record-destructure-order.uni",
-    "tests/exit/record-destructure-once.uni",
+    "tests/exit/record-destructure-once.uni", "tests/pass/qualified-patterns.uni",
     "tests/pass/text.uni", "examples/text-validate.uni",
     "tests/pass/collection-imports.uni",
     "tests/pass/scoped-alias.uni", "examples/scoped-alias.uni",

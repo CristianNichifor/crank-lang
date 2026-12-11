@@ -104,7 +104,7 @@ def duplicated(pairs, at):
 def probe_source(wire):
     """Parses an embedded document in an arena of the given budget."""
     data = ', '.join(map(str, wire))
-    return f'''import core.config_arena.{{parse,ParseResult}}
+    return f'''import "core:config_arena"
 fn oom() -> !void {{ return fail("allocation failed") }}
 fn ok() -> !void {{ return }}
 fn input() -> [{len(wire)}]u8 {{ return [{len(wire)}]u8 {{{data}}} }}
@@ -117,9 +117,9 @@ fn fold(seed: u32, bytes: []u8) -> u32 {{
 fn attempt(budget: usize, outcome: mut Outcome) -> !void {{
     mut space = try arena(budget)
     let wire = input()
-    let parsed = try parse(mut space, wire.view())
+    let parsed = try config_arena.parse(mut space, wire.view())
     match move parsed {{
-        ParseResult.Parsed(entries) {{
+        config_arena.ParseResult.Parsed(entries) {{
             mut digest: u32 = 1
             for item in entries.storage {{
                 digest = fold(digest, item.section)
@@ -128,7 +128,7 @@ fn attempt(budget: usize, outcome: mut Outcome) -> !void {{
             }}
             outcome.value = (entries.storage.len as i64) * 65536 + (digest as i64)
         }}
-        ParseResult.Invalid(problem) {{ outcome.value = (0 as i64) - 1000000 - (problem.start as i64) }}
+        config_arena.ParseResult.Invalid(problem) {{ outcome.value = (0 as i64) - 1000000 - (problem.start as i64) }}
     }}
     return
 }}

@@ -186,12 +186,12 @@ export fn sample()->i32 { if yes() {return read()} return 0 }''',
 
     def test_fixed_buffer_owner_rejections_require_concrete_specialization(self):
         for body in (
-            'fn bad(x:Owner)->!void {let b=try filled(Owner,2,move x) return}',
-            'fn bad(b:mut FixedBuffer(Owner))->!Owner {return get(Owner,mut b,0)}',
+            'fn bad(x:Owner)->!void {let b=try fixed_buffers.filled(Owner,2,move x) return}',
+            'fn bad(b:mut fixed_buffers.FixedBuffer(Owner))->!Owner {return fixed_buffers.get(Owner,mut b,0)}',
         ):
             with self.subTest(body=body), tempfile.TemporaryDirectory() as temp:
                 path = Path(temp) / 'main.uni'
-                path.write_text('import core.fixed_buffers.{FixedBuffer,filled,get}\ntype Owner {data:Buffer(u8)}\n' + body)
+                path.write_text('import "core:fixed_buffers"\ntype Owner {data:Buffer(u8)}\n' + body)
                 _, checker, diagnostics, _ = compile_path(path)
                 self.assertEqual(diagnostics, [])
                 with self.assertRaises(Fault) as err:

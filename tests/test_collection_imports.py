@@ -32,12 +32,12 @@ fn main() -> !void {
     return
 }
 """
-SELECTIVE = """import core.bytebuf.{with_capacity,append_slice,len}
-import core.views.{take}
+SELECTIVE = """import "core:bytebuf"
+import "core:views"
 fn main() -> !void {
-    mut out = try with_capacity(4)
-    try append_slice(mut out, take(u8, [3]u8 {7, 8, 9}, 2))
-    print(len(mut out))
+    mut out = try bytebuf.with_capacity(4)
+    try bytebuf.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
+    print(bytebuf.len(mut out))
     return
 }
 """

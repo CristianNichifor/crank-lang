@@ -1,4 +1,4 @@
-"""--deprecations warnings of docs/COLLECTIONS.md: E807 export, E808 value.method()."""
+"""Deprecation warnings of docs/COLLECTIONS.md: E808 value.method() by default, E807 export on request."""
 import subprocess
 import sys
 import tempfile
@@ -67,14 +67,21 @@ class CollectionDeprecationTests(unittest.TestCase):
         loader.discover(entry)
         self.assertEqual(loader.deprecations(), [])
 
-    def test_warnings_are_opt_in_and_never_fail_the_command(self):
+    def test_method_calls_warn_by_default_exports_on_request_and_never_fail(self):
         run = lambda *flags: subprocess.run(
             [sys.executable, str(ROOT / 'uni.py'), 'check', *flags, str(self.entry)],
             capture_output=True, text=True)
-        quiet, loud = run(), run('--deprecations')
-        self.assertEqual((quiet.returncode, 'warning' in quiet.stderr), (0, False), quiet.stderr)
+        default, loud, silent = run(), run('--deprecations'), run('--no-deprecations')
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual((default.stderr.count('E807'), default.stderr.count('E808')), (0, 1), default.stderr)
         self.assertEqual(loud.returncode, 0, loud.stderr)
         self.assertEqual((loud.stderr.count('E807'), loud.stderr.count('E808')), (1, 1), loud.stderr)
+        self.assertEqual((silent.returncode, 'warning' in silent.stderr), (0, False), silent.stderr)
+
+    def test_library_loaders_collect_nothing_without_an_installed_sink(self):
+        loader = modules.ModuleLoader()
+        loader.discover(self.entry)
+        self.assertEqual(loader.method_calls, [])
 
 
 if __name__ == '__main__':

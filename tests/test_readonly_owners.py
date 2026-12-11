@@ -27,10 +27,10 @@ class ReadonlyOwnerTests(unittest.TestCase):
         self.compare('''
             fn hash(bytes:ref Buffer(u8))->u64 {
                 mut h:u64=7
-                for byte in bytes.view() {h=(h*31+byte as u64)%1000000007}
+                for byte in view(bytes) {h=(h*31+byte as u64)%1000000007}
                 return h
             }
-            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool {return a.view()==b.view()}
+            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool {return view(a)==view(b)}
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->!i32 {
                 let a=try buffer_fill(2,9 as u8) let b=try buffer_fill(2,9 as u8)
@@ -48,7 +48,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
             'fn bad(p:ref Buffer(u8)){p[0]=1 as u8}',
             'fn consume(p:Buffer(u8)){} fn bad(p:ref Buffer(u8)){consume(move p)}',
             'fn bad(p:ref Buffer(u8))->Buffer(u8){return move p}',
-            'fn bad(p:Buffer(u8))->[]u8{return p.view()}',
+            'fn bad(p:Buffer(u8))->[]u8{return view(p)}',
             'fn bad(comptime T:Type,p:ref T)->T{return move p} '
             'fn main()->!void {let p=try buffer_fill(1,1 as u8) let q=bad(Buffer(u8),p) return}',
             'fn use(p:ref Buffer(u8),n:usize)->u8{return p[0]} '
@@ -135,7 +135,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
             fn work()->!i32 {
                 let bytes=try buffer_reserve(u8,5)
                 let filled=try buffer_fill(3,7 as u8)
-                let raw=[2]u8{1,2} let view=raw.view()
+                let raw=[2]u8{1,2} let view=view(raw)
                 let text="abcd"
                 assert_eq(read(bytes.len),0)
                 assert_eq(read(filled.len),3)

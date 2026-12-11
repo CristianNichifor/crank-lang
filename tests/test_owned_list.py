@@ -17,7 +17,7 @@ from test_packet_program import frame
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / 'examples/owned-packet-report.uni'
-IMPORTS = 'import core.owned_list.{List,new,with_capacity,push,pop,len}\n'
+IMPORTS = 'import "core:owned_list"\n'
 
 
 def packet_cases():
@@ -55,28 +55,28 @@ class OwnedListTests(unittest.TestCase):
             type Item {bytes:Buffer(u8)}
             fn blank()->!Item {return Item {bytes:try buffer(u8,0)}}
             fn oom()->!void {return fail("allocation failed")}
-            fn transfer(list:List(Item))->List(Item) {return move list}
+            fn transfer(list:owned_list.List(Item))->owned_list.List(Item) {return move list}
             fn work()->!i32 {
-                mut original=try with_capacity(Item,1000)
+                mut original=try owned_list.with_capacity(Item,1000)
                 mut head=try buffer(u8,1)
                 head[0]=29
-                try push(Item,mut original,Item{bytes:move head})
+                try owned_list.push(Item,mut original,Item{bytes:move head})
                 mut i:usize=1
-                while i<1000 {try push(Item,mut original,try blank()) i+=1}
+                while i<1000 {try owned_list.push(Item,mut original,try blank()) i+=1}
                 mut list=transfer(move original)
                 // 1000 and 1001 slots (24-byte stride) fit together; a doubled slab would fail.
-                try push(Item,mut list,try blank())
+                try owned_list.push(Item,mut list,try blank())
                 assert_eq(buffer_capacity(list.storage),1001)
                 // A 1002-slot slab cannot coexist with the committed 1001.
                 let offered=Item{bytes:try buffer(u8,1)}
-                assert(push(Item,mut list,move offered)==oom())
+                assert(owned_list.push(Item,mut list,move offered)==oom())
                 assert_eq(live_allocations(),2)
-                assert_eq(len(Item,mut list),1001)
+                assert_eq(owned_list.len(Item,mut list),1001)
                 assert_eq(buffer_capacity(list.storage),1001)
                 assert_eq(list.storage[0].bytes[0],29)
-                try pop(Item,mut list)
-                try push(Item,mut list,try blank())
-                return (len(Item,mut list) as i32) + (list.storage[0].bytes[0] as i32)
+                try owned_list.pop(Item,mut list)
+                try owned_list.push(Item,mut list,try blank())
+                return (owned_list.len(Item,mut list) as i32) + (list.storage[0].bytes[0] as i32)
             }
             export fn probe()->i32 {
                 let v=work() catch -1
@@ -84,14 +84,14 @@ class OwnedListTests(unittest.TestCase):
                 return v
             }
             fn small()->!i32 {
-                mut list=try with_capacity(Item,1)
-                try push(Item,mut list,try blank())
-                try pop(Item,mut list)
-                try push(Item,mut list,try blank())
-                try push(Item,mut list,try blank())
-                try push(Item,mut list,try blank())
+                mut list=try owned_list.with_capacity(Item,1)
+                try owned_list.push(Item,mut list,try blank())
+                try owned_list.pop(Item,mut list)
+                try owned_list.push(Item,mut list,try blank())
+                try owned_list.push(Item,mut list,try blank())
+                try owned_list.push(Item,mut list,try blank())
                 assert_eq(buffer_capacity(list.storage),4)
-                return len(Item,mut list) as i32
+                return owned_list.len(Item,mut list) as i32
             }
             export fn recover()->i32 {
                 let v=small() catch -1
@@ -113,13 +113,13 @@ class OwnedListTests(unittest.TestCase):
         ir = self.check_module("""
             type Item {bytes:Buffer(u8)}
             fn probe(length:usize, cap:usize)->!void {
-                mut list=try with_capacity(Item, cap)
+                mut list=try owned_list.with_capacity(Item, cap)
                 mut n:usize=0
                 while n < length {
                     try buffer_push(mut list.storage,Item{bytes:try buffer(u8,0)})
                     n+=1
                 }
-                return push(Item,mut list,Item{bytes:try buffer(u8,1)})
+                return owned_list.push(Item,mut list,Item{bytes:try buffer(u8,1)})
             }
         """)
         maximum = 2**64 - 1
@@ -170,11 +170,11 @@ class OwnedListTests(unittest.TestCase):
             }
             fn oom()->!void {return fail("allocation failed")}
             fn probe()->!usize {
-                mut list=try with_capacity(Large,3)
+                mut list=try owned_list.with_capacity(Large,3)
                 mut mark:u8=0
-                while mark<4 {try push(Large,mut list,try offered(mark)) mark+=1}
+                while mark<4 {try owned_list.push(Large,mut list,try offered(mark)) mark+=1}
                 assert_eq(buffer_capacity(list.storage),4)
-                assert(push(Large,mut list,try offered(99))==oom())
+                assert(owned_list.push(Large,mut list,try offered(99))==oom())
                 assert_eq(live_allocations(),5)
                 for row in list.storage {assert_eq(row.bytes[0],mark-4) mark+=1}
                 return list.storage.len
@@ -207,26 +207,26 @@ class OwnedListTests(unittest.TestCase):
     def test_borrow_locks_and_ownership_rejections(self):
         item = 'type Item {b:Buffer(u8)}\n'
         for body, code in [
-            ('for row in list.storage {try pop(Item,mut list)}','E172'),
-            ('for row in list.storage {try push(Item,mut list,Item{b:try buffer(u8,1)})}','E172'),
-            ('try push(Item,mut list, incoming)','E160'),
-            ('try push(Item,mut list,move incoming) try push(Item,mut list,move incoming)','E160'),
+            ('for row in list.storage {try owned_list.pop(Item,mut list)}','E172'),
+            ('for row in list.storage {try owned_list.push(Item,mut list,Item{b:try buffer(u8,1)})}','E172'),
+            ('try owned_list.push(Item,mut list, incoming)','E160'),
+            ('try owned_list.push(Item,mut list,move incoming) try owned_list.push(Item,mut list,move incoming)','E160'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:
-                self.check_module(item + f'fn use(list:mut List(Item), incoming:Item)->!void {{{body} return}}')
+                self.check_module(item + f'fn use(list:mut owned_list.List(Item), incoming:Item)->!void {{{body} return}}')
             self.assertEqual(err.exception.diagnostic.code, code)
         # Copyable elements are admitted since the uniform capacity descriptor.
-        for statement in ['let fresh=try new(i32)', 'let fresh=try with_capacity(i32,1)',
-                          'try push(i32,mut list,4)', 'try pop(i32,mut list)']:
+        for statement in ['let fresh=try owned_list.new(i32)', 'let fresh=try owned_list.with_capacity(i32,1)',
+                          'try owned_list.push(i32,mut list,4)', 'try owned_list.pop(i32,mut list)']:
             with self.subTest(statement=statement):
-                self.check_module(f'fn use(list:mut List(i32))->!void {{{statement} return}}')
+                self.check_module(f'fn use(list:mut owned_list.List(i32))->!void {{{statement} return}}')
 
     def test_structural_len_works_for_a_copyable_element(self):
         ir = self.check_module("""
             fn work()->!usize {
                 let storage=try buffer(i32,2)
-                mut list=List(i32){storage:move storage}
-                return len(i32,mut list)
+                mut list=owned_list.List(i32){storage:move storage}
+                return owned_list.len(i32,mut list)
             }
             export fn probe()->usize {return work() catch 0}
         """)

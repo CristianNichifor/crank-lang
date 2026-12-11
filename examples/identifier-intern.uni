@@ -1,5 +1,5 @@
 module examples.identifier_intern
-import core.text_intern.{new, intern, count, symbol_bytes}
+import "core:text_intern"
 
 // Interns every identifier ([A-Za-z_][A-Za-z0-9_]*) of an ASCII source text
 // with core.text_intern. Other printable bytes, tabs and line breaks separate
@@ -18,7 +18,7 @@ fn allowed(byte: u8) -> bool {
 
 fn scan(data: []u8) -> !void {
     mut heap = system_allocator()
-    mut table = try new(mut heap, 1024, 8192)
+    mut table = try text_intern.new(mut heap, 1024, 8192)
     mut identifiers: u64 = 0
     mut checksum: u64 = 0
     mut pos: usize = 0
@@ -28,7 +28,7 @@ fn scan(data: []u8) -> !void {
             let start = pos
             pos += 1
             while pos < data.len and (letter(data[pos]) or digit(data[pos])) { pos += 1 }
-            let id = try intern(mut table, data[start..pos])
+            let id = try text_intern.intern(mut table, data[start..pos])
             identifiers += 1
             checksum += id as u64
         } else {
@@ -38,11 +38,11 @@ fn scan(data: []u8) -> !void {
     }
     mut total: u64 = 0
     mut id: usize = 0
-    while id < count(table) {
-        total += symbol_bytes(table, id as u32).len as u64
+    while id < text_intern.count(table) {
+        total += text_intern.symbol_bytes(table, id as u32).len as u64
         id += 1
     }
-    print("identifiers", identifiers, "distinct", count(table), "bytes", total, "checksum", checksum)
+    print("identifiers", identifiers, "distinct", text_intern.count(table), "bytes", total, "checksum", checksum)
     return
 }
 

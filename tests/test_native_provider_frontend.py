@@ -43,7 +43,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
         self.assertIn('native_providers', ir.dump())
 
     def test_erased_recursive_helper_and_collection_roots(self):
-        ir = self.compile('''import core.owned_list.{new_in,push}
+        ir = self.compile('''import "core:owned_list"
             extern "C" allocator pool;
             fn allocate(a:mut Allocator,n:usize)->!Buffer(u8) {
                 if n>0 { return allocate(mut a,n-1) }
@@ -52,8 +52,8 @@ class NativeProviderFrontendTests(unittest.TestCase):
             fn probe()->!usize { unsafe {
                 mut a=try native_allocator(pool)
                 let bytes=try allocate(mut a,2)
-                mut rows=try new_in(Buffer(u8),mut a)
-                try push(Buffer(u8),mut rows,move bytes)
+                mut rows=try owned_list.new_in(Buffer(u8),mut a)
+                try owned_list.push(Buffer(u8),mut rows,move bytes)
                 return 0
             } }''')
         bindings = {v['name']: (k, v) for k, v in ir.binding_info.items() if v['kind']=='local'}

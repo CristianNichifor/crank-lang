@@ -10,6 +10,6 @@ fn main() -> !void {
             return sum
     })
     let data = [3]u8 {1, 2, 3}
-    print("total", total(data.view()))
+    print("total", total(view(data)))
     return
 }

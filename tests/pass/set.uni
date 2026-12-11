@@ -1,25 +1,25 @@
-import core.set.{Set, create, insert, has, size}
+import "core:set"
 
 fn invalid() -> !bool { return fail("invalid UTF-8") }
 
 fn run() -> !usize {
-    mut s = try create(0)
+    mut s = try set.create(0)
     // ant bee ant cow
     let words = [12]u8 {97, 110, 116, 98, 101, 101, 97, 110, 116, 99, 111, 119}
     mut fresh: usize = 0
     mut i: usize = 0
     while i < 12 {
-        if try insert(mut s, words[i..i + 3]) { fresh += 1 }
+        if try set.insert(mut s, words[i..i + 3]) { fresh += 1 }
         i += 3
     }
     print(fresh)
-    print(try insert(mut s, words[3..6]))
-    print(has(mut s, [3]u8 {99, 111, 119}.view()))
+    print(try set.insert(mut s, words[3..6]))
+    print(set.has(mut s, view([3]u8 {99, 111, 119})))
     mut rejected: usize = 0
-    if insert(mut s, [1]u8 {255}.view()) == invalid() { rejected += 1 }
-    if has(mut s, [1]u8 {255}.view()) { rejected += 10 }
+    if set.insert(mut s, view([1]u8 {255})) == invalid() { rejected += 1 }
+    if set.has(mut s, view([1]u8 {255})) { rejected += 10 }
     print(rejected + 1)
-    return size(mut s) - 3
+    return set.size(mut s) - 3
 }
 
 fn main() -> !void {

@@ -63,7 +63,7 @@ class OwningSliceTests(unittest.TestCase):
                 let array=[2]Buffer(u8){move a,move b}
                 mut total=0
                 for item in array {total+=inspect(item)}
-                let view=array.view()
+                let view=view(array)
                 for item in view {total+=inspect(item)}
                 assert_eq(live_allocations(),2) assert_eq(view[1][0],9 as u8)
                 return total+15
@@ -170,8 +170,8 @@ class OwningSliceTests(unittest.TestCase):
             'fn bad(values:mut []Buffer(u8)){}',
             'fn bad(values:[]Buffer(u8)){for mut value in values{}}',
             'type Stored{values:[]Buffer(u8)}',
-            'fn bad(values:Buffer(Buffer(u8)))->[]Buffer(u8){return values.view()}',
-            'fn bad(values:mut Buffer(Buffer(u8)))->[]Buffer(u8){return values.view()}',
+            'fn bad(values:Buffer(Buffer(u8)))->[]Buffer(u8){return view(values)}',
+            'fn bad(values:mut Buffer(Buffer(u8)))->[]Buffer(u8){return view(values)}',
         ):
             with self.subTest(source=source):self.reject(source)
 
@@ -192,7 +192,7 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->!i32 {
                 let bytes=try buffer_fill(1,7 as u8)
                 let array=[2]E{E.Empty(),E.Bytes(move bytes)}
-                let view=array.view()
+                let view=view(array)
                 for item in array {
                     match borrow item {E.Empty{} E.Bytes(data){assert_eq(data[0],7 as u8)}}
                 }
@@ -204,17 +204,17 @@ class OwningSliceTests(unittest.TestCase):
 
     def test_returned_list_slice_keeps_private_text_owners_and_forwards_element_ref(self):
         self.compare('''
-            import core.owned_list.{List,new,push,as_slice}
-            import core.text.{Text,from_slice,as_bytes}
-            fn relay(values:[]Text)->[]Text{return values}
+            import "core:owned_list"
+            import "core:text"
+            fn relay(values:[]text.Text)->[]text.Text{return values}
             fn work()->!i32 {
-                mut texts=try new(Text)
-                let a=try from_slice([1]u8{97}) let b=try from_slice([1]u8{98})
-                try push(Text,mut texts,move a) try push(Text,mut texts,move b)
-                let view=relay(as_slice(Text,texts))
-                let found=try first(Text,view)
-                assert_eq(as_bytes(found),[1]u8{97})
-                assert_eq(as_bytes(view[1]),[1]u8{98})
+                mut texts=try owned_list.new(text.Text)
+                let a=try text.from_slice([1]u8{97}) let b=try text.from_slice([1]u8{98})
+                try owned_list.push(text.Text,mut texts,move a) try owned_list.push(text.Text,mut texts,move b)
+                let view=relay(owned_list.as_slice(text.Text,texts))
+                let found=try first(text.Text,view)
+                assert_eq(text.as_bytes(found),[1]u8{97})
+                assert_eq(text.as_bytes(view[1]),[1]u8{98})
                 return 73
             }
             export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
@@ -230,10 +230,10 @@ class OwningSliceTests(unittest.TestCase):
 
     def test_inner_views_ranges_and_for_aliases_never_grant_redirected_mutation(self):
         for source in (
-            'fn bad(target:mut []u8,items:[]Buffer(u8)){target=items[0].view() target[0]=0 as u8}',
+            'fn bad(target:mut []u8,items:[]Buffer(u8)){target=view(items[0]) target[0]=0 as u8}',
             'fn bad(target:mut []u8,items:[]Buffer(u8)){target=items[0][0..1] target[0]=0 as u8}',
-            'fn bytes(item:ref Buffer(u8))->[]u8{return item.view()} fn bad(target:mut []u8,items:[]Buffer(u8)){target=bytes(items[0]) target[0]=0 as u8}',
-            'fn bad(target:mut []u8,items:[]Buffer(u8)){for item in items{target=item.view() target[0]=0 as u8}}',
+            'fn bytes(item:ref Buffer(u8))->[]u8{return view(item)} fn bad(target:mut []u8,items:[]Buffer(u8)){target=bytes(items[0]) target[0]=0 as u8}',
+            'fn bad(target:mut []u8,items:[]Buffer(u8)){for item in items{target=view(item) target[0]=0 as u8}}',
         ):
             with self.subTest(source=source[:60]):self.reject(source)
 

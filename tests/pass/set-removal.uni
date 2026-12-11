@@ -1,26 +1,26 @@
-import core.set.{Set, create, insert, remove, has, size}
+import "core:set"
 
 fn work() -> !i32 {
-    mut words = try create(1)
+    mut words = try set.create(1)
     let a = [1]u8 {97}
     let b = [1]u8 {98}
     let invalid = [1]u8 {255}
-    assert(try insert(mut words, a))
-    assert(try insert(mut words, b))
-    assert(try insert(mut words, [0]u8 {}.view()))
+    assert(try set.insert(mut words, a))
+    assert(try set.insert(mut words, b))
+    assert(try set.insert(mut words, view([0]u8 {})))
     let live = live_allocations()
-    assert(!remove(mut words, invalid))
+    assert(!set.remove(mut words, invalid))
     assert_eq(live_allocations(), live)
-    assert(remove(mut words, a))
-    assert(!remove(mut words, a))
-    assert(!has(mut words, a))
-    assert(has(mut words, b))
-    assert(remove(mut words, [0]u8 {}.view()))
-    assert_eq(size(mut words), 1)
-    assert(try insert(mut words, a))
-    assert(remove(mut words, b))
-    assert(remove(mut words, a))
-    assert_eq(size(mut words), 0)
+    assert(set.remove(mut words, a))
+    assert(!set.remove(mut words, a))
+    assert(!set.has(mut words, a))
+    assert(set.has(mut words, b))
+    assert(set.remove(mut words, view([0]u8 {})))
+    assert_eq(set.size(mut words), 1)
+    assert(try set.insert(mut words, a))
+    assert(set.remove(mut words, b))
+    assert(set.remove(mut words, a))
+    assert_eq(set.size(mut words), 0)
     return 23
 }
 export fn probe() -> i32 {

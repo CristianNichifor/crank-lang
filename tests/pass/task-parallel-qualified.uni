@@ -3,14 +3,14 @@
 // --threads N, a qualified call to an effect keeps its spawn on the caller,
 // and a loop behind a qualified call counts in the inline cutoff.
 fn mix(x: u64, y: u64) -> u64 {
-    return x.wrapping_mul(2654435761).wrapping_add(y)
+    return wrapping_add(wrapping_mul(x, 2654435761), y)
 }
 
 fn hash_run(count: u64, seed: u64) -> !u64 {
     mut acc: u64 = seed
     mut i: u64 = 0
     while i < count {
-        acc = acc.wrapping_mul(31).wrapping_add(i)
+        acc = wrapping_add(wrapping_mul(acc, 31), i)
         i += 1
     }
     return acc
@@ -20,7 +20,7 @@ fn mixed_run(count: u64, seed: u64) -> !u64 {
     mut acc: u64 = seed
     mut i: u64 = 0
     while i < count {
-        acc = acc.mix(i)
+        acc = mix(acc, i)
         i += 1
     }
     return acc
@@ -30,7 +30,7 @@ fn root_sum(count: i64) -> !f64 {
     mut sum: f64 = 0.0
     mut i: i64 = 0
     while i < count {
-        sum += (i as f64).sqrt()
+        sum += sqrt((i as f64))
         i += 1
     }
     return sum
@@ -42,7 +42,7 @@ fn fan(count: u64) -> !u64 {
         let a = try spawn tasks, hash_run(count, 1)
         let b = try spawn tasks, mixed_run(count, 2)
         let c = try spawn tasks, root_sum(count as i64)
-        total = (try task.join(move a)).wrapping_add(try task.join(move b)).wrapping_add((try task.join(move c)) as u64)
+        total = wrapping_add(wrapping_add((try task.join(move a)), try task.join(move b)), (try task.join(move c)) as u64)
     }
     return total
 }
@@ -53,7 +53,7 @@ fn shout(x: u64) -> u64 {
 }
 
 fn loud(x: u64) -> !u64 {
-    return x.shout()
+    return shout(x)
 }
 
 fn effects(base: u64) -> !u64 {
@@ -70,14 +70,14 @@ fn spin_to(x: u64) -> u64 {
     mut acc: u64 = 0
     mut i: u64 = 0
     while i < x {
-        acc = acc.wrapping_add(i)
+        acc = wrapping_add(acc, i)
         i += 1
     }
     return acc
 }
 
 fn reach(x: u64) -> !u64 {
-    return x.spin_to()
+    return spin_to(x)
 }
 
 fn reached(count: u64) -> !u64 {

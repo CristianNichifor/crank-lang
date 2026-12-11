@@ -30,12 +30,12 @@ fn checked(input:[]u8,trace:mut i32,bad:bool)->!i32 {
 }
 export fn probe()->i32 {
     let input=[3]u8{1,2,3}
-    assert_eq(scan([0]u8{}.view()),0)
-    assert_eq(scan(input.view()),12)
+    assert_eq(scan(view([0]u8{})),0)
+    assert_eq(scan(view(input)),12)
     mut trace:i32=0
-    assert_eq(checked(input.view(),mut trace,false) catch -1,6)
+    assert_eq(checked(view(input),mut trace,false) catch -1,6)
     assert_eq(trace,3)
-    assert_eq(checked(input.view(),mut trace,true) catch 40,40)
+    assert_eq(checked(view(input),mut trace,true) catch 40,40)
     assert_eq(trace,6)
     return 42
 }
@@ -52,14 +52,14 @@ class SliceFieldTests(unittest.TestCase):
             fn note(trace:mut i32){trace+=1}
             fn borrow_bytes(input:ref Buffer(u8),trace:mut i32)->[]u8 {
                 defer note(mut trace)
-                return input.view()
+                return view(input)
             }
             fn forward(input:ref Buffer(u8),trace:mut i32)->[]u8 {
                 return borrow_bytes(input,mut trace)
             }
             fn next(trace:mut i32)->usize {trace+=1 return 1}
             fn selected(input:ref [2][2]u8,trace:mut i32)->[]u8 {
-                return input[next(mut trace)].view()
+                return view(input[next(mut trace)])
             }
             fn run()->!i32 {
                 mut bytes=try buffer(u8,3)
@@ -86,7 +86,7 @@ class SliceFieldTests(unittest.TestCase):
         from direct_wasm import DirectWasmBackend
         import direct_wasm_memory as memory
         ir=self.compile('''
-            fn borrow_bytes(input:ref Buffer(u8))->[]u8 {return input.view()}
+            fn borrow_bytes(input:ref Buffer(u8))->[]u8 {return view(input)}
             fn run()->!i32 {
                 let bytes=try buffer(u8,0)
                 return borrow_bytes(bytes).len as i32
@@ -135,7 +135,7 @@ class SliceFieldTests(unittest.TestCase):
             }
             export fn probe()->i32 {
                 mut input=[3]u8{1,2,3} let other=[2]u8{8,9}
-                let result=redirected(mut input,other.view())
+                let result=redirected(mut input,view(other))
                 assert_eq(input[0],7 as u8) return result
             }
         ''',17)
@@ -157,7 +157,7 @@ class SliceFieldTests(unittest.TestCase):
                 mut i:usize=0 while i<input.len {i+=1}
                 return input[index]
             }
-            export fn bounds()->u8 {let bytes=[1]u8{7} return at(bytes.view(),1)}
+            export fn bounds()->u8 {let bytes=[1]u8{7} return at(view(bytes),1)}
         ''')
         with self.assertRaises(Fault):Interpreter(ir).run('bounds')
         with tempfile.TemporaryDirectory() as temporary:
@@ -228,7 +228,7 @@ class SliceFieldTests(unittest.TestCase):
                 if n==0 {return total}
                 return total+recurse(bytes,n-1)
             }
-            export fn probe()->i32 {return recurse([1]u8{9}.view(),3)}
+            export fn probe()->i32 {return recurse(view([1]u8{9}),3)}
         '''
         self.compare(source,36)
         ir=self.compile(source)

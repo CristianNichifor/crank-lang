@@ -112,7 +112,7 @@ class ScheduleTests(unittest.TestCase):
         steps = self.schedule("""fn main() -> !void {
     let b = try buffer(u8, 4)
     let c = try buffer(u8, 2)
-    let v = b.view()
+    let v = view(b)
     let w = v[1..3]
     print(c.len)
     print(w.len)
@@ -131,7 +131,7 @@ class ScheduleTests(unittest.TestCase):
     def test_owner_used_through_view_in_nested_block_drops_after_it(self):
         steps = self.schedule("""fn main() -> !void {
     let b = try buffer(u8, 4)
-    let v = b.view()
+    let v = view(b)
     if v.len > 1 {
         print(v[0])
     }
@@ -151,7 +151,7 @@ class ScheduleTests(unittest.TestCase):
 fn main() -> !void {
     let b = try buffer(u8, 4)
     let c = try buffer(u8, 1)
-    let v = b.view()
+    let v = view(b)
     defer show(v)
     print(c.len)
     print(3)
@@ -168,7 +168,7 @@ fn main() -> !void {
 }
 fn main() -> !void {
     let b = try buffer(u8, 4)
-    let m = middle(b.view())
+    let m = middle(view(b))
     let n = middle(m)
     print(1)
     print(n.len)
@@ -187,7 +187,7 @@ fn main() -> !void {
     try buffer_push(mut rows, Row {cells: try buffer(u8, 2), n: 1})
     let c = try buffer(u8, 1)
     let a = mut rows[0]
-    let v = a.cells.view()
+    let v = view(a.cells)
     print(c.len)
     print(v.len)
     print(1)

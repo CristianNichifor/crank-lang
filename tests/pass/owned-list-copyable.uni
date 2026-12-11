@@ -1,46 +1,46 @@
 // Slice 1: core.owned_list over copyable element types.
-import core.owned_list.{List, new, with_capacity, push, pop, len}
+import "core:owned_list"
 
 type Pair { left: i32, right: [2]u8 }
 enum Mark { Blank, Count(u32) }
 fn empty_u8() -> !u8 { return fail("buffer empty") }
 
 fn bytes() -> !i32 {
-    mut list = try new(u8)
+    mut list = try owned_list.new(u8)
     mut i: u8 = 0
     while i < 9 {
-        try push(u8, mut list, i)
+        try owned_list.push(u8, mut list, i)
         i += 1
     }
-    assert_eq(len(u8, mut list), 9)
+    assert_eq(owned_list.len(u8, mut list), 9)
     assert_eq(i, 9)
     mut total = 0
-    while len(u8, mut list) > 0 { total += (try pop(u8, mut list)) as i32 }
-    assert(pop(u8, mut list) == empty_u8())
+    while owned_list.len(u8, mut list) > 0 { total += (try owned_list.pop(u8, mut list)) as i32 }
+    assert(owned_list.pop(u8, mut list) == empty_u8())
     return total
 }
 
 fn pairs() -> !i32 {
-    mut list = try with_capacity(Pair, 1)
+    mut list = try owned_list.with_capacity(Pair, 1)
     mut p = Pair {left: 4, right: [2]u8 {1, 2}}
-    try push(Pair, mut list, p)
-    try push(Pair, mut list, move p)
+    try owned_list.push(Pair, mut list, p)
+    try owned_list.push(Pair, mut list, move p)
     p.left = 100
-    try push(Pair, mut list, p)
-    let last = try pop(Pair, mut list)
-    let middle = try pop(Pair, mut list)
+    try owned_list.push(Pair, mut list, p)
+    let last = try owned_list.pop(Pair, mut list)
+    let middle = try owned_list.pop(Pair, mut list)
     assert_eq(last.left, 100)
     assert_eq(middle.left, 4)
-    assert_eq(len(Pair, mut list), 1)
+    assert_eq(owned_list.len(Pair, mut list), 1)
     return last.left + middle.left
 }
 
 fn marks() -> !i32 {
-    mut list = try new(Mark)
-    try push(Mark, mut list, Mark.Blank())
-    try push(Mark, mut list, Mark.Count(12))
-    assert(try pop(Mark, mut list) == Mark.Count(12))
-    assert(try pop(Mark, mut list) == Mark.Blank())
+    mut list = try owned_list.new(Mark)
+    try owned_list.push(Mark, mut list, Mark.Blank())
+    try owned_list.push(Mark, mut list, Mark.Count(12))
+    assert(try owned_list.pop(Mark, mut list) == Mark.Count(12))
+    assert(try owned_list.pop(Mark, mut list) == Mark.Blank())
     return 1
 }
 

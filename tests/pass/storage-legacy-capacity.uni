@@ -30,13 +30,13 @@ fn main() -> !void {
     assert_eq(zero.len, 3)
     try buffer_push(mut zero, 9)
     bump(mut zero)
-    assert_eq(sum(zero.view()), 15)
+    assert_eq(sum(view(zero)), 15)
     assert_eq(sum(zero[2..4]), 14)
     // zero, rows and copy are still used below, so all three remain live here.
     assert_eq(live_allocations(), 3)
     assert_eq(copy[2], 0)
     assert_eq(rows[1].b, 2)
-    print(sum(zero.view()))
+    print(sum(view(zero)))
     return
 }
 

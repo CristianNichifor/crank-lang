@@ -1,4 +1,4 @@
-import core.fixed_buffers.{filled, get}
+import "core:fixed_buffers"
 
 type Box(comptime T: Type) { value: T }
 enum Reply(comptime T: Type) { Empty, Value(T) }
@@ -71,13 +71,13 @@ test "owning specialization cleans pending arguments on failure and consumes onc
 
 fn independent_slots() -> !i32 {
     mut seed = Box(u8) {value: 9}
-    mut slots = try filled(Box(u8), 2, seed)
+    mut slots = try fixed_buffers.filled(Box(u8), 2, seed)
     seed.value = 19
-    mut copy = try get(Box(u8), mut slots, 0)
+    mut copy = try fixed_buffers.get(Box(u8), mut slots, 0)
     copy.value = 27
     slots.storage[0].value = 31
-    assert_eq((try get(Box(u8), mut slots, 0)).value, 31)
-    assert_eq((try get(Box(u8), mut slots, 1)).value, 9)
+    assert_eq((try fixed_buffers.get(Box(u8), mut slots, 0)).value, 31)
+    assert_eq((try fixed_buffers.get(Box(u8), mut slots, 1)).value, 9)
     assert_eq(copy.value, 27)
     assert_eq(seed.value, 19)
     return 1

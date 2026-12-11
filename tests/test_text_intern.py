@@ -44,25 +44,25 @@ class TextInternTests(unittest.TestCase):
 
     def test_ids_are_dense_stable_and_survive_growth(self):
         self.compare(f'''
-            import core.text_intern.{{new,intern,find,count,byte_count,symbol_bytes}}
+            import "core:text_intern"
             fn work()->!i32 {{
                 mut space=try arena(65536)
-                mut t=try new(mut space,2,4)
+                mut t=try text_intern.new(mut space,2,4)
                 mut total: u64 = 0
                 mut round: u8 = 0
                 while round < 2 {{
                     mut i: u8 = 0
                     while i < 100 {{
-                        total += try intern(mut t,[3]u8{{110,48+i/10,48+i%10}}) as u64
+                        total += try text_intern.intern(mut t,[3]u8{{110,48+i/10,48+i%10}}) as u64
                         i += 1
                     }}
                     round += 1
                 }}
-                assert_eq(count(t),100)
-                assert_eq(byte_count(t),300)
-                assert_eq(try find(mut t,{lit('n42')}),42 as u32)
-                assert_eq(try intern(mut t,{lit('n99')}),99 as u32)
-                let view=symbol_bytes(t,57)
+                assert_eq(text_intern.count(t),100)
+                assert_eq(text_intern.byte_count(t),300)
+                assert_eq(try text_intern.find(mut t,{lit('n42')}),42 as u32)
+                assert_eq(try text_intern.intern(mut t,{lit('n99')}),99 as u32)
+                let view=text_intern.symbol_bytes(t,57)
                 assert_eq(view.len,3)
                 assert_eq(view[2],55 as u8)
                 assert_eq(view[1],53 as u8)
@@ -73,19 +73,19 @@ class TextInternTests(unittest.TestCase):
 
     def test_empty_name_unknown_lookup_and_invalid_utf8(self):
         self.compare(f'''
-            import core.text_intern.{{new,intern,find,count}}
+            import "core:text_intern"
             fn missing()->!u32 {{return fail("unknown symbol")}}
             fn invalid()->!u32 {{return fail("invalid UTF-8")}}
             fn work()->!i32 {{
                 mut space=try arena(4096)
-                mut t=try new(mut space,4,16)
-                let empty=try intern(mut t,[0]u8{{}})
-                let a=try intern(mut t,{lit('a')})
-                assert_eq(try intern(mut t,[0]u8{{}}),empty)
-                assert_eq(find(mut t,{lit('b')}),missing())
-                let bad=intern(mut t,[2]u8{{195,40}}) catch 7 as u32
+                mut t=try text_intern.new(mut space,4,16)
+                let empty=try text_intern.intern(mut t,[0]u8{{}})
+                let a=try text_intern.intern(mut t,{lit('a')})
+                assert_eq(try text_intern.intern(mut t,[0]u8{{}}),empty)
+                assert_eq(text_intern.find(mut t,{lit('b')}),missing())
+                let bad=text_intern.intern(mut t,[2]u8{{195,40}}) catch 7 as u32
                 assert_eq(bad,7 as u32)
-                assert_eq(count(t),2)
+                assert_eq(text_intern.count(t),2)
                 return (empty*10+a) as i32
             }}
             export fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
@@ -93,25 +93,25 @@ class TextInternTests(unittest.TestCase):
 
     def test_builder_appends_in_its_domain_and_validates(self):
         self.compare(f'''
-            import core.text_builder.{{TextBuilder,new,push_slice,push_byte,push_u64,finish}}
-            import core.text.{{Text,as_bytes}}
+            import "core:text_builder"
+            import "core:text" as core_text
             fn work()->!i32 {{
                 mut space=try arena(256)
-                mut b=try new(mut space,4)
-                try push_slice(mut b,{lit('id=')})
-                try push_u64(mut b,9070)
-                try push_byte(mut b,59 as u8)
-                try push_u64(mut b,0)
-                let text=try finish(move b)
-                let view=as_bytes(text)
+                mut b=try text_builder.new(mut space,4)
+                try text_builder.push_slice(mut b,{lit('id=')})
+                try text_builder.push_u64(mut b,9070)
+                try text_builder.push_byte(mut b,59 as u8)
+                try text_builder.push_u64(mut b,0)
+                let text=try text_builder.finish(move b)
+                let view=core_text.as_bytes(text)
                 assert_eq(view.len,9)
                 assert_eq(view[3],57 as u8)
                 assert_eq(view[8],48 as u8)
-                mut bad=try new(mut space,1)
-                try push_byte(mut bad,255 as u8)
+                mut bad=try text_builder.new(mut space,1)
+                try text_builder.push_byte(mut bad,255 as u8)
                 return take(move bad) catch 2
             }}
-            fn take(b: TextBuilder)->!i32 {{let t=try finish(move b) return 1}}
+            fn take(b: text_builder.TextBuilder)->!i32 {{let t=try text_builder.finish(move b) return 1}}
             export fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
         ''', 2)
 

@@ -274,6 +274,28 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     return target
 
 
+class DeprecationSink:
+    """Deprecation warnings of every ModuleLoader.discover while installed.
+
+    uni.py installs one per command, so E806 and E808 come from the compile the
+    command runs anyway instead of a second discover. E807 needs a lexical pass
+    over every source, so it is collected only when exports is set.
+    """
+    def __init__(self, *, exports=False):
+        self.exports = exports
+        self.found = {}
+    def collect(self, loader):
+        for diagnostic in loader.deprecations(exports=self.exports):
+            token = diagnostic.token
+            key = (diagnostic.code, getattr(token, "file", None), token.start)
+            self.found.setdefault(key, diagnostic)
+    def warnings(self):
+        return list(self.found.values())
+
+
+# The installed DeprecationSink, or None (library callers and tests by default).
+DEPRECATION_SINK = None
+
 class ModuleLoader:
     def __init__(self, parse_cache=None, *, stable_identities=False,
                  _certify_source_node=None, _certify_source_call=None):
@@ -299,7 +321,7 @@ class ModuleLoader:
         # (import token, module spelling, selected names) of legacy core.* imports.
         self.selective_core_imports = []
         # Set before discover to collect (token, method) of value.method() calls.
-        self.record_method_calls = False
+        self.record_method_calls = DEPRECATION_SINK is not None
         self.method_calls = []
         self._certify_source_node = _certify_source_node
         self._closed_source_bodies = set()
@@ -318,15 +340,16 @@ class ModuleLoader:
     def collection_table(self):
         """The (name, directory) pairs this build consulted: () when no import named a root."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
-    def deprecations(self):
+    def deprecations(self, *, exports=True):
         """Warnings for forms docs/COLLECTIONS.md retires, outside bundled core/.
 
-        E806: a selective import of a bundled core.* module. E807: export and
-        export(core), now spelled pub and pub(package). E808: a value.method()
-        call (collected only when record_method_calls was set before discover).
+        E806: a selective import of a bundled core.* module. E807 (only with
+        exports): export and export(core), now spelled pub and pub(package).
+        E808: a value.method() call (collected only when record_method_calls
+        was set before discover).
         """
         found = self._import_deprecations()
-        for path, source in self.sources.items():
+        for path, source in self.sources.items() if exports else ():
             if bundled_core(path): continue
             tokens = [t for t in Parser(source, file=path).lossless if t.text.strip()]
             for index, token in enumerate(tokens):
@@ -338,7 +361,7 @@ class ModuleLoader:
         found.extend(Diagnostic(
             "E808", f"Method call syntax value.{method}(...) is deprecated", token,
             f"Call the function by name with the value as its first argument: "
-            f"{method}(value, ...) or namespace.{method}(value, ...); uni.py fix-imports rewrites core.* calls")
+            f"{method}(value, ...) or namespace.{method}(value, ...); uni.py fix-imports --calls rewrites them")
             for token, method in self.method_calls)
         return found
     def _import_deprecations(self):
@@ -830,12 +853,16 @@ class ModuleLoader:
         in implicit_symbols.
         """
         from compiler_profile import phase
-        with phase("resolution"):
-            self.visit(path,entry=True)
-            self.adapt_entry()
-            self.implicit_symbols = {
-                name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix('.uni'))
-                for name in implicit_modules}
+        try:
+            with phase("resolution"):
+                self.visit(path,entry=True)
+                self.adapt_entry()
+                self.implicit_symbols = {
+                    name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix('.uni'))
+                    for name in implicit_modules}
+        finally:
+            if DEPRECATION_SINK is not None:
+                DEPRECATION_SINK.collect(self)
         token = self.units[0].token if self.units else Parser("").t
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):

@@ -13,7 +13,7 @@ fn normal() -> !i32 {
         unsafe {
             mut inner = try buffer(u8, 3)
             fill_bytes(mut inner)
-            assert_eq(sum_bytes(inner.view()), 18 as u64)
+            assert_eq(sum_bytes(view(inner)), 18 as u64)
             defer assert_eq(inner.len, 3)
             defer record_event(2)
             return 7
@@ -29,7 +29,7 @@ fn ordinary_error() -> !void {
         unsafe {
             mut inner = try buffer(u8, 3)
             fill_bytes(mut inner)
-            assert_eq(sum_bytes(inner.view()), 18 as u64)
+            assert_eq(sum_bytes(view(inner)), 18 as u64)
             defer assert_eq(inner.len, 3)
             defer record_event(4)
             try fail_now()

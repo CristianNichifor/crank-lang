@@ -1,10 +1,10 @@
 // exit: 1
 // output: "stream is not writable\n"
-import core.host.{Host, read_only, take_stdout}
-import core.io.{write_stream}
+import "core:host" as core_host
+import "core:io"
 
-fn main(host: Host) -> !void {
-    let narrowed = read_only(take_stdout(move host))
-    try write_stream(narrowed, [2]u8 { 110, 10 })
+fn main(host: core_host.Host) -> !void {
+    let narrowed = core_host.read_only(core_host.take_stdout(move host))
+    try io.write_stream(narrowed, [2]u8 { 110, 10 })
     return
 }
