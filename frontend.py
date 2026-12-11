@@ -937,8 +937,8 @@ class Parser:
         return {"type_params": parameters} if parameters else {}
     def program(self):
         if self.internal_name is not None:
-            raise Fault("E236", f"{self.internal_name.text} is internal to the closure lowering", self.internal_name,
-                        "An own fn value's environment pointer is not source syntax.")
+            self.diagnostics.append(Fault("E236", f"{self.internal_name.text} is internal to the closure lowering", self.internal_name,
+                                          "An own fn value's environment pointer is not source syntax.").diagnostic)
         nodes = []
         while self.t.kind != "eof":
             start = self.pos
