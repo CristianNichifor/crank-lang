@@ -755,6 +755,8 @@ class Interpreter:
         if result.error is None:
             for index, byte in enumerate(raw): result.value.data[index] = byte
             result.value.initialized = len(raw)
+        return result
+
     def numeric_intrinsic(self, name, values, type_name, n):
         """base:int and base:float operations on Python values."""
         if name == "float.sqrt":
