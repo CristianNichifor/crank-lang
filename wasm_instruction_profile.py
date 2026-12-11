@@ -21,11 +21,17 @@ Counting rules, identical for every module so two compilers can be compared:
   memory.fill adds its dynamic byte count to fill_bytes.
 - total counts every instruction as 1. op_weight is the extra cost of the few
   instructions in OP_WEIGHTS, so total + op_weight is the weighted count.
+run_main() runs uni_run (the program's main) once with given stdin and
+count() totals that whole run, start-up included, with the interface of
+native_instruction_profile.count(): programs that read input or print, and
+host start-up costs, which no round-count export can measure.
+    python3 wasm_instruction_profile.py PROGRAM --main [--input FILE] [--engine E] [--json]
 v8_summary() runs the unmodified module under default tiering and reports
 which functions reached TurboFan and what --trace-wasm-inlining decided.
 Unknown opcodes (SIMD, GC, exceptions) raise instead of being guessed.
 """
 import argparse
+import base64
 import json
 import re
 import shutil
@@ -391,26 +397,66 @@ def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None):
                               capture_output=True, text=True, timeout=600)
     if done.returncode:
         raise RuntimeError('Instruction profile run failed: ' + done.stderr)
-    profiles = []
-    for record in json.loads(done.stdout):
-        per_function = {}
-        def entry(function):
-            return per_function.setdefault(function, {'name': names.get(function, f'func[{function}]'),
-                'entries': 0, 'copy_bytes': 0, 'fill_bytes': 0, 'op_weight': 0, 'classes': Counter(), 'callees': Counter()})
-        opened = set()
-        for block, executed in zip(blocks, map(int, record['blocks'])):
-            item = entry(block['function'])
-            if block['function'] not in opened:
-                opened.add(block['function']); item['entries'] = executed
-            item['op_weight'] += block['op_weight'] * executed
-            for name, count in block['classes'].items(): item['classes'][name] += count * executed
-            for callee, count in block['calls'].items(): item['callees'][callee] += count * executed
-        for function, copied in zip(functions, map(int, record['copy_bytes'])):
-            entry(function)['copy_bytes'] = copied
-        for function, filled in zip(functions, map(int, record['fill_bytes'])):
-            entry(function)['fill_bytes'] = filled
-        profiles.append({'rounds': record['rounds'], 'value': record['value'], 'functions': per_function})
-    return profiles
+    return [{'rounds': record['rounds'], 'value': record['value'],
+             'functions': _per_function(blocks, functions, record, names)}
+            for record in json.loads(done.stdout)]
+
+
+def _per_function(blocks, functions, record, names):
+    """Block execution counts of one record -> {function: counters}."""
+    per_function = {}
+    def entry(function):
+        return per_function.setdefault(function, {'name': names.get(function, f'func[{function}]'),
+            'entries': 0, 'copy_bytes': 0, 'fill_bytes': 0, 'op_weight': 0, 'classes': Counter(), 'callees': Counter()})
+    opened = set()
+    for block, executed in zip(blocks, map(int, record['blocks'])):
+        item = entry(block['function'])
+        if block['function'] not in opened:
+            opened.add(block['function']); item['entries'] = executed
+        item['op_weight'] += block['op_weight'] * executed
+        for name, count in block['classes'].items(): item['classes'][name] += count * executed
+        for callee, count in block['calls'].items(): item['callees'][callee] += count * executed
+    for function, copied in zip(functions, map(int, record['copy_bytes'])):
+        entry(function)['copy_bytes'] = copied
+    for function, filled in zip(functions, map(int, record['fill_bytes'])):
+        entry(function)['fill_bytes'] = filled
+    return per_function
+
+
+def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600):
+    """Execute uni_run once with DATA on stdin: {'status', 'stdout', 'consumed', 'functions'}.
+
+    runtime is the wasm-runtime.mjs that hosts the module (default: this
+    checkout's), so a caller can measure another tree's host glue.
+    """
+    node = node or shutil.which('node')
+    if not node: raise RuntimeError('Node.js is required')
+    module, blocks, functions = instrument(binary, stack_global)
+    names = {**function_names(binary), **(names or {})}
+    with tempfile.TemporaryDirectory() as directory:
+        path, stdin = Path(directory) / 'instrumented.wasm', Path(directory) / 'input'
+        path.write_bytes(module)
+        stdin.write_bytes(data)
+        done = subprocess.run([node, *NODE_FLAGS, str(RUNNER), '--main', str(runtime or ROOT / 'wasm-runtime.mjs'),
+                               str(path), str(stdin), str(len(blocks)), ','.join(map(str, functions))],
+                              capture_output=True, text=True, timeout=timeout)
+    if done.returncode:
+        raise RuntimeError('Instruction profile run failed: ' + done.stderr)
+    record = json.loads(done.stdout)
+    return {'status': record['status'], 'stdout': base64.b64decode(record['stdout']), 'consumed': record['consumed'],
+            'functions': _per_function(blocks, functions, record, names)}
+
+
+def whole_run(profile):
+    """Rows of one run_main() profile in per_iteration()'s shape, counting the whole run."""
+    result = {}
+    for function, item in profile['functions'].items():
+        row = {name: Fraction(item['classes'][name]) for name in CLASSES}
+        row['total'] = sum(row.values())
+        for key in ('op_weight', 'entries', 'copy_bytes', 'fill_bytes'):
+            row[key] = Fraction(item[key])
+        if any(row.values()): result[function] = {'name': item['name'], **row}
+    return result
 
 
 def per_iteration(low, high):
@@ -521,9 +567,69 @@ def profile_source(source, function, low, high, engines=('direct', 'clang'), v8=
     return result
 
 
+def load_program(program, engine, directory):
+    """(binary, names, stack_global) of PROGRAM: a .uni source built by ENGINE, a .wasm file or a build directory."""
+    program = Path(program)
+    if program.is_dir(): program = program / 'module.wasm'
+    if program.suffix == '.wasm':
+        return program.read_bytes(), None, 0
+    if engine == 'direct':
+        binary, manifest, names, stack_global = direct_module(program)
+    else:
+        binary, manifest = clang_module(program, directory)
+        names, stack_global = None, 0
+    if '__run' not in manifest:
+        raise ValueError(f'{program} has no main to run')
+    return binary, names, stack_global
+
+
+def count(program, data=b'', args=(), engine='direct', timeout=600):
+    """Run PROGRAM's main once with DATA on stdin, like native_instruction_profile.count().
+
+    Returns {'status', 'stdout', 'consumed', 'instructions', 'op_weight',
+    'copy_bytes', 'fill_bytes', 'rows'}: instructions is the executed total of
+    the whole run, start-up included; rows is the per-function split.
+    """
+    if args:
+        raise ValueError('a Wasm main takes no program arguments')
+    with tempfile.TemporaryDirectory() as directory:
+        binary, names, stack_global = load_program(program, engine, directory)
+    profile = run_main(binary, data, stack_global=stack_global, names=names, timeout=timeout)
+    rows = whole_run(profile)
+    summary = totals(rows)
+    return {'status': profile['status'], 'stdout': profile['stdout'], 'consumed': profile['consumed'],
+            'instructions': int(summary['total']),
+            **{key: int(summary[key]) for key in ('op_weight', 'copy_bytes', 'fill_bytes')}, 'rows': rows}
+
+
+def _json_rows(rows):
+    return {str(index): {k: (v if k == 'name' else float(v)) for k, v in row.items()} for index, row in rows.items()}
+
+
+def main_mode(options):
+    data = options.input.read_bytes() if options.input else b''
+    prebuilt = options.source.suffix == '.wasm' or options.source.is_dir()
+    engines = ('module',) if prebuilt else options.engine or ('direct', 'clang')
+    result = {engine: count(options.source, data, options.args, engine) for engine in engines}
+    if options.json:
+        print(json.dumps({engine: {**{k: v for k, v in item.items() if k not in ('stdout', 'rows')},
+                                   'totals': {k: float(v) for k, v in totals(item['rows']).items()},
+                                   'functions': _json_rows(item['rows'])} for engine, item in result.items()}, indent=2))
+        return
+    for engine, item in result.items():
+        print(render(f"{engine}: executed instructions, one run of main (status {item['status']}, "
+                     f"{item['consumed']} input bytes read)", item['rows'], options.limit))
+        print()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('source', nargs='?', default='benchmarks/borrowing/main.uni')
+    parser.add_argument('source', nargs='?', type=Path, default=Path('benchmarks/borrowing/main.uni'),
+                        help='.uni source; in --main mode also a .wasm module or a build directory')
+    parser.add_argument('args', nargs='*', help='--main mode: program arguments (a Wasm main takes none)')
+    parser.add_argument('--main', action='store_true',
+                        help='Run uni_run (main) once instead of an export taking a round count')
+    parser.add_argument('--input', type=Path, help='--main mode: file fed to stdin (default: empty); implies --main')
     parser.add_argument('--function', default='verify')
     parser.add_argument('--rounds', nargs=2, type=int, default=(0, 1024), metavar=('LOW', 'HIGH'))
     parser.add_argument('--engine', action='append', choices=('direct', 'clang'))
@@ -532,11 +638,14 @@ def main():
                         help='Also report TurboFan tier-up and inlining decisions under default tiering')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()
+    if args.main or args.input:
+        if args.v8: parser.error('--v8 needs an export taking a round count, not --main')
+        return main_mode(args)
+    if args.args: parser.error('program arguments need --main')
     result = profile_source(Path(args.source), args.function, *args.rounds, args.engine or ('direct', 'clang'), args.v8)
     if args.json:
         print(json.dumps({engine: {'values': item['values'], 'v8': item.get('v8'), 'totals': {k: float(v) for k, v in totals(item['rows']).items()},
-            'functions': {str(index): {k: (v if k == 'name' else float(v)) for k, v in row.items()}
-                          for index, row in item['rows'].items()}} for engine, item in result.items()}, indent=2))
+            'functions': _json_rows(item['rows'])} for engine, item in result.items()}, indent=2))
         return
     for engine, item in result.items():
         span = f'{args.function}({args.rounds[1]}) - {args.function}({args.rounds[0]})'

@@ -1,23 +1,52 @@
 // Runs one export for each round count and prints the block counters after every call.
+//   node wasm_instruction_profile.mjs MODULE SYMBOL BLOCKS FUNCTIONS ROUNDS...
+// Main mode runs uni_run once with INPUT on stdin, through RUNTIME (default:
+// the sibling wasm-runtime.mjs), and prints status, output and counters:
+//   node wasm_instruction_profile.mjs --main RUNTIME MODULE INPUT BLOCKS FUNCTIONS
 import {readFileSync} from 'node:fs';
-import {instantiate} from './wasm-runtime.mjs';
-const [filename,symbol,blocksText,functionsText,...roundsText]=process.argv.slice(2);
-const blocks=Number(blocksText), functions=functionsText ? functionsText.split(',') : [];
-const guest=await instantiate(new WebAssembly.Module(readFileSync(filename)),()=>{},{
-  read(){throw new Error('Profiled workload must not read input');},
-  write(){throw new Error('Profiled workload must not write bytes');}
-});
-const invoke=guest.exports[symbol];
-if (typeof invoke!=='function') throw new Error('Missing profiled export');
-const read=(prefix,keys)=>keys.map(key=>guest.exports[prefix+key].value);
-const blockKeys=Array.from({length:blocks},(_,i)=>i), records=[];
-for (const text of roundsText) {
-  const before=[read('__profile_block_',blockKeys),read('__profile_copy_bytes_',functions),read('__profile_fill_bytes_',functions)];
-  const value=BigInt.asUintN(64,BigInt(invoke(BigInt(text))));
-  const after=[read('__profile_block_',blockKeys),read('__profile_copy_bytes_',functions),read('__profile_fill_bytes_',functions)];
-  records.push({rounds:Number(text),value:String(value),
-    blocks:after[0].map((count,i)=>String(count-before[0][i])),
-    copy_bytes:after[1].map((count,i)=>String(count-before[1][i])),
-    fill_bytes:after[2].map((count,i)=>String(count-before[2][i]))});
+import {fileURLToPath, pathToFileURL} from 'node:url';
+const argv=process.argv.slice(2);
+const mainMode=argv[0]==='--main';
+const runtimePath=mainMode && argv[1] ? argv[1] : fileURLToPath(new URL('./wasm-runtime.mjs', import.meta.url));
+const {instantiate}=await import(pathToFileURL(runtimePath).href);
+const read=(guest,prefix,keys)=>keys.map(key=>guest.exports[prefix+key].value);
+const counters=(guest,blocks,functions)=>[read(guest,'__profile_block_',Array.from({length:blocks},(_,i)=>i)),
+  read(guest,'__profile_copy_bytes_',functions),read(guest,'__profile_fill_bytes_',functions)];
+if (mainMode) {
+  const [, , filename, inputFile, blocksText, functionsText]=argv;
+  const input=inputFile ? readFileSync(inputFile) : Buffer.alloc(0);
+  const functions=functionsText ? functionsText.split(',') : [];
+  let offset=0;
+  const output=[];
+  const guest=await instantiate(new WebAssembly.Module(readFileSync(filename)),text=>{output.push(Buffer.from(text));},{
+    read(target){const n=Math.min(input.length-offset,target.length);
+      target.set(input.subarray(offset,offset+n)); offset+=n; return n;},
+    write(bytes){output.push(Buffer.from(bytes)); return 0;}
+  });
+  const run=guest.exports.uni_run;
+  if (typeof run!=='function') throw new Error('Module has no uni_run export (no main)');
+  const status=run();
+  const [blocks,copy,fill]=counters(guest,Number(blocksText),functions);
+  console.log(JSON.stringify({status,stdout:Buffer.concat(output).toString('base64'),consumed:offset,
+    blocks:blocks.map(String),copy_bytes:copy.map(String),fill_bytes:fill.map(String)}));
+} else {
+  const [filename,symbol,blocksText,functionsText,...roundsText]=argv;
+  const blocks=Number(blocksText), functions=functionsText ? functionsText.split(',') : [];
+  const guest=await instantiate(new WebAssembly.Module(readFileSync(filename)),()=>{},{
+    read(){throw new Error('Profiled workload must not read input');},
+    write(){throw new Error('Profiled workload must not write bytes');}
+  });
+  const invoke=guest.exports[symbol];
+  if (typeof invoke!=='function') throw new Error('Missing profiled export');
+  const records=[];
+  for (const text of roundsText) {
+    const before=counters(guest,blocks,functions);
+    const value=BigInt.asUintN(64,BigInt(invoke(BigInt(text))));
+    const after=counters(guest,blocks,functions);
+    records.push({rounds:Number(text),value:String(value),
+      blocks:after[0].map((count,i)=>String(count-before[0][i])),
+      copy_bytes:after[1].map((count,i)=>String(count-before[1][i])),
+      fill_bytes:after[2].map((count,i)=>String(count-before[2][i]))});
+  }
+  console.log(JSON.stringify(records));
 }
-console.log(JSON.stringify(records));

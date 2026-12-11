@@ -2,6 +2,7 @@
 from fractions import Fraction
 from pathlib import Path
 import shutil
+import tempfile
 import unittest
 
 from wasm_binary import (Module, OP, BLOCK_VOID, call, const, global_get, global_set, local_get,
@@ -84,6 +85,33 @@ class InstructionProfileTests(unittest.TestCase):
             profile.instrument(broken.encode())
         with self.assertRaisesRegex(ValueError, 'increasing rounds'):
             profile.per_iteration(only, only)
+
+    def test_main_run_counts_the_whole_run_with_stdin(self):
+        # uni_run reads up to 16 bytes, writes them back and returns 3.
+        module = Module()
+        read = module.import_function('env', 'read', ('i32', 'i32'), 'i32')
+        write = module.import_function('env', 'write_bytes', ('i32', 'i32'), 'i32')
+        module.declare_memory(1, 1, export='memory')
+        run = module.declare_function((), 'i32', export='uni_run')
+        code = const(0, 'i32') + const(16, 'i32') + call(read) + local_set(0)
+        code += const(0, 'i32') + local_get(0) + call(write) + OP['drop'] + const(3, 'i32')
+        module.define_function(run, ('i32',), code)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'module.wasm'
+            path.write_bytes(module.encode())
+            counted = profile.count(path, b'hello')
+            with self.assertRaisesRegex(ValueError, 'no program arguments'):
+                profile.count(path, b'', ('x',))
+        self.assertEqual((counted['status'], counted['stdout'], counted['consumed']), (3, b'hello', 5))
+        self.assertEqual(counted['instructions'], 9)
+        (row,) = counted['rows'].values()
+        self.assertEqual((row['entries'], row['const'], row['call'], row['local']), (1, 4, 2, 2))
+
+    def test_main_run_of_a_direct_program_echoes_its_input(self):
+        counted = profile.count(Path(__file__).resolve().parents[1] / 'examples/utf8-echo.uni', 'é ok\n'.encode())
+        self.assertEqual((counted['status'], counted['stdout']), (0, 'é ok\n'.encode()))
+        self.assertGreater(counted['instructions'], 0)
+        self.assertEqual(counted['instructions'], profile.totals(counted['rows'])['total'])
 
     def test_borrowing_direct_profile_matches_the_oracle(self):
         result = profile.profile_source(SOURCE, 'verify', 0, 64, ('direct',), v8=True)['direct']
