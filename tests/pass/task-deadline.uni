@@ -1,0 +1,52 @@
+// time.Clock and time.cancel_after: a scope deadline reads "deadline exceeded".
+fn work(n: i64, cancel: task.Cancel) -> !i64 {
+    try task.check(cancel)
+    return n * 2
+}
+fn plain(n: i64) -> i64 {
+    return n + 1
+}
+fn expired_now(clock: time.Clock) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let cancel = task.cancel_token(tasks)
+        time.cancel_after(tasks, clock, 0)
+        try task.check(cancel)
+        total = 99
+    }
+    return total
+}
+fn spawn_after_expiry(clock: time.Clock) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(tasks, clock, 0)
+        let a = try spawn tasks, plain(1)
+        total = task.join(move a) catch -5
+    }
+    return total
+}
+fn generous(clock: time.Clock) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        time.cancel_after(tasks, clock, 1000000000000)
+        let cancel = task.cancel_token(tasks)
+        let a = try spawn tasks, work(5, cancel)
+        let b = try spawn tasks, plain(2)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+fn main(host: Host) -> !void {
+    let test = time.test_clock()
+    print(time.now(test))
+    print(expired_now(test) catch -1)
+    print(spawn_after_expiry(test) catch -2)
+    print(try generous(test))
+    let clock = time.monotonic(host)
+    let t0 = time.now(clock)
+    let t1 = time.now(clock)
+    print(t1 >= t0)
+    print(expired_now(clock) catch -1)
+    print(try generous(clock))
+    return
+}

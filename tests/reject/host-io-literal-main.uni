@@ -1,0 +1,6 @@
+// expect: E141
+// main binds IO from its Host too: the IO {} literal is never valid.
+fn main() -> !void {
+    with IO = IO {} { try write_stdout([1]u8 {42}) }
+    return
+}

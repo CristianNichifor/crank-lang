@@ -1,11 +1,12 @@
 // read_stdin charges its input buffer like any heap block.
+import core.host.{Host, stdio}
 fn read_length() -> !i32 using IO {
     let input = try read_stdin()
     return input.len as i32
 }
 
-fn main() {
-    with IO = IO {} {
+fn main(host: Host) {
+    with IO = stdio(host) {
         print("read", read_length() catch -1)
     }
 }

@@ -10,7 +10,10 @@ sys.path.insert(0, str(ROOT))
 FIXTURE = ROOT / "tests" / "pass" / "task-scope.uni"
 SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.uni"
 CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
+REQUEST = ROOT / "tests" / "pass" / "task-request-cancel.uni"
 SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.uni"
+DEADLINE = ROOT / "tests" / "pass" / "task-deadline.uni"
+LIVE_DEADLINE = ROOT / "tests" / "pass" / "task-deadline-live.uni"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
 PARALLEL = ROOT / "tests" / "pass" / "task-parallel.uni"
 ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.uni"
@@ -42,6 +45,23 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_cancellation_agrees_on_four_backends(self):
         self.agree(CANCEL, ["21", "103", "-1", "18"])
+
+    def test_request_cancel_agrees_on_four_backends(self):
+        self.agree(REQUEST, ["21", "-1", "7", "-2", "-3"])
+
+    def test_deadline_agrees_on_four_backends(self):
+        self.agree(DEADLINE, ["0", "-1", "-5", "13", "true", "-1", "13"])
+
+    def test_running_task_notices_deadline_on_four_backends(self):
+        self.agree(LIVE_DEADLINE, ["-3", "-3", "7"])
+
+    def test_deadline_failure_reads_deadline_exceeded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "deadline.uni"
+            source.write_text(DEADLINE.read_text().replace("print(expired_now(test) catch -1)", "print(try expired_now(test))"))
+            done = uni("run", source, check=False)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("deadline exceeded", done.stdout + done.stderr)
 
     def test_shadowed_token_name_agrees_on_four_backends(self):
         self.agree(SHADOW, ["55", "-1"])
@@ -370,6 +390,11 @@ export fn fan(base: i64) -> !i64 {
 
     def test_embedded_tests_pass(self):
         uni("test", FIXTURE)
+
+    def test_user_code_never_writes_a_cancel_token(self):
+        for name in ("cancel-token-assigned.uni", "cancel-token-mut-lent.uni"):
+            done = uni("check", ROOT / "tests" / "reject" / name, check=False)
+            self.assertIn("error[E110]: Cannot mutate cancel token 'cancel'", done.stdout + done.stderr, name)
 
     def test_every_assigned_code_has_a_rejection(self):
         codes = set()
