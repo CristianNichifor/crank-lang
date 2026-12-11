@@ -18,6 +18,7 @@ from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_
 from backend_cleanup import DestructionPlans
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
@@ -25,7 +26,8 @@ from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, tee_p
 import wasm_inline
 from call_count_sums import module_call_count_additions
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
+                 "allocator_read_stdin", "allocator_read_host_file"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
 
 
@@ -38,7 +40,7 @@ class FloatFormatterRequired(Exception):
 
 
 class DirectWasmBackend:
-    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
+    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
                  wasi=False):
         self.wasi = wasi
@@ -81,6 +83,7 @@ class DirectWasmBackend:
             verify_ir(self.ir)
         self.profile = profile
         self.wasm_memory_pages = wasm_memory_pages
+        self.memory_limit = memory_limit
         self.reachability = None
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
@@ -241,7 +244,8 @@ class DirectWasmBackend:
         arena_table = self.arena_table if self.arena_enabled else None
         heap_base = align(self.pool_end)
         self.allocator = (install_region_allocator(self.module, arena_table) if self.region_only
-                          else install_allocator(self.module, heap_base, arena_table=arena_table))
+                          else install_allocator(self.module, heap_base, arena_table=arena_table,
+                                                 memory_limit=self.memory_limit))
 
     def validate(self):
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
@@ -251,6 +255,7 @@ class DirectWasmBackend:
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+                            "allocator_read_stdin", "allocator_read_host_file",
                             "slab_reserve", "slab_push", "slab_clear"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
         supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
@@ -380,6 +385,9 @@ class DirectWasmBackend:
             install_io_imports(self)
         if self.float_formatter is not None:
             self.drop_unreached_formatter_functions()
+        if self.memory_limit is not None:
+            # Static data ends at pool_end, above the stack below STACK_TOP.
+            self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
         # WASI preview 1 hosts read and write through the exported "memory".
         if self.memory or self.wasm_memory_pages is not None or self.wasi:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
@@ -1128,12 +1136,12 @@ class FunctionEmitter:
         self.backend.fail(n, f"unsupported statement {k}")
 
 
-def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
+def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
           _owned_lowering=False, wasi=False, recompile=None):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi)."""
     try:
-        return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages,
+        return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
                       can_recompile=recompile is not None)
     except FloatFormatterRequired:
@@ -1141,22 +1149,25 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try
             from wasi_target import float_output_error
             raise float_output_error() from None
         return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
-                      wasm_memory_pages=wasm_memory_pages, fuse_try_push=fuse_try_push,
+                      wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
                       _owned_lowering=_owned_lowering, wasi=wasi)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
-           can_recompile=False):
+           memory_limit=None, can_recompile=False):
     validate_profile(profile, "wasm")
     from wasi_target import validate_wasi
     validate_wasi(wasi, "wasm", profile)
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
-    emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
+    validate_memory_limit(memory_limit)
+    wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, "wasm")
+    emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     emitter.can_recompile = can_recompile
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
+    wasm_memory_pages = emitter.wasm_memory_pages
     if wasi:
         from wasi_target import verify_wasi_imports
         verify_wasi_imports(binary)

@@ -9,6 +9,9 @@ and counts user-space instructions (native_instruction_profile.count):
   guest        kernel written in Crank, --release
   extern       kernel in a Clang -O3 ELF object behind extern "C", --release
   extern-thin  the same build with --native-lto thin (the object stays ELF)
+  extern-bitcode-thin, extern-bitcode-full
+               the kernel as pinned LLVM bitcode (--foreign-bitcode) under
+               --native-lto thin and full: the supported cross-language LTO
   lto-what-if  not a supported build: the emitted module.c of "extern" and
                kernel.c compiled together with clang -O3 -flto. It shows what
                admitting pinned LLVM bitcode would buy.
@@ -75,6 +78,9 @@ def programs(work, count):
         'guest': build(guest, work / f'guest-{count}'),
         'extern': build(extern, work / f'extern-{count}', foreign),
         'extern-thin': build(extern, work / f'extern-thin-{count}', (*foreign, '--native-lto', 'thin')),
+        **{f'extern-bitcode-{mode}': build(extern, work / f'extern-bitcode-{mode}-{count}',
+                                           ('--foreign-bitcode', work / f'kernel-{mode}.bc', '--native-lto', mode))
+           for mode in ('thin', 'full')},
     }
     what_if = work / f'lto-what-if-{count}'
     run(['clang', '-std=c11', '-O3', '-flto', '-fuse-ld=lld', '-I', ROOT,
@@ -87,6 +93,9 @@ def measure(work):
     work.mkdir(parents=True, exist_ok=True)
     (work / 'kernel.c').write_text(KERNEL_C)
     run(['clang', '-std=c11', '-O3', '-fPIC', '-c', work / 'kernel.c', '-o', work / 'kernel.o'])
+    for mode in ('thin', 'full'):
+        run(['clang', '-std=c11', '-O3', '-fPIC', f'-flto={mode}', '-c', work / 'kernel.c',
+             '-o', work / f'kernel-{mode}.bc'])
     totals = {}
     for count in COUNTS:
         for variant, program in programs(work, count).items():
@@ -122,9 +131,9 @@ def main():
     if args.json:
         print(json.dumps(report, indent=2))
         return
-    print(f"{'variant':<12} {'instr/iter':>10} {'branch/iter':>11}")
+    print(f"{'variant':<20} {'instr/iter':>10} {'branch/iter':>11}")
     for variant, row in report['variants'].items():
-        print(f"{variant:<12} {row['instructions_per_iteration']:>10.2f} {row['branches_per_iteration']:>11.2f}")
+        print(f"{variant:<20} {row['instructions_per_iteration']:>10.2f} {row['branches_per_iteration']:>11.2f}")
     print(f"report: {args.output / 'report.json'}")
 
 

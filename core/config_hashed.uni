@@ -1,9 +1,9 @@
 module core.config_hashed
 
-import core.bytebuf.{append_slice, append_byte, into_bytes}
-import core.map.{new, add}
-import core.owned_list.{List, push}
-import core.utf8.{validate}
+import "core:bytebuf"
+import "core:map"
+import "core:owned_list"
+import "core:utf8"
 
 export type Entry {
     section: Buffer(u8),
@@ -20,7 +20,7 @@ export type Diagnostic {
 }
 
 export enum ParseResult {
-    Parsed(List(Entry)),
+    Parsed(owned_list.List(Entry)),
     Invalid(Diagnostic)
 }
 
@@ -147,16 +147,16 @@ fn decode_value(input: []u8, length: usize) -> !Buffer(u8) {
     // The scan has already checked every escape and the exact decoded length.
     while cursor < input.len {
         if input[cursor] == 92 {
-            if run < cursor { try append_slice(mut output, input[run..cursor]) }
-            try append_byte(mut output, unescape(input[cursor + 1]))
+            if run < cursor { try bytebuf.append_slice(mut output, input[run..cursor]) }
+            try bytebuf.append_byte(mut output, unescape(input[cursor + 1]))
             cursor += 2
             run = cursor
         } else {
             cursor += 1
         }
     }
-    if run < cursor { try append_slice(mut output, input[run..cursor]) }
-    return into_bytes(move output)
+    if run < cursor { try bytebuf.append_slice(mut output, input[run..cursor]) }
+    return bytebuf.into_bytes(move output)
 }
 
 fn invalid_utf8() -> !void { return fail("invalid UTF-8") }
@@ -180,12 +180,12 @@ fn composite(section: []u8, key: []u8) -> !Buffer(u8) {
 }
 
 export fn parse(input: []u8) -> !ParseResult {
-    if validate(input) == invalid_utf8() {
+    if utf8.validate(input) == invalid_utf8() {
         return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8(), start: 0, end: input.len})
     }
-    mut entries = List(Entry) { storage: try buffer_reserve(Entry, 0) }
+    mut entries = owned_list.List(Entry) { storage: try buffer_reserve(Entry, 0) }
     // Duplicate index: composite key -> entry position. Local to this call.
-    mut index = try new(usize, 8)
+    mut index = try map.new(usize, 8)
     mut section = Span {start: 0, end: 0}
     mut offset: usize = 0
     while offset < input.len {
@@ -212,7 +212,7 @@ export fn parse(input: []u8) -> !ParseResult {
                 let section_bytes = input[section.start..section.end]
                 let key_bytes = input[pair.name.start..pair.name.end]
                 let joined = try composite(section_bytes, key_bytes)
-                let added = add(usize, mut index, joined.view(), entries.storage.len)
+                let added = map.add(usize, mut index, joined.view(), entries.storage.len)
                 if added == duplicate_key() {
                     return ParseResult.Invalid(Diagnostic {
                             kind: DiagnosticKind.DuplicateKey(), start: pair.name.start, end: pair.name.end
@@ -222,7 +222,7 @@ export fn parse(input: []u8) -> !ParseResult {
                 let stored_section = try copy_name(section_bytes)
                 let stored_key = try copy_name(key_bytes)
                 let stored_value = try decode_value(input[pair.contents.start..pair.contents.end], pair.decoded_length)
-                try push(Entry, mut entries, Entry {
+                try owned_list.push(Entry, mut entries, Entry {
                         section: move stored_section, key: move stored_key, value: move stored_value
                 })
             }

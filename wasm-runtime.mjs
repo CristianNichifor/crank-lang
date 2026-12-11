@@ -203,6 +203,27 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     write_bytes(ptr, length) {
       return io.write ? status(io.write(view(ptr, length))) : -1;
     },
+    write_error(ptr, length) {
+      return io.error ? status(io.error(view(ptr, length))) : -1;
+    },
+    // core.fs: io.files = {open(pathBytes, write), read(handle, view), write(handle, view), close(handle)}.
+    // open returns a non-negative handle or a negative status; read a count, 0 at EOF, or negative.
+    file_open(ptr, length, write) {
+      // -2 tells the module that this host supplies no file system at all.
+      return io.files ? status(io.files.open(view(ptr, length).slice(), write !== 0)) : -2;
+    },
+    file_read(handle, ptr, capacity) {
+      if (!io.files) return -1;
+      const count = status(io.files.read(handle, view(ptr, capacity)));
+      if (count > (capacity >>> 0)) throw new WebAssembly.RuntimeError('Read count exceeds capacity');
+      return count;
+    },
+    file_write(handle, ptr, length) {
+      return io.files ? status(io.files.write(handle, view(ptr, length))) : -1;
+    },
+    file_close(handle) {
+      return io.files ? status(io.files.close(handle)) : -1;
+    },
     write(ptr, len) { synchronous(write(decodeOutput(view(ptr, len)))); },
     number(value, precision) { synchronous(write(formatFloat(value, precision))); },
     integer(value, unsigned) { synchronous(write(String(unsigned ? BigInt.asUintN(64, value) : value))); },

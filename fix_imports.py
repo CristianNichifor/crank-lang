@@ -53,8 +53,6 @@ def _receiver_start(tokens, index):
 def rewrite_source(source, path):
     """Return the rewritten text of one file (the same text when nothing is selective)."""
     path = Path(path).resolve()
-    if bundled_core(path):
-        return source  # Bundled modules import each other selectively until they move.
     parser = Parser(source, file=str(path))
     program = parser.program()
     if parser.diagnostics:

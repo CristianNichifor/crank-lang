@@ -2,17 +2,17 @@ module workload.main
 import lexer.{Token, tokenize}
 import parser.{Node, parse}
 import evaluator.{evaluate}
-import core.owned_list.{List, as_slice}
+import "core:owned_list"
 
 // Stage status: 1=lexical/UTF-8/bound, 2=syntax, 3=symbol/arithmetic.
 // Successful digest is offset by 4, keeping errors disjoint.
-fn parse_owned(tokens: List(Token)) -> !List(Node) {
-    return parse(as_slice(Token, tokens))
+fn parse_owned(tokens: owned_list.List(Token)) -> !owned_list.List(Node) {
+    return parse(owned_list.as_slice(Token, tokens))
 }
 fn evaluated(nodes: []Node) -> !u64 { return (try evaluate(nodes)) + 4 }
-fn syntax_stage(tokens: List(Token)) -> !u64 {
+fn syntax_stage(tokens: owned_list.List(Token)) -> !u64 {
     let nodes = try parse_owned(move tokens)
-    return evaluated(as_slice(Node, nodes)) catch 3
+    return evaluated(owned_list.as_slice(Node, nodes)) catch 3
 }
 fn lexical_stage(data: []u8) -> !u64 {
     let tokens = try tokenize(data)

@@ -1,6 +1,7 @@
 """Typed IR -> checked, sequenced C -> native executable/library and core Wasm."""
 from pathlib import Path
 from hashlib import sha256
+import collections
 import ctypes
 import json
 import platform
@@ -22,8 +23,11 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
+from c_memory_limit import apply_memory_limit
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
+                              wasm_initial_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
@@ -50,7 +54,30 @@ __int128 __multi3(__int128 a, __int128 b) {
 SINGLE_CALL_INLINE_NODES = 120
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
+
+UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
+UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
+IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+def mark_unused_names(body):
+    """Mark locals and parameters the body never reads (-Wunused-*).
+
+    Lowering emits some bindings unconditionally; the attribute keeps GCC and
+    Clang quiet without changing code generation."""
+    counts = collections.Counter(IDENTIFIER.findall(body))
+    def local(match):
+        return match.group(1) + ("__attribute__((unused)) " if counts[match.group(2)] == 1 else "")
+    body = UNUSED_LOCAL.sub(local, body)
+    signature, newline, rest = body.partition("\n")
+    signature = UNUSED_PARAMETER.sub(
+        lambda m: m.group(1) + (" __attribute__((unused))" if counts[m.group(1)] == 1 else ""), signature)
+    return signature + newline + rest
+
 class CBackend:
+    # --memory-limit in bytes; build() sets it before generate().
+    memory_limit = None
+
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
         if _function_emission_reuse is not None:
@@ -227,8 +254,8 @@ class CBackend:
             else:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
-        if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
-        linkage = "" if fn.value in self.external_functions else "static inline "
+        if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
+        linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
         if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
         elif self.borrowed_lookup(fn): linkage += "UNI_LOOKUP "
         result = self.ctype(fn.attrs['return'])
@@ -314,6 +341,10 @@ class CBackend:
         return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
         return f"UNI_IPACK({self.ctype(self.return_type)}, {value})" if self.internal_result else value
+    def below(self, index, bound):
+        """Loop condition; a zero-length array loop never runs, and i<0 on
+        an unsigned index draws -Wtype-limits."""
+        return f"{index}!={bound}" if str(bound) in ("0", "0ULL") else f"{index}<{bound}"
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
     def byte_storage(self, node):
         """Raw byte arrays never undergo typed struct lvalue conversion."""
@@ -401,7 +432,7 @@ class CBackend:
         if source.name == target.name == "array" and source.size == target.size:
             result = self.temporary(target, f"({self.ctype(target)}){{0}}", track=False)
             index = self.fresh("adapt")
-            self.line(f"for (uni_u64 {index}=0; {index}<{target.size}; ++{index}) {{")
+            self.line(f"for (uni_u64 {index}=0; {self.below(index, target.size)}; ++{index}) {{")
             self.indent += 1
             item = self.adapt(f"({value}).data[{index}]", source.elem, target.elem)
             self.line(f"{result}.data[{index}] = {item};")
@@ -687,7 +718,7 @@ class CBackend:
                 self.line("}")
                 return out
             index = self.fresh("eq")
-            self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
+            self.line(f"for (uni_u64 {index}=0; {out} && {self.below(index, length)}; ++{index}) {{")
             self.indent += 1
             test = self.equal_values(f"{a}.data[{index}]", left_type.elem,
                                      f"{b}.data[{index}]", right_type.elem)
@@ -701,7 +732,7 @@ class CBackend:
         if ty.name in {"array", "slice", "buffer"}:
             out = self.temporary(BOOL, f"{self.length(a,ty)} == {self.length(b,ty)}")
             i = self.fresh("eq")
-            self.line(f"for (uni_u64 {i}=0; {out} && {i}<{self.length(a,ty)}; ++{i}) {{"); self.indent += 1
+            self.line(f"for (uni_u64 {i}=0; {out} && {self.below(i, self.length(a,ty))}; ++{i}) {{"); self.indent += 1
             test = self.equal(f"{a}.data[{i}]", f"{b}.data[{i}]", ty.elem)
             self.line(f"{out} = {test};"); self.indent -= 1; self.line("}")
             return out
@@ -801,7 +832,7 @@ class CBackend:
         elif ty.name in {"array", "slice", "buffer"}:
             self.line(f"uni_write({self.text('[')});")
             i = self.fresh("print")
-            self.line(f"for (uni_u64 {i}=0; {i}<{self.length(value,ty)}; ++{i}) {{"); self.indent += 1
+            self.line(f"for (uni_u64 {i}=0; {self.below(i, self.length(value,ty))}; ++{i}) {{"); self.indent += 1
             self.line(f"if ({i}) uni_write({self.text(', ')});")
             self.print_value(f"{value}.data[{i}]", ty.elem)
             self.indent -= 1; self.line("}"); self.line(f"uni_write({self.text(']')});")
@@ -913,9 +944,38 @@ class CBackend:
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
-        if name == "write_stdout":
+        if name == "allocator_read_stdin":
+            authority = self.place(args[0].children[0])
+            result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_all_from({authority},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name == "allocator_read_host_file":
+            self.uses_files = True
+            authority = self.place(args[0].children[0])
+            path=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_file_from({authority},{path}.data,{self.length(path,self.ty(args[1]))},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name == "read_host_file":
+            self.uses_files = True
+            path=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_file({path}.data,{self.length(path,self.ty(args[0]))},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name == "write_host_file":
+            self.uses_files = True
+            path=self.expr(args[0]); data=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_write_file({path}.data,{self.length(path,self.ty(args[0]))},{data}.data,{self.length(data,self.ty(args[1]))});")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name in {"write_stdout", "write_stderr"}:
+            writer = "uni_output" if name == "write_stdout" else "uni_error_output"
             value=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
+            self.line(f"if ({writer}({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
         if name == "native_allocator":
             symbol = n.attrs["native_provider_symbol"]
@@ -1590,7 +1650,7 @@ class CBackend:
                 length = self.temporary(Ty("usize"), length)
             def loop():
                 i = self.fresh("index")
-                self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{"); self.indent += 1
+                self.line(f"for (uni_u64 {i}=0; {self.below(i, length)}; ++{i}) {{"); self.indent += 1
                 element = f"{raw}[{i}]" if raw is not None else f"({value}).data[{i}]"
                 if alias:
                     element = self.capture_place(element, ty.elem, n.value, readonly=not n.attrs["mutable"])
@@ -1630,7 +1690,7 @@ class CBackend:
             params = ", ".join(f"{'uni_i64' if signed else 'uni_u64'} {param}"
                                for param, signed in plan.parameters)
             result_type = "uni_u64" if plan.result else "void"
-            lines.append(f"static {result_type} uni_{name}({params}) {{")
+            lines.append(f"static __attribute__((unused)) {result_type} uni_{name}({params}) {{")
             for check in plan.checks:
                 left, right = check.left, str(check.right)
                 if check.unsigned:
@@ -1661,7 +1721,9 @@ class CBackend:
                 body = f"{c} out; if (__builtin_{op}_overflow(a,b,&out)) uni_trap(); return out;"
             elif CheckKind.SHIFT_COUNT in checks:
                 bounds = checks[CheckKind.SHIFT_COUNT].bounds
-                body = f"if (b < {bounds.lower} || b >= {bounds.upper}) uni_trap(); "
+                # An unsigned count needs no lower check (-Wtype-limits).
+                low_check = f"b < {bounds.lower} || " if plan.result.signed or bounds.lower > 0 else ""
+                body = f"if ({low_check}b >= {bounds.upper}) {{ uni_trap(); }} "
                 if CheckKind.OVERFLOW in checks:
                     high = self.numeric_literal((plan.result.bounds.upper - 1) // 2, Ty(ty))
                     bad = f"a > {high}"
@@ -1680,7 +1742,7 @@ class CBackend:
                         body += ("\n#ifdef __wasm__\n"
                                  f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
                                  "\n#else\n"
-                                 f"if ({overflows}) uni_trap(); return ({c})((unsigned long long)a << b);"
+                                 f"if ({overflows}) {{ uni_trap(); }} return ({c})((unsigned long long)a << b);"
                                  "\n#endif\n")
                     else:
                         body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
@@ -1784,7 +1846,7 @@ class CBackend:
                 self.public_entry = fn.value in self.external_functions
                 self.line(signature)
                 self.block(fn.children)
-                body = "\n".join(self.lines)
+                body = mark_unused_names("\n".join(self.lines))
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(
                         fn, signature, body, self.helpers,
@@ -1823,8 +1885,12 @@ class CBackend:
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         header=(Path(__file__).parent/"c_runtime.h").read_text()
+        if self.memory_limit is not None:
+            header = apply_memory_limit("c_runtime.h", header)
         if self.arena_enabled:
             arena_runtime = (Path(__file__).parent / "c_arena_runtime.h").read_text()
+            if self.memory_limit is not None:
+                arena_runtime = apply_memory_limit("c_arena_runtime.h", arena_runtime)
             if self.provider_enabled:
                 for name in ("uni_release", "uni_allocate_from", "uni_allocate_like"):
                     arena_runtime = arena_runtime.replace(name + "(", "uni_builtin_" + name[4:] + "(")
@@ -1840,6 +1906,10 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
+        if self.arena_enabled and not self.region_only:
+            header += "\n" + (Path(__file__).parent / "c_arena_read_runtime.h").read_text()
+        if getattr(self, "uses_files", False):
+            header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
@@ -1875,7 +1945,17 @@ class CBackend:
         identifier = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
         def referenced(text):
             return {symbol_names[word] for word in identifier.findall(text) if word in symbol_names}
+        # Host capability functions (core.host) are a few field copies and
+        # masks called once per process from main; separate units would keep
+        # Clang from inlining them, so every unit gets them as static inline.
+        header_inline = [(fn, body, signature) for parts in native_modules.values()
+                         for fn, body, signature in parts
+                         if fn.attrs.get("capability_module") and fn.value not in self.external_functions]
+        inlined = {fn.value for fn, _, _ in header_inline}
+        native_modules = {name: kept for name, parts in native_modules.items()
+                          if (kept := [part for part in parts if part[0].value not in inlined])}
         shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
+        shared -= inlined
         for name, parts in native_modules.items():
             owned = {fn.value for fn, _, _ in parts}
             for other, other_parts in native_modules.items():
@@ -1902,7 +1982,8 @@ class CBackend:
                              if fn.value in shared}
         def declarations(names):
             return [text for name, text in shared_signatures.items() if name in names]
-        self.native_header = prelude + "\n".join(declarations(referenced(prelude))) + "\n"
+        inline_text = [signature + ";" for _, _, signature in header_inline] + [body for _, body, _ in header_inline]
+        self.native_header = prelude + "\n".join(declarations(referenced(prelude) | referenced("\n".join(inline_text))) + inline_text) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
             used = {fn.value for fn, _, _ in parts}
@@ -1957,7 +2038,8 @@ TASK_THUNK_END = "#endif /* uni task thunks */"
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None, wasi=False):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
+          foreign_bitcode=(), memory_limit=None, wasi=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     from wasi_target import validate_wasi
@@ -1965,6 +2047,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
+    validate_memory_limit(memory_limit)
+    wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, target)
     if native_artifact not in {None, "exe", "shared", "both"}:
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
@@ -1993,9 +2077,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target != "native":
         reject_foreign_features(program, target)
     foreign_objects = tuple(foreign_objects)
+    foreign_bitcode = tuple(foreign_bitcode)
+    if foreign_bitcode and target != "native":
+        raise ValueError("E320: --foreign-bitcode requires --target native")
     if (foreign or foreign_objects) and target != "native":
         raise ValueError("C imports, unsafe blocks and foreign objects require --target native")
-    if declarations and not foreign_objects:
+    if declarations and not foreign_objects and not foreign_bitcode:
         raise ValueError("C imports require explicit --foreign-object native opt-in")
     foreign_inputs = foreign_object_inputs(foreign_objects)
     source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
@@ -2009,26 +2096,38 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     lto_link_options(native_lto)
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
+    bitcode_inputs, bitcode_pin = (), None
+    if foreign_bitcode:
+        from native_build import foreign_bitcode_inputs
+        bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter.memory_limit = memory_limit
     with phase("emission"):
         source,manifest=emitter.generate()
     if wasi:
         from wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
+    if memory_limit is not None:
+        # In the source, not only the command, so every build cache keys on it.
+        define = f"#define UNI_MEMORY_LIMIT {memory_limit}ULL\n"
+        source = define + source
+        # Native objects compile against the split runtime header, not module.c.
+        emitter.native_header = define + emitter.native_header
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
-    if foreign or foreign_inputs:
+    if foreign or foreign_inputs or bitcode_inputs:
         staging_parent = output.parent
         while not staging_parent.is_dir():
             staging_parent = staging_parent.parent
         with TemporaryDirectory(dir=staging_parent, prefix=".uni-native-build-") as staging:
-            staged_inputs = stage_foreign_objects(foreign_inputs, staging)
+            staged_inputs = stage_foreign_objects([*foreign_inputs, *bitcode_inputs], staging)
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       native_lto=native_lto, foreign_objects=staged_inputs,
-                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu)
-            verify_foreign_inputs(foreign_inputs)
+                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu,
+                                      foreign_bitcode=bitcode_inputs, bitcode_pin=bitcode_pin)
+            verify_foreign_inputs([*foreign_inputs, *bitcode_inputs])
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
                     raise ValueError(f"Source changed during build: {path}")
@@ -2039,12 +2138,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         return artifacts, manifest
     output.mkdir(parents=True, exist_ok=True)
     preserve_previous = target in {"wasm", "both"} and has_wasm_evidence(output)
-    if profile == "freestanding" or wasm_memory_pages is not None or preserve_previous:
+    wasm_limit = memory_limit if target in {"wasm", "both"} else None
+    if profile == "freestanding" or wasm_memory_pages is not None or wasm_limit is not None or preserve_previous:
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
-                                      target_cpu=target_cpu, wasi=wasi)
+                                      target_cpu=target_cpu, memory_limit=wasm_limit, wasi=wasi)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
@@ -2055,7 +2155,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
-        if wasm_memory_pages is None:
+        if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
     return artifacts, manifest
 
@@ -2125,7 +2225,8 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None, wasi=False):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None,
+                     foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -2195,7 +2296,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         link_options = [*link_options, *cache_options]
         if native_artifact != "exe":
             dest=output/"module.so"
-            links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)])
+            links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode else []),"-lm","-o",str(dest)])
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
@@ -2218,13 +2319,18 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if cache_options:
             added = len(thinlto_cache_entries(output) - cached_before)
             if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
-        if foreign_inputs:
+        if foreign_inputs or foreign_bitcode:
             from native_build import tool_identity, link_tool_identity, content_key, digest_file
             receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
                        "tool": tool_identity(compiler), "link_options": link_options,
                        "target": "native", "optimize": optimize, "native_artifact": native_artifact,
                        "linker": link_tool_identity(links[0]),
                        "commands": links, "generated_objects": [digest_file(p) for p in objects[:len(objects)-len(foreign_objects)]]}
+            if foreign_bitcode:
+                # Recorded only for bitcode builds: receipts without it keep their key.
+                receipt["foreign_bitcode"] = list(foreign_bitcode)
+                receipt["bitcode_pin"] = bitcode_pin
+                receipt["native_lto"] = native_lto
             if emitter.provider_enabled:
                 receipt["native_providers"] = {"abi_version": 1,
                     "descriptor_symbols": [n.attrs['c_symbol'] for n in emitter.native_providers.values()],
@@ -2242,6 +2348,13 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
         if emitter.region_only and wasm_memory_pages is None:
             wasm_command.append("-Wl,--no-growable-memory")
+        if memory_limit is not None:
+            # A sizing link: wasm-ld's default initial memory is the stack and
+            # static data rounded up to pages, which the heap reserve adds to.
+            with phase("Clang Wasm compile/link"):
+                subprocess.run([*wasm_command, "-o", str(dest)], check=True,
+                               capture_output=True, text=True, timeout=60)
+            wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])

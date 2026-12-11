@@ -127,6 +127,21 @@ class ScheduleTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 ab.changed_sources(snapshots, trees)
 
+    def test_workload_may_qualify_selectively_imported_names(self):
+        base = ('import core.config_arena.{parse,ParseResult}\nimport core.owned_list.{List}\n\n'
+                'fn run(xs: List(u8)) -> u8 {\n    match parse(xs) {\n        ParseResult.Parsed(v) { return v }\n    }\n}\n')
+        qualified = (base.replace('import core.config_arena.{parse,ParseResult}', 'import "core:config_arena"')
+                     .replace('import core.owned_list.{List}', 'import "core:owned_list"')
+                     .replace('List(u8)', 'owned_list.List(u8)').replace('match parse', 'match config_arena.parse')
+                     .replace('ParseResult.Parsed', 'config_arena.ParseResult.Parsed'))
+        self.assertTrue(ab.entry_only_changed(base, qualified))
+        for changed in (qualified.replace('config_arena.parse(xs)', 'config_arena.parse(ys)'),
+                        qualified.replace('config_arena.parse', 'owned_list.parse'),
+                        qualified.replace('config_arena.parse(xs)', 'config_arena.other(xs)'),
+                        qualified.replace('return v', 'return 0')):
+            with self.subTest(changed=changed):
+                self.assertFalse(ab.entry_only_changed(base, changed))
+
     def test_workload_calls_keep_only_the_workload_module(self):
         counts = {'raw': {'calls': {'examples.config-arena-report.main': 1,
                                     'examples.config-arena-report.emit': 1, 'core.host.stdio': 1}}}

@@ -246,8 +246,8 @@ class HashedConfigTests(unittest.TestCase):
         # The frozen linear program and ports are compared by hash in the gate
         # manifest; here only check that the hashed program does not import them.
         source = HASHED.read_text()
-        self.assertNotIn('core.config.{', source)
-        self.assertIn('core.config_hashed', source)
+        self.assertNotIn('import "core:config"\n', source)
+        self.assertIn('import "core:config_hashed"', source)
 
 
 if __name__ == '__main__':

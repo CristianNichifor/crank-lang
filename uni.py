@@ -24,7 +24,14 @@ def format_value(value):
     if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
     return str(value)
 
-def evaluate(source, action="run", name="playground.uni", steps=200_000, compiled=None, input_reader=None):
+def memory_limit_argument(text):
+    from resource_profile import parse_memory_limit
+    try: return parse_memory_limit(text)
+    except ValueError as error: raise argparse.ArgumentTypeError(str(error))
+
+
+def evaluate(source, action="run", name="playground.uni", steps=200_000, compiled=None, input_reader=None,
+             memory_limit=None):
     # The interpreter is only needed to run code; builds skip its import.
     from runtime import Interpreter, Result
     start = time.perf_counter()
@@ -69,7 +76,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 }
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:
-                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence)
+                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
             if action == "run":
                 value = vm.run()
                 if isinstance(value, Result):
@@ -84,7 +91,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 for node in typed.tests:
                     total += 1
                     # Independent runtime state and budget for each test.
-                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence)
+                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
                     try:
                         vm.test(node); passed += 1; output.append(f"PASS {node.attrs['test_name']}")
                     except Fault as e:
@@ -209,8 +216,8 @@ def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
     parser.add_argument("--deprecations", action="store_true",
-                        help="Warn about legacy selective core.* imports (E297), export and export(core) "
-                             "(E298) and value.method() calls (E299)")
+                        help="Warn about legacy selective core.* imports (E806), export and export(core) "
+                             "(E807) and value.method() calls (E808)")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -222,6 +229,8 @@ def main():
         s.add_argument("--steps", type=int, default=200_000)
         collection_arguments(s)
         if command in {"run","test"}:
+            s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
+                           help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
@@ -229,12 +238,16 @@ def main():
     collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
                    help="Freestanding requires --target wasm and prohibits host I/O and allocation")
+    s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
+                   help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
-                   help="Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
+                   help="Deprecated, use --memory-limit. Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
+                   help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: run spawns with no observable effect on N threads (caller included); default sequential")
@@ -320,6 +333,11 @@ def main():
             from resource_profile import validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
+            if args.wasm_memory_pages is not None:
+                if args.memory_limit is not None:
+                    p.error("--wasm-memory-pages and --memory-limit cannot be combined; use --memory-limit")
+                print("note: --wasm-memory-pages is deprecated; --memory-limit derives the Wasm page count",
+                      file=sys.stderr)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
         if args.collection:
@@ -346,6 +364,8 @@ def main():
                 return 1
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
+            if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
                 if args.target != "wasm" or args.release:
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
@@ -367,7 +387,7 @@ def main():
                     from direct_wasm import FLOAT_FORMATTER_MODULE
                     checker = recompile((FLOAT_FORMATTER_MODULE,))
                 artifacts, _ = build(checker, args.output, profile=args.profile,
-                                     wasm_memory_pages=args.wasm_memory_pages,
+                                     wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True, wasi=args.wasi, recompile=recompile)
             else:
@@ -379,7 +399,9 @@ def main():
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
-                                     _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi)
+                                     _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
+                                     foreign_bitcode=args.foreign_bitcode,
+                                     memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)
@@ -395,9 +417,10 @@ def main():
             if selected == "direct-wasm":
                 from direct_wasm import build as build_direct
                 folder = folder / "direct-wasm"
-                _,manifest=build_direct(checker,folder)
+                _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit)
             else:
-                _,manifest=build(checker,folder,target="both" if selected=="all" else selected)
+                _,manifest=build(checker,folder,target="both" if selected=="all" else selected,
+                                 memory_limit=getattr(args, "memory_limit", None))
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"wasm-call.mjs"),str(folder),"__run"]
                 return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
@@ -413,7 +436,8 @@ def main():
                         failures+=1; print(result.stderr.decode(),file=sys.stderr)
                     print(f"{'PASS' if result.returncode==0 else 'FAIL'} [{backend}] {spec['test_name']}")
             return 1 if failures else 0
-        result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read)
+        result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
+                          memory_limit=getattr(args, "memory_limit", None))
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
         return display(result)
     except Fault as e:

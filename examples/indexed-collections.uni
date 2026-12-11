@@ -1,35 +1,35 @@
-import core.owned_list.{with_capacity, push, pop, replace, swap_remove}
-import core.map.{new, add, update, take, len}
-import core.set.{create, insert, remove, size}
+import "core:owned_list"
+import "core:map"
+import "core:set"
 
 fn list_changes() -> !void {
-    mut items = try with_capacity(Buffer(u8), 2)
-    try push(Buffer(u8), mut items, try buffer_fill(1, 4 as u8))
-    try push(Buffer(u8), mut items, try buffer_fill(1, 5 as u8))
-    let old = replace(Buffer(u8), mut items, 0, try buffer_fill(1, 9 as u8))
-    let removed = swap_remove(Buffer(u8), mut items, 0)
-    let remaining = try pop(Buffer(u8), mut items)
+    mut items = try owned_list.with_capacity(Buffer(u8), 2)
+    try owned_list.push(Buffer(u8), mut items, try buffer_fill(1, 4 as u8))
+    try owned_list.push(Buffer(u8), mut items, try buffer_fill(1, 5 as u8))
+    let old = owned_list.replace(Buffer(u8), mut items, 0, try buffer_fill(1, 9 as u8))
+    let removed = owned_list.swap_remove(Buffer(u8), mut items, 0)
+    let remaining = try owned_list.pop(Buffer(u8), mut items)
     print("list old", old[0], "removed", removed[0], "remaining", remaining[0])
     return
 }
 
 fn map_changes() -> !void {
-    mut values = try new(Buffer(u8), 1)
+    mut values = try map.new(Buffer(u8), 1)
     let key = [1]u8 {107} // "k"
-    try add(Buffer(u8), mut values, key, try buffer_fill(1, 7 as u8))
-    let old = try update(Buffer(u8), mut values, key, try buffer_fill(1, 8 as u8))
-    let taken = try take(Buffer(u8), mut values, key)
-    print("map old", old[0], "taken", taken[0], "size", len(Buffer(u8), mut values))
+    try map.add(Buffer(u8), mut values, key, try buffer_fill(1, 7 as u8))
+    let old = try map.update(Buffer(u8), mut values, key, try buffer_fill(1, 8 as u8))
+    let taken = try map.take(Buffer(u8), mut values, key)
+    print("map old", old[0], "taken", taken[0], "size", map.len(Buffer(u8), mut values))
     return
 }
 
 fn set_changes() -> !void {
-    mut members = try create(1)
+    mut members = try set.create(1)
     let key = [1]u8 {107}
-    assert(try insert(mut members, key))
-    let removed = remove(mut members, key)
-    let again = remove(mut members, key)
-    print("set removed", removed, "again", again, "size", size(mut members))
+    assert(try set.insert(mut members, key))
+    let removed = set.remove(mut members, key)
+    let again = set.remove(mut members, key)
+    print("set removed", removed, "again", again, "size", set.size(mut members))
     return
 }
 

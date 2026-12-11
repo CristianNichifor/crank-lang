@@ -156,11 +156,11 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 #define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_ires uni_o = {0, 0}; \
     if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
         uni_ires_error.len = uni_r.error.len; uni_o.failed = 1; } \
-    else uni_o.value = (uni_u64)uni_r.value; uni_o; })
+    else { uni_o.value = (uni_u64)uni_r.value; } uni_o; })
 #define UNI_IUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); T uni_r = {0}; \
     if (uni_i.failed) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
         uni_r.error.len = uni_ires_error.len; } \
-    else uni_r.value = (V)uni_i.value; uni_r; })
+    else { uni_r.value = (V)uni_i.value; } uni_r; })
 #else
 __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
 #define UNI_IRES(T) uni_u64
@@ -187,15 +187,15 @@ __attribute__((import_module("env"), import_name("write")))
 extern void uni_host_write(const char *, uni_u32);
 __attribute__((import_module("env"), import_name("integer")))
 extern void uni_host_integer(uni_i64, int);
-static void uni_write(uni_str s) { uni_host_write(s.data, (uni_u32)s.len); }
+static __attribute__((unused)) void uni_write(uni_str s) { uni_host_write(s.data, (uni_u32)s.len); }
 /* Floats format in the module, as natively, so no host formatter decides their text. */
 #ifdef UNI_PRINTS_FLOATS
-static void uni_float(double x, int precision) {
+static __attribute__((unused)) void uni_float(double x, int precision) {
     char text[48];
     uni_host_write(text, (uni_u32)uni_format_float(text, x, precision));
 }
 #endif
-static void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
+static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
 #endif
 void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
     unsigned char *d = dst; const unsigned char *s = src;
@@ -221,7 +221,7 @@ void *memset(void *dst, int value, __SIZE_TYPE__ n) {
 /* Opt-in allocation profile (uni.py profile --alloc). Domain 0 is the system
    heap, 1 is arena blocks. Preprocessed away unless the flag is given. */
 static uni_u64 uni_alloc_profile_counts[2][3], uni_alloc_profile_live, uni_alloc_profile_peak;
-static void uni_alloc_profile_dump(void) {
+static __attribute__((unused)) void uni_alloc_profile_dump(void) {
     const char *path=getenv("UNI_ALLOC_PROFILE_OUT");
     FILE *f=path ? fopen(path,"w") : stderr;
     if (!f) return;
@@ -241,7 +241,7 @@ static volatile char uni_alloc_profile_busy;
 #define UNI_ALLOC_PROFILE_LOCK()
 #define UNI_ALLOC_PROFILE_UNLOCK()
 #endif
-static void uni_alloc_profile_allocate(int domain, uni_u64 bytes) {
+static __attribute__((unused)) void uni_alloc_profile_allocate(int domain, uni_u64 bytes) {
     static int registered;
     UNI_ALLOC_PROFILE_LOCK();
     if (!registered) { registered=1; atexit(uni_alloc_profile_dump); }
@@ -250,38 +250,38 @@ static void uni_alloc_profile_allocate(int domain, uni_u64 bytes) {
     if (uni_alloc_profile_live>uni_alloc_profile_peak) uni_alloc_profile_peak=uni_alloc_profile_live;
     UNI_ALLOC_PROFILE_UNLOCK();
 }
-static void uni_alloc_profile_release(int domain, uni_u64 bytes) {
+static __attribute__((unused)) void uni_alloc_profile_release(int domain, uni_u64 bytes) {
     UNI_ALLOC_PROFILE_LOCK();
     ++uni_alloc_profile_counts[domain][2]; uni_alloc_profile_live-=bytes;
     UNI_ALLOC_PROFILE_UNLOCK();
 }
 #endif
-static void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
+static __attribute__((unused)) void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
 #ifdef UNI_PRINTS_FLOATS
-static void uni_float(double x, int precision) {
+static __attribute__((unused)) void uni_float(double x, int precision) {
     char text[48];
     fwrite(text, 1, (size_t)uni_format_float(text, x, precision), stdout);
 }
 #endif
-static void uni_integer(uni_i64 x, int is_unsigned) {
+static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) {
     if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
 }
 #endif
 #ifdef __wasm__
-static void uni_trap(void) { __builtin_trap(); }
+static __attribute__((unused)) void uni_trap(void) { __builtin_trap(); }
 #else
 /* Output printed before a trap stays observable, as in Wasm and the interpreter. */
-static void uni_trap(void) { fflush(stdout); __builtin_trap(); }
+static __attribute__((unused)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }
 #endif
 /* Runtime identity namespace; tokens never recycle. A threaded build counts
    atomically, and the wrap to 0 is the exhaustion trap. */
 UNI_RUNTIME_STORAGE uni_u64 uni_identity_counter UNI_RUNTIME_INIT(= 0);
-static uni_u64 uni_identity_token(void) {
+static __attribute__((unused)) uni_u64 uni_identity_token(void) {
     uni_u64 token = UNI_COUNT_UP(uni_identity_counter);
     if (!token) uni_trap();
     return token;
 }
-static int uni_str_eq(uni_str a, uni_str b) {
+static __attribute__((unused)) int uni_str_eq(uni_str a, uni_str b) {
     if (a.len != b.len) return 0;
     for (uni_u64 i = 0; i < a.len; ++i) if (a.data[i] != b.data[i]) return 0;
     return 1;
@@ -298,7 +298,7 @@ typedef struct uni_block { uni_u64 size; struct uni_block *next; int free; } uni
 /* Released blocks only, so a search never walks live blocks. */
 UNI_RUNTIME_STORAGE uni_block *uni_free_blocks UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
-static void *uni_allocate(uni_u64 bytes) {
+static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!bytes) return 0;
     if (bytes > UNI_ALLOCATION_LIMIT) return 0;
     bytes = (bytes + 15) & ~15ULL;
@@ -316,7 +316,7 @@ static void *uni_allocate(uni_u64 bytes) {
     uni_heap_end=end; ++uni_live_allocations;
     return block+1;
 }
-static void uni_release(void *ptr) {
+static __attribute__((unused)) void uni_release(void *ptr) {
     if (!ptr) return;
     uni_block *block = ((uni_block *)ptr)-1;
     if (block->free) uni_trap();
@@ -327,26 +327,26 @@ static void uni_release(void *ptr) {
 #ifdef UNI_ALLOC_PROFILE
 /* The profiled build keeps the size in a 16-byte header so a release can
    subtract it; no other build contains this branch. */
-static void *uni_allocate(uni_u64 bytes) {
+static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
     uni_u64 *p=malloc((size_t)bytes+16);
     if (!p) return 0;
     p[0]=bytes; UNI_COUNT_UP(uni_live_allocations); uni_alloc_profile_allocate(0,bytes);
     return p+2;
 }
-static void uni_release(void *ptr) {
+static __attribute__((unused)) void uni_release(void *ptr) {
     if (!ptr) return;
     uni_u64 *p=((uni_u64 *)ptr)-2;
     uni_alloc_profile_release(0,p[0]); free(p); UNI_COUNT_DOWN(uni_live_allocations);
 }
 #else
-static void *uni_allocate(uni_u64 bytes) {
+static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
     void *p=malloc((size_t)bytes);
     if (p) UNI_COUNT_UP(uni_live_allocations);
     return p;
 }
-static void uni_release(void *ptr) {
+static __attribute__((unused)) void uni_release(void *ptr) {
     if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }
 }
 #endif
@@ -357,16 +357,23 @@ __attribute__((import_module("env"), import_name("read")))
 extern int uni_host_read(uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("write_bytes")))
 extern int uni_host_write_bytes(const uni_u8 *, uni_u32);
-static int uni_input(uni_u8 *data, uni_u32 capacity) { return uni_host_read(data,capacity); }
-static int uni_output(const uni_u8 *data, uni_u32 count) { return uni_host_write_bytes(data,count); }
+static __attribute__((unused)) int uni_input(uni_u8 *data, uni_u32 capacity) { return uni_host_read(data,capacity); }
+static __attribute__((unused)) int uni_output(const uni_u8 *data, uni_u32 count) { return uni_host_write_bytes(data,count); }
+__attribute__((import_module("env"), import_name("write_error")))
+extern int uni_host_write_error(const uni_u8 *, uni_u32);
+static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 count) { return uni_host_write_error(data,count); }
 #else
-static int uni_input(uni_u8 *data, uni_u32 capacity) {
+static __attribute__((unused)) int uni_input(uni_u8 *data, uni_u32 capacity) {
     size_t n=fread(data,1,capacity,stdin);
     if (ferror(stdin)) return -1;
     return (int)n;
 }
-static int uni_output(const uni_u8 *data, uni_u32 count) {
+static __attribute__((unused)) int uni_output(const uni_u8 *data, uni_u32 count) {
     if (fwrite(data,1,count,stdout)!=count || fflush(stdout)) return -1;
+    return 0;
+}
+static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 count) {
+    if (fwrite(data,1,count,stderr)!=count || fflush(stderr)) return -1;
     return 0;
 }
 #endif
@@ -378,32 +385,37 @@ static int uni_output(const uni_u8 *data, uni_u32 count) {
 #else
 #define UNI_INPUT_FIRST_SLAB (1024ULL * 1024ULL)
 #endif
-static uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
-    uni_u8 *data=0; uni_u64 used=0,capacity=0;
-    *out=0; *length=0;
-    while (1) {
-        if (used==capacity) {
-            uni_u64 next=capacity ? capacity*2 : UNI_INPUT_FIRST_SLAB;
-            if (next>UNI_ALLOCATION_LIMIT) {
-                uni_u8 extra; int count=uni_input(&extra,1);
-                if (count>1) uni_trap();
-                if (!count) break;
-                uni_release(data);
-                return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17};
-            }
-            uni_u8 *fresh=uni_allocate(next);
-            if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; }
-            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
-            uni_release(data); data=fresh; capacity=next;
-        }
-        int count=uni_input(data+used,(uni_u32)(capacity-used));
-        if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; }
-        if (!count) break;
-        if ((uni_u32)count>capacity-used) uni_trap();
-        used+=(uni_u32)count;
-    }
-    if (!used) { uni_release(data); data=0; }
-    *out=data; *length=used;
+/* One read-all loop for every input source. A macro rather than a function
+   pointer so the stdin path compiles to the same code at every optimization
+   level; READ(pointer, capacity) returns a count, 0 at EOF, negative on error. */
+#define UNI_READ_ALL_BODY(READ) \
+    uni_u8 *data=0; uni_u64 used=0,capacity=0; \
+    *out=0; *length=0; \
+    while (1) { \
+        if (used==capacity) { \
+            uni_u64 next=capacity ? capacity*2 : UNI_INPUT_FIRST_SLAB; \
+            if (next>UNI_ALLOCATION_LIMIT) { \
+                uni_u8 extra; int count=READ(&extra,1); \
+                if (count>1) uni_trap(); \
+                if (!count) break; \
+                uni_release(data); \
+                return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17}; \
+            } \
+            uni_u8 *fresh=uni_allocate(next); \
+            if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; } \
+            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i]; \
+            uni_release(data); data=fresh; capacity=next; \
+        } \
+        int count=READ(data+used,(uni_u32)(capacity-used)); \
+        if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; } \
+        if (!count) break; \
+        if ((uni_u32)count>capacity-used) uni_trap(); \
+        used+=(uni_u32)count; \
+    } \
+    if (!used) { uni_release(data); data=0; } \
+    *out=data; *length=used; \
     return (uni_str){0};
+static __attribute__((unused)) uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
+    UNI_READ_ALL_BODY(uni_input)
 }
 #endif

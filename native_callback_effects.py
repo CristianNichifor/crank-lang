@@ -18,7 +18,7 @@ FLAG = 'unknown_native_provider'
 # These operations neither allocate through nor release a native provider.
 # Future intrinsics are effectful until explicitly reviewed here.
 _NO_CALLBACK_INTRINSICS = frozenset({
-    'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'f64_to_bits', 'f32_to_bits', 'print', 'write_stdout',
+    'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'f64_to_bits', 'f32_to_bits', 'print', 'write_stdout', 'write_stderr', 'write_host_file',
     'identity_token', 'live_allocations', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
     'closure_env_address', 'closure_env_read',
     'arena_remaining', 'arena_reset', 'system_allocator',
