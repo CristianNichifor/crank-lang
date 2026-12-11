@@ -12,5 +12,5 @@ fn close(file: File) -> !void {
 fn risky(n: i32) -> !i32 { if n > 5 { return fail("too big") } return n }
 type Pair { file: File, n: i32 }
 fn main() -> !void { let p = Pair { file: try open(3), n: 1 }
- print(p.n)
- return }
+    print(p.n)
+    return }

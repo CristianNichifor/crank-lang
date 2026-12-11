@@ -11,6 +11,6 @@ fn close(file: File) -> !void {
 }
 fn risky(n: i32) -> !i32 { if n > 5 { return fail("too big") } return n }
 fn main() -> !void { mut f = try open(3)
- f = try open(4)
- try close(move f)
- return }
+    f = try open(4)
+    try close(move f)
+    return }

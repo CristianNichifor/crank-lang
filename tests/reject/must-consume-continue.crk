@@ -11,8 +11,8 @@ fn close(file: File) -> !void {
 }
 fn risky(n: i32) -> !i32 { if n > 5 { return fail("too big") } return n }
 fn main() -> !void { mut i = 0
- while i < 3 { let f = try open(i)
-  i += 1
-  if i == 1 { continue }
-  try close(move f) }
- return }
+    while i < 3 { let f = try open(i)
+        i += 1
+        if i == 1 { continue }
+        try close(move f) }
+    return }

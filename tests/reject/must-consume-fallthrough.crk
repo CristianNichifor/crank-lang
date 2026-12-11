@@ -11,5 +11,5 @@ fn close(file: File) -> !void {
 }
 fn risky(n: i32) -> !i32 { if n > 5 { return fail("too big") } return n }
 fn main() -> !void { let f = try open(3)
- print(f.fd)
- return }
+    print(f.fd)
+    return }

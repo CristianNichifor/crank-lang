@@ -4,5 +4,5 @@ type Handle { fd: i32 }
 impl Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }
 fn take(h: Handle) { print(h.fd) }
 fn main() { let h = Handle { fd: 3 }
- if h.fd > 1 { take(move h) }
- print(0) }
+    if h.fd > 1 { take(move h) }
+    print(0) }

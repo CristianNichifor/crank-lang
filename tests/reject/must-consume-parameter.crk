@@ -12,4 +12,4 @@ fn close(file: File) -> !void {
 fn risky(n: i32) -> !i32 { if n > 5 { return fail("too big") } return n }
 fn lose(f: File) { print(f.fd) }
 fn main() -> !void { lose(try open(3))
- return }
+    return }
