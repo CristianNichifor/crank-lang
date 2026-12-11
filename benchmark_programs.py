@@ -34,7 +34,7 @@ WORKLOADS = {**SOURCES, **STANDARD}
 LIBRARY = {'identifier-intern': 'identifier-intern'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed'}
 
 
 # Error-result twins: the same parser with typed (E!T) and string (!T) errors.
@@ -515,11 +515,40 @@ def fmt_ints():
     return cases + count_failures(9, b'100000001')
 
 
+def fmt_mixed_checksum(rounds):
+    """Reference for benchmarks/programs/fmt-mixed: mixed values folded in 4 KiB windows."""
+    mask = (1 << 64) - 1
+    state, checksum, scratch = 88172645463325252, 0, bytearray()
+
+    def fold(sum_):
+        for index, byte in enumerate(scratch):
+            sum_ = (sum_ + byte * (index % 7 + 1)) & mask
+        return sum_
+    for round_ in range(rounds):
+        state ^= (state << 13) & mask
+        state ^= state >> 7
+        state ^= (state << 17) & mask
+        if 4096 - len(scratch) < 80:
+            checksum = fold(checksum)
+            scratch.clear()
+        value = state >> (round_ % 64)
+        flag = b'true' if state & 1 else b'false'
+        scratch += b'%d %d %s items %8d\n' % (value, (state >> 1) - (1 << 62), flag, value % 100000)
+    return fold(checksum)
+
+
+def fmt_mixed():
+    # Not in WORKLOADS: it has only a C twin, no Rust, Go or Zig port.
+    cases = [Case(name, f'{n}\n'.encode(), f'{fmt_mixed_checksum(n)}\n'.encode())
+             for name, n in [*zip(SIZES, (1000, 100000, 1000000)), ('tiny', 3), ('zero', 0)]]
+    return cases + count_failures(9, b'100000001')
+
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'binary-trees': binary_trees, 'word-count': word_count,
               'identifier-intern': identifier_intern, 'read-input': read_input, 'hash-mix': hash_mix,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
-              'fmt-ints': fmt_ints,
+              'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
               'typed-errors': typed_errors, 'typed-errors-string': typed_errors}
 
 
