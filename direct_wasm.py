@@ -13,6 +13,7 @@ from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from backend_arena import uses_arena, uses_fixed_regions
+from float_facts import never_negative, record_binding
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
@@ -556,6 +557,7 @@ class FunctionEmitter:
         self.params = fn.attrs["params"]
         self.locals = []
         self.env = {p.value: i for i, p in enumerate(self.params)}
+        self.nonnegative_bindings = set()
         self.labels = []
 
     def numeric_in_place(self):
@@ -982,7 +984,9 @@ class FunctionEmitter:
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
-            if name == "sqrt": return code + self.numeric("sqrt", (ty.name,), n)
+            if name == "sqrt":
+                if never_negative(args[0], self.nonnegative_bindings): return code + OP[f"{ty.name}.sqrt"]
+                return code + self.numeric("sqrt", (ty.name,), n)
             if name == "assert_eq":
                 operand_type = args[0].attrs["resolved"].name
                 code += self.numeric("comparison", ("==", "i32" if operand_type == "bool" else operand_type), n)
@@ -1090,6 +1094,7 @@ class FunctionEmitter:
             found = None if n.attrs.get("mutable") else self.value_range(n.children[0])
             slot = self.local(n.attrs["resolved"])
             self.env[n.value] = slot
+            record_binding(n, self.nonnegative_bindings)
             if found is not None:
                 # A fresh local written only here: its range is the initializer's.
                 self.__dict__.setdefault("slot_ranges", {})[slot] = found

@@ -23,6 +23,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from native_bounds import NativeBoundsFacts
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
+from float_facts import never_negative, record_binding
 from compiler_profile import phase
 from native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
@@ -153,6 +154,7 @@ class CBackend(NativeBoundsFacts):
         self.lines = []
         self.indent = 0
         self.env = {}
+        self.nonnegative_bindings = set()
         self.caps = []
         self.scopes = CleanupScheduler()
         self.loops = []
@@ -1316,7 +1318,8 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"if (!({cond})) uni_trap();")
                 return "0"
             if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
-            self.line(f"if ({values[0]} < 0) uni_trap();")
+            if not never_negative(args[0], self.nonnegative_bindings):
+                self.line(f"if ({values[0]} < 0) uni_trap();")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         foreign = name in self.foreign_functions
         fn = self.foreign_functions[name] if foreign else self.ir.functions[name]
@@ -1749,6 +1752,7 @@ class CBackend(NativeBoundsFacts):
             name = self.fresh(n.value)
             self.line(f"{self.ctype(ty)} {name} = {self.adapt(value,ty if ty.name == 'slice' else self.ty(n.children[0]),ty)};")
             self.env[n.value] = name
+            record_binding(n, self.nonnegative_bindings)
             if owns(ty,self.ir.records):
                 self.scopes.current.add_owner(name, ty)
                 self.clear(value,self.ty(n.children[0]))
@@ -2009,6 +2013,7 @@ class CBackend(NativeBoundsFacts):
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
                 self.raw_arrays = {}
+                self.nonnegative_bindings = set()
                 self.raw_backings = []
                 if self.region_enabled:
                     from frontend import expression_children
