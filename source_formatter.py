@@ -9,7 +9,7 @@ syntax tree, so unary `-` is told from binary), none follows unary `-`
 or `!`, trailing whitespace goes, blank lines collapse to at most one and
 the file ends with one newline.
 """
-from frontend import Node, Parser, lex
+from frontend import Fault, Node, Parser, lex
 
 INDENT = "    "
 OPENERS = {"{": "}", "(": ")", "[": "]"}
@@ -71,7 +71,9 @@ def format_source(source):
     tokens, diagnostics = lex(source)
     if diagnostics: return None
     if any("\n" in t.text for t in tokens if t.kind != "nl"): return None
-    parser = Parser(source)
+    try:
+        parser = Parser(source)
+    except Fault: return None
     try:
         tree = parser.program()
         binary, prefix = _operator_roles(tree)
