@@ -2237,10 +2237,13 @@ class CBackend(NativeBoundsFacts):
         # Each unit is compiled alone (no LTO by default), so a call into another
         # unit cannot be inlined. A small leaf that other units call is instead
         # defined static inline in the shared header: every caller can inline
-        # it and Clang drops the copies nobody uses.
+        # it and Clang drops the copies nobody uses. Only bundled core leaves
+        # qualify: every unit includes the header, so a user leaf there would
+        # make one body edit recompile every object and would drop the
+        # UNI_SINGLE_CALL mark that keeps its inlining under ThinLTO.
         pinned = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
         leaf_bodies = {fn.value: body for parts in native_modules.values() for fn, body, _ in parts
-                       if fn.value in shared and fn.value not in pinned}
+                       if fn.value in shared and fn.value not in pinned and fn.attrs.get("core_module")}
         header_inline = {name for name, body in leaf_bodies.items()
                          if referenced(body) <= {name} and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
         def native_linkage(fn, text):
