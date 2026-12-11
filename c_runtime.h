@@ -66,6 +66,11 @@ void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
     for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = s[i];
     return dst;
 }
+int memcmp(const void *a, const void *b, __SIZE_TYPE__ n) {
+    const unsigned char *p = a, *q = b;
+    for (__SIZE_TYPE__ i = 0; i < n; ++i) if (p[i] != q[i]) return p[i] < q[i] ? -1 : 1;
+    return 0;
+}
 void *memset(void *dst, int value, __SIZE_TYPE__ n) {
     unsigned char *d = dst;
     for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = (unsigned char)value;
