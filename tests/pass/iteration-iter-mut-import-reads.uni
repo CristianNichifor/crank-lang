@@ -1,13 +1,13 @@
 module main
 import base.iter.{IterMut}
-import core.map.{Map, new, add}
+import "core:map" as core_map
 // Importing IterMut alone keeps read-only for over an Iter type working.
 fn main() -> !void {
     let word = [3]u8 {97, 98, 99}
-    mut map = try new(i32, 2)
+    mut map = try core_map.new(i32, 2)
     mut k: usize = 0
     while k < 3 {
-        try add(i32, mut map, word[0..k + 1], (k as i32) + 1)
+        try core_map.add(i32, mut map, word[0..k + 1], (k as i32) + 1)
         k += 1
     }
     for mut v in map { v = v * 10 }

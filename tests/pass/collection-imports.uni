@@ -4,7 +4,7 @@ import "core:text"
 import "core:bytebuf" as bytes
 import "core:owned_list" as lists
 import "base:views"
-import core.utf8.{validate}
+import "core:utf8"
 
 type Named { label: text.Text, id: i32 }
 
@@ -27,7 +27,7 @@ fn main() -> !void {
     let invalid = label(255, 0) catch try label(63, 63)
     mut fallback = move invalid
     print(try text.byte_at(mut fallback, 0))
-    try validate([1]u8 {65})
+    try utf8.validate([1]u8 {65})
     print(total([3]i32 {40, 2, 100}))
     print(views.trim_ascii([3]u8 {32, 65, 32}).len)
     mut list: lists.List(i32) = try lists.new(i32)

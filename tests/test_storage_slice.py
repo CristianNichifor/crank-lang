@@ -22,7 +22,7 @@ class StorageSliceTests(unittest.TestCase):
 
     def module(self, source):
         path = self.directory / 'main.uni'
-        path.write_text('import core.owned_list.{List,new,with_capacity,push,pop,len}\n' + source)
+        path.write_text('import "core:owned_list"\n' + source)
         return checked(path)
 
     def test_storage_collections_example_exact_output(self):
@@ -50,17 +50,17 @@ class StorageSliceTests(unittest.TestCase):
         ir = self.module("""
             fn oom()->!void {return fail("allocation failed")}
             fn fill()->!i32 {
-                mut list=try with_capacity(i64,4100)
+                mut list=try owned_list.with_capacity(i64,4100)
                 mut i:i64=0
-                while i<4100 {try push(i64,mut list,i) i+=1}
-                if push(i64,mut list,7)!=oom() {return 1}
-                if len(i64,mut list)!=4100 {return 2}
+                while i<4100 {try owned_list.push(i64,mut list,i) i+=1}
+                if owned_list.push(i64,mut list,7)!=oom() {return 1}
+                if owned_list.len(i64,mut list)!=4100 {return 2}
                 if buffer_capacity(list.storage)!=4100 {return 3}
                 if list.storage[4099]!=4099 {return 4}
-                if (try pop(i64,mut list))!=4099 {return 5}
-                try push(i64,mut list,-4)
+                if (try owned_list.pop(i64,mut list))!=4099 {return 5}
+                try owned_list.push(i64,mut list,-4)
                 if live_allocations()!=1 {return 6}
-                return (try pop(i64,mut list)) as i32
+                return (try owned_list.pop(i64,mut list)) as i32
             }
             export fn probe()->i32 {
                 let v=fill() catch -100
@@ -107,17 +107,17 @@ class StorageSliceTests(unittest.TestCase):
         # failed grow keep the same backing object and its committed values.
         path = self.directory / 'adopt.uni'
         path.write_text("""
-            import core.bytebuf.{with_capacity,append_byte,into_bytes}
+            import "core:bytebuf"
             fn legacy()->!Buffer(u8) {
                 mut b=try buffer(u8,3)
                 b[0]=1 b[1]=2 b[2]=3
                 return move b
             }
             fn finished()->!Buffer(u8) {
-                mut builder=try with_capacity(8)
-                try append_byte(mut builder,4)
-                try append_byte(mut builder,5)
-                return into_bytes(move builder)
+                mut builder=try bytebuf.with_capacity(8)
+                try bytebuf.append_byte(mut builder,4)
+                try bytebuf.append_byte(mut builder,5)
+                return bytebuf.into_bytes(move builder)
             }
             fn noop(b:mut Buffer(u8))->!void {return buffer_grow(mut b,0)}
             fn huge(b:mut Buffer(u8))->!void {return buffer_grow(mut b,18446744073709551615)}

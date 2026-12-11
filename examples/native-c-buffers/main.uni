@@ -5,8 +5,8 @@ extern "C" fn byte_increment(bytes: mut []u8) -> void;
 fn main() {
     mut bytes = [4]u8 {0, 1, 254, 255}
     unsafe {
-        print(byte_sum(bytes.view()))
+        print(byte_sum(view(bytes)))
         byte_increment(mut bytes)
-        print(byte_sum(bytes.view()))
+        print(byte_sum(view(bytes)))
     }
 }

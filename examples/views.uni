@@ -32,7 +32,7 @@ test "returned views preserve origins through calls and ranges" {
 
 fn last_use() -> !void {
     let data = try buffer(i32, 4)
-    let borrowed = data.view()
+    let borrowed = view(data)
     assert(live_allocations() == 1)
     assert(borrowed.len == 4)
     // The owner can be released immediately after its view's last use.

@@ -1,6 +1,6 @@
-import core.host.{Host, stdio}
-fn main(host: Host) -> !void {
-    with IO = stdio(host) {
+import "core:host" as core_host
+fn main(host: core_host.Host) -> !void {
+    with IO = core_host.stdio(host) {
         try write_stdout([3]u8 { 0, 255, 10 })
     }
     return

@@ -2,7 +2,7 @@ module examples.config_hashed_report
 
 import "core:config_hashed"
 import "core:owned_list"
-import core.host.{Host, stdio}
+import "core:host" as core_host
 
 type Summary {
     entries: usize,
@@ -72,8 +72,8 @@ fn emit(report: ReportResult) -> i32 {
     }
 }
 
-fn main(host: Host) -> !i32 {
-    with IO = stdio(host) {
+fn main(host: core_host.Host) -> !i32 {
+    with IO = core_host.stdio(host) {
         let report = read_report()
         assert_eq(live_allocations(), 0)
         return emit(try report)

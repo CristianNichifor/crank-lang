@@ -1,6 +1,6 @@
 // Legacy-constructed buffers expose capacity == len, then follow the same
 // pop/push/grow transitions as reserved storage.
-import core.bytebuf.{with_capacity, append_byte, into_bytes}
+import "core:bytebuf"
 
 type Pair { a: u8, b: i32 }
 fn full() -> !void { return fail("buffer full") }
@@ -14,11 +14,11 @@ fn sum(values: []u8) -> i32 {
 
 fn finished() -> !i32 {
     // The builder reserves spare capacity; the finished buffer exposes only len.
-    mut builder = try with_capacity(8)
-    try append_byte(mut builder, 1)
-    try append_byte(mut builder, 2)
-    try append_byte(mut builder, 3)
-    mut bytes = into_bytes(move builder)
+    mut builder = try bytebuf.with_capacity(8)
+    try bytebuf.append_byte(mut builder, 1)
+    try bytebuf.append_byte(mut builder, 2)
+    try bytebuf.append_byte(mut builder, 3)
+    mut bytes = bytebuf.into_bytes(move builder)
     assert_eq(live_allocations(), 1)
     assert_eq(buffer_capacity(bytes), 3)
     assert(buffer_push(mut bytes, 9) == full())
@@ -32,14 +32,14 @@ fn finished() -> !i32 {
     assert(buffer_grow(mut bytes, 18446744073709551615) == oom())
     assert_eq(buffer_capacity(bytes), 3)
     assert_eq(bytes.len, 3)
-    assert_eq(sum(bytes.view()), 10)
+    assert_eq(sum(view(bytes)), 10)
     try buffer_grow(mut bytes, 5)
     try buffer_push(mut bytes, 4)
     try buffer_push(mut bytes, 5)
     assert(buffer_push(mut bytes, 9) == full())
     assert_eq(live_allocations(), 1)
     assert_eq(buffer_capacity(bytes), 5)
-    return sum(bytes.view())
+    return sum(view(bytes))
 }
 
 fn empty_legacy() -> !i32 {

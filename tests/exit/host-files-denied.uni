@@ -1,10 +1,10 @@
 // exit: 1
 // output: "files are not writable\n"
-import core.host.{Host, files_read_only, take_files}
-import core.fs.{write_file}
+import "core:host" as core_host
+import "core:fs"
 
-fn main(host: Host) -> !void {
-    let files = files_read_only(take_files(move host))
-    try write_file(files, [1]u8 { 120 }, [1]u8 { 120 })
+fn main(host: core_host.Host) -> !void {
+    let files = core_host.files_read_only(core_host.take_files(move host))
+    try fs.write_file(files, [1]u8 { 120 }, [1]u8 { 120 })
     return
 }

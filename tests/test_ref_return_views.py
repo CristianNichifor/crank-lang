@@ -114,12 +114,12 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_owned_local_fresh_mutable_by_value_and_temporary_backing_cannot_escape(self):
         for source in (
-            'fn bad()->[]u8 {let b=[1]u8{7} return b.view()}',
-            'fn bad()->![]u8 {let b=try buffer_fill(1,7 as u8) return b.view()}',
-            'fn bad(b:Buffer(u8))->[]u8 {return b.view()}',
-            'fn bad(b:mut Buffer(u8))->[]u8 {return b.view()}',
-            'fn bad(b:ref [1]u8)->[]u8 {let local=b return local.view()}',
-            'fn lend(b:ref [1]u8)->[]u8{return b.view()} fn main(){let v=lend([1]u8{7}) assert_eq(v[0],7 as u8)}',
+            'fn bad()->[]u8 {let b=[1]u8{7} return view(b)}',
+            'fn bad()->![]u8 {let b=try buffer_fill(1,7 as u8) return view(b)}',
+            'fn bad(b:Buffer(u8))->[]u8 {return view(b)}',
+            'fn bad(b:mut Buffer(u8))->[]u8 {return view(b)}',
+            'fn bad(b:ref [1]u8)->[]u8 {let local=b return view(local)}',
+            'fn lend(b:ref [1]u8)->[]u8{return view(b)} fn main(){let v=lend([1]u8{7}) assert_eq(v[0],7 as u8)}',
         ):
             with self.subTest(source=source[:60]):self.reject(source,('E171','E172','E122','E160','E103','E120'))
 
@@ -176,16 +176,16 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_core_text_readonly_bytes_shared_with_owning_list_iteration(self):
         self.compare('''
-            import core.text.{Text,from_slice,as_bytes}
-            import core.owned_list.{List,new,push,len_readonly}
-            fn relay(text:ref Text)->[]u8 {return as_bytes(text)}
+            import "core:text" as core_text
+            import "core:owned_list"
+            fn relay(text:ref core_text.Text)->[]u8 {return core_text.as_bytes(text)}
             fn work()->!i32 {
-                let a=try from_slice([2]u8{104,105})
-                let left=as_bytes(a) let right=relay(a)
+                let a=try core_text.from_slice([2]u8{104,105})
+                let left=core_text.as_bytes(a) let right=relay(a)
                 assert_eq(left,right)
-                mut texts=try new(Text)
-                try push(Text,mut texts,move a)
-                assert_eq(len_readonly(Text,texts),1)
+                mut texts=try owned_list.new(core_text.Text)
+                try owned_list.push(core_text.Text,mut texts,move a)
+                assert_eq(owned_list.len_readonly(core_text.Text,texts),1)
                 for item in texts.storage {assert_eq(relay(item),[2]u8{104,105})}
                 return 61
             }
@@ -194,7 +194,7 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_ref_record_element_view_keeps_arena_slab_dependency(self):
         self.compare('''type Plain{data:[2]u8}
-            fn data(record:ref Plain)->[]u8 {return record.data.view()}
+            fn data(record:ref Plain)->[]u8 {return view(record.data)}
             fn work()->!i32 {
                 mut space=try arena(96)
                 mut storage=try arena_reserve(mut space,Plain,1)

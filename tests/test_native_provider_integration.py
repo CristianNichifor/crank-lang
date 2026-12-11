@@ -225,16 +225,16 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_growth_refusal_preserves_owner_then_retries_exact_minimum(self):
         source = DECL + CONTROL + '''
-        import core.owned_list.{with_capacity_in,push,pop}
+        import "core:owned_list"
         fn oom()->!void {return fail("allocation failed")}
         fn work()->!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
-            mut list=try with_capacity_in(u8,mut p,17)
-            mut i:usize=0 while i<17 {try push(u8,mut list,i as u8) i+=1}
+            mut list=try owned_list.with_capacity_in(u8,mut p,17)
+            mut i:usize=0 while i<17 {try owned_list.push(u8,mut list,i as u8) i+=1}
             fixture_set_limit(48)
             // Preferred 34-byte growth charges 64 and fails, minimum18 charges48.
             let before=fixture_requests()
-            try push(u8,mut list,42 as u8)
+            try owned_list.push(u8,mut list,42 as u8)
             assert_eq(fixture_requests(),before+2)
             assert_eq(buffer_capacity(list.storage),18)
             assert_eq(list.storage[0],0 as u8) assert_eq(list.storage[16],16 as u8)
@@ -242,7 +242,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             let live=live_allocations()
             assert(buffer_grow(mut list.storage,50)==oom())
             assert_eq(live_allocations(),live) assert_eq(buffer_capacity(list.storage),18)
-            assert_eq(try pop(u8,mut list),42 as u8)
+            assert_eq(try owned_list.pop(u8,mut list),42 as u8)
             let requests=fixture_requests()
             assert(buffer_grow(mut list.storage,67108865)==oom())
             assert_eq(fixture_requests(),requests)
@@ -256,28 +256,28 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_map_growth_failure_releases_offered_child_and_preserves_entries(self):
         source = DECL + CONTROL + '''
-        import core.map.{Map,new_in,add_in,take,len}
+        import "core:map"
         fn oom()->!void {return fail("allocation failed")}
-        fn insert(p:mut Allocator,m:mut Map(Buffer(u8)),value:Buffer(u8))->!void {
-            return add_in(Buffer(u8),mut p,mut m,[1]u8{113},move value)
+        fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->!void {
+            return map.add_in(Buffer(u8),mut p,mut m,[1]u8{113},move value)
         }
         fn work()->!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
-            mut m=try new_in(Buffer(u8),mut p,4)
+            mut m=try map.new_in(Buffer(u8),mut p,4)
             // These four keys and 113 share a bucket under the seeded text hash.
-            try add_in(Buffer(u8),mut p,mut m,[1]u8{97},try buffer_fill(1,7 as u8))
-            try add_in(Buffer(u8),mut p,mut m,[1]u8{99},try buffer_fill(1,8 as u8))
-            try add_in(Buffer(u8),mut p,mut m,[1]u8{103},try buffer_fill(1,9 as u8))
-            try add_in(Buffer(u8),mut p,mut m,[1]u8{109},try buffer_fill(1,10 as u8))
+            try map.add_in(Buffer(u8),mut p,mut m,[1]u8{97},try buffer_fill(1,7 as u8))
+            try map.add_in(Buffer(u8),mut p,mut m,[1]u8{99},try buffer_fill(1,8 as u8))
+            try map.add_in(Buffer(u8),mut p,mut m,[1]u8{103},try buffer_fill(1,9 as u8))
+            try map.add_in(Buffer(u8),mut p,mut m,[1]u8{109},try buffer_fill(1,10 as u8))
             fixture_set_limit(208)
             let before=live_allocations()
             let requests=fixture_requests()
             let offered=try buffer_fill(1,11 as u8)
             assert(insert(mut p,mut m,move offered)==oom())
             assert_eq(fixture_requests(),requests+3)
-            assert_eq(live_allocations(),before) assert_eq(len(Buffer(u8),mut m),4)
-            let existing=try take(Buffer(u8),mut m,[1]u8{97})
-            assert_eq(existing[0],7 as u8) assert_eq(len(Buffer(u8),mut m),3)
+            assert_eq(live_allocations(),before) assert_eq(map.len(Buffer(u8),mut m),4)
+            let existing=try map.take(Buffer(u8),mut m,[1]u8{97})
+            assert_eq(existing[0],7 as u8) assert_eq(map.len(Buffer(u8),mut m),3)
             fixture_set_limit(18446744073709551615)
             return 42
         }}

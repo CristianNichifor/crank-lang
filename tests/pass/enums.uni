@@ -31,7 +31,7 @@ fn deferred(packet: Packet) {
     match move packet {
         Packet.Empty {}
         Packet.Bytes(bytes) {
-            let view = bytes.view()
+            let view = view(bytes)
             defer inspect(view)
             if true { return }
         }

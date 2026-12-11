@@ -9,8 +9,8 @@ import config_arena_counters as counters
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = '''module probe
 
-import core.utf8.{validate}
-import core.text.{hash_bytes_unstable}
+import "core:utf8"
+import "core:text"
 
 fn fill(count: usize) -> !Buffer(u8) {
     mut bytes = try buffer_reserve(u8, count)
@@ -24,11 +24,11 @@ fn fill(count: usize) -> !Buffer(u8) {
 
 fn main() -> !i32 {
     let bytes = try fill(5)
-    try validate(bytes.view())
-    try validate(bytes.view()[0..2])
+    try utf8.validate(view(bytes))
+    try utf8.validate(view(bytes)[0..2])
     mut i: usize = 0
     while i < 3 {
-        hash_bytes_unstable(bytes.view())
+        text.hash_bytes_unstable(view(bytes))
         i += 1
     }
     print("done")

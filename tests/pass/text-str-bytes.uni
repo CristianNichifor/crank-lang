@@ -1,4 +1,4 @@
-import core.text.{bytes, from_slice, eq_slice, hash_bytes_unstable, hash_unstable, into_bytes}
+import "core:text" as core_text
 
 fn pick(flag: bool) -> str {
     if flag { return "héllo" }
@@ -6,23 +6,23 @@ fn pick(flag: bool) -> str {
 }
 
 fn round_trip(s: str) -> !usize {
-    mut text = try from_slice(bytes(s))
-    assert(eq_slice(mut text, bytes(pick(true))))
-    assert_eq(hash_unstable(mut text), hash_bytes_unstable(bytes(s)))
-    let owned = into_bytes(move text)
+    mut text = try core_text.from_slice(core_text.bytes(s))
+    assert(core_text.eq_slice(mut text, core_text.bytes(pick(true))))
+    assert_eq(core_text.hash_unstable(mut text), core_text.hash_bytes_unstable(core_text.bytes(s)))
+    let owned = core_text.into_bytes(move text)
     return owned.len
 }
 
 fn main() {
     let s = "héllo"
-    assert_eq(bytes(s).len, 6)
-    assert_eq(bytes(s)[1], 195)
-    assert(bytes(s) == view(s))
-    assert_eq(bytes(pick(false))[1], 98)
-    assert_eq(bytes("").len, 0)
+    assert_eq(core_text.bytes(s).len, 6)
+    assert_eq(core_text.bytes(s)[1], 195)
+    assert(core_text.bytes(s) == view(s))
+    assert_eq(core_text.bytes(pick(false))[1], 98)
+    assert_eq(core_text.bytes("").len, 0)
     let length = round_trip(s) catch 0
     assert_eq(length, 6)
-    print(bytes(s).len)
+    print(core_text.bytes(s).len)
 }
 
 test "core.text bytes of a str" { main() }

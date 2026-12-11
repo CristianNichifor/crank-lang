@@ -1,15 +1,15 @@
-import core.host.{Host}
-import core.fs.{read_file, write_file}
-import core.io.{read_stream, write_stream}
+import "core:host" as core_host
+import "core:fs"
+import "core:io"
 
 // stdin holds a path: write it, read it back, then fail on a missing file.
-fn main(host: Host) -> !void {
+fn main(host: core_host.Host) -> !void {
     mut space = system_allocator()
-    let path = try read_stream(host.stdin, mut space)
-    try write_file(host.files, path, [6]u8 { 104, 101, 108, 108, 111, 10 })
-    let back = try read_file(host.files, mut space, path)
-    try write_stream(host.stdout, back)
-    let missing = try read_file(host.files, mut space, [9]u8 { 47, 110, 111, 47, 115, 117, 99, 104, 47 })
-    try write_stream(host.stdout, missing)
+    let path = try io.read_stream(host.stdin, mut space)
+    try fs.write_file(host.files, path, [6]u8 { 104, 101, 108, 108, 111, 10 })
+    let back = try fs.read_file(host.files, mut space, path)
+    try io.write_stream(host.stdout, back)
+    let missing = try fs.read_file(host.files, mut space, [9]u8 { 47, 110, 111, 47, 115, 117, 99, 104, 47 })
+    try io.write_stream(host.stdout, missing)
     return
 }

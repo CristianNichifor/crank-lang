@@ -217,20 +217,20 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_arena_list_growth_extraction_and_text(self):
         self.compare('''
-            import core.owned_list.{new_in,push,pop,replace}
-            import core.arena_text.{from_slice}
-            import core.text.{into_bytes}
+            import "core:owned_list"
+            import "core:arena_text"
+            import "core:text" as core_text
             fn work()->!i32 {
                 mut space=try arena(4096)
-                mut rows=try new_in(Buffer(u8),mut space)
+                mut rows=try owned_list.new_in(Buffer(u8),mut space)
                 mut child=try arena_reserve(mut space,u8,1)
                 try buffer_push(mut child,7 as u8)
-                try push(Buffer(u8),mut rows,move child)
-                let previous=replace(Buffer(u8),mut rows,0,try buffer_fill(1,13 as u8))
+                try owned_list.push(Buffer(u8),mut rows,move child)
+                let previous=owned_list.replace(Buffer(u8),mut rows,0,try buffer_fill(1,13 as u8))
                 let n=previous[0] as i32
-                let last=try pop(Buffer(u8),mut rows)
-                let text=try from_slice(mut space,[2]u8{65,66})
-                let bytes=into_bytes(move text)
+                let last=try owned_list.pop(Buffer(u8),mut rows)
+                let text=try arena_text.from_slice(mut space,[2]u8{65,66})
+                let bytes=core_text.into_bytes(move text)
                 return n+last[0] as i32+bytes[1] as i32
             }
             export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }

@@ -18,7 +18,7 @@ import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/pass/bytebuf.uni'
-IMPORTS = 'import core.bytebuf.{new,with_capacity,reserve,append_byte,append_slice,clear,into_bytes}\n'
+IMPORTS = 'import "core:bytebuf"\n'
 
 
 class ByteBufTests(unittest.TestCase):
@@ -111,20 +111,20 @@ class ByteBufTests(unittest.TestCase):
         ir = self.program("""
             fn oom()->!void {return fail("allocation failed")}
             fn work()->!i32 {
-                mut b=try with_capacity(24000)
+                mut b=try bytebuf.with_capacity(24000)
                 let chunk=try buffer_fill(1000,7 as u8)
                 mut n=0
-                while n<24 { try append_slice(mut b,chunk) n+=1 }
+                while n<24 { try bytebuf.append_slice(mut b,chunk) n+=1 }
                 // A 48000-byte slab cannot coexist with the current 24000.
                 // The exact 24001-byte fallback fits. The next exact one cannot.
-                try append_byte(mut b,91)
+                try bytebuf.append_byte(mut b,91)
                 assert_eq(bytebuf_capacity(b),24001)
-                assert(append_slice(mut b,chunk)==oom())
+                assert(bytebuf.append_slice(mut b,chunk)==oom())
                 assert_eq(bytebuf_len(b),24001)
                 assert_eq(bytebuf_capacity(b),24001)
                 assert_eq(chunk[999],7)
                 assert_eq(live_allocations(),1)
-                let output=into_bytes(move b)
+                let output=bytebuf.into_bytes(move b)
                 assert_eq(output[0],7)
                 assert_eq(output[23999],7)
                 return output[24000] as i32
@@ -135,12 +135,12 @@ class ByteBufTests(unittest.TestCase):
                 return v
             }
             fn finish_full()->!i32 {
-                mut b=try with_capacity(40000)
+                mut b=try bytebuf.with_capacity(40000)
                 let chunk=try buffer_fill(1000,19 as u8)
                 mut n=0
-                while n<30 {try append_slice(mut b,chunk) n+=1}
+                while n<30 {try bytebuf.append_slice(mut b,chunk) n+=1}
                 // There is no room in this guest for a copy-to-fit allocation.
-                let result=into_bytes(move b)
+                let result=bytebuf.into_bytes(move b)
                 assert_eq(result.len,30000)
                 return result[29999] as i32
             }
@@ -155,11 +155,11 @@ class ByteBufTests(unittest.TestCase):
                 return v
             }
             fn finish_small()->!i32 {
-                mut b=try new()
-                try append_byte(mut b,13)
-                clear(mut b)
-                try append_byte(mut b,8)
-                let result=into_bytes(move b)
+                mut b=try bytebuf.new()
+                try bytebuf.append_byte(mut b,13)
+                bytebuf.clear(mut b)
+                try bytebuf.append_byte(mut b,8)
+                let result=bytebuf.into_bytes(move b)
                 return result[0] as i32
             }
         """)
@@ -173,9 +173,9 @@ class ByteBufTests(unittest.TestCase):
 
     def test_distinct_allocation_attempts_and_atomic_source_staging(self):
         ir = self.program("""
-            fn make(n:usize)->!ByteBuf {return with_capacity(n)}
-            fn extend(b:mut ByteBuf,s:[]u8)->!void {return append_slice(mut b,s)}
-            fn room(b:mut ByteBuf,n:usize)->!void {return reserve(mut b,n)}
+            fn make(n:usize)->!ByteBuf {return bytebuf.with_capacity(n)}
+            fn extend(b:mut ByteBuf,s:[]u8)->!void {return bytebuf.append_slice(mut b,s)}
+            fn room(b:mut ByteBuf,n:usize)->!void {return bytebuf.reserve(mut b,n)}
             fn drop(b:ByteBuf) {}
         """)
         vm = Interpreter(ir)
@@ -221,8 +221,8 @@ class ByteBufTests(unittest.TestCase):
 
     def test_zero_capacity_floor_and_allocation_limit(self):
         ir = self.program("""
-            fn exact(n:usize)->!ByteBuf {return with_capacity(n)}
-            fn more(b:mut ByteBuf,n:usize)->!void {return reserve(mut b,n)}
+            fn exact(n:usize)->!ByteBuf {return bytebuf.with_capacity(n)}
+            fn more(b:mut ByteBuf,n:usize)->!void {return bytebuf.reserve(mut b,n)}
             fn discard(b:ByteBuf) {}
         """)
         cap = 64 * 1024 * 1024
@@ -262,8 +262,8 @@ class ByteBufTests(unittest.TestCase):
         """
         for body, code in [
             ('let copy=b', 'E160'),
-            ('let result=into_bytes(b)', 'E160'),
-            ('let result=into_bytes(move b) let second=bytebuf_len(b)', 'E160'),
+            ('let result=bytebuf.into_bytes(b)', 'E160'),
+            ('let result=bytebuf.into_bytes(move b) let second=bytebuf_len(b)', 'E160'),
             ('b.capacity=3', 'E107'),
             ('let first=b[0]', 'E103'),
             ('let exposed=view(b)', 'E103'),
@@ -271,10 +271,10 @@ class ByteBufTests(unittest.TestCase):
             ('print(b)', 'E193'),
             ('let dup=try clone(b)', 'E103'),
             ('let r=token(ByteBuf)', 'E130'),
-            ('try append_slice(mut state.sink,tail(state.input))', 'E112'),
-            ('let aliased=tail(state.input) try append_slice(mut state.sink,aliased)', 'E172'),
+            ('try bytebuf.append_slice(mut state.sink,tail(state.input))', 'E112'),
+            ('let aliased=tail(state.input) try bytebuf.append_slice(mut state.sink,aliased)', 'E172'),
             ('let aliased=tail(state.input) try bytebuf_append_slice(mut state.sink,aliased)', 'E172'),
-            ('try append_slice(mut state.sink,tail(state.input)[0..0])', 'E112'),
+            ('try bytebuf.append_slice(mut state.sink,tail(state.input)[0..0])', 'E112'),
         ]:
             with self.subTest(body=body):
                 with self.assertRaises(Fault) as err:
@@ -291,7 +291,7 @@ class ByteBufTests(unittest.TestCase):
                               layout.offset('capacity')), (24,0,8,16))
             self.assertEqual(layouts.layout(plain, target).size, 24)
         self.assertEqual(DestructionPlans({}).plan(bytebuf).actions, (ReleaseBuffer(),))
-        ir = self.program('fn main()->!void {let b=try new() return}')
+        ir = self.program('fn main()->!void {let b=try bytebuf.new() return}')
         for engine in ('clang','direct'):
             with self.subTest(engine=engine), self.assertRaises(Fault) as err:
                 self.wasm(ir, engine, profile='freestanding')

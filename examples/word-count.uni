@@ -1,6 +1,6 @@
 module examples.word_count
 import "core:map"
-import core.host.{Host, stdio}
+import "core:host" as core_host
 
 // Counts whitespace-separated ASCII words with core.map. Prints the word
 // total, distinct words, the highest count and the sum of squared counts
@@ -38,8 +38,8 @@ fn run() -> !i32 using IO {
     return 0
 }
 
-fn main(host: Host) -> !i32 {
-    with IO = stdio(host) {
+fn main(host: core_host.Host) -> !i32 {
+    with IO = core_host.stdio(host) {
         let status = run() catch 1
         if status != 0 { return fail("error") }
     }

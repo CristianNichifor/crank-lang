@@ -1,7 +1,7 @@
 module examples.bytebuf_join
 
 import "core:bytebuf"
-import core.host.{Host, stdio}
+import "core:host" as core_host
 
 // Each input chunk starts with a one-byte length. Preserve all payload bytes
 // and append a line feed after each chunk, including empty chunks.
@@ -27,8 +27,8 @@ fn write_joined() -> !void using IO {
     return
 }
 
-fn main(host: Host) -> !void {
-    with IO = stdio(host) {
+fn main(host: core_host.Host) -> !void {
+    with IO = core_host.stdio(host) {
         let result = write_joined()
         assert_eq(live_allocations(), 0)
         try result

@@ -45,7 +45,7 @@ fn main() -> !void {
                 Row.Text(bytes) { total += bytes.len as i32 }
                 Row.Group(g) {
                     total += g.name[0] as i32
-                    for cell in g.cells.view() { total += cell.weight }
+                    for cell in view(g.cells) { total += cell.weight }
                 }
             }
         }

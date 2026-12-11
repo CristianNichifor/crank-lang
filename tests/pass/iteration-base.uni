@@ -1,6 +1,6 @@
 module main
 import base.iter.{Iter}
-import core.text.{Text, from_slice, as_bytes}
+import "core:text" as core_text
 type Ring { data: [8]i32, len: u64 }
 impl Iter for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
@@ -9,10 +9,10 @@ impl Iter for Ring {
     fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
 }
 fn peek(r: ref Ring) -> u64 { return r.len }
-fn words(text: ref Text) -> u64 {
+fn words(text: ref core_text.Text) -> u64 {
     mut count: u64 = 0
     mut inside = false
-    for b in as_bytes(text) {
+    for b in core_text.as_bytes(text) {
         if b == 32 { inside = false; continue }
         if !inside { count += 1 }
         inside = true
@@ -29,7 +29,7 @@ fn main() -> !void {
         for y in r { print(x * 10 + y) }
     }
     let line = [20]u8 {116, 104, 101, 32, 113, 117, 105, 99, 107, 32, 32, 98, 114, 111, 119, 110, 32, 102, 111, 120}
-    let text = try from_slice(line.view())
+    let text = try core_text.from_slice(view(line))
     print(words(text))
     return
 }

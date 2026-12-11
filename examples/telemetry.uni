@@ -44,7 +44,7 @@ fn process(raw: [4]f32) -> !f32 using DeviceEnv {
         timestamp: context.clock,
         samples: samples,
     }
-    let avg = reading.average()
+    let avg = average(reading)
     let upload_id = try upload(avg)
     print("upload id", upload_id)
     return avg
@@ -64,7 +64,7 @@ test "reading average and generic scaling" {
     mut data = [4]f32 { 2.0, 4.0, 6.0, 8.0 }
     scale_slice(f32, mut data, 0.5)
     let r = Reading { sensor_id: 1, timestamp: 0, samples: data }
-    assert(r.average() == 2.5)
+    assert(average(r) == 2.5)
 }
 
 test "owned arrays copy independently" {

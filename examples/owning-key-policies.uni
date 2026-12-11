@@ -12,27 +12,27 @@ fn work() -> !i32 {
     mut table = try key_map.new(text.Text, Buffer(u8), TextKey, 1)
     mut i: u8 = 0
     while i < 40 {
-        let key = try text.from_slice([1]u8 {65 + i}.view())
+        let key = try text.from_slice(view([1]u8 {65 + i}))
         try key_map.add(text.Text, Buffer(u8), TextKey, mut table, move key, try buffer_fill(1, i))
         i += 1
     }
-    let query = try text.from_slice([1]u8 {82}.view())
+    let query = try text.from_slice(view([1]u8 {82}))
     assert(key_map.contains(text.Text, Buffer(u8), TextKey, mut table, query))
     let live = live_allocations()
     assert(key_map.add(text.Text, Buffer(u8), TextKey, mut table,
-            try text.from_slice([1]u8 {82}.view()), try buffer_fill(1, 255 as u8)) == duplicate())
+            try text.from_slice(view([1]u8 {82})), try buffer_fill(1, 255 as u8)) == duplicate())
     assert_eq(live_allocations(), live)
     let previous = try key_map.update(text.Text, Buffer(u8), TextKey, mut table, query, try buffer_fill(1, 99 as u8))
     assert_eq(previous[0], 17 as u8)
     let taken = try key_map.take(text.Text, Buffer(u8), TextKey, mut table, query)
     assert_eq(taken[0], 99 as u8)
     assert(!key_map.contains(text.Text, Buffer(u8), TextKey, mut table, query))
-    let other = try text.from_slice([1]u8 {83}.view())
+    let other = try text.from_slice(view([1]u8 {83}))
     assert(key_map.remove(text.Text, Buffer(u8), TextKey, mut table, other))
     assert_eq(key_map.len(text.Text, Buffer(u8), TextKey, mut table), 38)
     mut words = try key_set.create(text.Text, TextKey, 1)
-    assert(try key_set.insert(text.Text, TextKey, mut words, try text.from_slice([1]u8 {82}.view())))
-    assert(!(try key_set.insert(text.Text, TextKey, mut words, try text.from_slice([1]u8 {82}.view()))))
+    assert(try key_set.insert(text.Text, TextKey, mut words, try text.from_slice(view([1]u8 {82}))))
+    assert(!(try key_set.insert(text.Text, TextKey, mut words, try text.from_slice(view([1]u8 {82})))))
     assert(key_set.has(text.Text, TextKey, mut words, query))
     assert_eq(key_set.size(text.Text, TextKey, mut words), 1)
     return 42

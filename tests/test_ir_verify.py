@@ -93,7 +93,7 @@ class IRVerifyTests(unittest.TestCase):
             fn read(n:ref usize)->usize{return n}
             fn generic(comptime T:Type,n:ref T)->T{return n}
             fn run()->!usize {
-                let a=[2]u8{1,2} let view=a.view() let p=try buffer_fill(1,1 as u8)
+                let a=[2]u8{1,2} let view=view(a) let p=try buffer_fill(1,1 as u8)
                 let c=Count{len:7}
                 return read(a.len)+read(view.len)+read(p.len)+read(c.len)+generic(usize,3)
             }''')

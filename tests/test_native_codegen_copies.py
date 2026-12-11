@@ -33,7 +33,7 @@ fn owned(n: usize) -> !usize {
 
 fn main() -> !i32 {
     mut items = [2]Pair {Pair { left: 1, right: 2 }, Pair { left: 3, right: 4 }}
-    let total = left_of(items.view(), 1) + copied(mut items, 0)
+    let total = left_of(view(items), 1) + copied(mut items, 0)
     let size = try owned(3)
     return (total + size as u64) as i32
 }

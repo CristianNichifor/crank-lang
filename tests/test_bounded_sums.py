@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """module tests.bounded_sums
-import core.host.{Host, stdio}
+import "core:host" as core_host
 
 fn total(data: []u8, start: u32) -> u32 {
     mut sum: u32 = start
@@ -27,8 +27,8 @@ fn watched(data: []u8) -> u32 {
     return sum
 }
 
-fn main(host: Host) -> !void {
-    with IO = stdio(host) {
+fn main(host: core_host.Host) -> !void {
+    with IO = core_host.stdio(host) {
         let input = try read_stdin()
         print(total(input, 7), watched(input))
         print(total(input, 4294966995))

@@ -49,25 +49,25 @@ fn early(bytes:[]u8,trace:mut i32,bad:bool)->!i32 {
 export fn probe()->i32 {
     mut data=[4]u8{1,2,3,4}
     let other=[2]u8{9,8}
-    let view=data.view()
+    let view=view(data)
     assert_eq(forward(view,3),10+12)
     assert_eq(same(view,first(view)),true)
-    assert_eq(same(view,other.view()),false)
+    assert_eq(same(view,view(other)),false)
     assert_eq(total(middle(view)),5)
     assert_eq(at(first(view),3),4 as u8)
     let records=[2]Pair{Pair{left:1,right:2},Pair{left:3,right:4}}
-    assert_eq(pairs(records.view()),46)
+    assert_eq(pairs(view(records)),46)
     let grid=[2][2]u8{[2]u8{1,2},[2]u8{6,7}}
-    assert_eq(rows(grid.view()),13)
+    assert_eq(rows(view(grid)),13)
     mut trace:i32=0
     assert_eq(early(view,mut trace,false) catch -1,10)
     assert_eq(early(view,mut trace,true) catch 40,40)
     assert_eq(trace,8)
-    let written=redirect(mut data,other.view())
+    let written=redirect(mut data,view(other))
     assert_eq(data[0],5 as u8)
     return written+trace
 }
-export fn bounds()->u8 {let bytes=[2]u8{7,8} let view=bytes.view() return at(first(view),2)}
+export fn bounds()->u8 {let bytes=[2]u8{7,8} let view=view(bytes) return at(first(view),2)}
 '''
 
 LOOKUP = '''
@@ -82,7 +82,7 @@ fn lookup(key:[]u8,stored:[]u8)->u64 {
     if stored==key {return b}
     return 99
 }
-export fn probe()->u64 {let key=[3]u8{1,2,3} return lookup(key.view(),key.view())}
+export fn probe()->u64 {let key=[3]u8{1,2,3} return lookup(view(key),view(key))}
 '''
 
 

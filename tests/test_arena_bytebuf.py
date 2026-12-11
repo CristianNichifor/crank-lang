@@ -44,12 +44,12 @@ class ArenaByteBufTests(unittest.TestCase):
 
     def test_zero_capacity_domain_survives_transfer_and_growth(self):
         self.compare('''
-            import core.arena_bytebuf.{with_capacity}
-            import core.bytebuf.{into_bytes}
+            import "core:arena_bytebuf"
+            import "core:bytebuf"
             fn work()->!i32 {
                 mut space=try arena(128)
-                let builder=try with_capacity(mut space,0)
-                mut bytes=into_bytes(move builder)
+                let builder=try arena_bytebuf.with_capacity(mut space,0)
+                mut bytes=bytebuf.into_bytes(move builder)
                 assert_eq(buffer_capacity(bytes),0)
                 assert_eq(arena_remaining(mut space),112)
                 assert_eq(live_allocations(),2)
@@ -68,15 +68,15 @@ class ArenaByteBufTests(unittest.TestCase):
 
     def test_clear_empty_transfer_does_not_allocate_or_release_exhausted_slab(self):
         self.compare('''
-            import core.arena_bytebuf.{with_capacity}
-            import core.bytebuf.{append_slice,clear,into_bytes}
+            import "core:arena_bytebuf"
+            import "core:bytebuf"
             fn oom()->!void {return fail("allocation failed")}
             fn work()->!i32 {
                 mut space=try arena(32)
-                mut builder=try with_capacity(mut space,8)
-                try append_slice(mut builder,[2]u8{4,5})
-                clear(mut builder)
-                mut bytes=into_bytes(move builder)
+                mut builder=try arena_bytebuf.with_capacity(mut space,8)
+                try bytebuf.append_slice(mut builder,[2]u8{4,5})
+                bytebuf.clear(mut builder)
+                mut bytes=bytebuf.into_bytes(move builder)
                 assert_eq(arena_remaining(mut space),0)
                 assert_eq(live_allocations(),2)
                 assert_eq(buffer_capacity(bytes),0)
@@ -94,24 +94,24 @@ class ArenaByteBufTests(unittest.TestCase):
 
     def test_growth_uses_original_domain_and_exact_fallback(self):
         self.compare('''
-            import core.arena_bytebuf.{with_capacity}
-            import core.bytebuf.{append_slice,reserve,into_bytes}
+            import "core:arena_bytebuf"
+            import "core:bytebuf"
             fn oom()->!void {return fail("allocation failed")}
             fn work()->!i32 {
                 mut space=try arena(96)
-                mut builder=try with_capacity(mut space,24)
+                mut builder=try arena_bytebuf.with_capacity(mut space,24)
                 let source=try buffer_fill(24,7 as u8)
-                try append_slice(mut builder,source)
+                try bytebuf.append_slice(mut builder,source)
                 assert_eq(arena_remaining(mut space),48)
                 mut other=try arena(128)
-                try reserve(mut builder,1)
+                try bytebuf.reserve(mut builder,1)
                 assert_eq(bytebuf_capacity(builder),25)
                 assert_eq(bytebuf_len(builder),24)
                 assert_eq(arena_remaining(mut space),0)
                 assert_eq(arena_remaining(mut other),128)
-                assert_eq(reserve(mut builder,2),oom())
+                assert_eq(bytebuf.reserve(mut builder,2),oom())
                 assert_eq(bytebuf_capacity(builder),25)
-                let bytes=into_bytes(move builder)
+                let bytes=bytebuf.into_bytes(move builder)
                 assert_eq(bytes.len,24)
                 let answer=bytes[23] as i32
                 arena_reset(mut space)
