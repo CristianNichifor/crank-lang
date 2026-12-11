@@ -85,7 +85,7 @@ class SequenceTests(unittest.TestCase):
 
     def test_move_clears_nested_owners_but_not_plain_values(self):
         record = Ty("Owner")
-        records = {"Owner": SimpleNamespace(children=[
+        records = {"Owner": SimpleNamespace(attrs={}, children=[
             SimpleNamespace(attrs={"type": BUFFER})])}
         for ty in (BUFFER, Ty("error", BUFFER), Ty("array", BUFFER, 2), record):
             plan = plan_move(ty, records)
@@ -193,7 +193,7 @@ class SequenceTests(unittest.TestCase):
 
     def test_record_ownership_and_mutable_owners(self):
         record = Ty("Owner")
-        records = {"Owner": SimpleNamespace(children=[
+        records = {"Owner": SimpleNamespace(attrs={}, children=[
             SimpleNamespace(attrs={"type": BUFFER})])}
         plan = plan_call((record, record),
                          (Parameter(record), Parameter(record, True)), records)

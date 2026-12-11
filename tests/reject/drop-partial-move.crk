@@ -1,0 +1,8 @@
+// expect: E332
+import base.drop.{Drop}
+type Handle { data: ByteBuf, fd: i32 }
+impl Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }
+fn main() -> !void { let h = Handle { data: try bytebuf_with_capacity(8), fd: 3 }
+    let Handle {data: data, fd: fd} = move h
+    print(fd + bytebuf_len(data) as i32)
+    return }

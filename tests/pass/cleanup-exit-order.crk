@@ -1,0 +1,44 @@
+fn note(n: i32) { print(n) }
+fn fall() {
+    defer note(1)
+    defer note(2)
+}
+fn early(flag: bool) -> i32 {
+    defer note(3)
+    if flag {
+        defer note(4)
+        return 10
+    }
+    return 11
+}
+fn loops() {
+    mut i = 0
+    while i < 3 {
+        defer note(20 + i)
+        i += 1
+        if i == 1 { continue }
+        if i == 2 { break }
+    }
+}
+fn risky(n: i32) -> !i32 {
+    if n > 0 { return fail("no") }
+    return n
+}
+fn propagate(n: i32) -> !i32 {
+    defer note(5)
+    let v = try risky(n)
+    defer note(6)
+    return v
+}
+fn main() {
+    fall()
+    print(early(true))
+    loops()
+    print(propagate(1) catch -1)
+    print(propagate(0) catch -1)
+}
+test "defers run at every exit and keep the returned value" {
+    assert_eq(early(false), 11)
+    assert_eq(propagate(1) catch -1, -1)
+    assert_eq(propagate(0) catch -1, 0)
+}

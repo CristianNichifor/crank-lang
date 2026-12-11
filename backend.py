@@ -18,7 +18,7 @@ from loop_accumulators import bounded_accumulator_operations
 from backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
-                             DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
+                             DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, join_owners)
 from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
@@ -1749,6 +1749,7 @@ class CBackend(NativeBoundsFacts):
     def clear(self, value, ty):
         if self.destruction.plan(ty).owns:
             self.line(f"{value} = ({self.ctype(ty)}){{0}};")
+            if self.destruction.calls_drop(ty): self.scopes.forget(value)
     def destroy(self, value, ty):
         self.emit_destruction(value, self.destruction.plan(ty))
     def emit_destruction(self, value, plan):
@@ -1780,6 +1781,8 @@ class CBackend(NativeBoundsFacts):
                 self.indent -= 1; self.line("}")
             elif isinstance(action, ClearTag):
                 self.line(f"({value}).tag = 0;")
+            elif isinstance(action, CallDrop):
+                self.line(f"{self.function_symbols[action.function]}(&({value}));")
             elif isinstance(action, DestroyField):
                 self.emit_destruction(f"({value}).f_{action.name}", action.plan)
             else:
@@ -1979,7 +1982,11 @@ class CBackend(NativeBoundsFacts):
                 if owns(fty, self.ir.records):
                     self.scopes.current.add_owner(name, fty)
         elif k == "drop":
-            self.destroy(self.env[n.value], n.attrs["type"])
+            if not self.destruction.calls_drop(n.attrs["type"]):
+                self.destroy(self.env[n.value], n.attrs["type"])
+            elif not self.scopes.forgotten(self.env[n.value]):
+                # A last-use drop after a move finds the owner forgotten: it ran in the callee.
+                self.destroy(self.env[n.value], n.attrs["type"]); self.scopes.forget(self.env[n.value])
         elif k == "assign" and n.attrs.get("replaces_owner"):
             lhs, rhs = n.children
             ty = self.ty(lhs)
@@ -2014,12 +2021,15 @@ class CBackend(NativeBoundsFacts):
             condition = self.expr(n.children[0]); self.line(f"if ({condition})")
             outer = self.proven
             self.proven = outer | self.guard_facts(n.children[0])
+            before = self.scopes.snapshot()
             self.block(n.attrs["body"])
+            after_body = self.scopes.snapshot(); self.scopes.restore(before)
             if n.attrs["else"]:
                 self.proven = (outer | self.guard_facts(n.children[0], holds=False)
                                | self.refuted_facts(n.children[0], n))
                 self.line("else"); self.block(n.attrs["else"])
             self.proven = outer
+            self.scopes.restore(join_owners(after_body, self.scopes.snapshot()))
         elif k == "while":
             self.line("while (1) {"); self.indent += 1
             condition = self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]

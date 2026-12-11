@@ -1,0 +1,40 @@
+import base.drop.{Drop}
+
+type Handle { fd: i32 }
+impl Drop for Handle {
+    fn drop(self: mut Self) { print(self.fd) }
+}
+type Holder { h: Handle, n: i32 }
+fn take(h: Handle) -> i32 { return 100 + h.fd }
+fn make(v: i32) -> Handle {
+    let h = Handle { fd: v }
+    return move h
+}
+fn checked(v: i32) -> !i32 {
+    if v < 0 { return fail("negative") }
+    return v
+}
+fn work(v: i32) -> !i32 {
+    let h = Handle { fd: 7 }
+    let x = try checked(v)
+    print(h.fd)
+    return x
+}
+fn probe() -> i32 {
+    let a = make(1)
+    let b = Handle { fd: 2 }
+    let moved = take(move b)
+    let x = Holder { h: make(3), n: 4 }
+    defer print(x.n)
+    return moved + a.fd + x.n
+}
+fn main() {
+    print(probe())
+    print(work(3) catch 50)
+    print(work(-1) catch 60)
+}
+test "each Drop owner runs its impl once on every exit" {
+    assert_eq(probe(), 107)
+    assert_eq(work(3) catch 50, 3)
+    assert_eq(work(-1) catch 60, 60)
+}

@@ -4,13 +4,14 @@ No partial moves: a move consumes a complete local/parameter binding. Loops may
 borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
-from frontend import Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
+from frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
 
 def owns(ty, records):
     if ty.name in {"ref", "slice"} or ty.size == "id": return False  # An Id names its element type without holding one.
     if ty.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
     if ty.elem: return owns(ty.elem,records)
-    if ty.name in records: return any(owns(f.attrs["type"],records) for f in records[ty.name].children)
+    if ty.name in records:
+        return bool(records[ty.name].attrs.get("drop")) or any(owns(f.attrs["type"],records) for f in records[ty.name].children)
     return False
 
 def affine(ty, records):
@@ -23,8 +24,117 @@ def affine(ty, records):
     if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children): return True
     return declaration.kind == "type" and any(affine(f.attrs["type"], records) for f in declaration.children)
 
+def cleanup_trait(checker, name):
+    """A trait of base/drop.crk, found by the module that declares it and never by spelling alone."""
+    from traits import source_name
+    for (trait, method), fn in getattr(checker, "trait_dispatch", {}).items():
+        if method == "" and fn.attrs.get("trait_module") == "base.drop" and source_name(trait) == name: return trait
+    return None
+
+def _has_try(node):
+    if node.kind == "prefix" and node.value == "try": return True
+    nested = [*node.children, *node.attrs.get("body", ()), *node.attrs.get("else", ())]
+    fields = node.attrs.get("fields")
+    if isinstance(fields, dict): nested += fields.values()
+    return any(_has_try(child) for child in nested if hasattr(child, "kind"))
+
+def drop_predicate(checker, records):
+    """The Drop test for one checked program, or None when no type has a Drop impl.
+
+    Marks each record that has an impl as an owner, so its moves are tracked like
+    any other owner's. The predicate is true for such a type and for any value
+    that holds one: those may not be moved on only some paths (E332), which is
+    what lets every backend know statically whether a value is still live.
+    """
+    from traits import implements, impl_self_type, show
+    trait = cleanup_trait(checker, "Drop")
+    impls = [fn for fn in getattr(checker, "trait_methods", {}).get("drop", [])
+             if trait is not None and fn.attrs["trait_impl"][0] == trait]
+    if not impls: return None
+    for fn in impls:
+        head = impl_self_type(fn)
+        if head.name not in checker.records:
+            raise Fault("E330", f"Drop is implemented for a named record or enum, not {show(checker, head)}", fn.token)
+        if any(_has_try(statement) for statement in fn.children):
+            raise Fault("E330", "A Drop body cannot use try: destruction is infallible, so catch the failure here", fn.token)
+    direct = {}
+    for name, record in records.items():
+        direct[name] = implements(checker, trait, Ty(name))
+        if direct[name]: record.attrs["drop"] = True
+    known = {}
+    def has_drop(ty):
+        if ty not in known:
+            known[ty] = False  # a recursive type is decided by its other fields
+            known[ty] = (ty.name not in {"ref", "slice"} and (
+                direct.get(ty.name, False)
+                or (ty.elem is not None and has_drop(ty.elem))
+                or (ty.name in records and any(has_drop(f.attrs["type"]) for f in records[ty.name].children))))
+        return known[ty]
+    has_drop.direct = lambda ty: direct.get(ty.name, False)
+    return has_drop
+
+def bind_drop_functions(checker, ir):
+    """Name each Drop record's impl function in record.attrs["drop"], for the CallDrop plan action."""
+    from traits import impl_self_type
+    trait = cleanup_trait(checker, "Drop")
+    for name, fn in ir.functions.items():
+        impl = fn.attrs.get("trait_impl")
+        if impl and impl[0] == trait and impl[1] == "drop" and not fn.attrs.get("trait_generic"):
+            head = impl_self_type(fn)
+            if head.name in ir.records: ir.records[head.name].attrs["drop"] = name
+    for record in ir.records.values():
+        if record.attrs.get("drop") is True:
+            # Fail closed: accepting an impl that never runs would be silent wrong behaviour.
+            raise Fault("E330", f"Drop for generic type {record.value} is not lowered yet", record.token)
+
+def must_consume_predicate(checker, records):
+    """The MustConsume test for one checked program, or None when no type opts in.
+
+    A type must be consumed when it implements the marker trait MustConsume
+    (base/drop.crk) or contains such a value. None keeps the ownership pass
+    free of any extra work for programs that never name the marker.
+    """
+    from traits import implements, impl_self_type, show
+    marker = cleanup_trait(checker, "MustConsume")
+    markers = [fn for fn in getattr(checker, "trait_methods", {}).get("", [])
+               if marker is not None and fn.attrs["trait_impl"][0] == marker]
+    if not markers: return None
+    traits = {fn.attrs["trait_impl"][0] for fn in markers}
+    for fn in markers:
+        head = impl_self_type(fn)
+        if not fn.attrs.get("trait_generic") and head.name in records and not owns(head, records):
+            raise Fault("E334", f"MustConsume type {show(checker, head)} holds no owner, so its values are copied, not moved; "
+                        "give it an owning field or drop the marker", fn.token)
+    known = {}
+    def must_consume(ty):
+        if ty not in known:
+            known[ty] = False  # a recursive type is decided by its other fields
+            known[ty] = (ty.name not in {"ref", "slice"} and (
+                any(implements(checker, trait, ty) for trait in traits)
+                or (ty.elem is not None and must_consume(ty.elem))
+                or (ty.name in records and any(must_consume(f.attrs["type"]) for f in records[ty.name].children))))
+        return known[ty]
+    return must_consume
+
+def names_used(node):
+    """Every name a statement reads, including those in nested blocks and deferred calls."""
+    found=set(); stack=[node]; seen=set()
+    while stack:
+        n=stack.pop()
+        if id(n) in seen: continue
+        seen.add(id(n))
+        if isinstance(n,list): stack.extend(n); continue
+        if not isinstance(n,Node): continue
+        if n.kind=="name": found.add(n.value)
+        stack.extend(n.children)
+        stack.extend(v for v in n.attrs.values() if isinstance(v,(list,Node)))
+    return found
+
 class Ownership:
-    def __init__(self, ir, analysis_reuse=None):
+    def __init__(self, ir, analysis_reuse=None, must_consume=None, has_drop=None):
+        self.must_consume=must_consume
+        self.has_drop=has_drop
+        self.declared={}
         self.ir=ir
         self.analysis_reuse=analysis_reuse
         self.env={}
@@ -42,6 +152,17 @@ class Ownership:
         if n.kind!="member": return False
         while n.kind in {"member","index"}: n=n.children[0]
         return n.kind=="name" and n.value in self.env and self.env[n.value][1]
+    def implicit(self,n,names,where):
+        """E331: a MustConsume value may only end by being moved, except on a try propagation path."""
+        for name in sorted(names):
+            ty,live,borrowed=self.env[name]
+            if live and not borrowed and self.must_consume(ty):
+                raise Fault("E331",f"{name!r} must be consumed, but it is destroyed implicitly at {where}; "
+                            "move it into its consuming function, to the caller or into a container",
+                            self.declared.get(name,n).token)
+    def unconsumed(self,n,where):
+        if self.must_consume is not None and self.must_consume(n.attrs.get("resolved",Ty("void"))):
+            raise Fault("E331",f"A value that must be consumed is destroyed implicitly by {where}",n.token)
     def owned(self,n): return affine(n.attrs.get("resolved",Ty("void")),self.ir.records)
     def expr(self,n,consume=False):
         k=n.kind
@@ -120,26 +241,50 @@ class Ownership:
             self.protected |= self.roots(c)
         self.protected=previous
     def join(self,a,b):
+        if self.must_consume is not None:
+            for name,(ty,live,borrowed) in a.items():
+                if name in b and live!=b[name][1] and not borrowed and self.must_consume(ty):
+                    raise Fault("E331",f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly",
+                                self.declared.get(name,next(iter(self.declared.values()))).token)
+        if self.has_drop is not None:
+            # E332: with no conditional move, each Drop value is statically live or moved at every point.
+            for name,(ty,live,borrowed) in a.items():
+                if name in b and live!=b[name][1] and not borrowed and self.has_drop(ty):
+                    raise Fault("E332",f"{name!r} has a Drop impl and is moved on only one path; move it on every path or on none",
+                                self.declared.get(name,next(iter(self.declared.values()))).token)
         self.env={name:(ty,live and b.get(name,(ty,False,borrowed))[1],borrowed) for name,(ty,live,borrowed) in a.items()}
     def block(self,body):
         initial=dict(self.env); before=set(self.env); old_deferred=set(self.deferred)
         shadowed=set()
-        for n in body:
+        for index,n in enumerate(body):
             if n.kind=="bind":
                 borrowed = n.attrs.get("borrow_alias", False)
+                if self.has_drop is not None and not borrowed and self.has_drop(n.attrs["resolved"]) \
+                        and not any(n.value in names_used(later) for later in body[index+1:]):
+                    self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Drop impl and is never used after its initialiser, "
+                        "so it is destroyed at once", n.token,
+                        "to keep it until the end of the block, end it with a defer that uses it"))
                 self.expr(n.children[0], not borrowed and affine(n.attrs["resolved"],self.ir.records))
                 if n.value in self.env and affine(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
                 self.env[n.value]=(n.attrs["resolved"],True,borrowed)
+                self.declared[n.value]=n
             elif n.kind=="destructure":
                 # The whole owner is consumed once; its fields become independent bindings.
+                if self.has_drop is not None and self.has_drop.direct(n.children[0].attrs.get("resolved",Ty("void"))):
+                    raise Fault("E332","Fields cannot be moved out of a value whose type has a Drop impl; it is destroyed whole",n.token)
+                # A record that owns only through a Drop field is known to own only now.
+                if not n.attrs["owning"] and self.has_drop is not None and self.has_drop(n.attrs["resolved"]):
+                    n.attrs["owning"] = True
                 self.expr(n.children[0], n.attrs["owning"])
                 for binding in n.attrs["bindings"]:
                     if binding.value in self.env and affine(self.env[binding.value][0],self.ir.records): self.fail(binding,"Shadowing an owning binding is not supported")
                     if binding.value in self.env: shadowed.add(binding.value)
                     self.env[binding.value]=(binding.attrs["resolved"],True,False)
+                    self.declared[binding.value]=binding
             elif n.kind=="assign":
                 self.expr(n.children[0])
+                self.unconsumed(n.children[0],"an assignment over it")
                 replaced=self.owned(n.children[0])
                 if replaced:
                     if not self.field_place(n.children[0]) or n.value!="=": self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
@@ -149,7 +294,14 @@ class Ownership:
                 self.protected=previous
             elif n.kind=="return":
                 for c in n.children: self.expr(c,self.owned(c))
-            elif n.kind=="expr": self.expr(n.children[0],self.owned(n.children[0]))
+                # return fail(...) is an error path, like a try that propagates: owners are abandoned by their plans.
+                failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
+                if self.must_consume is not None and not failing: self.implicit(n,self.env,"this return")
+            elif n.kind in {"break","continue"}:
+                if self.must_consume is not None and self.loops: self.implicit(n,set(self.env)-self.loops[-1],f"this {n.kind}")
+            elif n.kind=="expr":
+                self.unconsumed(n.children[0],"an ignored result")
+                self.expr(n.children[0],self.owned(n.children[0]))
             elif n.kind=="defer":
                 old=dict(self.env); self.expr(n.children[0])
                 if old!=self.env: self.fail(n,"Deferred calls may borrow owners but cannot move them")
@@ -177,10 +329,13 @@ class Ownership:
                 self.loops.pop()
             elif n.kind=="unsafe": self.block(n.attrs["body"])
             elif n.kind=="with": self.expr(n.children[0],self.owned(n.children[0])); self.block(n.attrs["body"])
+        if self.must_consume is not None and not (body and body[-1].kind in {"return","break","continue"}):
+            self.implicit(body[-1] if body else None,set(self.env)-before,"the end of its scope")
         for name in set(self.env)-before: self.env.pop(name)
         for name in shadowed: self.env[name]=initial[name]
         self.deferred=old_deferred
     def check(self):
+        self.warnings=[]
         for fn in self.ir.functions.values():
             if (self.analysis_reuse is not None
                     and self.analysis_reuse.skip_ownership(fn, self.ir)):
@@ -188,11 +343,18 @@ class Ownership:
             if self.analysis_reuse is not None:
                 self.analysis_reuse.ownership_checks += 1
             self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
-            self.loops=[]; self.deferred=set(); self.protected=set(); self.block(fn.children)
+            self.loops=[]; self.deferred=set(); self.protected=set()
+            self.declared={p.value:p for p in fn.attrs["params"]}
+            self.block(fn.children)
+            if self.must_consume is not None and not (fn.children and fn.children[-1].kind=="return"):
+                self.implicit(fn,self.env,"the end of the function")
 
-def check_ownership(ir, *, _analysis_reuse=None):
+def check_ownership(ir, *, _analysis_reuse=None, must_consume=None, has_drop=None):
     if _analysis_reuse is not None:
         from incremental_functions import _Transaction
         if type(_analysis_reuse) is not _Transaction:
             raise TypeError("Analysis reuse requires the compiler's private transaction")
-    Ownership(ir, _analysis_reuse).check()
+    """Check ir; return its warnings (W330) for the caller to report."""
+    checker = Ownership(ir, _analysis_reuse, must_consume, has_drop)
+    checker.check()
+    return checker.warnings

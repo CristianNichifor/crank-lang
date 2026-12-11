@@ -600,6 +600,68 @@ cannot use `try`, and cannot transfer an existing owner. Runtime traps and proce
 A trap during a defer stops the remaining cleanup. Use a fresh instance when complete reclamation after a trap is required;
 stack reset on reentry does not reclaim abandoned owners.
 
+### Destruction order
+
+This is the one statement of the order; `tests/test_backend_cleanup.py` checks
+each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
+four backends.
+
+1. Within a statement: temporaries, in reverse creation order, at the end of the
+   full statement.
+2. Locals dying at the same statement: reverse declaration order.
+3. Scope exit (fall-through, `return`, `break`, `continue`, `try` propagation),
+   per scope from inner to outer: deferred calls last in, first out, then the
+   remaining owners in reverse registration order.
+4. Record: owning fields in reverse declaration order.
+5. Enum: the active variant's payload, then the tag is cleared.
+6. Fixed array and buffer: elements by ascending index; a buffer then releases
+   its backing to its original domain.
+7. Error union: the payload, only on success. A `try` that propagates destroys
+   pending arguments first, then applies rule 3.
+8. Return: the value is captured first, then rule 3.
+9. `Arena`, `ByteBuf` and `NativeAllocator` are one release action. `ref`,
+   slices, scalars, `str` and `Allocator` own nothing and emit nothing.
+10. Traps: nothing runs.
+
+### Values that must be consumed
+
+`base/drop.crk` declares the marker `trait MustConsume {}`, imported as
+`import base.drop.{MustConsume}`. Cleanup that can fail is an ordinary consuming
+function, `fn close(file: File) -> !void`, called as `try close(move f)`; it
+ends the value by destructuring it. For a type with `impl MustConsume for T {}`,
+or a record or enum that contains one, an implicit destruction on a normal exit
+is E331: reaching the end of its scope or function, `return`, `break`,
+`continue`, an ignored result, an assignment over it, or a move on only one
+path to a join. The value must be moved: into its consuming function, to the
+caller or into a container. On a `try` propagation path, and on `return
+fail(...)`, it is destroyed by its ordinary plan and no second error is
+produced. The check is static and emits no code. A marker on a type with no
+owning field is E334, because such a value is copied and the move analysis does
+not track it.
+
+### Infallible destruction
+
+`base/drop.crk` also declares `trait Drop { fn drop(self: mut Self) }`. Both
+cleanup traits are recognised by their declaring module, `base.drop`; a user
+trait spelled `Drop` is an ordinary trait. An impl outside the module that
+declares the type is E330, as is an impl for anything but a named record or
+enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
+catches its own failures. Calling `Drop.drop` from source is E333. A value
+whose type has a `Drop` impl, or that contains one, moved on only some paths
+to a join is E332, as is destructuring a value whose own type has a `Drop`
+impl (it is destroyed whole). So at every scope exit each such local is
+statically either live or moved, and no backend keeps a drop flag. A type with
+a `Drop` impl owns, even with no owning field.
+
+The impl runs exactly once per value, on every backend, wherever the
+destruction order above destroys it: at its last use, at the exit that leaves
+its scope (after that scope's defers), at the end of the statement for a
+temporary, or in the callee it was moved to. It runs on the whole value before
+the value's owning fields are released. A value moved away is not dropped where
+it was. A `let` of a `Drop` value whose binding is never used after its
+initialiser is warning W330, since last-use timing destroys it at once; a
+`defer` that uses it keeps it to the end of the block.
+
 ### Additions bounded by call count
 
 Integer addition is checked: a result outside its type traps. One shape of

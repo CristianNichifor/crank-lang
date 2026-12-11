@@ -1,0 +1,16 @@
+// expect: E331
+import base.drop.{MustConsume}
+type File { data: ByteBuf, fd: i32 }
+impl MustConsume for File {}
+fn open(fd: i32) -> !File { return File { data: try bytebuf_with_capacity(8), fd: fd } }
+fn close(file: File) -> !void {
+    let File {data: data, fd: fd} = move file
+    if fd < 0 { return fail("bad fd") }
+    print(fd + bytebuf_len(data) as i32)
+    return
+}
+fn risky(n: i32) -> !i32 { if n > 5 { return fail("too big") } return n }
+fn main() -> !void { mut f = try open(3)
+    f = try open(4)
+    try close(move f)
+    return }

@@ -1,0 +1,11 @@
+// base:drop: destruction markers of the freestanding runtime.
+// A MustConsume value ends only by being moved: into its consuming function,
+// to the caller or into a container. Destroying it implicitly on a normal
+// exit is E331; a try propagation path destroys it by its ordinary plan.
+module base.drop
+
+export trait MustConsume {}
+
+// Infallible destruction written by the type's own module. The compiler calls
+// drop exactly once when the value ends; source never calls it (E333).
+export trait Drop { fn drop(self: mut Self) }

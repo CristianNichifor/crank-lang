@@ -10,6 +10,7 @@ import struct
 from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from ir import lower, _lower_owned_fresh
+from backend_cleanup import join_owners
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from backend_arena import uses_arena, uses_fixed_regions
@@ -1172,14 +1173,19 @@ class FunctionEmitter:
             narrowed = self.branch_range(n.children[0])
             if narrowed is not None:
                 self.slot_ranges = {**outer, narrowed[0]: narrowed[1]}
+            scheduler = getattr(self, "cleanup", None)
+            before = scheduler.snapshot() if scheduler is not None else None
             facts = self.enter_branch(n, True)
             code += self.block(n.attrs["body"])
             self.leave_branch(facts)
             self.slot_ranges = outer
+            if scheduler is not None:
+                after_body = scheduler.snapshot(); scheduler.restore(before)
             if n.attrs["else"]:
                 facts = self.enter_branch(n, False)
                 code += OP["else"] + self.block(n.attrs["else"])
                 self.leave_branch(facts)
+            if scheduler is not None: scheduler.restore(join_owners(after_body, scheduler.snapshot()))
             self.labels.pop()
             return code + OP["end"]
         if k == "while":
