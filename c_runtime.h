@@ -5,6 +5,15 @@
 #ifndef UNI_RUNTIME_INIT
 #define UNI_RUNTIME_INIT(...) __VA_ARGS__
 #endif
+/* Small functions returning a reference or view into their arguments; see
+   CBackend.borrowed_lookup. */
+#ifndef UNI_LOOKUP
+#ifdef __OPTIMIZE__
+#define UNI_LOOKUP __attribute__((always_inline))
+#else
+#define UNI_LOOKUP
+#endif
+#endif
 /* Marks a function shared between native units that has exactly one call site
    in the program. One unit inlines such a function whatever its size, because
    it is static with a single use; across units (ThinLTO) it is external, so
@@ -205,6 +214,11 @@ void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
     unsigned char *d = dst; const unsigned char *s = src;
     for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = s[i];
     return dst;
+}
+int memcmp(const void *a, const void *b, __SIZE_TYPE__ n) {
+    const unsigned char *p = a, *q = b;
+    for (__SIZE_TYPE__ i = 0; i < n; ++i) if (p[i] != q[i]) return p[i] < q[i] ? -1 : 1;
+    return 0;
 }
 void *memset(void *dst, int value, __SIZE_TYPE__ n) {
     unsigned char *d = dst;

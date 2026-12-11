@@ -121,7 +121,8 @@ def duplicate_region(source, parse):
             1, f"prior {field} comparison", (loop.end(), end),
         )[0]
     comparisons_body = (comparisons["section"].start(), end)
-    matches(source, r"for \(uni_u64 u_eq_\d+=", 2, "byte equality loops", comparisons_body)
+    # Byte slices compare by length, then as words or memcmp (no per-byte loop).
+    matches(source, r"__SIZE_TYPE__ uni_n = ", 2, "byte equality comparisons", comparisons_body)
     reject = matches(source, r"\(uni_type_\d+\)\{\.tag=4\}", 1,
                      "DuplicateKey tag", comparisons_body)[0]
     returns = matches(source, RETURN, 1, "duplicate early return", (reject.end(), end))
