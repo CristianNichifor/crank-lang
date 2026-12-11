@@ -1,8 +1,0 @@
-// expect: E120
-type Holder { b: ByteBuf }
-type Cursor(comptime T: Type) {
-    items: []T,
-    at: usize,
-}
-fn first(c: Cursor(Holder)) -> usize { return c.at }
-fn main() -> i32 { return 0 }

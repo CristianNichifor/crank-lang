@@ -21,7 +21,6 @@ DIRECT_REQUIRED = {
     "tests/pass/identity-token.uni",
     "examples/owning-slices.uni",
     "examples/borrowed-lookup.uni",
-    "examples/fallible-views.uni",
     "examples/readonly-views.uni",
     "tests/pass/fixed-region.uni", "tests/pass/key-policy.uni", "tests/pass/allocator-authority.uni",
     "examples/owning-key-policies.uni",

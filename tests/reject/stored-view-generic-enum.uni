@@ -1,3 +1,0 @@
-// expect: E120
-enum Either(comptime T: Type) { Left([]T), Right }
-fn main() -> i32 { return 0 }

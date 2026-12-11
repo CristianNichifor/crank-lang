@@ -9,10 +9,10 @@ returned references.
 | Module | API | Success |
 | --- | --- | --- |
 | core.map | `get_ref(V, map: ref Map(V), key: []u8) -> !ref V` | Stored value |
-| core.map | `get_key_ref(V, map: ref Map(V), key: []u8) -> ![]u8` | Stored key bytes |
+| core.map | `get_key_ref(V, map: ref Map(V), key: []u8) -> !ref Text` | Stored Text key |
 | core.key_map | `get_ref(K,V,P,map: ref Map(K,V,P),key: ref K) -> !ref V` | Stored value |
 | core.key_map | `get_key_ref(K,V,P,map: ref Map(K,V,P),key: ref K) -> !ref K` | Stored key |
-| core.set | `get_ref(set: ref Set,key: []u8) -> ![]u8` | Stored key bytes |
+| core.set | `get_ref(set: ref Set,key: []u8) -> !ref Text` | Stored Text key |
 | core.key_set | `get_ref(K,P,set: ref Set(K,P),key: ref K) -> !ref K` | Stored key |
 
 Every missing lookup returns `key not found`. Text-keyed lookups keep raw byte

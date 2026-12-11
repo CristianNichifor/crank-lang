@@ -1,10 +1,6 @@
 # core.map
 
-A bounded string-keyed table. Keys are valid UTF-8 bytes copied into one
-map-owned key buffer; each entry records where its key starts, its length and
-its hash. Removing an entry leaves its key bytes in the buffer; an insert
-compacts the buffer in place once removed bytes reach both the live key bytes
-and the bucket count, using a scratch copy of the live keys.
+A bounded string-keyed table. Keys are valid UTF-8 stored as [`Text`](TEXT.md).
 Lookups compare bytes and buckets are chained. There is no iteration or
 ordering guarantee.
 
@@ -13,8 +9,7 @@ ordering guarantee.
 | `new(V, n) -> !Map(V)` | `n == 0` gives one bucket; more than 1048576 fails with `map too large`; otherwise `n` rounds up to a power of two. |
 | `new_in(V, mut a, n) -> !Map(V)` | Same bucket bounds as `new`; allocates fresh outer and bucket slabs in `a`. |
 | `add_in(V, mut a, mut m, key, value) -> !void` | Same insert-only contract as `add`; fresh key copies, buckets and rehash scratch use `a`. |
-| `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> !void` | Same insert-only contract as `add_in`, for a key built in a buffer: copies its bytes into the key buffer and consumes `key`. Every error drops the key buffer and the value once. |
-| `add_joined_in(V, mut a, mut m, first: []u8, separator: u8, second: []u8, value) -> !void` | Insert-only for the key `first`, `separator`, `second`, written straight into the key buffer with no joined copy. `separator` must be ASCII. The duplicate check precedes table growth; a duplicate or failure truncates the pending bytes. |
+| `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> !void` | Same insert-only contract as `add_in`, but consumes `key` and stores that buffer as the key instead of copying it. Every error drops the key buffer and the value once. |
 | `set_in(V, mut a, mut m, key, value) -> !void` | Copyable `V`; same insert-or-overwrite contract as `set`, with fresh allocations in `a`. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
@@ -81,17 +76,16 @@ too large
 ## Explicit arena allocation
 
 `new_in`, `add_in` and `set_in` take an explicit `mut Allocator`. The supplied arena
-controls the key buffer created by `new_in`, newly created bucket slabs and
-rehash scratch slabs. Growing an existing slab, the key buffer included, uses its
-original domain. A table may therefore contain
+controls each fresh key copy, newly created bucket slab and rehash scratch slab.
+Growing an existing slab uses its original domain. A table may therefore contain
 storage from several arenas and the default allocator; the supplied arena is
 not required to match the table's existing slabs. Inserted owning values keep
 their own allocation domains. Their storage is transferred, never copied into
 the supplied arena.
 
 The default APIs keep their default allocation policy. An ordinary `add` to an
-arena-backed map creates new buckets in the default domain, while existing slabs,
-the key buffer included, still grow in their original domains. `update`, `take` and
+arena-backed map creates its new key and buckets in the default domain, while
+existing slabs still grow in their original domains. `update`, `take` and
 `remove` work across these domains without allocating.
 
 The algorithms are the same in both variants: bucket-count rounding and bounds,
@@ -106,9 +100,9 @@ See [Arena collections](ARENA-COLLECTIONS.md) for lifetime and budget details.
 
 ## Shared borrowed lookup
 
-`get_ref(V,map,key)` borrows a stored value and
-`get_key_ref(V,map,key) -> ![]u8` borrows the stored key bytes from the key
-buffer. Both lookups take `ref Map(V)` and report `key not found` on absence. They allocate nothing and do not consume query bytes.
+`get_ref(V,map,key)` borrows a stored value and `get_key_ref(V,map,key)` borrows
+the stored Text key. Both take `ref Map(V)`, return `!ref` results, and report
+`key not found` on absence. They allocate nothing and do not consume query bytes.
 Existing mutable/copy-returning APIs remain unchanged. The entire result pins
 the map and its backing domains; mutation and relocation are excluded while
 a dependent reference is live. See [the borrowed lookup contract](BORROWED-LOOKUP.md)

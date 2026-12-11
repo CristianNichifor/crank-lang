@@ -1,9 +1,0 @@
-// expect: E245
-type Cursor(comptime T: Type) {
-    items: []T,
-    at: usize,
-}
-fn reset(c: mut Cursor(u8), other: []u8) {
-    c.items = other
-}
-fn main() -> i32 { return 0 }

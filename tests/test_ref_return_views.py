@@ -239,25 +239,5 @@ class RefReturnViewTests(unittest.TestCase):
             fn work()->!void {let data=try buffer_fill(1,7 as u8)
                 let view=lend(data) view[0]=0 as u8 return}
         ''',('E110','E172'))
-        self.reject('type Stored{view:[2][]u8}',('E120',))
-        self.reject('fn bad()->![]u8 {let b=try buffer_fill(1,7 as u8) return b.view()}',('E171',))
-        self.reject('''fn lend(data:ref Buffer(u8))->![]u8{return data.view()}
-            fn work()->!void {mut data=try buffer_fill(1,7 as u8) let view=try lend(data)
-                try buffer_push(mut data,1 as u8) assert_eq(view[0],7 as u8) return}
-        ''',('E172',))
-
-    def test_fallible_view_result_keeps_its_parameter_origin(self):
-        self.compare('''
-            fn lend(data:ref Buffer(u8),fails:bool)->![]u8 {
-                if fails {return fail("no view")}
-                return data.view()
-            }
-            fn work()->!i32 {
-                let data=try buffer_fill(2,7 as u8)
-                let view=try lend(data,false)
-                let fallback=lend(data,true) catch data.view()[1..2]
-                assert_eq(fallback.len,1)
-                return view[0] as i32
-            }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
-        ''',7)
+        self.reject('type Stored{view:[]u8}',('E120',))
+        self.reject('fn lend(data:ref Buffer(u8))->![]u8{return data.view()}',('E120',))

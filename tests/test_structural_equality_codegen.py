@@ -32,8 +32,7 @@ class StructuralEqualityCodegenTests(unittest.TestCase):
                 self.assertEqual(diagnostics, [])
                 backend = DirectWasmBackend(checker)
                 backend.generate()
-                # u8 sequences compare through the shared bytes_equal helper.
-                self.assertTrue(backend.equalities or ('bytes_equal',) in backend.helpers)
+                self.assertTrue(backend.equalities)
                 self.assertFalse(any(key[0] == 'comparison' for key in backend.numeric_forms))
 
     def test_scalar_edges_match_clang(self):

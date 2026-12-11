@@ -38,10 +38,8 @@ class NativeByteEqualityTests(unittest.TestCase):
                 run = subprocess.run([*args, '-'], input=self.source, text=True,
                                      capture_output=True, check=True)
                 byte_compare = self.function_body(run.stdout, 'same')
-                # Both targets compare short byte slices as words; the wasm
-                # runtime supplies memcmp for longer ones.
-                self.assertIn('memcmp(', byte_compare)
-                self.assertNotIn('for (', byte_compare)
+                self.assertEqual('memcmp(' in byte_compare, target == 'native')
+                self.assertEqual('for (' in byte_compare, target == 'wasm32')
                 for name in ('float_same', 'record_same'):
                     body = self.function_body(run.stdout, name)
                     self.assertNotIn('memcmp(', body)

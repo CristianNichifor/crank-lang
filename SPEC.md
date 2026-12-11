@@ -111,26 +111,12 @@ rejected if one has exclusive access. Mutable iteration blocks the original
 collection root; buffer iteration also blocks root access to keep its storage
 stable. These rules are conservative: disjoint indices are not proven independent.
 
-Disjoint field borrows: the block covers the iterated place's field path, not
-the whole root. A place's field path is the field names from its root binding up
-to the first index or dereference (`map.buckets[b].items` has path `buckets`).
-While a field-path iteration is active, another place of the same root may be
-read, written, mutably borrowed or iterated when the two paths differ at their
-first divergence (`map.keys` beside `map.buckets[b].items`). A path that is a
-prefix of the other overlaps: the root itself, the same field, and any sibling
-reached past an index (`map.buckets[1].seen` beside `map.buckets[0].items`)
-keep E112, and the origin checker keeps E172 for the same overlaps. Iteration
-through a `ref` parameter, and the arguments of one call that mixes the
-iteration element with a `mut` sibling field, still block the whole root.
-
 Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
 the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
-root is live (E172), views cannot be stored in mutable bindings (E170) or
-in records except as view fields borrowed from named slice or array bindings,
-pinned while the record is live and returned only when they borrow read-only
-slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
+root is live (E172), views cannot be stored in records or mutable bindings (E120,
+E170), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
@@ -168,9 +154,7 @@ borrow. A borrowed parameter cannot be moved out.
 No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
-below. Mutable returned views are not supported. A function result may be a
-fallible view `![]T` (as `!ref T`): its success view follows the origin rules of
-a `[]T` result, and `try`/`catch` keep those origins; `![]T` stays E120 elsewhere.
+below. Mutable returned views are not supported.
 `clone(buffer)` explicitly allocates an independent owner of copyable elements
 and returns `!Buffer(T)`.
 
@@ -264,11 +248,7 @@ may reject valid programs whose safety requires path-sensitive reasoning.
 
 Call-scoped `mut items[index].field` captures the place and checks the index once
 against length. The whole transitive root stays exclusive through later argument
-evaluation and the call; disjoint indices are conservatively overlapping. The one
-exception is subslices of a named base, `mut a[0..k]` with `mut a[k..]`: when each
-range's bounds are integer literals, immutable names or `a.len`, and one range's end
-is the other's start (equal names or ordered literals), the checked ranges cannot
-overlap and both may be passed. A callee
+evaluation and the call; disjoint indices are conservatively overlapping. A callee
 cannot move or replace a borrowed owning field. For a deferred call, lexical binding
 identities are retained at registration, but place, index and bounds evaluate at
 cleanup against the current backing. Intervening growth is allowed; moving a root

@@ -538,19 +538,6 @@ class DirectWasmBackend:
             self.module.define_function(index, locals_, code)
         return self.equalities[key]
 
-    def bytes_equality(self):
-        """(i32 p, i32 q, i64 n) -> i32: whether n bytes at p and q are equal.
-
-        Eight bytes compare as one i64 load pair, then four as one i32 pair,
-        then single bytes. Loads are byte-aligned, which Wasm permits."""
-        key = ("bytes_equal",)
-        if key not in self.helpers:
-            from direct_wasm_memory import bytes_equality_code
-            index = self.module.declare_function(("i32", "i32", "i64"), "i32")
-            self.helpers[key] = index
-            self.module.define_function(index, (), bytes_equality_code())
-        return self.helpers[key]
-
     def call_count_sums(self):
         if self._call_count_sums is None:
             self._call_count_sums = module_call_count_additions(self.ir.functions, self.ir.call_parts)

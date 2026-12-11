@@ -170,6 +170,7 @@ class OwningSliceTests(unittest.TestCase):
             'fn bad(values:mut []Buffer(u8)){}',
             'fn bad(values:[]Buffer(u8)){for mut value in values{}}',
             'type Stored{values:[]Buffer(u8)}',
+            'fn bad(values:[]Buffer(u8))->![]Buffer(u8){return values}',
             'fn bad(values:Buffer(Buffer(u8)))->[]Buffer(u8){return values.view()}',
             'fn bad(values:mut Buffer(Buffer(u8)))->[]Buffer(u8){return values.view()}',
         ):
