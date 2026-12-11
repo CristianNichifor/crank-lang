@@ -32,7 +32,7 @@ parameter    = ["comptime"] identifier ":" ["mut"] type ;
 test         = "test" string block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
              | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
-             | "fn" "(" [type {"," type}] ")" ["->" type] ;
+             | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
              | lvalue assignment-op expression
@@ -939,6 +939,69 @@ type: a borrowed callable that the callee may call or pass on to another
   capture (escaping slice), or `copy` of an owner. E234: parameters or
   result differ from the `ref fn` type. E235: duplicate capture, capture of a
   non-local, or a parameter shadowing a capture.
+
+## Escaping closures (`own fn`)
+
+`own fn(P1, ..., Pn) -> R` is an owning, escaping callable. It is created
+only by `closure_in(space, literal)`, which charges the environment to the
+named `Arena` and is fallible, so the creating line carries `try`:
+
+```
+fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
+    return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
+}
+```
+
+- A closure literal is `fn [captures](params) -> R { body }`; every
+  enclosing local the body reads is listed (E229).
+- Escaping captures are `copy x` (a copy of a non-owner) or `move x` (the
+  environment takes the owner and the source binding is consumed). `ref` and
+  `mut` captures cannot escape, and `copy` of an owner or `move` of a
+  non-owner is E232. Duplicate captures, captures of non-locals and
+  parameters shadowing a capture are E235.
+- A literal anywhere other than the last argument of `closure_in` or a
+  `ref fn` argument is E233 (one code for every stray literal); `closure_in`
+  with a first argument that is not an `Arena` is E231.
+- An `own fn` local or parameter is called with ordinary call syntax
+  `f(x)`; a `ref own fn` parameter borrows one. Values move like any owner,
+  can be returned and stored in record fields; a field is read into a local
+  before it is called.
+- Inside the body, `copy` captures are immutable values and `move` captures
+  are read through a borrow of the environment. The body is checked as its
+  own function: `try` returns from the closure, and it may create and call
+  further escaping closures.
+- An `own fn` is an owner: a plain use that would copy it is E160 (write
+  `move f`, `ref f`, or pass it to a `ref` parameter), and it can be
+  captured only with `move`.
+- Drop: the environment drops its `move` captures exactly once, in capture
+  order, when the last owner of the value goes out of scope.
+
+Lowering is done on the checked source tree, so every backend sees ordinary
+records, enums, arena buffers, `match` and direct calls and no backend has
+closure-specific code. The value is a code word and an environment handle:
+each `own fn` signature becomes an enum whose tag selects the closure
+literal and whose payload is a one-element `Buffer` of the literal's
+environment record, reserved from the `closure_in` arena, so the value's
+size does not depend on any environment. Each body is a function taking the
+captures before its parameters; each creation reserves and fills the
+environment and builds the variant; each call dispatches on the code word
+and calls the body directly. A whole-program flow pass finds the literals
+that can reach each call site (through bindings, moves, returns, `own fn`
+parameters and record fields); a site reached by at most four calls a dispatcher that
+handles only those directly, so one literal costs a tag compare and an
+inlinable call. The checker runs a probe pass and a check of the rewritten
+program only when the program uses `closure_in` or `own fn`; other programs
+are checked once and compile unchanged.
+
+- Origin: an `own fn` local's origin is every arena named in its
+  initialiser (the `closure_in` arena, or an `Arena` argument of the call
+  that returned it). A call through it after `arena_reset` of an origin, in
+  source order within the function, is E230.
+
+Not yet enforced: E230 across branches and loops is approximated by source
+order, and an arena moved or destroyed (rather than reset) is not tracked;
+the environment is an arena-rooted buffer, so arena provenance (reset and
+destruction with live dependent owners) still rejects a dangling environment.
 
 ## Concrete generic data
 

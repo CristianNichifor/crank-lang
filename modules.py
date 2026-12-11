@@ -560,7 +560,8 @@ class ModuleLoader:
         known_methods = {method for methods in self.trait_table.values() for method in methods}
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
-            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables and callee.value not in trait_methods:
+            if (strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables
+                    and callee.value not in trait_methods):
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             for index in self.type_operands.get(name, ()):
                 if index < len(arguments):

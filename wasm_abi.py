@@ -33,7 +33,9 @@ from frontend import VOID
 SCALARS = {'bool': 'i32', 'u8': 'i32', 'i32': 'i32', 'u32': 'i32',
            'i64': 'i64', 'u64': 'i64', 'usize': 'i64', 'f32': 'f32', 'f64': 'f64',
            # A function value is its funcref-table slot.
-           'fn': 'i32'}
+           'fn': 'i32',
+           # An own fn environment word is a linear-memory address.
+           'EnvPtr': 'i32'}
 STACK_BOTTOM = 1024
 STACK_TOP = 65536
 MEMORY_PAGES = 1

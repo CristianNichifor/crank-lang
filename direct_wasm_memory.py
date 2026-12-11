@@ -1882,6 +1882,12 @@ class MemoryEmitter(FunctionEmitter):
         if name == "buffer_capacity":
             buffer_type = args[0].attrs["resolved"]
             return self.base_place(args[0]) + load(ty, self.layout(buffer_type).offset("capacity"))
+        if name == "closure_env_address":
+            buffer_type = args[0].attrs["resolved"]
+            return self.base_place(args[0]) + load(Ty("u32"), self.layout(buffer_type).offset("data"))
+        if name == "closure_env_read":
+            # A ref is an address, so the environment word already is one.
+            return self.expr(args[0])
         if name in {"buffer", "buffer_fill", "buffer_reserve", "slab_reserve", "clone"}:
             return self.allocate_buffer(n, args, name)
         if name == "slab_push":

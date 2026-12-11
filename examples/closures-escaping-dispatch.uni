@@ -1,0 +1,34 @@
+// Escaping closures dispatched by literal flow: one literal, a choice of two,
+// and a parameter reached by five literals (the full dispatcher).
+fn pick(space: mut Arena, double: bool, k: i32) -> !own fn(i32) -> i32 {
+    if double {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * 2 + k })
+    }
+    return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
+}
+
+fn apply(f: ref own fn(i32) -> i32, x: i32) -> i32 {
+    return f(x)
+}
+
+fn exercise() -> !i32 {
+    mut space = try arena(1024)
+    let one = try closure_in(mut space, fn [](x: i32) -> i32 { return x - 1 })
+    print("one", one(10))
+    let chosen = try pick(mut space, true, 3)
+    print("chosen", chosen(10))
+    let a: i32 = 1
+    let b: i32 = 2
+    let c: i32 = 3
+    let f1 = try closure_in(mut space, fn [copy a](x: i32) -> i32 { return x + a })
+    let f2 = try closure_in(mut space, fn [copy b](x: i32) -> i32 { return x * b })
+    let f3 = try closure_in(mut space, fn [copy c](x: i32) -> i32 { return x - c })
+    let total = apply(f1, 1) + apply(f2, 2) + apply(f3, 3) + apply(one, 4) + apply(chosen, 5)
+    print("total", total)
+    return total
+}
+
+fn main() -> !void {
+    print("result", try exercise())
+    return
+}

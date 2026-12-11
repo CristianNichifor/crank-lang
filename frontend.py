@@ -222,6 +222,7 @@ class Ty:
         if self.size == "task.Cancel": return "task.Cancel"
         if self.name == "error": return f"!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
+        if self.name == "fn" and self.size == "own": return f"own fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
         if self.name == "fn": return f"fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
@@ -239,7 +240,13 @@ BYTEBUF = Ty("ByteBuf")
 _USIZE = Ty("usize")
 _TYPE_TYPE = Ty("Type")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
-TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
+TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAllocator", "Allocator", "SystemAllocator", "EnvPtr"}
+# EnvPtr: the environment word of an own fn value, an untyped address of the
+# closure's captures inside the arena that charged them. It has no length or
+# capacity and owns nothing; only the closure lowering produces or reads it
+# (closure_env_address, closure_env_read).
+ENV_POINTER = "EnvPtr"
+CLOSURE_ENV_INTRINSICS = frozenset({"closure_env_address", "closure_env_read"})
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
@@ -257,7 +264,8 @@ def _integer_range(name):
 
 
 _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
-TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
+TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
+                          "closure_env_read": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
@@ -268,10 +276,10 @@ BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
-RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
+RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
+                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "closure_env_address", "closure_env_read",
                                  "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -286,7 +294,7 @@ def is_function_type(ty):
 
 # Slice 1 of function values passes only scalars, so a value is a plain code
 # address with the callee's ordinary calling convention on every backend.
-FUNCTION_VALUE_SCALARS = frozenset(NUMBERS | {"bool"})
+FUNCTION_VALUE_SCALARS = frozenset(NUMBERS | {"bool", ENV_POINTER})
 
 
 def slab_type(element):
@@ -495,7 +503,10 @@ class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
-    def __init__(self, source, *, symbols=None, file=""):
+    def __init__(self, source, *, symbols=None, file="", internal=False):
+        # internal: source synthesised by the closure lowering, the only
+        # place EnvPtr may be named.
+        self.internal = internal
         if symbols is None: symbols = new_symbol_table()
         elif type(symbols) is not Interner or not symbols.extends(_BASE_SYMBOLS):
             raise ValueError("Parser symbols must come from new_symbol_table()")
@@ -506,6 +517,11 @@ class Parser:
         self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
                                               _view=(self.tokens, self.token_symbols))
         self.pos = 0
+        if not internal and ("EnvPtr" in source or "closure_env_" in source):
+            for token in self.tokens:
+                if token.kind == "id" and (token.text == ENV_POINTER or token.text in CLOSURE_ENV_INTRINSICS):
+                    raise Fault("E236", f"{token.text} is internal to the closure lowering", token,
+                                "An own fn value's environment pointer is not source syntax.")
     @property
     def t(self): return self.tokens[self.pos]
     def take(self):
@@ -533,6 +549,10 @@ class Parser:
     def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
+        if self.t.text == "own" and self.tokens[self.pos + 1].text == "fn":
+            self.take()
+            thin = self.typ()
+            return Ty("fn", thin.elem, "own", thin.args)
         if self.accept("fn"):
             self.expect("(")
             params = []
@@ -1081,6 +1101,13 @@ class Checker:
             return
         if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
+        if ty.name == "fn" and ty.size == "own":
+            # Parameters may be views like any parameter; the result may not borrow.
+            for part in ty.args:
+                self.valid_type(part, node, allow_slice=True)
+            if ty.elem != VOID:
+                self.valid_type(ty.elem, node)
+            return
         if is_function_type(ty):
             if (any(p.name not in FUNCTION_VALUE_SCALARS or p.elem is not None for p in ty.args)
                     or not (ty.elem == VOID or (ty.elem.name in FUNCTION_VALUE_SCALARS and ty.elem.elem is None))):
@@ -1179,7 +1206,9 @@ class Checker:
             """Return ('done', info) or ('push', frame)."""
             if ty is None:
                 return "done", None
-            if is_function_type(ty):
+            if is_function_type(ty) or ty.name == ENV_POINTER or (ty.name == "fn" and ty.size == "own"):
+                # own fn exists only in the escaping-closure probe pass, which
+                # types the program; ownership is checked after its rewrite.
                 return "done", ("copy", 0)
             if ty.args and ty.name not in self.data.templates:
                 if node is not None:
@@ -1315,6 +1344,11 @@ class Checker:
                     else "Use an explicit 'as' conversion if appropriate.")
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
+        if not getattr(self, "escaping_done", False) and not getattr(self, "escaping_probe", False):
+            import closures_escaping
+            if closures_escaping.uses_escaping(self.program):
+                self.escaping_done = True
+                return closures_escaping.check_two_pass(self)
         from generic_data import GenericData
         try:
             if _TASK_FORMS_PARSED[0]:
@@ -1757,7 +1791,8 @@ class Checker:
         if k == "function_ref":
             return self.function_value(n)
         if k == "closure":
-            self.fail("E233", "A closure literal must be an argument to a ref fn parameter", n)
+            self.fail("E233", "A closure literal must be an argument to a ref fn parameter or the last argument of closure_in", n,
+                      "Pass it to a ref fn parameter, or create an escaping closure with try closure_in(mut space, fn [...](...) { ... }).")
         if k == "name":
             if n.value in self.active_iteration:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
@@ -1965,6 +2000,11 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if callee.kind == "name" and callee.value == "closure_in" and not any(callee.value in scope for scope in self.scopes):
+            import closures_escaping
+            if not getattr(self, "escaping_probe", False):
+                self.fail("E231", "closure_in is only available while checking escaping closures", n)
+            return closures_escaping.check_creation(self, n)
         if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
                 and not any(callee.value in scope for scope in self.scopes)):
             import closures
@@ -1973,6 +2013,11 @@ class Checker:
             callee = n.children[0]
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
+            owned = binding.ty.elem if binding.ty.name == "ref" and binding.ty.elem is not None else binding.ty
+            if owned.name == "fn" and owned.size == "own":
+                import closures_escaping
+                callee.attrs["resolved"] = owned
+                return closures_escaping.check_own_call(self, n, owned)
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)
@@ -2168,6 +2213,19 @@ class Checker:
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
+        if name == "closure_env_address":
+            # The address of element 0 of a closure environment buffer.
+            if len(args) != 1: self.fail("E108", "closure_env_address expects one environment buffer", n)
+            ty = self.read_through(args[0], self.expr(args[0], projection_base=True), owning=True)
+            if ty.name != "buffer" or is_slab(ty): self.fail("E108", "closure_env_address requires a Buffer", args[0])
+            return Ty(ENV_POINTER)
+        if name == "closure_env_read":
+            # A read-only view of the environment record at an EnvPtr; the
+            # lowering names the record type, which it alone knows.
+            if len(args) != 2 or args[1].kind != "name" or args[1].value not in self.records:
+                self.fail("E108", "closure_env_read expects an EnvPtr and an environment record type", n)
+            self.expect_type(Ty(ENV_POINTER), self.expr(args[0]), args[0])
+            return Ty("ref", Ty(args[1].value))
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
             if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)

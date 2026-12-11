@@ -1,0 +1,15 @@
+// expect: E230
+fn main() -> !void {
+    mut space = try arena(256)
+    let k: i32 = 1
+    let f = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
+    mut i: i32 = 0
+    while i < 2 {
+        print("value", f(i))
+        if i == 0 {
+            arena_reset(mut space)
+        }
+        i += 1
+    }
+    return
+}

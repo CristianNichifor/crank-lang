@@ -170,7 +170,8 @@ class DirectWasmBackend:
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                             "slab_reserve", "slab_push", "slab_clear"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls
+        supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity",
+                     "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -204,7 +205,8 @@ class DirectWasmBackend:
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
-                                args[1:] if name in BUFFER_TYPE_OPERANDS else args)
+                                args[1:] if name in BUFFER_TYPE_OPERANDS else
+                                args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
             else:
                 for child in n.children: expression(child)
@@ -628,7 +630,11 @@ class FunctionEmitter:
                     return self.expr(left) + shift
             operand_type = left.attrs["resolved"].name
             if n.value in {"==", "!=", "<", "<=", ">", ">="}:
-                return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else operand_type), n)
+                return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else
+                                                                       # A function value is a table slot and an
+                                                                       # environment pointer an address.
+                                                                       "u32" if operand_type in {"fn", "EnvPtr"} else
+                                                                       operand_type), n)
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]

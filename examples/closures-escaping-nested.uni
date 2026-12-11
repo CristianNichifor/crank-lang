@@ -1,0 +1,34 @@
+// Escaping closures returning void or !T, and a closure that owns another.
+fn checked(space: mut Arena, limit: i32) -> !own fn(i32) -> !i32 {
+    return try closure_in(mut space, fn [copy limit](x: i32) -> !i32 {
+            let doubled = try checked_double(x, limit)
+            return doubled
+    })
+}
+
+fn checked_double(x: i32, limit: i32) -> !i32 {
+    let scratch = try buffer_reserve(i32, limit as usize)
+    return x * 2
+}
+
+fn exercise() -> !void {
+    mut space = try arena(512)
+    let tag: i32 = 9
+    let say = try closure_in(mut space, fn [copy tag](x: i32) {
+            print("say", tag, x)
+    })
+    say(1)
+    let check = try checked(mut space, 10)
+    print("ok", try check(4))
+    let wrapped = try closure_in(mut space, fn [move check](x: i32) -> i32 {
+            let r = check(x)
+            return 1
+    })
+    return
+}
+
+fn main() -> !void {
+    try exercise()
+    print("live", live_allocations())
+    return
+}
