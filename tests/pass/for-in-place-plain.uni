@@ -1,0 +1,48 @@
+// A read-only loop over a buffer of plain records binds each element in
+// place: reads of the buffer's other fields are allowed inside the loop, and
+// ref x.field is returned with the buffer's origin.
+type Pair { key: u32, value: u32 }
+type Table { rows: Buffer(Pair), scale: u32 }
+type Slot(comptime T: Type) { tag: u32, item: T }
+type Slots(comptime T: Type) { items: Buffer(Slot(T)), bias: u32 }
+
+fn value_ref(table: ref Table, key: u32) -> !ref u32 {
+    for row in table.rows {
+        if row.key == key and table.scale > 0 { return ref row.value }
+    }
+    return fail("missing")
+}
+
+// Generic record elements bind in place on every specialization.
+fn item_ref(comptime T: Type, slots: ref Slots(T), tag: u32) -> !ref T {
+    for slot in slots.items {
+        if slot.tag + slots.bias == tag { return ref slot.item }
+    }
+    return fail("missing")
+}
+
+fn sum(table: ref Table) -> u32 {
+    mut total: u32 = 0
+    for row in table.rows { total += (row.key + row.value) * table.scale }
+    return total
+}
+
+fn main() -> !i32 {
+    mut rows = try buffer_reserve(Pair, 4)
+    try buffer_push(mut rows, Pair { key: 1, value: 10 })
+    try buffer_push(mut rows, Pair { key: 2, value: 20 })
+    try buffer_push(mut rows, Pair { key: 3, value: 30 })
+    mut table = Table { rows: move rows, scale: 2 }
+    let found = try value_ref(table, 2)
+    print(sum(table), found)
+    let fallback = value_ref(table, 9) catch try value_ref(table, 1)
+    print(fallback)
+    table.rows[0].value = 11
+    mut items = try buffer_reserve(Slot(u64), 2)
+    try buffer_push(mut items, Slot(u64) { tag: 1, item: 100 })
+    try buffer_push(mut items, Slot(u64) { tag: 2, item: 200 })
+    let slots = Slots(u64) { items: move items, bias: 1 }
+    print(try item_ref(u64, slots, 3))
+    print(sum(table))
+    return 0
+}

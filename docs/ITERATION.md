@@ -87,6 +87,11 @@ name or a field path, read at every step, never copied; a temporary
   `item` returns `ref T`, a scoped alias under the existing origin rules for
   `ref` returns; the alias lives for one body execution and nothing is copied.
   `Map(V)` yields `ref Entry(V)` (`entry.key`, `entry.value`).
+- Built-in buffers of plain records: `for x in buf` binds each element in
+  place, as for owning elements, instead of copying it. `buf` is borrowed for
+  the loop (mutating it there is E172), other fields of its root stay readable,
+  and `ref x.field` keeps the buffer's origin, so a function may return it.
+  Scalar elements are still copied.
 - Mutable iteration (`for mut x in c`): a second trait `IterMut` with the same
   four methods, whose `item` takes `self: mut Self` and returns `mut Item`
   (see Mutable-alias returns). The loop lowers to

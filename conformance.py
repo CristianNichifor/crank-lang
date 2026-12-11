@@ -60,6 +60,7 @@ DIRECT_REQUIRED = {
     "tests/pass/unsafe-plain-block.uni",
     "tests/pass/borrowed-access-origins.uni",
     "tests/pass/borrowed-access-lifetimes.uni",
+    "tests/pass/for-in-place-plain.uni",
     "tests/trap/borrowed-access-index.uni",
     "examples/owning-buffer.uni",
     "examples/owning-buffer-growth.uni",
