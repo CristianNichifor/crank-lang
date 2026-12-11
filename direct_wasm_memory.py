@@ -189,6 +189,19 @@ def loop_slice_bindings(fn):
     return used
 
 
+def masked_limit(node):
+    """K when `node` is an unsigned usize `x & K` (possibly a widening cast of one), else None.
+
+    An unsigned `x & K` is at most K, and widening to usize cannot change it."""
+    masked = node.children[0] if node.kind == "cast" and len(node.children) == 1 else node
+    if not (masked.kind == "binary" and masked.value == "&" and node.attrs["resolved"].name == "usize"
+            and masked.attrs["resolved"].name in {"u8", "u16", "u32", "u64", "usize"}):
+        return None
+    masks = [side.value for side in masked.children if side.kind == "literal"
+             and isinstance(side.value, int) and not isinstance(side.value, bool) and side.value >= 0]
+    return min(masks) if masks else None
+
+
 def stable_view_bindings(fn, address_taken):
     """Find immutable slice bindings whose descriptor storage never changes.
 
@@ -345,6 +358,8 @@ class MemoryEmitter(FunctionEmitter):
         # (array, index, k) binding triples whose element address is held in a
         # local: the index is proven in range and unwritten since.
         self.element_addresses = {}
+        # Immutable usize lets bound to `x & K`: binding -> K (see masked_limit).
+        self.masked_bindings = {}
         loop_slices = loop_slice_bindings(fn)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
@@ -2051,9 +2066,16 @@ class MemoryEmitter(FunctionEmitter):
     def proven_array_index(self, index, size):
         """The unchecked i64 index into a fixed array of `size` elements, else None.
 
-        A literal index below the size, or a usize `i` or `i + k` that a
-        fact `i < limit` keeps below it (see bounds_facts.array_index_proven).
+        A literal index below the size, an unsigned `x & K` (possibly
+        widened to usize) with a literal K below the size, or a usize `i` or
+        `i + k` that a fact `i < limit` keeps below it (see
+        bounds_facts.array_index_proven).
         """
+        mask = masked_limit(index)
+        if mask is None and index.kind == "name":
+            mask = self.masked_bindings.get(index.attrs.get("binding"))
+        if mask is not None and mask < size:
+            return self.index_value(index)
         if not array_index_proven(self.proven, index, size, self.fact_blockers):
             return None
         if index.kind == "literal":
@@ -2118,6 +2140,11 @@ class MemoryEmitter(FunctionEmitter):
         if k == "bind":
             ty = n.attrs["resolved"]
             source = n.children[0]
+            mask = masked_limit(source) if not n.attrs.get("mutable") else None
+            if mask is not None and "binding" in n.attrs:
+                # An immutable `let b = (x & K) as usize` stays at most K, so
+                # it indexes a fixed array of more than K elements unchecked.
+                self.masked_bindings = {**self.masked_bindings, n.attrs["binding"]: mask}
             if (not n.attrs.get("mutable") and source.kind == "binary" and source.value == "!="
                     and self.held_probe(source) is not None):
                 # The held failed flag is written once per binding of the handle, so this name reads it.

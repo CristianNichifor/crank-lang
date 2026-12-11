@@ -932,27 +932,57 @@ class CBackend(NativeBoundsFacts):
         """Sums in a slice loop that one entry test can prove overflow-free.
 
         A sum qualifies when it is a plain unsigned local whose only uses in
-        the body are `sum += narrow as T` statements outside nested loops,
-        so each iteration adds at most the narrow type's maximum per statement.
+        the body are `sum += narrow as T` or `sum += k` (a positive integer
+        literal) statements outside nested loops, or a local fixed array of
+        such sums incremented by a literal through an index without calls or
+        additions, so each iteration adds at
+        most the narrow type's maximum, or k, per statement. A counter such as
+        `if byte == 10 { count += 1 }` then runs unchecked, which lets Clang
+        vectorize the scan.
         """
         import re
-        if loop.children[0].kind != "slice" or not re.fullmatch(r"u_v_\d+", value): return None
+        # A slice expression or a slice-typed operand: either way the loop
+        # copies the descriptor, so the trip count is fixed at entry.
+        source = loop.children[0]
+        if (source.kind != "slice" and self.ty(source).name != "slice") or not re.fullmatch(r"u_v_\d+", value): return None
         found, spoiled = {}, set()
+        def plain_index(index):
+            """No addition (the wrapped statement would leave it unchecked) and no call."""
+            pending = [index]
+            while pending:
+                item = pending.pop()
+                if item.kind == "call" or (item.kind == "binary" and item.value == "+"): return False
+                if item.kind not in {"name", "literal", "cast", "binary"}: return False
+                pending.extend(item.children)
+            return True
         def candidate(n):
             if n.kind != "assign" or n.value != "+=": return None
             lhs, rhs = n.children
+            if (lhs.kind == "index" and rhs.kind == "literal" and type(rhs.value) is int and rhs.value > 0
+                    and lhs.children[0].kind == "name" and self.ty(lhs.children[0]).name == "array"
+                    and self.ty(rhs) == self.ty(lhs) and self.SUM_BITS.get(self.ty(lhs).name) in (32, 64)
+                    and re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.children[0].value, ""))
+                    and plain_index(lhs.children[1])):
+                # Any element may be the one incremented, so the entry test
+                # bounds the largest element (see the slice loop emitter).
+                for item in lhs.children[1:]: visit(item, False)
+                return ("element", lhs.children[0].value), self.SUM_BITS[self.ty(lhs).name], rhs.value
+            if (lhs.kind == "name" and rhs.kind == "literal" and type(rhs.value) is int and rhs.value > 0
+                    and self.ty(rhs) == self.ty(lhs) and self.SUM_BITS.get(self.ty(lhs).name) in (32, 64)
+                    and re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))):
+                return lhs.value, self.SUM_BITS[self.ty(lhs).name], rhs.value
             if lhs.kind != "name" or rhs.kind != "cast" or len(rhs.children) != 1: return None
             narrow = rhs.children[0]
             wide, small = self.SUM_BITS.get(self.ty(lhs).name), self.SUM_BITS.get(self.ty(narrow).name)
             if narrow.kind != "name" or self.ty(rhs) != self.ty(lhs) or wide not in (32, 64) or not small or small >= wide: return None
             if not re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, "")): return None
-            return lhs.value, wide, small
+            return lhs.value, wide, (1 << small) - 1
         def visit(n, nested):
             hit = None if nested else candidate(n)
             if hit:
-                name, wide, small = hit
+                name, wide, increment = hit
                 limit, step, keys = found.get(name, ((1 << wide) - 1, 0, ()))
-                found[name] = (limit, step + (1 << small) - 1, keys + (id(n),))
+                found[name] = (limit, step + increment, keys + (id(n),))
                 return
             if isinstance(n.value, str): spoiled.add(n.value)
             nested = nested or n.kind in {"while", "for"}
@@ -964,7 +994,8 @@ class CBackend(NativeBoundsFacts):
                 elif hasattr(item, "kind") and hasattr(item, "attrs"): visit(item, nested)
         for statement in loop.attrs["body"]: visit(statement, False)
         spoiled.add(loop.value)
-        return {name: plan for name, plan in found.items() if name not in spoiled}
+        return {name: plan for name, plan in found.items()
+                if (name[1] if isinstance(name, tuple) else name) not in spoiled}
     call_count_sums = frozenset()
     def arithmetic(self, op, a, b, ty):
         if self.wrapping_add and op == "+": return f"({a} + {b})"
@@ -1853,8 +1884,19 @@ class CBackend(NativeBoundsFacts):
             # bounded step, so one entry test proves those additions cannot
             # overflow; the checked loop still runs whenever the test fails.
             length = self.temporary(Ty("usize"), length)
-            proof = " && ".join(f"{length} <= ({limit}ULL - (uni_u64){self.env[name]}) / {step}ULL"
-                                for name, (limit, step, _) in bounded.items())
+            terms = []
+            for name, (limit, step, _) in bounded.items():
+                if isinstance(name, tuple):
+                    # An incremented array element: bound the largest one.
+                    array = self.env[name[1]]
+                    current, k = self.fresh("top"), self.fresh("index")
+                    self.line(f"uni_u64 {current} = 0;")
+                    self.line(f"for (uni_u64 {k}=0; {k}<sizeof(({array}).data)/sizeof(({array}).data[0]); ++{k}) "
+                              f"if ((uni_u64)({array}).data[{k}] > {current}) {current} = (uni_u64)({array}).data[{k}];")
+                else:
+                    current = f"(uni_u64){self.env[name]}"
+                terms.append(f"{length} <= ({limit}ULL - {current}) / {step}ULL")
+            proof = " && ".join(terms)
             self.line(f"if ({proof}) {{"); self.indent += 1
             outer = self.unchecked_sums
             self.unchecked_sums = outer | {key for _, _, keys in bounded.values() for key in keys}
