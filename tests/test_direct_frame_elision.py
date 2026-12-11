@@ -49,11 +49,12 @@ export fn depth(n: u64) -> u64 { return above(n) }
 export fn parity(n: u64) -> u64 { return ping(n) }
 """
 # bump writes through its caller's address and owns no storage of its own.
+# pair builds its array literal straight into the caller's result slot.
 # checked and relay return their error results by the internal convention
 # (failed flag plus result globals), so neither needs a result slot.
 FRAMELESS = {'fold', 'mix', 'bucket_of', 'sum', 'at', 'bump', 'checked', 'relay', 'zero_buckets',
-             'overflow'}
-FRAMED = {'pair', 'down', 'ping', 'pong', 'above', 'digest', 'element',
+             'overflow', 'pair'}
+FRAMED = {'down', 'ping', 'pong', 'above', 'digest', 'element',
           'effects', 'recovered', 'depth', 'parity'}
 MAX = (1 << 64) - 1
 
