@@ -2769,25 +2769,19 @@ class _WasmBuild:
         # staged build and a direct build of the same output share entries.
         self.key_command = [arg.replace(staging, published) for arg in command] \
             if staging is not None and published is not None and staging != published else command
-        self.process, self.error, self.reused = None, None, False
+        self.error, self.reused = None, False
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._run, name="uni-wasm", daemon=True)
         self.thread.start()
 
     def _spawn(self, command):
+        # subprocess.run, not Popen: a cancelled build lets the running step end
+        # (bounded by its timeout) and skips the rest, and tests that wrap
+        # subprocess.run see every Wasm command.
         if self.stopped.is_set():
             raise RuntimeError("Wasm build cancelled")
-        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, text=True)
-        try:
-            stdout, stderr = self.process.communicate(timeout=60)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.communicate()
-            raise
-        if self.process.returncode:
-            raise subprocess.CalledProcessError(self.process.returncode, command, stdout, stderr)
-        return stdout
+        return subprocess.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
+                              text=True, timeout=60).stdout
 
     def _key(self):
         import os, shlex
@@ -2839,9 +2833,6 @@ class _WasmBuild:
 
     def cancel(self):
         self.stopped.set()
-        process = self.process
-        if process is not None and process.poll() is None:
-            process.kill()
         self.thread.join()
 
 
