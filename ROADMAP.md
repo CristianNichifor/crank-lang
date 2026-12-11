@@ -32,7 +32,21 @@ buffer loops over plain records in place, which #131 needs.
 
 CI run 48815845550; the coordinator fills in the table at the marker.
 
-<!-- COMPETITOR-2026-12-11 -->
+Competitor CI run 48815845550 on `dev` at 26269ac (shared GitHub runner, AMD EPYC 7763, 5 rounds, medians). Large inputs, native process wall time relative to C (lower is better). This is one noisy run, so read it as direction only.
+
+| Program | Crank native vs C | 2026-12-10 | Direct Wasm vs Clang Wasm (guest ms) |
+| --- | ---: | ---: | ---: |
+| packets | 0.84x (7.60 / 9.00 ms) | 1.15x | 0.90x |
+| config-arena | 0.99x (4.07 / 4.10 ms) | 1.05x | 0.83x (fourth call) |
+| binary-trees | 1.01x (124 / 123 ms) | 1.23x | 1.21x |
+| nbody | 1.04x (12.02 / 11.58 ms) | 0.93x | 0.50x |
+| expressions | 1.05x (3.88 / 3.69 ms) | 1.11x | 0.98x |
+| sort | 1.39x (61.99 / 44.60 ms) | new | 1.34x |
+| group-by | 1.43x (120 / 83.94 ms) | new | 1.07x |
+| word-count | 1.45x (66.61 / 46.05 ms) | 1.59x | 1.08x |
+| json | 1.90x (38.55 / 20.27 ms) | new | 0.97x |
+
+The largest gaps are now the map- and byte-heavy programs: json, word-count, group-by and sort. On word-count, the key buffer (#131, 0.971x C by instructions, measured locally) is the pending fix. Build time is about 1.0 s per native program, against 0.09-0.15 s for C.
 
 ## Competitor results, 2026-12-10 run
 
