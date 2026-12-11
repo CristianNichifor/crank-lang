@@ -557,9 +557,10 @@ class CBackend(NativeBoundsFacts):
                 # A literal or a guard keeps the index below the array size.
                 return f"({value}).data[(uni_u64){self.expr(index)}]"
             if index.kind == "binary" and self.proven_element_index(base, index):
-                # `i + k < len` holds, so the addition cannot overflow either.
+                # `i + k < len` holds, so the addition cannot overflow either;
+                # for `i - c` a floor `i >= c` rules out the wrap.
                 name, offset = index.children
-                return f"({value}).data[(uni_u64){self.expr(name)} + {offset.value}ULL]"
+                return f"({value}).data[(uni_u64){self.expr(name)} {index.value} {offset.value}ULL]"
             idx = self.index_value(index) if id(n) not in self.repeated_indexes else self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").

@@ -595,15 +595,20 @@ it names (`may_write`: assignment, `mut` lending, address capture), so a
 fact never survives a write it cannot see.
 
 Index proofs (Direct Wasm, `direct_wasm_memory.py`) record `(view, i, k)`,
-meaning `i + k < view.len`, for a usize local `i` and a cached stable view
-whose length cannot change in the function; or `(("limit", L), i, 0)`,
-meaning `i < L`.
+meaning `i + k < view.len` (`k = -1` for `i <= view.len`), for a usize
+local `i` and a cached stable view whose length cannot change in the
+function; `(("limit", L), i, 0)`, meaning `i < L`; or
+`(("lower", L), i, 0)`, meaning `i >= L`. A mutable slice parameter used
+only for element access and `.len` is a stable view: its elements may
+change, its descriptor cannot.
 
 - Dominating length tests (`bound_facts`): a condition `i < s.len`,
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`
   (directly or through a `let` bound to `s.len - i`) proves the fact inside
   the guarded region: the right operand of `and`, a `while` body, and the
-  code after `if c { ...; return }` with the comparison negated. Operands are
+  code after `if c { ...; return }` with the comparison negated. The
+  negated comparisons of `a` hold in the right operand of `a or b`, minus
+  facts whose index `b` may write. Operands are
   checked usize values, so a comparison that evaluated compares exact
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
@@ -628,7 +633,30 @@ meaning `i < L`.
   and the negated condition of an early-returning `if`. A `while` condition's
   facts enter the body only after the condition held in that iteration.
 - Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
-  cannot overflow, because the result is at most a length.
+  cannot overflow, because the result is at most a length; for a length
+  fact `k <= k' + 2` also holds, since every length stays below `2**63`.
+  `i += k` turns `(s, i, j)` into `(s, i, j - k)` while `j - k >= -1`.
+- While-loop invariants (Direct Wasm): a `while` without break or continue
+  whose condition cannot write `i` tests its condition only on entry and
+  at the end of its body, so `(s, i, min(a, b))` holds after the loop when
+  `(s, i, a)` holds on entry and `(s, i, b)` at the end of the body.
+  `while i < s.len { ...; i += 1 }` thus leaves `i <= s.len`.
+- Floors and descending indexes: `L < i`, `L <= i` (L ≥ 1) or `j + L < i`
+  with `j` a usize records `i >= L + 1` (`i >= L`) in the guarded region.
+  `mut i = s.len` or `i = s.len` records `(s, i, -1)`. `s[i - c]` with
+  `c >= 1` is then unchecked, with no subtraction check either, under
+  `i >= L` with `L >= c` and `(s, i, k)` with `k >= -c`. `i += k` keeps a
+  floor; `i -= k` lowers it by `k`.
+- Lowering writes: an upper fact (a length or limit fact, not a floor)
+  survives a statement whose only writes of `i` are checked usize
+  `i -= x`, since each either lowers `i` or traps. A loop that only counts
+  down therefore keeps `i <= s.len` from before the loop.
+- Remaining-length sums: `j + k < s.len - i` (or `<=`, directly or through a
+  `let` bound to `s.len - i`) records `(s, j, k, i)`, meaning
+  `j + i + k < s.len`, withdrawn when either `j` or `i` may be written; it
+  also proves what `(s, j, k)` proves. `x = i + j` or `let x = j + i` under
+  it records `(s, x, k)`, so `if count > s.len - at { return }` followed
+  by `mut end = at + count` gives `end <= s.len`.
 
 Slab brand proofs (all compiled backends; `origins.py` `Brands`, marked
 `proof="slab-brand"` on the IR index node, checked by `ir_verify.py`) record
