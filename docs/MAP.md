@@ -21,7 +21,9 @@ ordering guarantee.
 | `take(V, mut m, key) -> !V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
 | `remove(V, mut m, key) -> bool` | Any `V`. Removes the entry and drops both its key and value. Returns `true` when removed or `false` when absent. |
 
-`add`, `set` and `update` validate UTF-8 before looking up a key. `contains`,
+`add`, `set` and `update` reject an invalid key with `invalid UTF-8`; `add` and
+`set` validate only a key they are about to insert, since an invalid key equals
+no stored key. `contains`,
 `get`, `take` and `remove` compare bytes without validating, so an invalid key
 is absent. `update`, `take` and `remove` allocate nothing and retain the
 existing capacity. `take` and `remove` decrement the count on success.
