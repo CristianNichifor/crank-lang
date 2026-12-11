@@ -1,0 +1,18 @@
+import "core:host" as core_host
+import "core:io"
+
+// Copy stdin to stdout in 3-byte chunks and count them; stdout cannot be read.
+fn main(host: core_host.Host) -> !void {
+    mut chunk = [3]u8 { 0, 0, 0 }
+    mut pieces: usize = 0
+    while true {
+        let got = try io.read(host.stdin, mut chunk)
+        if got == 0 { break }
+        try io.write_stream(host.stdout, chunk[0..got])
+        pieces = pieces + 1
+    }
+    print(pieces)
+    let denied = io.read(host.stdout, mut chunk)
+    try denied
+    return
+}

@@ -1,18 +1,67 @@
 module core.fs
 
-import core.host.{Files, files_can_read, files_can_write}
+import core.host.{File, Files, files_can_read, files_can_write, file_from_handle, file_handle, file_can_read, file_can_write}
 
 // The Files token is the authority: each call checks the right it uses
 // before the path reaches the host. Every host failure is a language error.
-// The caller chooses where the result lives: read_file reads straight into
-// space, with no temporary copy (SPEC.md, "Reading into an allocator").
-export fn read_file(files: ref Files, space: mut Allocator, path: []u8) -> !Buffer(u8) {
+// A File is an open host handle; it carries only the right it was opened
+// for. Until Drop lands a File must be passed to close, or its handle stays
+// open until the process exits.
+
+// Open an existing file for reading.
+export fn open_read(files: ref Files, path: []u8) -> !File {
     if !files_can_read(files) { return fail("files are not readable") }
-    return allocator_read_host_file(mut space, path)
+    let handle = try host_file_open(path, false)
+    return file_from_handle(handle, 1)
+}
+
+// Create a file, or truncate an existing one, for writing.
+export fn create(files: ref Files, path: []u8) -> !File {
+    if !files_can_write(files) { return fail("files are not writable") }
+    let handle = try host_file_open(path, true)
+    return file_from_handle(handle, 2)
+}
+
+// Read at most into.len bytes; 0 means end of file.
+export fn read(file: mut File, into: mut []u8) -> !usize {
+    if !file_can_read(file) { return fail("file is not readable") }
+    return host_file_read(file_handle(file), mut into)
+}
+
+// Read the rest of the file into space, with no temporary copy
+// (SPEC.md, "Reading into an allocator").
+export fn read_all(file: mut File, space: mut Allocator) -> !Buffer(u8) {
+    if !file_can_read(file) { return fail("file is not readable") }
+    return allocator_read_file(mut space, file_handle(file))
+}
+
+// Write every byte or fail.
+export fn write(file: mut File, data: []u8) -> !void {
+    if !file_can_write(file) { return fail("file is not writable") }
+    try host_file_write(file_handle(file), data)
+    return
+}
+
+// Close the handle and report the host's status.
+export fn close(file: File) -> !void {
+    try host_file_close(file_handle(file))
+    return
+}
+
+// Whole-file helpers over the handle API. The caller chooses where the
+// result lives: read_file reads straight into space.
+export fn read_file(files: ref Files, space: mut Allocator, path: []u8) -> !Buffer(u8) {
+    mut file = try open_read(files, path)
+    let bytes = read_all(mut file, mut space)
+    close(move file) catch assert(true)
+    return move bytes
 }
 
 export fn write_file(files: ref Files, path: []u8, bytes: []u8) -> !void {
-    if !files_can_write(files) { return fail("files are not writable") }
-    try write_host_file(path, bytes)
+    mut file = try create(files, path)
+    let wrote = write(mut file, bytes)
+    let closed = close(move file)
+    try wrote
+    try closed
     return
 }

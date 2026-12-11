@@ -31,6 +31,12 @@ REJECTED = {
     'host-files-forged': 'E141',
     'host-io-literal-helper': 'E141',
     'host-io-literal-main': 'E141',
+    'host-file-open-direct': 'E204',
+    'host-file-forged': 'E141',
+    'host-file-mint-private': 'E204',
+    'host-file-closed-twice': 'E160',
+    'host-write-host-file-removed': 'E204',
+    'host-stdin-read-direct': 'E204',
 }
 STREAMS = ROOT / 'tests/fixtures/host-streams.crk'
 DENIED = ROOT / 'tests/exit/host-stream-denied.crk'
@@ -40,6 +46,8 @@ FILES_DENIED = ROOT / 'tests/exit/host-files-denied.crk'
 FILE_READ = ROOT / 'tests/fixtures/host-file-read.crk'
 FILE_BACKENDS = BACKENDS
 READ_ARENA = ROOT / 'tests/fixtures/host-read-arena.crk'
+FILE_STREAM = ROOT / 'tests/fixtures/host-file-stream.crk'
+STREAM_READ = ROOT / 'tests/fixtures/host-stream-read.crk'
 TEST_BLOCK = ROOT / 'tests/fixtures/host-test-block.crk'
 
 
@@ -62,6 +70,14 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.stdout, b'a\x00bout\n')
                 self.assertTrue(run.stderr.startswith(b'err\n'), run.stderr)
 
+    def test_stdin_streams_in_chunks_on_all_backends(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, STREAM_READ],
+                                     input=b'abcdefg\x00h', capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'abcdefg\x00h3\nstream is not readable\n')
+
     def test_missing_write_right_fails_on_all_backends(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend):
@@ -79,6 +95,18 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'hello\nfile open failed\n')
                 self.assertEqual(target.read_bytes(), b'hello\n')
+
+    def test_file_handles_stream_in_chunks_on_all_backends(self):
+        # Two writes through one File, then 4-byte reads until 0 (end of file);
+        # a File opened for writing refuses to read.
+        for backend in FILE_BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                target = Path(folder) / 'stream.txt'
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILE_STREAM],
+                                     input=str(target).encode(), capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'hello world\n12 3\nfile is not readable\n')
+                self.assertEqual(target.read_bytes(), b'')
 
     def test_file_read_error_matches_on_all_backends(self):
         # A directory opens on every host but its read fails with EISDIR.

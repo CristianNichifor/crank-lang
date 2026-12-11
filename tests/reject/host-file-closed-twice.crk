@@ -1,0 +1,9 @@
+// expect: E160
+import "core:host" as core_host
+import "core:fs"
+fn main(host: core_host.Host) -> !void {
+    let file = try fs.open_read(host.files, [1]u8 { 120 })
+    try fs.close(move file)
+    try fs.close(move file)
+    return
+}

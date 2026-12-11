@@ -1,0 +1,6 @@
+// expect: E204
+fn main() -> !void {
+    mut chunk = [1]u8 { 0 }
+    let got = try host_stdin_read(mut chunk)
+    return
+}
