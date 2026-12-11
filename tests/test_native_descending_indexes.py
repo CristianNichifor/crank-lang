@@ -19,8 +19,10 @@ import test_direct_wasm as scalar
 from test_direct_descending_indexes import SOURCE
 
 FLOORS = (-1, 0, 1, 4, 5)
-CASES = [(name, (floor,)) for name in ('down_at', 'pairs_at', 'below_at', 'at_length_at', 'rewound_at')
-         for floor in FLOORS]
+PAIRS = [(at, count) for at in (0, 1, 4, 5) for count in (0, 3, 4)]
+CASES = ([(name, (floor,)) for name in ('down_at', 'pairs_at', 'below_at', 'at_length_at', 'rewound_at')
+          for floor in FLOORS]
+         + [(name, pair) for name in ('digits_at', 'loose_at', 'last_at', 'last_unguarded_at') for pair in PAIRS])
 
 
 def checked_indexes(c_source):
@@ -52,9 +54,10 @@ class NativeDescendingIndexTests(unittest.TestCase):
 
     def test_only_proven_stores_lose_their_checks(self):
         counts = checked_indexes((Path(self.temp.name) / 'module.c').read_text())
-        order = ('down', 'pairs', 'below', 'at_length', 'rewound', 'sum')
+        order = ('down', 'pairs', 'below', 'at_length', 'rewound', 'digits', 'loose', 'last', 'last_unguarded', 'sum')
         by_name = {name: count for name, count in counts.items() if name in order}
-        self.assertEqual(by_name, {'down': 0, 'pairs': 0, 'below': 1, 'at_length': 1, 'rewound': 1, 'sum': 0})
+        self.assertEqual(by_name, {'down': 0, 'pairs': 0, 'below': 1, 'at_length': 1, 'rewound': 1,
+                                   'digits': 0, 'loose': 1, 'last': 1, 'last_unguarded': 2, 'sum': 0})
 
     def test_out_of_range_stores_trap_like_the_interpreter(self):
         vm, wanted = Interpreter(self.ir, limit=100000), []

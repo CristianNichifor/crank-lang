@@ -146,6 +146,10 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         span = remaining(high)
         if span is not None and literal(low) is not None and literal(low) >= slack:
             return found | {(span[0], span[1], literal(low) - slack)}
+        if span is not None and index is not None:
+            # `j + k < s.len - i` with i unsigned: j + i + k < s.len, kept as
+            # (s, j, k, i), which also gives j + k < s.len (see sum_fact).
+            return found | {(span[0], index[0], index[1] - slack, span[1])}
         return found
 
     facts = set()
@@ -168,7 +172,7 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         elif relation == ">=":
             facts |= compare(right, left, False)
     # A later operand of the same condition may still move the index.
-    return {fact for fact in facts if not may_write(node, fact[1])}
+    return {fact for fact in facts if not any(may_write(node, key) for key in fact_keys(fact))}
 
 
 def remaining_alias(node, slice_fields):
@@ -333,6 +337,48 @@ def offset_name(index):
     return name, offset, key
 
 
+def fact_keys(fact):
+    """The index keys `fact` rests on: its index, and for a sum fact the second addend."""
+    return fact[1:2] + fact[3:]
+
+
+def fact_written(fact, node, may_write_index):
+    """Whether `node` may write a key `fact` rests on."""
+    return any(may_write_index(node, key) for key in fact_keys(fact))
+
+
+def fact_survives(fact, node, may_write_index, address_taken):
+    """Whether `fact` still holds after `node`.
+
+    Each key must stay unwritten, or, for an upper bound, only be lowered
+    (see only_lowers)."""
+    return all(not may_write_index(node, key)
+               or (not is_floor(fact) and only_lowers(node, key, address_taken))
+               for key in fact_keys(fact))
+
+
+def sum_fact(node, proven):
+    """(view, x, k) when `node` sets x to `a + b` under a sum fact (view, a, k, b).
+
+    From `a + b + k < view.len`, the new x satisfies `x + k < view.len`;
+    the addition is checked, so a wrapped sum traps first."""
+    if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
+        target, value = node.attrs["binding"], node.children[0]
+    elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
+        target, value = node.children[0].attrs.get("binding"), node.children[1]
+    else:
+        return None
+    if target is None or value.kind != "binary" or value.value != "+":
+        return None
+    keys = [index_key(item) for item in value.children]
+    if None in keys or target in keys:
+        return None
+    for fact in proven:
+        if len(fact) > 3 and {fact[1], fact[3]} == set(keys):
+            return fact[0], target, fact[2]
+    return None
+
+
 def is_floor(fact):
     """Whether `fact` is a lower bound `index >= L`."""
     return isinstance(fact[0], tuple) and fact[0][0] == "lower"
@@ -441,7 +487,7 @@ def stepped_facts(n, proven, address_taken):
         return frozenset()
     k = step.value
     facts = set()
-    for view, index, j in proven:
+    for view, index, j, *_ in proven:
         if index != binding:
             continue
         if isinstance(view, tuple) and view[0] == "lower":
@@ -491,13 +537,13 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
         # through no else, or through an else that wrote nothing the facts name.
         learned = refuted_indexes(condition, n, views) | bound_facts(condition, views, remaining, holds=False)
         if otherwise:
-            learned = {fact for fact in learned if not may_write_index(n, fact[1])}
+            learned = {fact for fact in learned if not fact_written(fact, n, may_write_index)}
         return frozenset(kept) | frozenset(learned)
     if otherwise and otherwise[-1].kind in EXITS:
         # Past `if c { ... } else { ...; return }` c held, unless the
         # then-branch wrote the index.
         return frozenset(kept) | frozenset(fact for fact in bound_facts(condition, views, remaining)
-                                           if not may_write_index(n, fact[1]))
+                                           if not fact_written(fact, n, may_write_index))
     return frozenset(kept)
 
 
@@ -553,7 +599,7 @@ def result_below_parameters(fn, address_taken):
                     return False
                 return True
             stepped = stepped_facts(statement, proven, address_taken)
-            kept = frozenset(fact for fact in proven if not written(statement, fact[1]))
+            kept = frozenset(fact for fact in proven if not fact_written(fact, statement, written))
             if statement.kind == "if" and not statement.attrs.get("match_scope"):
                 if not walk(statement.attrs.get("body") or (), kept | branch_facts(statement, views, {}, True), view):
                     return False

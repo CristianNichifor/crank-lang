@@ -644,6 +644,12 @@ change, its descriptor cannot.
   survives a statement whose only writes of `i` are checked usize
   `i -= x`, since each either lowers `i` or traps. A loop that only counts
   down therefore keeps `i <= s.len` from before the loop.
+- Remaining-length sums: `j + k < s.len - i` (or `<=`, directly or through a
+  `let` bound to `s.len - i`) records `(s, j, k, i)`, meaning
+  `j + i + k < s.len`, withdrawn when either `j` or `i` may be written; it
+  also proves what `(s, j, k)` proves. `x = i + j` or `let x = j + i` under
+  it records `(s, x, k)`, so `if count > s.len - at { return }` followed
+  by `mut end = at + count` gives `end <= s.len`.
 
 Slab brand proofs (all compiled backends; `origins.py` `Brands`, marked
 `proof="slab-brand"` on the IR index node, checked by `ir_verify.py`) record

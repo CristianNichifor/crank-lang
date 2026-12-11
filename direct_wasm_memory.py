@@ -13,8 +13,8 @@ from liveness import expression_children
 from bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
-                          call_result_facts, callee_result_bounds, call_index_proven, is_floor, only_lowers,
-                          length_fact, descriptor_untouched)
+                          call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
+                          length_fact, sum_fact, descriptor_untouched)
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
@@ -1435,7 +1435,7 @@ class MemoryEmitter(FunctionEmitter):
             self.labels.append(None)
             saved = self.proven
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
-                                   if not may_write(right, fact[1])}
+                                   if not fact_written(fact, right, may_write)}
             code += self.expr(right) + OP["else"] + const(0, "i32")
             self.proven = saved
             self.labels.pop()
@@ -1449,7 +1449,7 @@ class MemoryEmitter(FunctionEmitter):
             saved = self.proven
             self.proven = (saved | refuted_indexes(left, n, self.slice_fields)
                            | {fact for fact in bound_facts(left, self.slice_fields, self.remaining, holds=False)
-                              if not may_write(right, fact[1])})
+                              if not fact_written(fact, right, may_write)})
             self.cleanup.push()
             code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
             self.cleanup.pop()
@@ -2649,8 +2649,7 @@ class MemoryEmitter(FunctionEmitter):
         self.learned = set()
         written = self.may_write_index
         # An upper bound survives a statement that only lowers its index.
-        self.proven = {fact for fact in self.proven if not written(n, fact[1])
-                       or (not is_floor(fact) and only_lowers(n, fact[1], self.fact_blockers))}
+        self.proven = {fact for fact in self.proven if fact_survives(fact, n, written, self.fact_blockers)}
         self.remaining = {key: span for key, span in self.remaining.items() if not written(n, span[1])}
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
                                   if not written(n, key[1])}
@@ -2663,13 +2662,13 @@ class MemoryEmitter(FunctionEmitter):
         # An index that was checked on every path through the statement stays
         # below the length until something may write it. A nested statement
         # keeps its own checked reads, so restore the enclosing ones.
-        learned = {fact for fact in self.learned if not written(n, fact[1])}
+        learned = {fact for fact in self.learned if not fact_written(fact, n, written)}
         self.sure_indexes, self.learned = outer_sure, outer_learned
         self.pending_loop_facts, self.element_addresses = None, saved_addresses
         results = call_result_facts(n, self.slice_fields, self.result_below_parameters) if self.slice_fields else set()
         self.proven = set(facts_after_statement(n, saved | learned | stepped | results, self.slice_fields,
                                                 self.remaining, written))
-        length = length_fact(n, self.slice_fields)
+        length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
         if length is not None and length[1] not in self.fact_blockers:
             self.proven.add(length)
         alias = remaining_alias(n, self.slice_fields)

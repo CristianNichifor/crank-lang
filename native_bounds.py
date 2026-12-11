@@ -58,9 +58,8 @@ class NativeBoundsFacts:
             may_write = self.may_write_index
             address_taken = getattr(self, "address_taken", ())
             # An upper bound survives a statement that only lowers its index.
-            self.proven = frozenset(fact for fact in self.proven if not may_write(n, fact[1])
-                                    or (not facts_rules.is_floor(fact)
-                                        and facts_rules.only_lowers(n, fact[1], address_taken)))
+            self.proven = frozenset(fact for fact in self.proven
+                                    if facts_rules.fact_survives(fact, n, may_write, address_taken))
         if self.remaining_views:
             may_write = self.may_write_index
             self.remaining_views = {key: span for key, span in self.remaining_views.items()
@@ -84,7 +83,7 @@ class NativeBoundsFacts:
         if not learned:
             return frozenset()
         may_write = self.may_write_index
-        return frozenset(fact for fact in learned if not may_write(n, fact[1]))
+        return frozenset(fact for fact in learned if not facts_rules.fact_written(fact, n, may_write))
 
     def note_checked_read(self, n, base, index):
         """Record that the checked read `n` passed, when it runs on every path.
@@ -118,7 +117,7 @@ class NativeBoundsFacts:
         self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.remaining_views,
                                                         self.may_write_index)
         if self.stable_views:
-            length = facts_rules.length_fact(n, self.stable_views)
+            length = facts_rules.length_fact(n, self.stable_views) or facts_rules.sum_fact(n, kept)
             if length is not None and length[1] not in getattr(self, "address_taken", ()):
                 self.proven = self.proven | {length}
             alias = facts_rules.remaining_alias(n, self.stable_views)
@@ -133,10 +132,10 @@ class NativeBoundsFacts:
         # Facts the right operand may invalidate before its reads are dropped.
         may_write = self.may_write_index
         if n.value == "and":
-            extra = frozenset(fact for fact in self.guard_facts(left) if not may_write(right, fact[1]))
+            extra = frozenset(fact for fact in self.guard_facts(left) if not facts_rules.fact_written(fact, right, may_write))
         else:
             extra = self.refuted_facts(left, n) | frozenset(
-                fact for fact in self.guard_facts(left, holds=False) if not may_write(right, fact[1]))
+                fact for fact in self.guard_facts(left, holds=False) if not facts_rules.fact_written(fact, right, may_write))
         if extra:
             self.operand_facts = {**self.operand_facts, id(right): extra}
 
