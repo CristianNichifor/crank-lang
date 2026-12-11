@@ -1249,6 +1249,8 @@ class Parser:
         # and taking its token is what accept() did for each candidate.
         t = self.t
         text = t.text
+        if t.kind == "id" and self.tokens[self.pos + 1].text == ":":
+            return self.labelled_loop()
         if (text == "let" or text == "mut") and self.pattern_head_follows():
             if text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
             self.take(); return self.destructure(t)
@@ -1327,7 +1329,11 @@ class Parser:
             self.take()
             n = Node("defer", t, children=[self.expr()])
         elif text == "break" or text == "continue":
-            self.take(); n = Node(text, t)
+            self.take()
+            # A label names the loop to leave; it sits on the keyword's line.
+            label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line
+                     and self.t.text not in _FIXED_SPELLINGS else None)
+            n = Node(text, t, label)
         else:
             lhs = self.expr()
             if self.t.text in {"=", "+=", "-=", "*=", "/="}:
@@ -1335,6 +1341,14 @@ class Parser:
                 n = Node("assign", op, op.text, [lhs, self.expr()])
             else: n = Node("expr", t, children=[lhs])
         self.accept(";")
+        return n
+    def labelled_loop(self):
+        """label: while ... or label: for ...; break label and continue label name it."""
+        label = self.take(); self.expect(":")
+        if self.t.text not in {"while", "for"}:
+            raise Fault("E114", f"Label {label.text} must precede a while or for loop", label)
+        n = self.stmt()
+        n.attrs["label"] = label.text
         return n
     def pattern_head_follows(self):
         """True when let/mut starts Type {, Type(, namespace.Type { or namespace.Type(."""
@@ -1603,6 +1617,8 @@ class Checker:
         self.integer_params = set()
         self.assumptions = []
         self.loop = 0
+        # Labels of the enclosing loops, innermost last; None for an unlabelled loop.
+        self.loop_labels = []
         self.unsafe_depth = 0
         # Operations that need lexical unsafe, counted for W370 (unused unsafe).
         self.unsafe_operations = 0
@@ -2303,7 +2319,7 @@ class Checker:
         # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
-                self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
+                self.scopes = [{}]; self.caps = []; self.loop = 0; self.loop_labels = []; self.unsafe_depth = 0
                 self.previous_statement = None
                 self.active_iteration = {}; self.frozen_iteration = frozenset()
                 self._disjoint_iteration_names = set()
@@ -2779,10 +2795,13 @@ class Checker:
             self.check_literal_match(n)
         elif n.kind in {"if", "while"}:
             self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
-            if n.kind == "while": self.loop += 1
-            self.block(n.attrs["body"], n.attrs.get("iteration_root"))
-            if n.kind == "while": self.loop -= 1
-            else: self.block(n.attrs["else"])
+            if n.kind == "while":
+                self.enter_loop(n)
+                try: self.block(n.attrs["body"], n.attrs.get("iteration_root"))
+                finally: self.leave_loop()
+            else:
+                self.block(n.attrs["body"], n.attrs.get("iteration_root"))
+                self.block(n.attrs["else"])
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
@@ -2833,7 +2852,10 @@ class Checker:
             declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")))
             if self.index_sink is not None: self.index_declaration(n.value, declared, n)
             self.scopes.append(loop_scope)
-            self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
+            self.enter_loop(n)
+            try: self.block(n.attrs["body"])
+            finally: self.leave_loop()
+            self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "unsafe":
             if in_core_collection(n.token):
@@ -2851,6 +2873,15 @@ class Checker:
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
+            if n.value is not None and n.value not in self.loop_labels:
+                self.fail("E109", f"{n.kind} {n.value} names no enclosing loop", n)
+    def enter_loop(self, n):
+        label = n.attrs.get("label")
+        if label is not None and label in self.loop_labels:
+            self.fail("E113", f"Loop label {label} is already used by an enclosing loop", n)
+        self.loop += 1; self.loop_labels.append(label)
+    def leave_loop(self):
+        self.loop -= 1; self.loop_labels.pop()
     def owning_element(self, ty):
         # Symbolic nominal types must use the same elaborated storage classifier
         # as Buffer; their template name alone is not in concrete records yet.

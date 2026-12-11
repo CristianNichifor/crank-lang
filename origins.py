@@ -522,7 +522,7 @@ class Origins:
             if node.kind == "while":
                 self.expression(source)
             jumps = {"break": None, "continue": None}
-            self.loop_exits.append((len(self.scopes), self.active, jumps))
+            self.loop_exits.append((len(self.scopes), self.active, jumps, node.attrs.get("label")))
             reaches_back = self.block(node.attrs["body"], initial)
             self.loop_exits.pop()
             back = self.join_redirects(jumps["continue"], self.redirects if reaches_back else None)
@@ -611,7 +611,7 @@ class Origins:
             elif node.kind == "defer":
                 deferred.append((node, self.iterations))
             elif node.kind in {"break", "continue"}:
-                scope, active, jumps = self.loop_exits[-1]
+                scope, active, jumps, _ = next(frame for frame in reversed(self.loop_exits) if node.value in {None, frame[3]})
                 self.check_defers(scope)
                 jumps[node.kind] = self.join_redirects(jumps[node.kind], self.leave_scope(active))
                 falls_through = False

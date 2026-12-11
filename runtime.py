@@ -241,8 +241,11 @@ class Return(Exception):
     def __init__(self, value): self.value = value
 class Propagate(Exception):
     def __init__(self, result): self.result = result
-class Break(Exception): pass
-class Continue(Exception): pass
+class LoopExit(Exception):
+    """Leaves the innermost loop, or the loop whose label is args[0]."""
+    def targets(self, loop): return self.args[0] is None or self.args[0] == loop.attrs.get("label")
+class Break(LoopExit): pass
+class Continue(LoopExit): pass
 
 class Interpreter:
     def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None,
@@ -574,8 +577,12 @@ class Interpreter:
             while self.loop_condition(n.children[0]):
                 self.tick(n)
                 try: self.block(n.attrs["body"])
-                except Continue: continue
-                except Break: break
+                except Continue as e:
+                    if e.targets(n): continue
+                    raise
+                except Break as e:
+                    if e.targets(n): break
+                    raise
         elif n.kind == "for":
             source = n.children[0]
             aliases = n.attrs["mutable"] or n.attrs.get("borrow_alias")
@@ -589,16 +596,20 @@ class Interpreter:
                 self.tick(n)
                 element = Ref(items, i) if aliases else Cell(copy.deepcopy(items[i]))
                 try: self.block(n.attrs["body"], {n.value: element})
-                except Continue: continue
-                except Break: break
+                except Continue as e:
+                    if e.targets(n): continue
+                    raise
+                except Break as e:
+                    if e.targets(n): break
+                    raise
         elif n.kind == "unsafe":
             self.block(n.attrs["body"])
         elif n.kind == "with":
             self.capabilities.append((n.value, copy.deepcopy(self.expr(n.children[0]))))
             try: self.block(n.attrs["body"])
             finally: self.capabilities.pop()
-        elif n.kind == "break": raise Break()
-        elif n.kind == "continue": raise Continue()
+        elif n.kind == "break": raise Break(n.value)
+        elif n.kind == "continue": raise Continue(n.value)
     def expr(self, n):
         self.tick(n)
         value = self._expr(n)

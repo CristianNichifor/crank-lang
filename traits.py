@@ -538,7 +538,8 @@ def lower_for(checker, n, ty):
     loop = Node("while", token, children=[call("has_item", name())],
                 attrs={"body": [item, step, *n.attrs["body"]], **({} if n.attrs["mutable"] else {"iteration_root": root})})
     checker.stmt(start)
-    n.kind, n.value, n.children, n.attrs = "while", None, loop.children, {**loop.attrs, "cursor_bind": start}
+    n.kind, n.value, n.children, n.attrs = "while", None, loop.children, {**loop.attrs, "cursor_bind": start,
+                                                     **({"label": n.attrs["label"]} if "label" in n.attrs else {})}
     checker.stmt(n)
 
 

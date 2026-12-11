@@ -39,12 +39,12 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "return" [expression]
              | "if" expression block ["else" (block | if-statement)]
              | "match" ["borrow"] expression "{" { match-arm [","] } "}"
-             | "while" expression block
-             | "for" ["mut"] identifier "in" expression block
+             | [identifier ":"] "while" expression block
+             | [identifier ":"] "for" ["mut"] identifier "in" expression block
              | "unsafe" block
              | "with" identifier "=" expression block
              | "defer" call
-             | "break" | "continue" | expression ;
+             | "break" [identifier] | "continue" [identifier] | expression ;
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")"] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
@@ -157,6 +157,32 @@ keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
 observed; an error return writes it back first.
+
+### Labelled loops
+
+`outer: while cond { ... }` and `outer: for x in xs { ... }` give a loop a
+label. `break outer` leaves the loop labelled `outer`; `continue outer` starts
+its next iteration (a `for` advances its index, a `while` tests its condition
+again). The label follows the keyword on the same line, as a bare `return` value
+does; a keyword there is not a label. Without a label, `break` and `continue` target the innermost loop, as
+before; a label may also name the innermost loop.
+
+A label is in scope in its loop's body only, and a function or closure body
+starts with no labels in scope, so a jump never leaves a function. Errors:
+
+- E106: `break` or `continue` outside any loop.
+- E109: the label names no enclosing loop of the same function, including a
+  sibling loop that has ended or a loop outside the closure being checked.
+- E113: a loop reuses the label of a loop that encloses it. Sibling loops may
+  share a label.
+- E114: a label precedes a statement other than `while` or `for`.
+- E307: the jump would leave a `task_scope` block.
+
+A labelled jump runs the same cleanup as an unlabelled one, for every scope it
+leaves: deferred calls in reverse order, then owners, innermost scope first.
+Emitted C uses `break`/`continue` for the innermost loop and a `goto` to a label
+placed only on loops that a labelled jump leaves; Direct Wasm branches to the
+target loop's block. Programs without labels emit the same code as before.
 
 ### String bytes
 

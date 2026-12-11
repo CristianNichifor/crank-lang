@@ -96,6 +96,15 @@ def mark_unused_names(body):
 ALWAYS_INLINE = "static inline __attribute__((always_inline)) "
 
 
+class LoopFrame:
+    """A loop being emitted: its cleanup depth, source label and goto targets."""
+    def __init__(self, scope, label):
+        self.scope, self.label, self.targets = scope, label, {}
+    def goto(self, kind, fresh):
+        if kind not in self.targets: self.targets[kind] = fresh(f"loop_{kind}")
+        return self.targets[kind]
+
+
 class CBackend(NativeBoundsFacts):
     # --memory-limit in bytes; build() sets it before generate().
     memory_limit = None
@@ -2008,9 +2017,8 @@ class CBackend(NativeBoundsFacts):
             # statement drops the facts it may invalidate.
             outer = self.proven
             self.proven = outer | self.guard_facts(n.children[0])
-            self.loops.append(len(self.scopes)); self.block(n.attrs["body"]); self.loops.pop()
+            self.loop_body(n, n.attrs["body"])
             self.proven = outer
-            self.indent -= 1; self.line("}")
         elif k == "for":
             source = n.children[0]; ty = self.ty(source)
             alias = n.attrs.get("borrow_alias")
@@ -2036,8 +2044,7 @@ class CBackend(NativeBoundsFacts):
                     element = self.capture_place(element, ty.elem, n.value, readonly=not n.attrs["mutable"])
                 elif not n.attrs["mutable"]:
                     element = self.temporary(ty.elem, element)
-                self.loops.append(len(self.scopes)); self.block(n.attrs["body"], {n.value: element}); self.loops.pop()
-                self.indent -= 1; self.line("}")
+                self.loop_body(n, n.attrs["body"], {n.value: element})
             bounded = None if alias or raw is not None or n.attrs["mutable"] else self.bounded_accumulators(n, value)
             if not bounded:
                 loop()
@@ -2073,8 +2080,23 @@ class CBackend(NativeBoundsFacts):
             value = self.expr(n.children[0]); self.caps.append((n.value, f"&{value}"))
             self.block(n.attrs["body"]); self.caps.pop()
         elif k in {"break", "continue"}:
-            self.cleanup(self.loops[-1]); self.line(k + ";")
+            frame = next(frame for frame in reversed(self.loops) if n.value in {None, frame.label})
+            self.cleanup(frame.scope)
+            if frame is self.loops[-1]: self.line(k + ";")
+            else: self.line(f"goto {frame.goto(k, self.fresh)};")
         else: self.fail(n, f"Unsupported statement {k}")
+    def loop_body(self, n, body, bindings=None):
+        """Emit a loop body and close the loop opened by the caller.
+
+        A labelled break or continue that leaves an inner loop jumps to a C
+        label placed here; a loop nobody leaves that way gets no label."""
+        frame = LoopFrame(len(self.scopes), n.attrs.get("label"))
+        self.loops.append(frame)
+        self.block(body, bindings)
+        self.loops.pop()
+        if "continue" in frame.targets: self.line(f"{frame.targets['continue']}: ;")
+        self.indent -= 1; self.line("}")
+        if "break" in frame.targets: self.line(f"{frame.targets['break']}: ;")
     def access_helpers(self):
         lines = []
         for name, plan in (("index", plan_index()), ("range", plan_range())):

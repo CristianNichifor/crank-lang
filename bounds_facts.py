@@ -263,17 +263,20 @@ def may_write_wide(node, binding):
     return _writes(node, binding, is_write)
 
 
-def breaks_out(body):
-    """Whether a break in `body` can leave the loop that owns it."""
-    pending = list(body)
+def breaks_out(body, label=None):
+    """Whether a break in `body` can leave the loop that owns it, labelled `label`.
+
+    An unlabelled break inside a nested loop leaves only that loop."""
+    pending = [(item, False) for item in body]
     while pending:
-        item = pending.pop()
-        if item.kind == "break":
+        item, nested = pending.pop()
+        if item.kind == "break" and (item.value == label if item.value is not None else not nested):
             return True
         if item.kind in {"while", "for"}:
-            continue
-        pending.extend(item.attrs.get("body", ()))
-        pending.extend(item.attrs.get("else", ()))
+            if label is None: continue
+            nested = True
+        pending.extend((child, nested) for child in item.attrs.get("body", ()))
+        pending.extend((child, nested) for child in item.attrs.get("else", ()))
     return False
 
 
@@ -390,7 +393,7 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
     `may_write_index(node, binding)` says whether `node` may write an index."""
     body = n.attrs.get("body") or ()
     otherwise = n.attrs.get("else") or ()
-    if n.kind == "while" and not breaks_out(body):
+    if n.kind == "while" and not breaks_out(body, n.attrs.get("label")):
         # Without a break the loop ends only when its condition fails, and
         # nothing runs between that test and the next statement.
         condition = n.children[0]

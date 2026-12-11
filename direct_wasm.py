@@ -1169,9 +1169,9 @@ class FunctionEmitter:
             self.labels.pop()
             return code + OP["end"]
         if k == "while":
-            break_label, continue_label = object(), object()
             code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-            self.labels.extend([(break_label, "break"), (continue_label, "continue")])
+            label = n.attrs.get("label")
+            self.labels.extend([("break", label), ("continue", label)])
             condition = self.loop_condition(n.children[0])
             # A constant true condition never exits: leave only break and return.
             if condition != const(1, "i32"):
@@ -1180,7 +1180,9 @@ class FunctionEmitter:
             self.labels.pop(); self.labels.pop()
             return code
         if k in {"break", "continue"}:
-            depth = next(i for i, label in enumerate(reversed(self.labels)) if label is not None and label[1] == k)
+            # The innermost loop, or the one whose source label the statement names.
+            depth = next(i for i, label in enumerate(reversed(self.labels))
+                         if label is not None and label[0] == k and n.value in {None, label[1]})
             return OP["br"] + uleb(depth)
         self.backend.fail(n, f"unsupported statement {k}")
 

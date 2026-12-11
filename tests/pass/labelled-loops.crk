@@ -1,0 +1,122 @@
+import base.iter.{Iter}
+type Ring { data: [8]i32, len: u64 }
+impl Iter for Ring {
+    fn start(self: ref Ring) -> u64 { return 0 }
+    fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
+    fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }
+    fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
+}
+
+fn ring_pairs(r: ref Ring) -> i32 {
+    mut hits = 0
+    rows: for a in r {
+        for b in r {
+            if b > a { continue rows }
+            if a == 4 { break rows }
+            hits += 1
+        }
+    }
+    return hits
+}
+
+fn find_pair(values: []i32, target: i32) -> i32 {
+    mut found = -1
+    outer: for left in values {
+        for right in values {
+            if left + right == target {
+                found = left * 100 + right
+                break outer
+            }
+        }
+    }
+    return found
+}
+
+fn count_rows_without_zero(rows: [3][3]i32) -> i32 {
+    mut count = 0
+    rows_loop: for row in rows {
+        for cell in row {
+            if cell == 0 { continue rows_loop }
+        }
+        count += 1
+    }
+    return count
+}
+
+fn first_square_above(limit: i32) -> i32 {
+    mut i = 0
+    mut result = 0
+    search: while true {
+        i += 1
+        mut j = 0
+        while j < i {
+            j += 1
+            if j * j > limit and j == i {
+                result = j
+                break search
+            }
+            if j > 1000 { continue search }
+        }
+    }
+    return result
+}
+
+fn innermost_label(limit: i32) -> i32 {
+    mut total = 0
+    mut i = 0
+    outer: while i < limit {
+        i += 1
+        inner: while true {
+            total += i
+            break inner
+        }
+        if i == 3 { continue outer }
+        total += 100
+    }
+    return total
+}
+
+fn released_on_outer_break() -> !i32 {
+    mut rounds = 0
+    outer: while true {
+        let held = try buffer(u8, 4)
+        mut k = 0
+        while k < 5 {
+            let inner = try buffer(u8, 2)
+            k += 1
+            if k == 3 and held.len == 4 and inner.len == 2 {
+                rounds += 1
+                if rounds < 3 { continue outer }
+                break outer
+            }
+        }
+    }
+    assert(live_allocations() == 0)
+    return rounds
+}
+
+fn main() {}
+
+test "break outer leaves both loops" {
+    let values = [4]i32 { 1, 2, 3, 4 }
+    assert(find_pair(values, 7) == 304)
+    assert(find_pair(values, 99) == -1)
+}
+test "continue outer skips the rest of the outer body" {
+    let rows = [3][3]i32 { [3]i32 { 1, 2, 3 }, [3]i32 { 4, 0, 6 }, [3]i32 { 7, 8, 9 } }
+    assert(count_rows_without_zero(rows) == 2)
+}
+test "labelled while loops" {
+    assert(first_square_above(10) == 4)
+}
+test "a label may name the innermost loop" {
+    assert(innermost_label(4) == 310)
+}
+test "owners die when a labelled jump leaves their loops" {
+    assert((released_on_outer_break() catch 0) == 3)
+    assert(live_allocations() == 0)
+}
+test "labels on loops over a library iterator" {
+    let r = Ring { data: [8]i32 { 1, 2, 3, 4, 5, 6, 7, 8 }, len: 5 }
+    assert(ring_pairs(r) == 6)
+}
