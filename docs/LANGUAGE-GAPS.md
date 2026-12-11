@@ -211,6 +211,49 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Diagnostic codes have a registry only on a branch | `docs/design-order` | merge it | E3 |
 | Reserved-name rule is a source-compatibility restriction | E207 (SPEC.md:538-540) | recorded | not a gap |
 
+### 3.15 Logic-flaw prevention
+
+Motivation: NemesIIS (CVE-2026-142748) involved no memory corruption. It chained
+a path-parse differential, string-built code and runtime compilation. Memory
+safety does not stop that class, so these rows list what Crank would need to
+make each link of such a chain a compile error or an explicit capability. State
+as of `origin/dev` 26269ac, 2026-12-11.
+
+| Gap | Today | Design | Priority |
+| --- | --- | --- | --- |
+| Distinct newtypes | Only the one-private-field record convention (4.4, SPEC.md:542-546); no `distinct` form | **NONE** (4.4 gives the convention only) | E3 (raised from L) |
+| Enforced capability effects | `function_effects.py` is informational: its docstring says it certifies neither purity nor optimization safety, and `uni.py` only reports it | **NONE** | E3, part of phase 2 |
+| `DirCap` / `openat` handles and a parsed `Path` type | Only `docs/TOOLING-DESIGN.md` mentions `DirCap` or `openat`; `Host.files` takes a path as `[]u8` (SPEC.md:669-671) | `docs/TOOLING-DESIGN.md` | X3, with file I/O |
+| Typed interpolation builders (`SqlQuery`, `ShellCmd`, `HtmlTemplate`) | none; strings are the only builder input | **NONE**; needs distinct newtypes and traits (#85) | L |
+| Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/UNSAFE-MODEL-DESIGN.md` | L |
+| Uninitialised read buffers for I/O | `read_stream` and `read_file` allocate and fill (SPEC.md:661-691); no uninitialised buffer type | **NONE**; with phase 2 I/O | X2 |
+| Separate `MonotonicInstant`, `WallInstant` and `Duration` | monotonic clock exists (#126): `time.Clock` and `time.now(clock)` return `i64` nanoseconds (SPEC.md:1450-1475); no distinct types | **NONE**; with newtypes | E3 |
+| `core:bench` with keep/clobber | no `core.bench` module; keep and clobber appear only in docs/KERNEL-SUITABILITY.md:355 | **NONE** | L |
+| Wasmtime with `--wasm-memory-guard-size=0` | `scripts/check_wasmtime.py` runs Wasmtime through its Python API with default settings; no workflow sets the flag | cheap CI addition | R |
+| CBMC on `c_runtime.h` and `c_arena_runtime.h` | no CBMC anywhere in the repository | research | L |
+| MSan / valgrind memcheck | only UBSan (`kernel_k0_checks.py ubsan`, correctness.yml); valgrind is installed for cachegrind only; MemorySanitizer is mentioned as an option in docs/UNSAFE-MODEL-DESIGN.md:439 | **NONE** | R |
+| p95 / p99 for timing rows | gates use instruction counts; no percentile columns in `bench_changed.py` | **NONE** | L |
+| Rename `uni.py` / `.uni` to `crank` / `.crk` | mechanical; `docs/TOOLING-DESIGN.md` already names the command `crank` | one PR, once no other branch is in flight (after `feat/qualified-patterns`) | L |
+
+Rejected: `__builtin_expect` cold hints on `try` failure paths. Measured in CI
+on 2026-12-11: expressions +2.06%, binary-trees +1.67%, nbody +0.30%
+instructions. Added in 32a14f7, removed in fee05f5 (#125). Revisit only with
+wall-time evidence.
+
+Already covered:
+
+- `tests/reject` (418 entries by `ls tests/reject | wc -l`) serves as
+  compile_fail, each with its exact code.
+- `fuzz_differential.py` plus `.github/workflows/fuzz-nightly.yml`.
+- The UBSan K0 gate (`kernel_k0_checks.py ubsan`, correctness.yml).
+- The cachegrind gate (`benchmark-cachegrind.yml`).
+- Lean scope as decided in `docs/LEAN-ORACLE.md` (conditional go, small scope).
+- The `base`/`core`/`vendor` layout.
+- No implicit numeric conversion (SPEC.md:69). Named lossy conversions are
+  designed in `docs/NUMERICS-DESIGN.md` C3 but not implemented.
+- No runtime compilation (the ahead-of-time rule in SPEC.md, Modules and
+  target contract).
+
 ## 4. Gaps no design covers: decided rules
 
 Each subsection is a decision, not a list of options. Open points are in
@@ -297,8 +340,7 @@ Uses E709 for a cyclic alias. No other code.
    argument: `let now = try clock.monotonic_now(host.clock)`.
 3. Module placement: `core:time`, `core:random`, `core:env`, `core:net`,
    `core:process`. Nothing in `base:` touches the host.
-4. Seeded hashing (ROADMAP.md:46) takes its seed from `host.random` once,
-   in `main`, and passes it to the map constructor. No hidden global seed.
+4. Seeded hashing (ROADMAP.md:46) takes its seed from `host.random` once,   in `main`, and passes it to the map constructor. No hidden global seed.
 5. Network is not designed here; it waits for concurrency (blocking sockets
    without tasks would be redesigned at once).Codes come from the capability range E140-E149 (E145-E149 are free), owned
 by `docs/design-stdlib`; this document takes none.
