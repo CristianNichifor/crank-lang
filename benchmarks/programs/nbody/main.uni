@@ -130,8 +130,8 @@ fn simulate() -> !i32 using IO {
     return 0
 }
 
-fn main() -> !i32 {
-    with IO = IO {} {
+fn main(host: Host) -> !i32 {
+    with IO = stdio(host) {
         let status = simulate() catch 1
         if status != 0 { return fail("error") }
     }

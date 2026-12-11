@@ -578,7 +578,7 @@ class ArenaProvenance:
             slab = frozenset(values[0].pv.get(SLAB, ()))
             return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
         if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
-        known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token',
+        known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
                  'read_stdin', 'write_stdout', 'write_stderr', 'read_host_file', 'write_host_file', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')

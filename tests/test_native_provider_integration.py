@@ -150,17 +150,19 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         # copied once into an exact provider block, and the temporary released.
         source = DECL + CONTROL + '''
         fn read(p:mut Allocator)->!Buffer(u8) using IO {return allocator_read_stdin(mut p)}
-        fn work()->!i32 {unsafe {
+        fn work()->!i32 using IO {unsafe {
             mut p=try native_allocator(custom_storage)
             let requests=fixture_requests()
-            with IO = IO {} {
-                let bytes=try read(mut p)
-                assert_eq(fixture_requests(),requests+1)
-                assert_eq(bytes.len,5) assert_eq(bytes[0],104 as u8) assert_eq(bytes[4],111 as u8)
-            }
+            let bytes=try read(mut p)
+            assert_eq(fixture_requests(),requests+1)
+            assert_eq(bytes.len,5) assert_eq(bytes[0],104 as u8) assert_eq(bytes[4],111 as u8)
             return 42
         }}
-        export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        export fn probe(host: Host)->i32 {
+            mut n: i32 = -1
+            with IO = stdio(host) { n = work() catch -1 }
+            assert_eq(live_allocations(),0) return n
+        }
         ''' + ADAPTERS
         self.assemble(source)
         completed = subprocess.run([str(self.output / 'program')], input=b'hello', capture_output=True,

@@ -1,0 +1,59 @@
+module benchmarks.programs.group_by
+import core.map.{new, len, increment}
+
+// Groups "key,value" rows with core.map: one map counts rows per key, one sums
+// their values. Prints rows, distinct keys, the value total, the largest
+// per-key sum and the sum of squared counts (kept incrementally: core.map has
+// no iteration).
+fn key_byte(byte: u8) -> bool {
+    return (byte >= 97 and byte <= 122) or (byte >= 48 and byte <= 57) or byte == 95
+}
+
+fn group(data: []u8) -> !void {
+    mut counts = try new(u64, 1024)
+    mut sums = try new(u64, 1024)
+    mut rows: u64 = 0
+    mut total: u64 = 0
+    mut top: u64 = 0
+    mut squares: u64 = 0
+    mut pos: usize = 0
+    while pos < data.len {
+        let start = pos
+        while pos < data.len and pos - start <= 16 and key_byte(data[pos]) { pos += 1 }
+        if pos == start or pos - start > 16 or pos == data.len or data[pos] != 44 { return fail("error") }
+        let key = data[start..pos]
+        pos += 1
+        mut digits: usize = 0
+        mut value: u64 = 0
+        while pos < data.len and data[pos] != 10 {
+            if data[pos] < 48 or data[pos] > 57 or digits == 10 { return fail("error") }
+            value = value * 10 + ((data[pos] - 48) as u64)
+            digits += 1
+            pos += 1
+        }
+        if digits == 0 or value > 4294967295 { return fail("error") }
+        if pos < data.len { pos += 1 }
+        let seen = try increment(u64, mut counts, key, 1)
+        let sum = try increment(u64, mut sums, key, value)
+        rows += 1
+        total += value
+        squares += 2 * seen - 1
+        if sum > top { top = sum }
+    }
+    print("rows", rows, "groups", len(u64, mut counts), "total", total, "top", top, "squares", squares)
+    return
+}
+
+fn run() -> !i32 using IO {
+    let input = try read_stdin()
+    try group(input)
+    return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = run() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}

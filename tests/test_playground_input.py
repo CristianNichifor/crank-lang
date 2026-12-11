@@ -9,8 +9,8 @@ from playground import Handler
 
 
 ECHO = '''
-fn main() -> !void {
-    with IO = IO {} {
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
         let data = try read_stdin()
         try write_stdout(data)
         let rest = try read_stdin()
