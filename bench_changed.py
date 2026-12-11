@@ -36,6 +36,11 @@ instructions"; it is not gated. Where perf_event_open is refused
 native rows are skipped with a "native counts unavailable: <reason>" line and
 the gate does not fail.
 
+The direct-wasm and clang-wasm suites also count programs that have no verify
+export (MAIN_WORKLOADS: host start-up, formatted printing) over one whole run
+of main with fixed stdin ("<label> <engine> executed total"), with
+wasm_instruction_profile.run_main(), gated like the other executed costs.
+
 Beside the totals, each native run and its C port are split per function
 ("<workload> medium gap <label> ..."), report only: the share of each function
 group (native_instruction_profile.GAP_FUNCTIONS maps C port functions to
@@ -53,6 +58,7 @@ local triage tool: confirm a result with the suite's own benchmark protocol.
 from __future__ import annotations
 
 import argparse
+import base64
 from dataclasses import dataclass
 import fnmatch
 import hashlib
@@ -268,6 +274,7 @@ def probe_direct_wasm(tree, work):
     timed['direct borrowing guest ms'] = guest
     static.update({'direct module.wasm': digest, 'direct borrowing result': value})
     static.update(_instructions(tree, work, 'direct'))
+    static.update(_main_instructions(tree, work, 'direct'))
     return timed, static
 
 
@@ -277,25 +284,39 @@ def probe_clang_wasm(tree, work):
     timed['clang borrowing guest ms'] = guest
     static.update({'clang module.c': digest, 'clang borrowing result': value})
     static.update(_instructions(tree, work, 'clang'))
+    static.update(_main_instructions(tree, work, 'clang'))
     return timed, static
 
 
 PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct'), 'clang': ('--release',)}
+# Shared by the helpers below: counts of one run_main() profile under KEY.
+MAIN_COUNTS = r'''
+def main_counts(profile, key, run):
+    rows = profile.whole_run(run)
+    summary = {name: int(value) for name, value in profile.totals(rows).items()}
+    total, weight = summary['total'], summary['op_weight']
+    copied, filled = summary['copy_bytes'], summary['fill_bytes']
+    return {f'{key} executed total': total, f'{key} executed op_weight': weight,
+            f'{key} executed copy_bytes': copied, f'{key} executed fill_bytes': filled,
+            f'{key} executed cost': round(total + weight + (copied + filled) / BYTES_PER_INSTRUCTION, 3),
+            f'{key} result': f"{run['status']} {run['stdout'].decode(errors='replace')[:24].strip()}"}
+'''
 # Runs inside the measured tree, so each arm uses its own inputs, oracle,
 # compiler and runtime; this checkout's instrumenter counts both arms.
 PROGRAM_HELPER = r'''
-import base64, importlib.util, json, subprocess, sys
+import importlib.util, json, subprocess, sys
 from pathlib import Path
-tree, work, runner, sizes, engines = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4].split(','), json.loads(sys.argv[5])
+tree, work, sizes, engines = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].split(','), json.loads(sys.argv[4])
 sys.path.insert(0, str(tree))
 import benchmark_programs as programs
-spec = importlib.util.spec_from_file_location('gate_profile', sys.argv[7])
+spec = importlib.util.spec_from_file_location('gate_profile', sys.argv[6])
 profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
+MAIN_COUNTS_CODE
 result = {}
-for workload in sys.argv[6].split(','):
+for workload in sys.argv[5].split(','):
     # A workload the measured tree predates has no count to compare yet.
     if workload not in programs.GENERATORS:
         continue
@@ -312,52 +333,64 @@ for workload in sys.argv[6].split(','):
                 continue
             built.check_returncode()
         binary = (out / 'module.wasm').read_bytes()
-        module, blocks, functions = profile.instrument(binary)
-        (out / 'instrumented.wasm').write_bytes(module)
         for size in sizes:
             case = cases[size]
-            (out / 'input').write_bytes(case.data)
-            done = subprocess.run(['node', *profile.NODE_FLAGS, runner, str(tree / 'wasm-runtime.mjs'),
-                                   str(out / 'instrumented.wasm'), str(out / 'input'), str(len(blocks)),
-                                   ','.join(map(str, functions))],
-                                  capture_output=True, text=True, timeout=600)
-            if done.returncode:
-                raise SystemExit(f'{workload}/{size}/{engine}: {done.stderr[-2000:]}')
-            record = json.loads(done.stdout)
-            stdout = base64.b64decode(record['stdout'])
-            if (record['status'], stdout) != (case.status, case.stdout) or record['consumed'] != len(case.data):
+            try:
+                run = profile.run_main(binary, case.data, runtime=tree / 'wasm-runtime.mjs')
+            except RuntimeError as error:
+                raise SystemExit(f'{workload}/{size}/{engine}: {str(error)[-2000:]}')
+            if (run['status'], run['stdout']) != (case.status, case.stdout) or run['consumed'] != len(case.data):
                 raise SystemExit(f'{workload}/{size}/{engine}: output differs from the oracle')
-            total = sum(sum(block['classes'].values()) * int(count) for block, count in zip(blocks, record['blocks']))
-            weight = sum(block['op_weight'] * int(count) for block, count in zip(blocks, record['blocks']))
-            result[f'{workload} {size} {engine} executed total'] = total
-            result[f'{workload} {size} {engine} executed op_weight'] = weight
-            copied, filled = (sum(map(int, record[key])) for key in ('copy_bytes', 'fill_bytes'))
-            result[f'{workload} {size} {engine} executed copy_bytes'] = copied
-            result[f'{workload} {size} {engine} executed fill_bytes'] = filled
-            result[f'{workload} {size} {engine} executed cost'] = round(total + weight + (copied + filled) / BYTES_PER_INSTRUCTION, 3)
-            result[f'{workload} {size} {engine} result'] = f"{record['status']} {stdout.decode()[:24].strip()}"
+            result.update(main_counts(profile, f'{workload} {size} {engine}', run))
 print(json.dumps(result))
 '''
-PROGRAM_RUNNER = r"""
-import {readFileSync} from 'node:fs';
-import {pathToFileURL} from 'node:url';
-const [runtime, file, inputFile, blockText, functionText] = process.argv.slice(2);
-const {instantiate} = await import(pathToFileURL(runtime).href);
-const input = readFileSync(inputFile);
-let offset = 0;
-const output = [];
-const guest = await instantiate(new WebAssembly.Module(readFileSync(file)), text => { output.push(Buffer.from(text)); }, {
-  read(target) { const n = Math.min(input.length - offset, target.length);
-    target.set(input.subarray(offset, offset + n)); offset += n; return n; },
-  write(bytes) { output.push(Buffer.from(bytes)); return 0; }});
-const status = guest.exports.uni_run();
-const blocks = Array.from({length: Number(blockText)}, (_, i) => String(guest.exports['__profile_block_' + i].value));
-const functions = functionText ? functionText.split(',') : [];
-const bytes = prefix => functions.every(f => guest.exports[prefix + f])
-  ? functions.map(f => String(guest.exports[prefix + f].value)) : null;
-console.log(JSON.stringify({status, stdout: Buffer.concat(output).toString('base64'), consumed: offset, blocks,
-  copy_bytes: bytes('__profile_copy_bytes_'), fill_bytes: bytes('__profile_fill_bytes_')}));
-"""
+# Programs without a verify export, counted over one whole run of main with
+# fixed stdin: (label, source, stdin). Host start-up is utf8-echo on empty
+# input (instantiate, IO set-up, one empty read and write); print-numbers is
+# formatted output. A source missing from a tree is skipped in that tree, so
+# its rows appear only on the side that has it.
+MAIN_WORKLOADS = (('host-startup', 'examples/utf8-echo.uni', b''),
+                  ('print-numbers', 'examples/numeric.uni', b''))
+MAIN_SOURCES = tuple(source for _, source, _ in MAIN_WORKLOADS)
+MAIN_HELPER = r'''
+import base64, importlib.util, json, subprocess, sys
+from pathlib import Path
+tree, work, engine, flags, workloads = (Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], json.loads(sys.argv[4]),
+                                        json.loads(sys.argv[5]))
+sys.path.insert(0, str(tree))
+spec = importlib.util.spec_from_file_location('gate_profile', sys.argv[6])
+profile = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(profile)
+MAIN_COUNTS_CODE
+result = {}
+for label, source, stdin in workloads:
+    if not (tree / source).exists():
+        continue
+    out = work / f'main-{label}-{engine}'
+    if not (out / 'module.wasm').exists():
+        subprocess.run([sys.executable, 'uni.py', 'build', source, '--target', 'wasm', *flags, '-o', str(out)],
+                       cwd=tree, check=True, capture_output=True, timeout=600)
+    run = profile.run_main((out / 'module.wasm').read_bytes(), base64.b64decode(stdin),
+                           runtime=tree / 'wasm-runtime.mjs')
+    result.update(main_counts(profile, f'{label} {engine}', run))
+print(json.dumps(result))
+'''
+
+
+def _helper(text):
+    """Helper source with the shared counting code and this checkout's byte weight inlined."""
+    return (text.replace('MAIN_COUNTS_CODE', MAIN_COUNTS)
+            .replace('BYTES_PER_INSTRUCTION', str(BYTES_PER_INSTRUCTION)))
+
+
+def _main_instructions(tree, work, engine, workloads=MAIN_WORKLOADS):
+    """Executed instructions of one whole run of each MAIN_WORKLOADS program (no verify export)."""
+    helper = work / f'main_helper_{engine}.py'
+    helper.write_text(_helper(MAIN_HELPER))
+    encoded = [(label, source, base64.b64encode(stdin).decode()) for label, source, stdin in workloads]
+    result = _run([sys.executable, helper, tree, work, engine, json.dumps(PROGRAM_ENGINES[engine]),
+                   json.dumps(encoded), PROFILER], tree, timeout=1800)
+    return json.loads(result.stdout)
 
 
 NATIVE_PROGRAM_SIZES = ('medium',)
@@ -464,10 +497,9 @@ def probe_native_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=NATIVE_
 
 def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES):
     """Executed Wasm instructions for one whole run of each program on fixed inputs (no timing)."""
-    helper, runner = work / 'programs_helper.py', work / 'programs_runner.mjs'
-    helper.write_text(PROGRAM_HELPER.replace('BYTES_PER_INSTRUCTION', str(BYTES_PER_INSTRUCTION)))
-    runner.write_text(PROGRAM_RUNNER)
-    result = _run([sys.executable, helper, tree, work, runner, ','.join(sizes), json.dumps(PROGRAM_ENGINES),
+    helper = work / 'programs_helper.py'
+    helper.write_text(_helper(PROGRAM_HELPER))
+    result = _run([sys.executable, helper, tree, work, ','.join(sizes), json.dumps(PROGRAM_ENGINES),
                    ','.join(workloads), PROFILER], tree, timeout=3600)
     static = json.loads(result.stdout)
     static.update(probe_native_programs(tree, work, workloads))
@@ -487,10 +519,12 @@ SUITES = {
                      'compiler phase profile, direct and native builds of the compiler workload'),
     'edit-reuse': Suite(FRONTEND + SESSION, probe_edit_reuse,
                         f'persistent session cold/unchanged/leaf-body, {EDIT_LINES} lines'),
-    'direct-wasm': Suite(FRONTEND + DIRECT + CORE, probe_direct_wasm,
-                         'borrowing workload: Direct Wasm guest time and executed instructions'),
-    'clang-wasm': Suite(FRONTEND + C_BACKEND + CORE, probe_clang_wasm,
-                        'borrowing workload: Clang Wasm guest time and executed instructions'),
+    'direct-wasm': Suite(FRONTEND + DIRECT + CORE + MAIN_SOURCES, probe_direct_wasm,
+                         'borrowing workload: Direct Wasm guest time and executed instructions; '
+                         'main runs of MAIN_WORKLOADS'),
+    'clang-wasm': Suite(FRONTEND + C_BACKEND + CORE + MAIN_SOURCES, probe_clang_wasm,
+                        'borrowing workload: Clang Wasm guest time and executed instructions; '
+                        'main runs of MAIN_WORKLOADS'),
     'programs': Suite(PROGRAMS, probe_programs,
                       'program benchmarks, small and medium: Direct and Clang Wasm executed instructions',
                       timed=False),

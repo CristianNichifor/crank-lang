@@ -230,7 +230,8 @@ class BoundedMemoryTests(unittest.TestCase):
     def test_failed_unbudgeted_combined_build_preserves_verified_directory(self):
         out = self.directory / 'combined'
         self.build('clang-debug', self.checked(SCALAR), out, wasm_memory_pages=2)
-        original = {p.name: p.read_bytes() for p in out.iterdir()}
+        snapshot = lambda: {str(p.relative_to(out)): p.read_bytes() if p.is_file() else None for p in out.rglob('*')}
+        original = snapshot()
         run = subprocess.run
 
         def fail_wasm_link(args, **opts):
@@ -241,9 +242,7 @@ class BoundedMemoryTests(unittest.TestCase):
         with patch('backend.subprocess.run', side_effect=fail_wasm_link):
             with self.assertRaises(subprocess.CalledProcessError):
                 clang_build(self.checked('fn main() -> i32 { return 7 }'), out, target='both')
-        self.assertEqual(set(p.name for p in out.iterdir()), set(original))
-        for name, data in original.items():
-            self.assertEqual((out / name).read_bytes(), data, name)
+        self.assertEqual(snapshot(), original)
         self.run_calls(out, 2, [('twice', [4], 8)])
 
     def test_published_bundle_and_sidecars_on_rebuild(self):

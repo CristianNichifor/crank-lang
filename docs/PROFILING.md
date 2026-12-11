@@ -53,8 +53,10 @@ installed, each function's share of instructions (sampled, so approximate).
 Anything the machine cannot measure is listed under `unavailable`.
 
 Per-function executed Wasm instructions (Direct and Clang Wasm, exact) are
-measured by `wasm_instruction_profile.py` for an exported function taking a
-round count; it is not yet wired into `uni.py profile`.
+measured by `wasm_instruction_profile.py`, either for an exported function
+taking a round count or, with `--main [--input FILE]`, for one whole run of
+`main` with the given stdin (start-up included, like the native count). It
+is not yet wired into `uni.py profile`.
 
 ## Compiler: `profile --compiler file.uni [--memory]`
 
