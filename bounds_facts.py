@@ -1,9 +1,10 @@
 """Range facts shared by the C and Direct Wasm emitters.
 
 A fact (view, index, k) says `index + k < view.len` holds at the current
-point of emission; (("limit", L), index, 0) says `index < L`, which proves
-reads of fixed arrays of at least L elements. Facts come from dominating
-guards:
+point of emission (k = -1 for `index <= view.len`); (("limit", L), index, 0)
+says `index < L`, which proves reads of fixed arrays of at least L elements,
+and (("lower", L), index, 0) says `index >= L`, which rules out the wrap of
+`index - c` for c <= L. Facts come from dominating guards and lengths:
 
 - a while condition holds at the start of each body iteration;
 - an if condition holds in its then-branch and fails in its else-branch;
@@ -13,7 +14,9 @@ guards:
 - the right operand of `a and b` runs only when `a` held, and of
   `a or b` only when `a` failed;
 - a checked read that runs on every path of a statement passed its check;
-- `i += k` and `i -= k` move the slack of facts about `i`.
+- `i += k` and `i -= k` move the slack of facts about `i`;
+- `mut i = s.len` gives `i <= s.len`, and an upper bound survives a
+  statement that only lowers `i` by checked usize subtractions.
 
 Only stable views count: immutable slice bindings whose length cannot
 change while the function runs. A fact is dropped before any statement
@@ -123,16 +126,31 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         # `low < high` (strict) or `low <= high`.
         slack = 0 if strict else 1
         index = offset_index(low)
-        if index is not None and view_length(high) and index[1] >= slack:
+        if index is not None and view_length(high):
+            # `i <= s.len` gives k = -1, which proves `s[i - c]` once i >= c.
             return {(high.children[0].attrs["binding"], index[0], index[1] - slack)}
+        found = set()
+        if usize_name(high):
+            # `L < i` or `j + L < i` with j unsigned: i is at least L + 1.
+            floor = literal(low)
+            if floor is None and index is not None:
+                floor = index[1]
+            if floor is None and low.attrs.get("resolved") is not None and low.attrs["resolved"].name == "usize":
+                floor = 0
+            if floor is not None and floor + 1 - slack > 0:
+                found.add((("lower", floor + 1 - slack), index_key(high), 0))
         if index is not None and literal(high) is not None and literal(high) + slack > index[1]:
             # `i + k < L` bounds `i` itself: a fixed array of at least that
             # many elements needs no check (see proven_array_index).
-            return {(("limit", literal(high) + slack - index[1]), index[0], 0)}
+            return found | {(("limit", literal(high) + slack - index[1]), index[0], 0)}
         span = remaining(high)
         if span is not None and literal(low) is not None and literal(low) >= slack:
-            return {(span[0], span[1], literal(low) - slack)}
-        return set()
+            return found | {(span[0], span[1], literal(low) - slack)}
+        if span is not None and index is not None:
+            # `j + k < s.len - i` with i unsigned: j + i + k < s.len, kept as
+            # (s, j, k, i), which also gives j + k < s.len (see sum_fact).
+            return found | {(span[0], index[0], index[1] - slack, span[1])}
+        return found
 
     facts = set()
     pending = [node]
@@ -154,7 +172,7 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         elif relation == ">=":
             facts |= compare(right, left, False)
     # A later operand of the same condition may still move the index.
-    return {fact for fact in facts if not may_write(node, fact[1])}
+    return {fact for fact in facts if not any(may_write(node, key) for key in fact_keys(fact))}
 
 
 def remaining_alias(node, slice_fields):
@@ -245,35 +263,102 @@ READING_PARENTS = frozenset({"index", "binary", "call", "return", "cast", "if", 
 READING_PREFIXES = frozenset({"-", "!", "not"})
 
 
+def may_write_wide_use(item, parent):
+    """Whether one use `item` under `parent` may write it (see may_write_wide)."""
+    if parent is None:
+        return True
+    if parent.kind == "assign":
+        return parent.children[0] is item
+    if parent.kind == "bind":
+        return bool(parent.attrs.get("borrow_alias"))
+    if parent.kind == "prefix":
+        return parent.value not in READING_PREFIXES
+    return parent.kind not in READING_PARENTS
+
+
 def may_write_wide(node, binding):
     """Whether `binding` (a fact key) appears in `node` anywhere but as a plain read.
 
     Wider than may_write: a let initializer, an assignment's right side and
     a by-value call argument also only read. Unknown parents count as writes."""
-    def is_write(item, parent):
-        if parent is None:
-            return True
-        if parent.kind == "assign":
-            return parent.children[0] is item
-        if parent.kind == "bind":
-            return bool(parent.attrs.get("borrow_alias"))
-        if parent.kind == "prefix":
-            return parent.value not in READING_PREFIXES
-        return parent.kind not in READING_PARENTS
-    return _writes(node, binding, is_write)
+    return _writes(node, binding, may_write_wide_use)
 
 
-def breaks_out(body):
-    """Whether a break in `body` can leave the loop that owns it."""
+def descriptor_untouched(fn, binding):
+    """Whether every use of the slice `binding` in `fn` is an element access or `.len`.
+
+    Then its descriptor never changes during the call, even for a mutable
+    parameter, whose elements alone may be written."""
+    pending = [(node, None) for node in fn.children]
+    while pending:
+        item, parent = pending.pop()
+        if item.kind == "name" and item.attrs.get("binding") == binding:
+            if not (parent is not None and parent.children and parent.children[0] is item
+                    and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
+                return False
+        pending.extend((child, item) for child in expression_children(item))
+        pending.extend((child, item) for child in item.attrs.get("body", ()))
+        pending.extend((child, item) for child in item.attrs.get("else", ()))
+    return True
+
+
+def continues(body):
+    """Whether a continue in `body` can reach the loop that owns it."""
     pending = list(body)
     while pending:
         item = pending.pop()
-        if item.kind == "break":
+        if item.kind == "continue":
             return True
         if item.kind in {"while", "for"}:
             continue
         pending.extend(item.attrs.get("body", ()))
         pending.extend(item.attrs.get("else", ()))
+    return False
+
+
+def loop_invariant_facts(loop, entry, body_end, may_write_index):
+    """Length facts on an index the while `loop` writes that hold after it.
+
+    The condition is tested after entry and after each run of the body to
+    its end; without break or continue nothing else reaches it. When
+    `(s, i, a)` holds at entry and `(s, i, b)` at the body's end, `(s, i,
+    min(a, b))` holds at every test, so also past the loop. A condition
+    that may write `i` proves nothing."""
+    body = loop.attrs.get("body") or ()
+    if breaks_out(body) or continues(body):
+        return frozenset()
+    condition = loop.children[0]
+
+    def best(facts):
+        found = {}
+        for fact in facts:
+            if len(fact) != 3 or isinstance(fact[0], tuple):
+                continue
+            key = (fact[0], fact[1])
+            found[key] = max(found.get(key, fact[2]), fact[2])
+        return found
+    at_end = best(body_end)
+    result = set()
+    for (view, key), slack in best(entry).items():
+        if (view, key) in at_end and may_write_index(loop, key) and not may_write_index(condition, key):
+            result.add((view, key, min(slack, at_end[(view, key)])))
+    return frozenset(result)
+
+
+def breaks_out(body, label=None):
+    """Whether a break in `body` can leave the loop that owns it, labelled `label`.
+
+    An unlabelled break inside a nested loop leaves only that loop."""
+    pending = [(item, False) for item in body]
+    while pending:
+        item, nested = pending.pop()
+        if item.kind == "break" and (item.value == label if item.value is not None else not nested):
+            return True
+        if item.kind in {"while", "for"}:
+            if label is None: continue
+            nested = True
+        pending.extend((child, nested) for child in item.attrs.get("body", ()))
+        pending.extend((child, nested) for child in item.attrs.get("else", ()))
     return False
 
 
@@ -298,12 +383,100 @@ def offset_name(index):
     return name, offset, key
 
 
+def fact_keys(fact):
+    """The index keys `fact` rests on: its index, and for a sum fact the second addend."""
+    return fact[1:2] + fact[3:]
+
+
+def fact_written(fact, node, may_write_index):
+    """Whether `node` may write a key `fact` rests on."""
+    return any(may_write_index(node, key) for key in fact_keys(fact))
+
+
+def fact_survives(fact, node, may_write_index, address_taken):
+    """Whether `fact` still holds after `node`.
+
+    Each key must stay unwritten, or, for an upper bound, only be lowered
+    (see only_lowers)."""
+    return all(not may_write_index(node, key)
+               or (not is_floor(fact) and only_lowers(node, key, address_taken))
+               for key in fact_keys(fact))
+
+
+def sum_fact(node, proven):
+    """(view, x, k) when `node` sets x to `a + b` under a sum fact (view, a, k, b).
+
+    From `a + b + k < view.len`, the new x satisfies `x + k < view.len`;
+    the addition is checked, so a wrapped sum traps first."""
+    if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
+        target, value = node.attrs["binding"], node.children[0]
+    elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
+        target, value = node.children[0].attrs.get("binding"), node.children[1]
+    else:
+        return None
+    if target is None or value.kind != "binary" or value.value != "+":
+        return None
+    keys = [index_key(item) for item in value.children]
+    if None in keys or target in keys:
+        return None
+    for fact in proven:
+        if len(fact) > 3 and {fact[1], fact[3]} == set(keys):
+            return fact[0], target, fact[2]
+    return None
+
+
+def is_floor(fact):
+    """Whether `fact` is a lower bound `index >= L`."""
+    return isinstance(fact[0], tuple) and fact[0][0] == "lower"
+
+
+def only_lowers(node, key, address_taken):
+    """Whether every write of the usize name `key` in `node` is a checked `key -= x`.
+
+    A usize subtraction either lowers the value or traps, so an upper
+    bound on `key` (a length or limit fact) survives `node`."""
+    if isinstance(key, tuple) or key in address_taken:
+        return False
+
+    def is_write(item, parent):
+        if (parent is not None and parent.kind == "assign" and parent.value == "-="
+                and parent.children[0] is item and item.attrs.get("resolved") is not None
+                and item.attrs["resolved"].name == "usize"):
+            return False
+        return may_write_wide_use(item, parent)
+    return not _writes(node, key, is_write)
+
+
+def length_fact(node, views):
+    """(view, i, -1) when `node` is `mut i = s.len` or `i = s.len` over a stable view."""
+    if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
+        target, value = node.attrs["binding"], node.children[0]
+    elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
+        target, value = node.children[0].attrs.get("binding"), node.children[1]
+    else:
+        return None
+    if (target is None or value.kind != "member" or value.value != "len" or value.children[0].kind != "name"
+            or value.children[0].attrs.get("binding") not in views):
+        return None
+    return value.children[0].attrs["binding"], target, -1
+
+
 def view_index_proven(proven, view, index):
-    """(name node, k) when a fact puts `index` (`i` or `i + k`) below `view`'s length.
+    """(name node, k) when a fact puts `index` (`i`, `i + k` or `i - c`) below `view`'s length.
 
     The fact is `i + j < view.len` with `j >= k`, so `i + k` neither
-    overflows nor reaches the length."""
+    overflows nor reaches the length. For `i - c` (k = -c) a fact
+    `i >= L` with L >= c also rules out the wrap of the subtraction."""
     if not proven:
+        return None
+    if (index.kind == "binary" and index.value == "-" and index.children[1].kind == "literal"
+            and type(index.children[1].value) is int and index.children[1].value > 0):
+        name, drop = index.children[0], index.children[1].value
+        key = index_key(name) if name.kind in {"name", "member"} else None
+        if (key is not None
+                and any(is_floor(fact) and fact[0][1] >= drop and fact[1] == key for fact in proven)
+                and any(fact[0] == view and fact[1] == key and fact[2] >= -drop for fact in proven)):
+            return name, -drop
         return None
     parsed = offset_name(index)
     if parsed is None:
@@ -334,14 +507,16 @@ def exact_step(n, proven):
     """True when `n` is `i += k` and a fact makes `i + k` fit a usize.
 
     From `i + j < len` with k <= j + 1, `i + k <= len`, and a length fits
-    its type."""
+    its type. Every length stays below 2**63 (backend_access), so for a
+    view fact k <= j + 2 also fits: `i + k <= len + 1 <= 2**63`."""
     if not (n.kind == "assign" and n.value == "+=" and proven):
         return False
     target, step = n.children
     binding = index_key(target) if target.kind in {"name", "member"} else None
     if binding is None or step.kind != "literal" or type(step.value) is not int:
         return False
-    return any(fact[1] == binding and 0 <= step.value <= fact[2] + 1 for fact in proven)
+    return any(fact[1] == binding and not is_floor(fact)
+               and 0 <= step.value <= fact[2] + (1 if isinstance(fact[0], tuple) else 2) for fact in proven)
 
 
 def stepped_facts(n, proven, address_taken):
@@ -360,15 +535,22 @@ def stepped_facts(n, proven, address_taken):
         return frozenset()
     k = step.value
     facts = set()
-    for view, index, j in proven:
+    for view, index, j, *_ in proven:
         if index != binding:
             continue
-        if isinstance(view, tuple):
+        if isinstance(view, tuple) and view[0] == "lower":
+            # `i >= L` survives a step up and moves down with a step down.
+            if n.value == "+=":
+                facts.add((view, index, j))
+            elif view[1] > k:
+                facts.add((("lower", view[1] - k), index, j))
+        elif isinstance(view, tuple):
             # `i < L` survives a step down, or a zero step.
             if n.value == "-=" or k == 0:
                 facts.add((view, index, j))
         elif n.value == "+=":
-            if j >= k:
+            # j - k = -1 still says something: `i <= len`.
+            if j - k >= -1:
                 facts.add((view, index, j - k))
         else:
             facts.add((view, index, j + k))
@@ -390,7 +572,7 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
     `may_write_index(node, binding)` says whether `node` may write an index."""
     body = n.attrs.get("body") or ()
     otherwise = n.attrs.get("else") or ()
-    if n.kind == "while" and not breaks_out(body):
+    if n.kind == "while" and not breaks_out(body, n.attrs.get("label")):
         # Without a break the loop ends only when its condition fails, and
         # nothing runs between that test and the next statement.
         condition = n.children[0]
@@ -404,13 +586,13 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
         # through no else, or through an else that wrote nothing the facts name.
         learned = refuted_indexes(condition, n, views) | bound_facts(condition, views, remaining, holds=False)
         if otherwise:
-            learned = {fact for fact in learned if not may_write_index(n, fact[1])}
+            learned = {fact for fact in learned if not fact_written(fact, n, may_write_index)}
         return frozenset(kept) | frozenset(learned)
     if otherwise and otherwise[-1].kind in EXITS:
         # Past `if c { ... } else { ...; return }` c held, unless the
         # then-branch wrote the index.
         return frozenset(kept) | frozenset(fact for fact in bound_facts(condition, views, remaining)
-                                           if not may_write_index(n, fact[1]))
+                                           if not fact_written(fact, n, may_write_index))
     return frozenset(kept)
 
 
@@ -466,7 +648,7 @@ def result_below_parameters(fn, address_taken):
                     return False
                 return True
             stepped = stepped_facts(statement, proven, address_taken)
-            kept = frozenset(fact for fact in proven if not written(statement, fact[1]))
+            kept = frozenset(fact for fact in proven if not fact_written(fact, statement, written))
             if statement.kind == "if" and not statement.attrs.get("match_scope"):
                 if not walk(statement.attrs.get("body") or (), kept | branch_facts(statement, views, {}, True), view):
                     return False

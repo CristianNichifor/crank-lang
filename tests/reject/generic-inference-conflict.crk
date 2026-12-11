@@ -1,0 +1,7 @@
+// expect: E361
+fn add(comptime T: Type, a: T, b: T) -> T { return a + b }
+fn main() {
+    let a: i64 = 1
+    let b: i32 = 2
+    print(add(a, b))
+}

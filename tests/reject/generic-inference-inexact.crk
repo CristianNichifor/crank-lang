@@ -1,0 +1,10 @@
+// expect: E360
+fn count(comptime T: Type, items: []T) -> usize {
+    mut n: usize = 0
+    for item in items { n = n + 1 }
+    return n
+}
+fn main() {
+    let xs = [3]u8 {4, 5, 6}
+    print(count(xs))
+}

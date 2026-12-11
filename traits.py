@@ -538,7 +538,8 @@ def lower_for(checker, n, ty):
     loop = Node("while", token, children=[call("has_item", name())],
                 attrs={"body": [item, step, *n.attrs["body"]], **({} if n.attrs["mutable"] else {"iteration_root": root})})
     checker.stmt(start)
-    n.kind, n.value, n.children, n.attrs = "while", None, loop.children, {**loop.attrs, "cursor_bind": start}
+    n.kind, n.value, n.children, n.attrs = "while", None, loop.children, {**loop.attrs, "cursor_bind": start,
+                                                     **({"label": n.attrs["label"]} if "label" in n.attrs else {})}
     checker.stmt(n)
 
 
@@ -628,7 +629,11 @@ def instance_call(checker, n, fn, args):
     """
     from frontend import type_operand
     params = fn.attrs["params"]
-    if len(params) != len(args): checker.fail("E108", f"{fn.value} expects {len(params)} arguments, found {len(args)}", n)
+    if len(params) != len(args):
+        if len(args) == sum(not p.attrs["comptime"] for p in params):
+            checker.fail("E360", f"{checker.function_display(fn.value)} walks a comptime type with for mut, so its comptime arguments are not inferred", n,
+                         "Write the comptime arguments.")
+        checker.fail("E108", f"{fn.value} expects {len(params)} arguments, found {len(args)}", n)
     mapping = {}
     for param, arg in zip(params, args):
         if not param.attrs["comptime"]: continue

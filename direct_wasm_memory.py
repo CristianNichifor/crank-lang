@@ -13,7 +13,8 @@ from liveness import expression_children
 from bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
-                          call_result_facts, callee_result_bounds, call_index_proven)
+                          call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
+                          length_fact, sum_fact, descriptor_untouched, loop_invariant_facts)
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
@@ -496,6 +497,15 @@ class MemoryEmitter(FunctionEmitter):
                 address = self.slot(ty)
                 self.env[p.value] = address
                 self.setup += self.write(address, local_get(i), ty)
+                if (ty.name == "slice" and not p.attrs.get("readonly") and not self.owns(ty)
+                        and p.attrs["binding"] in loop_slices and p.attrs["binding"] not in self.address_taken
+                        and descriptor_untouched(fn, p.attrs["binding"])):
+                    # Only element accesses and `.len` use the binding, so the
+                    # copied descriptor never changes: hold its fields in locals.
+                    data, length = self.local(Ty("u32")), self.local(Ty("usize"))
+                    self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
+                    self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+                    self.slice_fields[p.attrs["binding"]] = (data, length)
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
@@ -1156,7 +1166,9 @@ class MemoryEmitter(FunctionEmitter):
         # The body starts right after the condition held; facts stay until a
         # statement may write the index (see statement).
         if self.pending_loop_facts is not None and self.pending_loop_facts[0] is node:
-            self.proven |= self.pending_loop_facts[1]
+            # A new set: statement() keeps the one saved before the loop, so
+            # an in-place union would leak these facts past it.
+            self.proven = self.proven | self.pending_loop_facts[1]
             self.pending_loop_facts = None
         return code
 
@@ -1446,19 +1458,21 @@ class MemoryEmitter(FunctionEmitter):
             self.labels.append(None)
             saved = self.proven
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
-                                   if not may_write(right, fact[1])}
+                                   if not fact_written(fact, right, may_write)}
             code += self.expr(right) + OP["else"] + const(0, "i32")
             self.proven = saved
             self.labels.pop()
             return code + OP["end"]
         if n.kind == "binary" and n.value == "or":
             # The right side runs only after the left was false, so index
-            # checks the left always runs have passed.
+            # checks the left always runs have passed and its comparisons failed.
             left, right = n.children
             code = self.expr(left) + OP["if"] + VALTYPE["i32"] + const(1, "i32") + OP["else"]
             self.labels.append(None)
             saved = self.proven
-            self.proven = saved | refuted_indexes(left, n, self.slice_fields)
+            self.proven = (saved | refuted_indexes(left, n, self.slice_fields)
+                           | {fact for fact in bound_facts(left, self.slice_fields, self.remaining, holds=False)
+                              if not fact_written(fact, right, may_write)})
             self.cleanup.push()
             code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
             self.cleanup.pop()
@@ -2676,16 +2690,21 @@ class MemoryEmitter(FunctionEmitter):
     def leave_branch(self, saved):
         self.proven = saved
 
+    def loop_body_end(self, n):
+        self.loop_end_facts = (n, self.proven)
+
     def statement(self, n):
         # `i + k < len` holds and a length fits its type, so the step cannot
         # overflow (see bounds_facts.exact_step).
         self.exact_step = n if exact_step(n, self.proven) else None
+        entry = self.proven
         stepped = stepped_facts(n, self.proven, self.fact_blockers)
         outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
         written = self.may_write_index
-        self.proven = {fact for fact in self.proven if not written(n, fact[1])}
+        # An upper bound survives a statement that only lowers its index.
+        self.proven = {fact for fact in self.proven if fact_survives(fact, n, written, self.fact_blockers)}
         self.remaining = {key: span for key, span in self.remaining.items() if not written(n, span[1])}
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
                                   if not written(n, key[1])}
@@ -2698,12 +2717,19 @@ class MemoryEmitter(FunctionEmitter):
         # An index that was checked on every path through the statement stays
         # below the length until something may write it. A nested statement
         # keeps its own checked reads, so restore the enclosing ones.
-        learned = {fact for fact in self.learned if not written(n, fact[1])}
+        learned = {fact for fact in self.learned if not fact_written(fact, n, written)}
         self.sure_indexes, self.learned = outer_sure, outer_learned
         self.pending_loop_facts, self.element_addresses = None, saved_addresses
         results = call_result_facts(n, self.slice_fields, self.result_below_parameters) if self.slice_fields else set()
         self.proven = set(facts_after_statement(n, saved | learned | stepped | results, self.slice_fields,
                                                 self.remaining, written))
+        length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
+        if length is not None and length[1] not in self.fact_blockers:
+            self.proven.add(length)
+        end = self.__dict__.get("loop_end_facts")
+        if n.kind == "while" and end is not None and end[0] is n:
+            self.proven |= loop_invariant_facts(n, entry, end[1], written)
+        self.loop_end_facts = None
         alias = remaining_alias(n, self.slice_fields)
         if alias is not None:
             self.remaining[n.attrs["binding"]] = alias
@@ -2716,9 +2742,12 @@ class MemoryEmitter(FunctionEmitter):
         parsed = view_index_proven(self.proven, source.attrs.get("binding"), index)
         if parsed is None:
             return None
-        # `index + offset < len` holds, so the checked addition cannot overflow.
+        # `index + offset < len` holds, so the checked addition cannot overflow;
+        # a negative offset comes with a floor that rules out the wrap.
         name, offset = parsed
         code = self.index_value(name)
+        if offset < 0:
+            return code + const(-offset, "i64") + OP["i64.sub"]
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
     @staticmethod
@@ -2798,9 +2827,10 @@ class MemoryEmitter(FunctionEmitter):
             # again but its scope's destroy, which only tests owned pointers.
             return self.destroy(self.bindings[n.attrs["binding"]], n.attrs["type"], disarm=True)
         if k in {"break", "continue"}:
-            return self.emit_unwind(self.loop_depths[-1]) + super().statement(n)
+            depth = next(depth for depth, label in reversed(self.loop_depths) if n.value in {None, label})
+            return self.emit_unwind(depth) + super().statement(n)
         if k in {"while", "for"}:
-            self.loop_depths.append(len(self.cleanup))
+            self.loop_depths.append((len(self.cleanup), n.attrs.get("label")))
             code = self.for_loop(n) if k == "for" else super().statement(n)
             self.loop_depths.pop()
             return code
@@ -3004,10 +3034,10 @@ class MemoryEmitter(FunctionEmitter):
         code += const(0, "i64") + local_set(index)
         # Continue targets a block around the body, then executes the increment.
         code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-        self.labels.extend([(object(), "break"), None])
+        self.labels.extend([("break", n.attrs.get("label")), None])
         code += local_get(index) + local_get(length) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
         code += OP["block"] + BLOCK_VOID
-        self.labels.append((object(), "continue"))
+        self.labels.append(("continue", n.attrs.get("label")))
         previous = self.env.copy()
         address = (self.element(local_get(base), ty, local_get(index)) if fields is None
                    else self.cached_element(fields, ty, local_get(index)))
