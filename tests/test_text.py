@@ -159,7 +159,7 @@ class TextTests(unittest.TestCase):
         setup = 'fn main() -> !void {\n    let s = [1]u8 {65}\n    mut t = try text.from_slice(s)\n    '
         for statement in ['print(t.bytes.len)', 't.bytes[0] = 66', 'let v = t.bytes.view()',
                           'try buffer_push(mut t.bytes, 255)', 'for b in t.bytes { print(b) }',
-                          'let Text {bytes: raw} = move t',
+                          'let text.Text {bytes: raw} = move t',
                           'let u = text.Text {bytes: try buffer(u8, 1)}',
                           'print(t)', 'mut u = try text.from_slice(s) assert(t == u)',
                           'assert(text.from_slice(s) == text.from_slice(s))']:

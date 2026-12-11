@@ -309,11 +309,11 @@ export fn probe() -> i64 {
         base = SET + 'fn main() -> !void {\n    mut s = try set.create(1)\n'
         for body in ['    let m = s.members\n', '    s.members = s.members\n',
                      '    print(s.members)\n',
-                     '    let Set {members: m} = move s\n']:
+                     '    let set.Set {members: m} = move s\n']:
             self.rejected(base + body + '    return\n}\n', {'E206'})
         self.rejected(SET + 'import "core:map"\n'
                             'fn main() -> !void {\n'
-                            '    let s = Set {members: try map.new(bool, 1)}\n'
+                            '    let s = set.Set {members: try map.new(bool, 1)}\n'
                             '    return\n'
                             '}\n', {'E206'})
         self.rejected('import core.set.{duplicate}\nfn main() -> void { return }\n', {'E204'})
