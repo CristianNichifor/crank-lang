@@ -1,0 +1,3 @@
+// expect: E290
+import "core:text" with x
+fn main() {}
