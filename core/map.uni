@@ -18,9 +18,13 @@ type Entry(comptime V: Type) { key_start: usize, key_length: usize, hash: u64, v
 type Bucket(comptime V: Type) { items: Buffer(Entry(V)) }
 
 // Buckets are always a power of two in [1, 1048576].
+// keys comes first so a dropped map releases its key buffer, usually its
+// largest block, before the bucket blocks. Both Wasm allocators reuse the most
+// recently released block that fits, without splitting it, so a large block
+// released last would be taken by the next small request (new's outer buffer).
 export type Map(comptime V: Type) {
-    private buckets: Buffer(Bucket(V)),
     private keys: Buffer(u8),
+    private buckets: Buffer(Bucket(V)),
     // Bytes of keys whose entries were removed; compaction reclaims them.
     private dead_key_bytes: usize,
     private active: usize,
