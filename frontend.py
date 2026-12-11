@@ -277,6 +277,8 @@ def _integer_range(name):
 
 
 _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
+OS_INTRINSIC_MEMBERS = {"args", "env"}
+OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
                           "closure_env_read": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
@@ -1201,6 +1203,15 @@ class Parser:
         if t.text == "test":
             label = self.take()
             if label.kind != "string": raise Fault("E002", "Expected a test name string", label)
+            # test "name" (host: Host) { ... } receives a Host like main; see modules.adapt_entry.
+            params = []
+            if self.accept("("):
+                while self.t.text != ")":
+                    p = self.ident(); self.expect(":")
+                    params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": False, "comptime": False}))
+                    if not self.accept(","): break
+                self.expect(")")
+            if params: return Node("test", t, label.text[1:-1], self.block(), {"params": params})
             return Node("test", t, label.text[1:-1], self.block())
         raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
     def block(self):
@@ -3334,8 +3345,47 @@ class Checker:
         result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
                     tuple(self.substitute(arg, mapping) for arg in ty.args))
         return self.resolve_data_type(result, self.current) if result.args else result
+    def os_call(self, name, args, n):
+        """os.args(host, mut alloc) / os.env(host, mut alloc, name): the Host proves the
+        authority and the allocator owns the result. The Host is checked, then erased
+        from the call, so the backends see the allocator at index 0."""
+        arity = 2 if name == "os.args" else 3
+        if not n.attrs.get("host_erased"):
+            usage = "os.args(host, mut alloc)" if name == "os.args" else "os.env(host, mut alloc, name)"
+            if len(args) != arity: self.fail("E108", f"{name} expects {usage}", n)
+            host = args[0].children[0] if args[0].kind == "prefix" and args[0].value == "ref" else args[0]
+            host_ty = self.expr(host)
+            if host_ty.name == "ref" and host_ty.elem is not None: host_ty = host_ty.elem
+            if re.sub(r"\bm\d+__", "", host_ty.name) != "Host" or not self.capability_type(host_ty):
+                self.fail("E140", f"{name} requires the Host capability as its first argument", args[0],
+                          "Take fn main(host: Host) and pass host.")
+            n.children.remove(args[0])
+            n.attrs["host_erased"] = True
+            args = args[1:]
+        elif len(args) != arity - 1:
+            self.fail("E108", f"{name} expects an allocator" + ("" if name == "os.args" else " and a name"), n)
+        target = args[0]
+        if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
+            self.fail("E172", "Allocation authority must be an explicit mutable direct name", target)
+        source = target.children[0]
+        provider = self.expr(source)
+        if provider.name not in ALLOCATOR_TYPES:
+            self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
+        self.mutable(source, owning_ok=True)
+        target.attrs["allocator_provider_type"] = provider
+        if name == "os.env":
+            key = self.expr(args[1], readonly_slice=True)
+            if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[1])
+        return Ty("error", Ty("buffer", Ty("u8")))
     def call(self, n):
         callee = n.children[0]
+        if callee.kind == "name" and callee.value == "read_stdin" and len(n.children) == 2:
+            # read_stdin(mut alloc): the caller's allocator owns the input.
+            callee.value = "allocator_read_stdin"
+        if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
+                and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
+            # os.args / os.env are qualified host intrinsics; a local named os keeps UFCS.
+            callee = n.children[0] = Node("name", callee.token, "os." + callee.value)
         if callee.kind == "member" and callee.children[0].kind == "name" and not n.attrs.get("force_ufcs"):
             target = callee.children[0]
             owner = target.value
@@ -3474,14 +3524,17 @@ class Checker:
             return Ty("usize") if name == "arena_remaining" else VOID
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
-        if name in {"read_host_file", "write_host_file"}:
+        if name in OS_INTRINSICS:
+            return self.os_call(name, args, n)
+        if name == "read_host_file":
+            self.fail("E204", "read_host_file is removed", n, "Use fs.read_file(files, mut alloc, path) from core.fs.")
+        if name == "write_host_file":
             if not (self.current is not None and self.current.attrs.get("core_module")):
                 self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
-            if len(args) != (1 if name == "read_host_file" else 2):
-                self.fail("E108", f"{name} expects a path" + ("" if name == "read_host_file" else " and a byte slice"), n)
+            if len(args) != 2: self.fail("E108", f"{name} expects a path and a byte slice", n)
             for arg in args:
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
-            return Ty("error", Ty("buffer", Ty("u8")) if name == "read_host_file" else VOID)
+            return Ty("error", VOID)
         if name in {"read_stdin","write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             if name == "write_stderr" and not in_core:
