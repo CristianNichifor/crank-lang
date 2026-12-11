@@ -593,10 +593,14 @@ class CBackend:
             if byte_slices:
                 self.line("#ifndef __wasm__")
                 self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
+                self.line("#endif")
                 # Keys are mostly short: up to 16 bytes compare as two
-                # overlapping words inline instead of calling libc.
+                # overlapping words inline instead of calling memcmp. Wasm
+                # too: a key length known at the call site folds to one load
+                # pair, where a byte loop stays a loop. A wasm32 length fits
+                # its 32-bit size type, as every byte lies in linear memory.
                 self.line(f"if ({out} && {length} != 0) {{")
-                self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; size_t uni_n = (size_t){length};")
+                self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; __SIZE_TYPE__ uni_n = (__SIZE_TYPE__){length};")
                 self.line("    if (uni_n > 16) {")
                 self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
                 self.line("    } else if (uni_n >= 8) {")
@@ -613,7 +617,7 @@ class CBackend:
                 self.line(f"        {out} = uni_p[0] == uni_q[0] && uni_p[uni_n >> 1] == uni_q[uni_n >> 1] && uni_p[uni_n - 1] == uni_q[uni_n - 1];")
                 self.line("    }")
                 self.line("}")
-                self.line("#else")
+                return out
             index = self.fresh("eq")
             self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
             self.indent += 1
@@ -621,8 +625,6 @@ class CBackend:
                                      f"{b}.data[{index}]", right_type.elem)
             self.line(f"{out} = {test};")
             self.indent -= 1; self.line("}")
-            if byte_slices:
-                self.line("#endif")
             return out
         return self.equal(a,b,left_type)
 
