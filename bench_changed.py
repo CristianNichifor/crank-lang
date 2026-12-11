@@ -303,8 +303,14 @@ for workload in sys.argv[6].split(','):
     for engine, flags in engines.items():
         out = work / f'{workload}-{engine}'
         if not (out / 'module.wasm').exists():
-            subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target', 'wasm',
-                            *flags, '-o', str(out)], cwd=tree, check=True, capture_output=True, timeout=600)
+            built = subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target',
+                                    'wasm', *flags, '-o', str(out)], cwd=tree, capture_output=True, timeout=600)
+            # A base that cannot build a workload (broken base, not this change)
+            # has no count to compare, like a workload the base predates.
+            if built.returncode and work.name == 'base':
+                print(f'base cannot build {workload}/{engine}; not compared', file=sys.stderr)
+                continue
+            built.check_returncode()
         binary = (out / 'module.wasm').read_bytes()
         module, blocks, functions = profile.instrument(binary)
         (out / 'instrumented.wasm').write_bytes(module)
@@ -398,8 +404,12 @@ for workload in sys.argv[4].split(','):
     cases = {case.name: case for case in programs.GENERATORS[workload]()}
     out = work / f'{workload}-native'
     if not (out / 'program').exists():
-        subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target', 'native',
-                        '--release', '-o', str(out)], cwd=tree, check=True, capture_output=True, timeout=600)
+        built = subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target',
+                                'native', '--release', '-o', str(out)], cwd=tree, capture_output=True, timeout=600)
+        if built.returncode and work.name == 'base':  # see the Wasm helper
+            print(f'base cannot build {workload}/native; not compared', file=sys.stderr)
+            continue
+        built.check_returncode()
     port = tree / 'benchmarks/programs' / workload / 'main.c'
     c_program = work / f'{workload}-c' / 'program'
     if clang and port.exists() and not c_program.exists():

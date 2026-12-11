@@ -25,8 +25,8 @@ fn parity(data: []u8, start: u32) -> u32 {
     return counts[0] + counts[1]
 }
 
-fn main() -> !void {
-    with IO = IO {} {
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
         let input = try read_stdin()
         print(lines(input, 7), parity(input, 7))
         print(lines(input, 4294967294))
