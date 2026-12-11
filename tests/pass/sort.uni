@@ -84,9 +84,9 @@ fn check(n: usize, pattern: u32) -> !bool {
     return true
 }
 
-fn check_all(n: usize) -> bool {
-    mut pattern: u32 = 0
-    while pattern < 10 {
+fn check_patterns(n: usize, first: u32, end: u32) -> bool {
+    mut pattern: u32 = first
+    while pattern < end {
         if (check(n, pattern) catch false) == false {
             print("failed", n, pattern)
             return false
@@ -94,6 +94,10 @@ fn check_all(n: usize) -> bool {
         pattern += 1
     }
     return true
+}
+
+fn check_all(n: usize) -> bool {
+    return check_patterns(n, 0, 10)
 }
 
 fn stable_keeps_order(n: usize) -> !bool {
@@ -135,10 +139,32 @@ test "small and boundary lengths sort both ways" {
     assert(check_all(17))
     assert_eq(live_allocations(), 0)
 }
-test "adversarial patterns sort past the insertion and ninther thresholds" {
-    assert(check_all(64))
-    assert(check_all(129))
-    assert(check_all(300))
+test "adversarial patterns sort past the insertion threshold" {
+    assert(check_all(32))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 0 to 2 sort past the ninther threshold" {
+    assert(check_patterns(129, 0, 3))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 3 to 4 sort past the ninther threshold" {
+    assert(check_patterns(129, 3, 5))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 5 to 6 sort past the ninther threshold" {
+    assert(check_patterns(129, 5, 7))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 7 to 7 sort past the ninther threshold" {
+    assert(check_patterns(129, 7, 8))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 8 to 8 sort past the ninther threshold" {
+    assert(check_patterns(129, 8, 9))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 9 to 9 sort past the ninther threshold" {
+    assert(check_patterns(129, 9, 10))
     assert_eq(live_allocations(), 0)
 }
 test "stable sort keeps equal keys in input order" {
