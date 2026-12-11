@@ -46,7 +46,7 @@ class RepeatedIndexTests(unittest.TestCase):
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()
-            body = re.search(r'u_function_0\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S).group(1)
+            body = re.search(r'u_function_\w+\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S).group(1)
             self.assertEqual(body.count('uni_index('), 2)
             self.assertEqual(body.count('.data[(uni_u64)(uni_i64)'), 1)
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)

@@ -238,8 +238,11 @@ def main():
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
-    s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",
-                   help="Optional native link-time optimization through LLD (default: none)")
+    s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",
+                   help="Native link-time optimization through LLD (default: auto, which is thin for "
+                        "--release when ld.lld is on PATH and none otherwise); none compiles a release "
+                        "build as one C unit; thin keeps per-module reuse through a persistent ThinLTO "
+                        "backend cache")
     s.add_argument("--wasm-fuse-try-push", action=argparse.BooleanOptionalAction, default=None,
                    help="Immediate try-push fusion; direct Wasm only, default on")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
@@ -344,7 +347,7 @@ def main():
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
                 if args.native_artifact is not None:
                     raise ValueError("--native-artifact requires --target native or both")
-                if args.native_lto != "none":
+                if args.native_lto not in {"auto", "none"}:
                     raise ValueError("--native-lto requires --target native or both")
                 if args.target_cpu is not None:
                     raise ValueError("--target-cpu requires --release and --target native or both")
