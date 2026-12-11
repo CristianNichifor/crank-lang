@@ -1,0 +1,197 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define INPUT_LIMIT (64u * 1024u * 1024u)
+
+static int read_input(uint8_t **data, size_t *size) {
+    size_t capacity = 0;
+    for (;;) {
+        if (*size == capacity) {
+            if (capacity == INPUT_LIMIT) return fgetc(stdin) == EOF && !ferror(stdin) ? 0 : -1;
+            capacity = capacity ? capacity * 2 : 4096;
+            uint8_t *next = realloc(*data, capacity);
+            if (!next) return -1;
+            *data = next;
+        }
+        *size += fread(*data + *size, 1, capacity - *size, stdin);
+        if (ferror(stdin)) return -1;
+        if (feof(stdin)) return 0;
+    }
+}
+
+/* Recursive descent over the input bytes; every function returns -1 on invalid input. */
+struct stats {
+    const uint8_t *data;
+    size_t size, pos;
+    uint64_t objects, arrays, strings, chars, numbers, literals, depth;
+    int64_t sum;
+};
+
+static int space(uint8_t byte) { return byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'; }
+static int digit(uint8_t byte) { return byte >= '0' && byte <= '9'; }
+
+static void skip(struct stats *s) {
+    while (s->pos < s->size && space(s->data[s->pos])) ++s->pos;
+}
+
+static int expect(struct stats *s, uint8_t byte) {
+    if (s->pos >= s->size || s->data[s->pos] != byte) return -1;
+    ++s->pos;
+    return 0;
+}
+
+static int escape(uint8_t byte) {
+    return byte == '"' || byte == '\\' || byte == '/' || byte == 'b' || byte == 'f' || byte == 'n' ||
+           byte == 'r' || byte == 't';
+}
+
+/* Starts at the opening quote. */
+static int string(struct stats *s) {
+    size_t pos = s->pos + 1;
+    uint64_t count = 0;
+    for (;;) {
+        if (pos >= s->size) return -1;
+        uint8_t byte = s->data[pos];
+        if (byte == '"') break;
+        if (byte == '\\') {
+            ++pos;
+            if (pos >= s->size || !escape(s->data[pos])) return -1;
+        } else if (byte < 32 || byte > 126) {
+            return -1;
+        }
+        ++pos;
+        ++count;
+    }
+    s->pos = pos + 1;
+    ++s->strings;
+    s->chars += count;
+    return 0;
+}
+
+static int number(struct stats *s) {
+    size_t pos = s->pos;
+    int negative = s->data[pos] == '-';
+    if (negative) ++pos;
+    size_t start = pos;
+    int64_t n = 0;
+    if (pos < s->size && s->data[pos] == '0') {
+        ++pos;
+    } else {
+        while (pos < s->size && digit(s->data[pos])) {
+            if (pos - start == 18) return -1;
+            n = n * 10 + (s->data[pos] - '0');
+            ++pos;
+        }
+    }
+    if (pos == start) return -1;
+    if (negative) n = -n;
+    if (n > 0 && s->sum > INT64_MAX - n) return -1;
+    if (n < 0 && s->sum < INT64_MIN - n) return -1;
+    s->sum += n;
+    ++s->numbers;
+    s->pos = pos;
+    return 0;
+}
+
+static int enter(struct stats *s, uint64_t depth) {
+    if (depth > 64) return -1;
+    if (depth > s->depth) s->depth = depth;
+    ++s->pos;
+    skip(s);
+    return 0;
+}
+
+/* After a member or element: 1 for a comma, 0 for the closing byte, -1 otherwise. */
+static int separator(struct stats *s, uint8_t close) {
+    skip(s);
+    if (s->pos >= s->size) return -1;
+    uint8_t byte = s->data[s->pos++];
+    if (byte == ',') {
+        skip(s);
+        return 1;
+    }
+    return byte == close ? 0 : -1;
+}
+
+static int value(struct stats *s, uint64_t depth);
+
+static int object(struct stats *s, uint64_t depth) {
+    if (enter(s, depth)) return -1;
+    ++s->objects;
+    if (s->pos < s->size && s->data[s->pos] == '}') {
+        ++s->pos;
+        return 0;
+    }
+    int more = 1;
+    while (more == 1) {
+        if (s->pos >= s->size || s->data[s->pos] != '"' || string(s)) return -1;
+        skip(s);
+        if (expect(s, ':')) return -1;
+        skip(s);
+        if (value(s, depth)) return -1;
+        more = separator(s, '}');
+    }
+    return more;
+}
+
+static int array(struct stats *s, uint64_t depth) {
+    if (enter(s, depth)) return -1;
+    ++s->arrays;
+    if (s->pos < s->size && s->data[s->pos] == ']') {
+        ++s->pos;
+        return 0;
+    }
+    int more = 1;
+    while (more == 1) {
+        if (value(s, depth)) return -1;
+        more = separator(s, ']');
+    }
+    return more;
+}
+
+static int literal(struct stats *s, const char *rest) {
+    ++s->pos;
+    for (; *rest; ++rest)
+        if (expect(s, (uint8_t)*rest)) return -1;
+    ++s->literals;
+    return 0;
+}
+
+static int value(struct stats *s, uint64_t depth) {
+    if (s->pos >= s->size) return -1;
+    uint8_t byte = s->data[s->pos];
+    if (byte == '{') return object(s, depth + 1);
+    if (byte == '[') return array(s, depth + 1);
+    if (byte == '"') return string(s);
+    if (byte == '-' || digit(byte)) return number(s);
+    if (byte == 't') return literal(s, "rue");
+    if (byte == 'n') return literal(s, "ull");
+    if (byte == 'f') return literal(s, "alse");
+    return -1;
+}
+
+int main(void) {
+    uint8_t *data = NULL;
+    size_t size = 0;
+    struct stats s = {0};
+    int failed = read_input(&data, &size);
+    if (!failed) {
+        s.data = data;
+        s.size = size;
+        skip(&s);
+        failed = value(&s, 0);
+        skip(&s);
+        if (s.pos != s.size) failed = 1;
+    }
+    free(data);
+    if (failed) {
+        puts("error");
+        return 1;
+    }
+    printf("objects %llu arrays %llu strings %llu chars %llu numbers %llu sum %lld literals %llu depth %llu\n",
+           (unsigned long long)s.objects, (unsigned long long)s.arrays, (unsigned long long)s.strings,
+           (unsigned long long)s.chars, (unsigned long long)s.numbers, (long long)s.sum,
+           (unsigned long long)s.literals, (unsigned long long)s.depth);
+    return 0;
+}

@@ -23,6 +23,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from native_bounds import NativeBoundsFacts
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
+from float_facts import never_negative, record_binding
 from compiler_profile import phase
 from native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
@@ -156,6 +157,7 @@ class CBackend(NativeBoundsFacts):
         self.lines = []
         self.indent = 0
         self.env = {}
+        self.nonnegative_bindings = set()
         self.caps = []
         self.scopes = CleanupScheduler()
         self.loops = []
@@ -989,27 +991,57 @@ class CBackend(NativeBoundsFacts):
         """Sums in a slice loop that one entry test can prove overflow-free.
 
         A sum qualifies when it is a plain unsigned local whose only uses in
-        the body are `sum += narrow as T` statements outside nested loops,
-        so each iteration adds at most the narrow type's maximum per statement.
+        the body are `sum += narrow as T` or `sum += k` (a positive integer
+        literal) statements outside nested loops, or a local fixed array of
+        such sums incremented by a literal through an index without calls or
+        additions, so each iteration adds at
+        most the narrow type's maximum, or k, per statement. A counter such as
+        `if byte == 10 { count += 1 }` then runs unchecked, which lets Clang
+        vectorize the scan.
         """
         import re
-        if loop.children[0].kind != "slice" or not re.fullmatch(r"u_v_\d+", value): return None
+        # A slice expression or a slice-typed operand: either way the loop
+        # copies the descriptor, so the trip count is fixed at entry.
+        source = loop.children[0]
+        if (source.kind != "slice" and self.ty(source).name != "slice") or not re.fullmatch(r"u_v_\d+", value): return None
         found, spoiled = {}, set()
+        def plain_index(index):
+            """No addition (the wrapped statement would leave it unchecked) and no call."""
+            pending = [index]
+            while pending:
+                item = pending.pop()
+                if item.kind == "call" or (item.kind == "binary" and item.value == "+"): return False
+                if item.kind not in {"name", "literal", "cast", "binary"}: return False
+                pending.extend(item.children)
+            return True
         def candidate(n):
             if n.kind != "assign" or n.value != "+=": return None
             lhs, rhs = n.children
+            if (lhs.kind == "index" and rhs.kind == "literal" and type(rhs.value) is int and rhs.value > 0
+                    and lhs.children[0].kind == "name" and self.ty(lhs.children[0]).name == "array"
+                    and self.ty(rhs) == self.ty(lhs) and self.SUM_BITS.get(self.ty(lhs).name) in (32, 64)
+                    and re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.children[0].value, ""))
+                    and plain_index(lhs.children[1])):
+                # Any element may be the one incremented, so the entry test
+                # bounds the largest element (see the slice loop emitter).
+                for item in lhs.children[1:]: visit(item, False)
+                return ("element", lhs.children[0].value), self.SUM_BITS[self.ty(lhs).name], rhs.value
+            if (lhs.kind == "name" and rhs.kind == "literal" and type(rhs.value) is int and rhs.value > 0
+                    and self.ty(rhs) == self.ty(lhs) and self.SUM_BITS.get(self.ty(lhs).name) in (32, 64)
+                    and re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))):
+                return lhs.value, self.SUM_BITS[self.ty(lhs).name], rhs.value
             if lhs.kind != "name" or rhs.kind != "cast" or len(rhs.children) != 1: return None
             narrow = rhs.children[0]
             wide, small = self.SUM_BITS.get(self.ty(lhs).name), self.SUM_BITS.get(self.ty(narrow).name)
             if narrow.kind != "name" or self.ty(rhs) != self.ty(lhs) or wide not in (32, 64) or not small or small >= wide: return None
             if not re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, "")): return None
-            return lhs.value, wide, small
+            return lhs.value, wide, (1 << small) - 1
         def visit(n, nested):
             hit = None if nested else candidate(n)
             if hit:
-                name, wide, small = hit
+                name, wide, increment = hit
                 limit, step, keys = found.get(name, ((1 << wide) - 1, 0, ()))
-                found[name] = (limit, step + (1 << small) - 1, keys + (id(n),))
+                found[name] = (limit, step + increment, keys + (id(n),))
                 return
             if isinstance(n.value, str): spoiled.add(n.value)
             nested = nested or n.kind in {"while", "for"}
@@ -1021,7 +1053,8 @@ class CBackend(NativeBoundsFacts):
                 elif hasattr(item, "kind") and hasattr(item, "attrs"): visit(item, nested)
         for statement in loop.attrs["body"]: visit(statement, False)
         spoiled.add(loop.value)
-        return {name: plan for name, plan in found.items() if name not in spoiled}
+        return {name: plan for name, plan in found.items()
+                if (name[1] if isinstance(name, tuple) else name) not in spoiled}
     call_count_sums = frozenset()
     def arithmetic(self, op, a, b, ty):
         if self.wrapping_add and op == "+": return f"({a} + {b})"
@@ -1377,7 +1410,8 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"if (!({cond})) uni_trap();")
                 return "0"
             if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
-            self.line(f"if ({values[0]} < 0) uni_trap();")
+            if not never_negative(args[0], self.nonnegative_bindings):
+                self.line(f"if ({values[0]} < 0) uni_trap();")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         foreign = name in self.foreign_functions
         fn = self.foreign_functions[name] if foreign else self.ir.functions[name]
@@ -1673,6 +1707,9 @@ class CBackend(NativeBoundsFacts):
             elif self.foreign_functions:
                 self.line("if (uni_foreign_depth) uni_trap();")
         if entering:
+            facts, self.slice_length_facts = getattr(self, "slice_length_facts", ()), ()
+            for expression in facts:
+                self.line(f"UNI_ASSUME({expression}.len <= UNI_OBJECT_SIZE_MAX);")
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous = None
@@ -1810,6 +1847,7 @@ class CBackend(NativeBoundsFacts):
             name = self.fresh(n.value)
             self.line(f"{self.ctype(ty)} {name} = {self.adapt(value,ty if ty.name == 'slice' else self.ty(n.children[0]),ty)};")
             self.env[n.value] = name
+            record_binding(n, self.nonnegative_bindings)
             if owns(ty,self.ir.records):
                 self.scopes.current.add_owner(name, ty)
                 self.clear(value,self.ty(n.children[0]))
@@ -1910,8 +1948,19 @@ class CBackend(NativeBoundsFacts):
             # bounded step, so one entry test proves those additions cannot
             # overflow; the checked loop still runs whenever the test fails.
             length = self.temporary(Ty("usize"), length)
-            proof = " && ".join(f"{length} <= ({limit}ULL - (uni_u64){self.env[name]}) / {step}ULL"
-                                for name, (limit, step, _) in bounded.items())
+            terms = []
+            for name, (limit, step, _) in bounded.items():
+                if isinstance(name, tuple):
+                    # An incremented array element: bound the largest one.
+                    array = self.env[name[1]]
+                    current, k = self.fresh("top"), self.fresh("index")
+                    self.line(f"uni_u64 {current} = 0;")
+                    self.line(f"for (uni_u64 {k}=0; {k}<sizeof(({array}).data)/sizeof(({array}).data[0]); ++{k}) "
+                              f"if ((uni_u64)({array}).data[{k}] > {current}) {current} = (uni_u64)({array}).data[{k}];")
+                else:
+                    current = f"(uni_u64){self.env[name]}"
+                terms.append(f"{length} <= ({limit}ULL - {current}) / {step}ULL")
+            proof = " && ".join(terms)
             self.line(f"if ({proof}) {{"); self.indent += 1
             outer = self.unchecked_sums
             self.unchecked_sums = outer | {key for _, _, keys in bounded.values() for key in keys}
@@ -2070,6 +2119,7 @@ class CBackend(NativeBoundsFacts):
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
                 self.raw_arrays = {}
+                self.nonnegative_bindings = set()
                 self.raw_backings = []
                 if self.region_enabled:
                     from frontend import expression_children
@@ -2100,6 +2150,7 @@ class CBackend(NativeBoundsFacts):
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
+                self.slice_length_facts = [self.env[p.value] for p in fn.attrs["params"] if p.attrs["type"].name == "slice"]
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
                 self.line(signature)

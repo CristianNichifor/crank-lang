@@ -64,7 +64,7 @@ class BoundedSumTests(unittest.TestCase):
                         self.assertEqual(native.stdout, reference.stdout)
 
     def test_proven_branch_adds_without_checks(self):
-        # Only a slice-expression loop gets the entry proof; `for b in s` stays checked.
+        # A slice-expression loop and a loop over a slice operand both get the entry proof.
         source = """module tests.bounded_sums_shapes
 
 fn sliced(data: []u8, start: u64) -> u64 {
@@ -94,14 +94,14 @@ fn main() {
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()
             proof = '<= (18446744073709551615ULL - (uni_u64)'
-            self.assertEqual(emitted.count(proof), 1)
+            self.assertEqual(emitted.count(proof), 2)
             start = emitted.index(proof)
             fallback = emitted.index('} else {', start)
             proven = emitted[start:fallback]
             self.assertNotIn('uni_checked_u64_add', proven)
             self.assertRegex(proven, r'= \(u_v_\d+ \+ u_v_\d+\);')
             self.assertIn('uni_checked_u64_add', emitted[fallback:emitted.index('return', fallback)])
-            # One checked add in the fallback loop, one in `plain`.
+            # One checked add in each fallback loop.
             self.assertEqual(emitted.count('= uni_checked_u64_add('), 2)
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=30)
             self.assertEqual(run.stdout, b'263 263\n18446744073709551615\n')

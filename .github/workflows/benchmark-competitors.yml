@@ -13,7 +13,7 @@ jobs:
   bench:
     name: competitor benchmarks (x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -37,9 +37,9 @@ jobs:
         run: bash scripts/ci_bootstrap.sh
       # Each benchmark step runs even if an earlier one failed, so the summary
       # reports whatever finished.
-      - name: Programs (expressions, packets)
+      - name: Programs (all standard workloads)
         if: ${{ !cancelled() }}
-        timeout-minutes: 12
+        timeout-minutes: 25
         run: |
           python benchmark_programs.py validate --output "$RUNNER_TEMP/bench/programs"
           python benchmark_programs.py measure --output "$RUNNER_TEMP/bench/programs" --samples 5
