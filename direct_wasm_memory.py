@@ -57,12 +57,12 @@ WORD_COPIES = {1: ("i32.load8_u", "i32.store8"), 2: ("i32.load16_u", "i32.store1
                4: ("i32.load", "i32.store"), 8: ("i64.load", "i64.store")}
 
 
-def zero_stores(address, size):
+def zero_stores(address, size, limit=INLINE_ZERO_BYTES):
     """Stores clearing `size` bytes at a local plus constant offsets, or None.
 
     Only an address that is one local.get followed by constant additions is
     accepted: it is free of effects, so it can be repeated for every store."""
-    if size > INLINE_ZERO_BYTES:
+    if size > limit:
         return None
     try:
         instructions = decode(address)
@@ -399,6 +399,24 @@ class MemoryEmitter(FunctionEmitter):
                     self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
                     self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
                     self.slice_fields[p.attrs["binding"]] = (data, length)
+            elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
+                    and not self.owns(ty) and p.attrs["binding"] not in self.address_taken):
+                # An immutable aggregate argument arrives as the address of a
+                # caller temporary (a snapshot, call result or literal slot)
+                # that nothing rewrites while the caller is suspended in this
+                # call, and this function cannot assign the parameter: read
+                # it where it lies instead of copying it into the frame.
+                self.env[p.value] = local_get(i)
+            elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
+                    and self.owns(ty)):
+                # An owned argument arrives in a slot the caller has handed
+                # over (its staged owner is dropped, or the slot is a snapshot
+                # of a cleared source) and never reads again: own it there.
+                # Taking its address (move, mut) reaches memory either way.
+                address = local_get(i)
+                self.env[p.value] = address
+                self.cleanup.current.add_owner(address, ty)
+                self.bindings[p.attrs["binding"]] = address
             else:
                 # Slice descriptors copy even for mutable parameters; their data
                 # pointer still refers to the caller's backing storage.
@@ -498,6 +516,16 @@ class MemoryEmitter(FunctionEmitter):
         snapshot = self.slot(ty)
         return self.write(snapshot, address, ty) + snapshot
 
+    def scratch_address(self, which):
+        """One of two i32 scratch locals for self-contained sequences.
+
+        Each use sets the local and reads it back before any other code runs,
+        so every sequence in the function can share the same two locals."""
+        scratch = self.__dict__.setdefault("move_scratch", [])
+        while len(scratch) <= which:
+            scratch.append(self.local(Ty("u32")))
+        return scratch[which]
+
     def zero(self, address, ty, stores=False):
         size = self.layout(ty).size
         code = zero_stores(address, size) if stores else None
@@ -505,17 +533,55 @@ class MemoryEmitter(FunctionEmitter):
             return code
         return address + const(0, "i32") + const(size, "i32") + memory_fill()
 
+    def zero_around(self, address, ty, start, length):
+        """Clear every byte of `ty` at `address` outside [start, start + length).
+
+        The caller writes that range in full, so only the bytes around it need
+        clearing; each gap is cleared with stores when it is small enough,
+        otherwise the whole value is cleared once."""
+        size = self.layout(ty).size
+        code = b""
+        for offset, gap in ((0, start), (start + length, size - start - length)):
+            if gap <= 0:
+                continue
+            part = zero_stores(add_offset(address, offset), gap)
+            if part is None:
+                return self.zero(address, ty, stores=True)
+            code += part
+        return code
+
+    def zero_except(self, address, ty, written):
+        """Stores clearing every byte of `ty` at `address` outside `written`, or None.
+
+        `written` lists (start, length) ranges the caller stores in full on
+        the same path, so together the stores define every byte of the value
+        and no memory.fill is needed, whatever the value's size."""
+        size, cursor, code = self.layout(ty).size, 0, b""
+        for start, length in sorted(written) + [(size, 0)]:
+            if start < cursor:
+                return None
+            if start > cursor:
+                part = zero_stores(add_offset(address, cursor), start - cursor, limit=size)
+                if part is None:
+                    return None
+                code += part
+            cursor = start + length
+        return code
+
     def write_success(self, result, ty, payload):
         # Evaluate before touching the destination: the expression can call,
         # propagate an error, or depend on a value that cleanup will mutate.
         if ty.elem == VOID:
             return payload + self.zero(result, ty, stores=True)
-        value = add_offset(result, self.layout(ty).offset("value"))
+        offset = self.layout(ty).offset("value")
+        value = add_offset(result, offset)
+        # The value store or copy below writes every byte of its field.
+        clear = self.zero_around(result, ty, offset, self.layout(ty.elem).size)
         if len(payload) == 2 and payload[0] == LOCAL_GET:
             # A bare local read has no effects and nothing here writes locals.
-            return self.zero(result, ty, stores=True) + self.write(value, payload, ty.elem)
+            return clear + self.write(value, payload, ty.elem)
         code, slot = self.capture(payload, ty.elem)
-        return code + self.zero(result, ty, stores=True) + self.write(value, local_get(slot), ty.elem)
+        return code + clear + self.write(value, local_get(slot), ty.elem)
 
     def adapt(self, value, source, target):
         """Adapt a pre-evaluated value, preserving recursively typed successes."""
@@ -556,14 +622,129 @@ class MemoryEmitter(FunctionEmitter):
         result = self.slot(ty)
         return self.write_failure(result, ty, message) + result
 
+    def write_returned_error(self, target, message):
+        """Write a failure into the caller's result slot before returning it.
+
+        While a binding is handed over (see hand_over_binding) its value field
+        is that binding, which the unwind after this write still destroys, so
+        only the failed flag and the error before it are written; a failed
+        result's value is never read."""
+        if getattr(self, "handed_over", None) is None:
+            return self.write(local_get(0), self.error_value(target, message), target)
+        prefix = self.layout(target).offset("value")
+        return local_get(0) + self.error_value(target, message) + const(prefix, "i32") + memory_copy()
+
+    def clear_returned_result(self, target):
+        """Clear the caller's result slot before a failure is written into it,
+        leaving a handed-over binding in its value field."""
+        if getattr(self, "handed_over", None) is None:
+            return self.zero(local_get(0), target)
+        return zero_stores(local_get(0), self.layout(target).offset("value"), limit=self.layout(target).size)
+
+    def hand_over_binding(self, n, ty):
+        """Whether bind `n` can live in the value field of the caller's result.
+
+        The binding is a top-level `try allocator_reserve(...)` whose reserve
+        builds its result in the caller's slot, and the function's one return
+        is its last statement, `return move` of that binding: the success is
+        then already in place and the return copies nothing. Every failure
+        path in between writes only the failed flag and error, which lie
+        before the value field."""
+        target = self.fn.attrs["return"]
+        if (self.ires or target.name != "error" or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
+                or getattr(self, "handed_over", None) is not None or n.attrs.get("arena_backing_storage")
+                or not any(statement is n for statement in self.fn.children)):
+            return False
+        init = n.children[0]
+        if not (init.kind == "prefix" and init.value == "try" and init.children[0].kind == "call"
+                and init.attrs.get("resolved") == ty
+                and self.backend.ir.call_parts(init.children[0])[0] in {"allocator_reserve", "arena_reserve"}):
+            return False
+        layout = self.layout(target)
+        if (layout.offset("value") + self.layout(ty).size != layout.size
+                or layout.offset("value") < layout.offset("error") + self.layout(Ty("str")).size):
+            return False
+        returns, pending = [], list(self.fn.children)
+        while pending:
+            node = pending.pop()
+            if node.kind == "return":
+                returns.append(node)
+            pending.extend(expression_children(node))
+            pending.extend(node.attrs.get("body", ()))
+            pending.extend(node.attrs.get("else", ()))
+        last = self.fn.children[-1]
+        if len(returns) != 1 or returns[0] is not last or not last.children:
+            return False
+        moved = last.children[0]
+        return (moved.kind == "prefix" and moved.value == "move" and moved.children[0].kind == "name"
+                and moved.children[0].attrs.get("binding") == n.attrs.get("binding"))
+
+    def reserve_result_slot(self, n, ty):
+        """The caller's result slot when this reserve's binding is handed over,
+        else a fresh frame slot."""
+        if getattr(self, "reserve_destination", None) is n:
+            self.reserve_destination = None
+            return local_get(0)
+        return self.slot(ty)
+
+    def return_handed_over(self, n, ty):
+        """Code returning a handed-over binding, or None for any other return.
+
+        The value already lies in the caller's result: clear the failed flag
+        and error before it and drop the binding's owner, so the unwind does
+        not release what the caller now owns."""
+        handed = getattr(self, "handed_over", None)
+        node = n.children[0] if n.children else None
+        if (handed is None or node is None or not (node.kind == "prefix" and node.value == "move")
+                or node.children[0].kind != "name" or node.children[0].attrs.get("binding") != handed[0]):
+            return None
+        code = zero_stores(local_get(0), self.layout(ty).offset("value"), limit=self.layout(ty).size)
+        if code is None:
+            return None
+        for scope in self.cleanup.scopes:
+            scope.owners[:] = [owner for owner in scope.owners if owner.value != handed[1]]
+        self.handed_over = None
+        return code
+
+    def immutable_bindings(self):
+        """Bindings whose storage nothing writes while they are in scope:
+        immutable lets and parameters whose address is never taken."""
+        found = self.__dict__.get("immutable_binding_set")
+        if found is None:
+            found = {p.attrs["binding"] for p in self.params
+                     if not p.attrs["mutable"] and p.attrs["binding"] not in self.address_taken}
+            pending = list(self.fn.children)
+            while pending:
+                node = pending.pop()
+                if (node.kind == "bind" and not node.attrs.get("mutable") and not node.attrs.get("borrow_alias")
+                        and "binding" in node.attrs and node.attrs["binding"] not in self.address_taken):
+                    found.add(node.attrs["binding"])
+                pending.extend(expression_children(node))
+                pending.extend(node.attrs.get("body", ()))
+                pending.extend(node.attrs.get("else", ()))
+            self.immutable_binding_set = found
+        return found
+
+    def compared_operand(self, n, settled):
+        """The address equality reads for operand `n`.
+
+        A named aggregate is read where it lies when nothing can write it
+        before the comparison: it is the last operand evaluated (`settled`),
+        or an immutable binding."""
+        if n.kind == "name" and is_aggregate(n.attrs["resolved"]):
+            storage = self.name_storage(n.value)
+            if not isinstance(storage, int) and (settled or n.attrs.get("binding") in self.immutable_bindings()):
+                return storage
+        return self.expr(n)
+
     def equal_values(self, left, right, node):
         left_type, right_type = left.attrs["resolved"], right.attrs["resolved"]
-        code = self.expr(left)
-        if left_type.name == "error":
+        code = self.compared_operand(left, False)
+        if left_type.name == "error" and right_type != left_type:
             code += self.expression_as(right, left_type)
             right_type = left_type
         else:
-            code += self.expr(right)
+            code += self.compared_operand(right, True)
         return code + call(self.backend.equality(left_type, right_type, node))
 
     def ires_finish(self, publish, failed):
@@ -678,6 +859,34 @@ class MemoryEmitter(FunctionEmitter):
             prologue += local_tee(self.frame)
         return prologue + global_set(self.backend.stack_global) + self.setup + body
 
+    def adopt_temporary(self, n, ty):
+        """(code, address) binding a fresh owned value where it lies, or None.
+
+        A call result, a try on one, or an aggregate literal lands in a frame
+        slot that only this expression uses; slots are never reused, so the
+        binding can own it instead of a copy, and the temporary's owner (with
+        the zeroing its release needed) goes away."""
+        if not self.owns(ty) or n.attrs["resolved"] != ty:
+            return None
+        if not (n.kind in {"call", "record", "array"}
+                or (n.kind == "prefix" and n.value == "try" and n.children[0].kind == "call")):
+            return None
+        scope = self.cleanup.current
+        mark = scope.mark()
+        code = self.expr(n)
+        value = scope.owners[mark].value if len(scope.owners) == mark + 1 else None
+        if (scope is self.cleanup.current and value is not None and scope.owners[mark].temporary
+                and scope.owners[mark].ty == ty and len(value) == 2 and value[0] == LOCAL_GET):
+            del scope.owners[mark]
+            self.adopted_where_it_lies = True
+            # expr tees the address; the binding keeps that local.
+            return code + OP["drop"], value
+        self.adopted_where_it_lies = False
+        # Not a lone temporary: copy it into a slot of its own, as transfer does.
+        address = self.slot(ty)
+        code, original = self.tee(address + code, ty)
+        return code + self.store_value(ty) + self.clear(local_get(original), ty), address
+
     def capture(self, code, ty):
         index = self.local(ty)
         return code + local_set(index), index
@@ -746,10 +955,36 @@ class MemoryEmitter(FunctionEmitter):
         return held
 
     def clear(self, address, ty):
-        return self.zero(address, ty) if self.owns(ty) else b""
+        if not self.owns(ty):
+            return b""
+        # A moved-from place is not read again before it is rewritten whole,
+        # except by its scope's destroy: clear only the words that destroy
+        # reads when they are known without a tag.
+        disarmed = self.disarm_stores(address, ty) if zero_stores(address, 0) is not None else None
+        return self.zero(address, ty) if disarmed is None else disarmed
+
+    def disarm_stores(self, address, ty):
+        """Stores clearing the owned pointers and lengths destroy reads, or None."""
+        code = b""
+        for action in self.backend.destruction.plan(ty).actions:
+            if isinstance(action, ReleaseArena):
+                code += address + const(0, "i64") + store(Ty("u64"))
+            elif isinstance(action, ReleaseBuffer):
+                layout = self.layout(ty)
+                code += address + const(0, "i32") + store(Ty("u32"), layout.offset("data"))
+                code += address + const(0, "i64") + store(Ty("usize"), layout.offset("len"))
+            elif isinstance(action, DestroyField):
+                part = self.disarm_stores(add_offset(address, self.layout(ty).offset("f_" + action.name)), action.plan.ty)
+                if part is None:
+                    return None
+                code += part
+            elif not isinstance(action, ForEachBuffer):
+                return None
+        return code
 
     def release_temporaries(self, mark):
-        return b"".join(self.destroy(owner.value, owner.ty)
+        # A released temporary's slot is never read again: no zeroing.
+        return b"".join(self.destroy(owner.value, owner.ty, dead=True)
                         for owner in self.cleanup.current.release_temporaries(mark))
 
     def block(self, body):
@@ -784,31 +1019,50 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.release_temporaries(mark)
                 self.env, self.capabilities = previous
             else:
-                code += self.destroy(item.value, item.ty)
+                # Unwinding leaves the owner's scope, so its storage is dead.
+                code += self.destroy(item.value, item.ty, dead=True)
         return code
 
-    def destroy(self, address, ty):
+    def destroy(self, address, ty, dead=False, disarm=False):
+        """Release what `address` owns, then zero it unless `dead`.
+
+        Zeroing lets a later destroy of the same place find nothing to free;
+        storage that is never read again (a scope's owners when it exits, a
+        released temporary) skips it, since its next use rewrites it whole."""
         code = b""
         for action in self.backend.destruction.plan(ty).actions:
             if isinstance(action, ReleaseArena):
                 code += address + load(Ty("u64")) + call(self.backend.allocator.arena_destroy)
-                code += self.zero(address, ty)
+                if disarm:
+                    code += address + const(0, "i64") + store(Ty("u64"))
+                elif not dead:
+                    code += self.zero(address, ty)
             elif isinstance(action, ReleaseBuffer):
-                code += self.data(address, ty) + call(self.backend.allocator.release)
-                code += self.zero(address, ty)
+                # Moved-out and empty buffers hold null data; testing it here
+                # skips a call that release would return from at once.
+                data = self.scratch_address(0)
+                code += self.data(address, ty) + local_tee(data) + OP["if"] + BLOCK_VOID
+                code += local_get(data) + call(self.backend.allocator.release) + OP["end"]
+                if disarm:
+                    # A later destroy reads only the data pointer and, for
+                    # owned elements, the length.
+                    code += address + const(0, "i32") + store(Ty("u32"), self.layout(ty).offset("data"))
+                    code += address + const(0, "i64") + store(Ty("usize"), self.layout(ty).offset("len"))
+                elif not dead:
+                    code += self.zero(address, ty)
             elif isinstance(action, DestroyField):
                 field = add_offset(address, self.layout(ty).offset("f_" + action.name))
-                code += self.destroy(field, action.plan.ty)
+                code += self.destroy(field, action.plan.ty, dead, disarm)
             elif isinstance(action, OnSuccess):
                 code += address + load(Ty("u32"), self.layout(ty).offset("failed")) + OP["i32.eqz"]
                 code += OP["if"] + BLOCK_VOID
-                code += self.destroy(add_offset(address, self.layout(ty).offset("value")), action.payload.ty)
+                code += self.destroy(add_offset(address, self.layout(ty).offset("value")), action.payload.ty, dead, disarm)
                 code += OP["end"]
             elif isinstance(action, OnVariant):
                 code += address + load(Ty("u32")) + const(action.tag, "i32") + OP["i32.eq"]
                 code += OP["if"] + BLOCK_VOID
                 offset = self.layout(ty).offset("payload", "v_" + str(action.tag))
-                code += self.destroy(add_offset(address, offset), action.payload.ty) + OP["end"]
+                code += self.destroy(add_offset(address, offset), action.payload.ty, dead, disarm) + OP["end"]
             elif isinstance(action, ClearTag):
                 code += address + const(0, "i32") + store(Ty("u32"))
             elif isinstance(action, (ForEach, ForEachBuffer)):
@@ -817,7 +1071,12 @@ class MemoryEmitter(FunctionEmitter):
                 code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
                 count = self.length(address, ty) if isinstance(action, ForEachBuffer) else const(action.count, "i64")
                 code += local_get(index) + count + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
-                code += self.destroy(self.element(address, ty, local_get(index)), action.element.ty)
+                # The elements die with the buffer released after this loop.
+                # A disarmed fixed array is destroyed again at scope exit, so
+                # its elements are disarmed too; a buffer's elements are not
+                # visited again once its length is cleared.
+                inline = disarm and isinstance(action, ForEach)
+                code += self.destroy(self.element(address, ty, local_get(index)), action.element.ty, not inline, inline)
                 code += local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
                 code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
         return code
@@ -1062,16 +1321,127 @@ class MemoryEmitter(FunctionEmitter):
             self.cleanup.current.add_owner(local_get(result), ty, temporary=True)
         return code
 
+    def moved_place(self, n):
+        """The place of `move name` for an owned aggregate, or None.
+
+        A consumer that copies the value out and then clears its source can
+        read the binding itself: nothing runs between the copy and the clear,
+        so the snapshot that move otherwise takes is redundant."""
+        if not (n.kind == "prefix" and n.value == "move" and n.children[0].kind == "name"):
+            return None
+        ty = n.attrs["resolved"]
+        if not (is_aggregate(ty) and self.owns(ty)):
+            return None
+        return self.place(n.children[0])
+
     def transfer(self, destination, n, target):
         source = n.attrs["resolved"]
         if not self.owns(target):
             return self.write(destination, self.expression_as(n, target), target)
+        moved = self.moved_place(n)
         if source == target:
-            code, original = self.tee(destination + self.expr(n), source)
+            code, original = self.tee(destination + (self.expr(n) if moved is None else moved), source)
             return code + self.store_value(target) + self.clear(local_get(original), source)
-        code, original = self.capture(self.expr(n), source)
+        code, original = self.capture(self.expr(n) if moved is None else moved, source)
         address = local_get(original)
         return code + self.write(destination, self.adapt(address, source, target), target) + self.clear(address, source)
+
+    def zero_gaps(self, address, ty, written):
+        """Clear the bytes of `ty` at `address` that no (offset, size) range in
+        `written` covers: with stores per gap, or the whole value at once."""
+        size, cursor, gaps = self.layout(ty).size, 0, []
+        for offset, length in sorted(written):
+            if offset > cursor:
+                gaps.append((cursor, offset - cursor))
+            cursor = max(cursor, offset + length)
+        if cursor < size:
+            gaps.append((cursor, size - cursor))
+        code = b""
+        for offset, gap in gaps:
+            part = zero_stores(add_offset(address, offset), gap)
+            if part is None:
+                return self.zero(address, ty, stores=True)
+            code += part
+        return code
+
+    def build_into(self, destination, n, ty):
+        """Code writing literal `n` at `destination` field by field, or None.
+
+        Only for a destination that nothing else in this function reads, such
+        as the caller's result slot: each field is written as its operand is
+        evaluated, in source order, so the literal needs no frame slot and no
+        whole-value copy. Operands that need adaptation or own resources keep
+        the general path, as do niche-tagged enums."""
+        k = n.kind
+        if k not in {"array", "record", "variant"} or n.attrs["resolved"] != ty or self.owns(ty):
+            return None
+        layout = self.layout(ty)
+        written = []
+        if k == "variant":
+            record = self.backend.ir.records[ty.name]
+            if niche_tag(record):
+                return None
+            operands = n.children
+            targets = [record.children[n.attrs["tag"] - 1].attrs["type"]] if operands else []
+            offsets = [layout.offset("payload", "v_" + str(n.attrs["tag"]))] if operands else []
+            written.append((layout.offset("tag"), self.layout(Ty("u32")).size))
+        elif k == "record":
+            operands = list(n.attrs["fields"].values())
+            fields = {f.value: f.attrs["type"] for f in self.backend.ir.records[ty.name].children}
+            targets = [fields[name] for name in n.attrs["fields"]]
+            offsets = [layout.offset("f_" + name) for name in n.attrs["fields"]]
+        else:
+            operands = n.children
+            targets = [ty.elem] * len(operands)
+            offsets = [i * self.layout(ty.elem).size for i in range(len(operands))]
+        if any(operand.attrs["resolved"] != target or self.owns(target)
+               for operand, target in zip(operands, targets)):
+            return None
+        code = self.store_tag(destination, ty, n.attrs["tag"]) if k == "variant" else b""
+        for operand, target, offset in zip(operands, targets, offsets):
+            code += self.write_into(add_offset(destination, offset), operand, target)
+            written.append((offset, self.layout(target).size))
+        return self.zero_gaps(destination, ty, written) + code
+
+    def call_into(self, destination, n, ty):
+        """Code calling `n` with `destination` as its result slot, or None."""
+        if (n.kind != "call" or n.attrs.get("indirect") or n.attrs["resolved"] != ty
+                or not is_aggregate(ty) or self.owns(ty)):
+            return None
+        name, _ = self.backend.ir.call_parts(n)
+        if (name not in self.backend.functions or name not in self.backend.ir.functions
+                or name in self.backend.internal_results or name in IO_INTRINSICS):
+            return None
+        return self.invoke(n, into=destination)
+
+    def write_into(self, destination, n, ty):
+        """Write the value of `n` at a destination nothing else reads.
+
+        Literals are built in place, calls return into it, and a named
+        aggregate is copied from its storage without a snapshot: nothing runs
+        between reading the source and writing the destination."""
+        if is_aggregate(ty) and n.attrs["resolved"] == ty and not self.owns(ty):
+            built = self.build_into(destination, n, ty)
+            if built is None:
+                built = self.call_into(destination, n, ty)
+            if built is not None:
+                return built
+            if n.kind == "name":
+                storage = self.name_storage(n.value)
+                if not isinstance(storage, int):
+                    return self.write(destination, storage, ty)
+            if n.kind == "enum_take":
+                # The payload is copied from the scrutinee without a snapshot;
+                # an unowned payload leaves nothing in the source to clear.
+                source = n.children[0]
+                source_type = source.attrs["resolved"]
+                code, base = self.capture(self.base_place(source), source_type)
+                if not self.tag_known(n):
+                    test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
+                    code += trap_if(test + OP["i32.eqz"])
+                offset = self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"]))
+                return code + self.write(destination, add_offset(local_get(base), offset), ty) + self.clear(local_get(base), source_type)
+        return self.write(destination, self.expr(n), ty)
 
     def return_aggregate(self, node, ty):
         destination = local_get(0)
@@ -1100,6 +1470,23 @@ class MemoryEmitter(FunctionEmitter):
                         return (self.zero(destination, ty, stores=True)
                                 + self.write_static_failure(destination, ty, args[0].value, args[0]))
                     return self.write_failure(destination, ty, self.expr(args[0]))
+        if ty.name == "error" and is_aggregate(ty.elem) and node.attrs["resolved"] == ty.elem:
+            # Success with an aggregate value: write the value field of the
+            # caller's slot directly instead of building a whole result to copy.
+            offset = self.layout(ty).offset("value")
+            value = add_offset(destination, offset)
+            clear = self.zero_around(destination, ty, offset, self.layout(ty.elem).size)
+            moved = self.moved_place(node)
+            if moved is not None:
+                # Nothing runs between reading the binding and clearing it.
+                code, original = self.capture(moved, Ty("u32"))
+                code += clear + self.write(value, local_get(original), ty.elem)
+                return code + self.zero(local_get(original), ty.elem, stores=True)
+            if not self.owns(ty.elem):
+                return clear + self.write_into(value, node, ty.elem)
+        if ty.name != "slice" and node.attrs["resolved"] == ty and not self.owns(ty):
+            # The caller's fresh result slot is not reachable from this frame.
+            return self.write_into(destination, node, ty)
         return self.transfer(destination, node, ty)
 
     def emit_expr(self, n):
@@ -1178,7 +1565,7 @@ class MemoryEmitter(FunctionEmitter):
                     code += self.zero(message, Ty("str"), stores=True)
                     code += message + global_get(data) + store(Ty("u32"), string.offset("data"))
                     code += message + global_get(size) + store(Ty("usize"), string.offset("len"))
-                    code += self.write(local_get(0), self.error_value(target, message), target)
+                    code += self.write_returned_error(target, message)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                 code += OP["end"]
                 if ty == VOID:
@@ -1189,7 +1576,21 @@ class MemoryEmitter(FunctionEmitter):
                 # This try reads the status, and the error only after a
                 # failure, so the push may leave the rest of a success unset.
                 self.status_only_push = source
-            code, original = self.tee(self.expr(source), source_type)
+            scope = self.cleanup.current
+            mark = scope.mark()
+            storage = self.name_storage(source.value) if source.kind == "name" else None
+            if (storage is not None and not isinstance(storage, int) and not self.owns(source_type)
+                    and source.attrs.get("binding") in self.immutable_bindings()):
+                # Nothing writes an immutable binding: test it where it lies.
+                code, original = self.tee(storage, source_type)
+            else:
+                code, original = self.tee(self.expr(source), source_type)
+            # A call's result slot is this expression's own temporary: its
+            # payload can be the value itself, with no snapshot to copy and no
+            # result to zero, once its owner moves from the result to the
+            # payload (expr registers the payload when the try returns it).
+            adopted = (source.kind == "call" and is_aggregate(ty) and len(scope.owners) == mark + 1
+                       and scope.owners[mark].temporary and scope.owners[mark].ty == source_type)
             code += load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
             message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
@@ -1198,10 +1599,13 @@ class MemoryEmitter(FunctionEmitter):
                 part, publish = self.ires_message(message)
                 code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
             else:
-                code += self.write(local_get(0), self.error_value(target, message), target)
+                code += self.write_returned_error(target, message)
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
-            return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
-                    + self.clear(local_get(original), source_type))
+            payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
+            if adopted and scope is self.cleanup.current and len(scope.owners) == mark + 1:
+                del scope.owners[mark]
+                return code + payload
+            return code + self.read(payload, ty) + self.clear(local_get(original), source_type)
         if k == "binary" and n.value == "!=" and self.held_probe(n) is not None:
             # (h catch A) != (h catch B) with A != B is true exactly when h holds a failure.
             return local_get(self.held_probe(n).failed)
@@ -1283,12 +1687,20 @@ class MemoryEmitter(FunctionEmitter):
                 return code + destination
             code, slots = b"", []
             for operand in operands:
-                part, slot = self.capture(self.expr(operand), operand.attrs["resolved"])
+                moved = self.moved_place(operand)
+                if moved is not None:
+                    # The moved binding holds the value until its field is
+                    # written below, which clears it: no snapshot between.
+                    part, slot = self.capture(moved, Ty("u32"))
+                else:
+                    part, slot = self.capture(self.expr(operand), operand.attrs["resolved"])
                 code += part
                 slots.append(slot)
             destination = self.slot(ty)
             # Zero padding/inactive payloads, but equality never reads them.
-            code += self.zero(destination, ty)
+            # Fields or elements that tile the slot leave nothing unwritten.
+            if not (k != "variant" and sum(self.layout(t).size for t in targets) == self.layout(ty).size):
+                code += self.zero(destination, ty)
             if k == "variant":
                 code += self.store_tag(destination, ty, n.attrs["tag"])
             for i, (operand, slot) in enumerate(zip(operands, slots)):
@@ -1408,6 +1820,18 @@ class MemoryEmitter(FunctionEmitter):
             code += capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate)
         return code + OP["else"] + const(0, "i32") + OP["end"]
 
+    def fresh_buffer_clear(self, result, ty, buffer_ty):
+        """Stores clearing a reserved buffer result around its data and capacity.
+
+        The success path stores data and capacity, so these stores leave every
+        other byte (the failed flag, the length, padding) zero and the result is
+        fully written without a memory.fill; the failure path still clears the
+        whole result before writing its error. None when the address is not a
+        plain frame slot."""
+        value, buffer = self.layout(ty).offset("value"), self.layout(buffer_ty)
+        return self.zero_except(result, ty, [(value + buffer.offset("data"), 4),
+                                             (value + buffer.offset("capacity"), self.layout(Ty("usize")).size)])
+
     def write_static_failure(self, result, ty, text, n):
         message, length_bytes = self.backend.intern_string(text, n)
         error = add_offset(result, self.layout(ty).offset("error"))
@@ -1433,7 +1857,14 @@ class MemoryEmitter(FunctionEmitter):
         code, address = self.reuse(self.place(destination), buffer_ty)
         fields = self.scalar_record_fields(item)
         if fields is None:
-            part, offered = self.capture(self.expr(item), element)
+            moved = self.moved_place(item)
+            if moved is not None:
+                # The moved binding holds the value until the element is
+                # written or the value destroyed, and either clears it: no
+                # snapshot is taken in between.
+                part, offered = self.capture(moved, Ty("u32"))
+            else:
+                part, offered = self.capture(self.expr(item), element)
             code += part
             value = local_get(offered)
         else:
@@ -1463,7 +1894,7 @@ class MemoryEmitter(FunctionEmitter):
             if self.ires:
                 code += self.ires_finish(self.ires_static(full, n), const(1, "i32"))
             else:
-                code += self.zero(local_get(0), target)
+                code += self.clear_returned_result(target)
                 code += self.write_static_failure(local_get(0), target, full, n)
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"]
         else:
@@ -1696,8 +2127,8 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + self.data(address, source_ty) + call(self.backend.allocator.release)
         return code + OP["end"] + self.clear(address, source_ty) + result
 
-    def invoke(self, n):
-        code = self.invoke_call(n)
+    def invoke(self, n, into=None):
+        code = self.invoke_call(n, into)
         if not self.param_caches:
             return code
         # The borrow is exclusive: a callee reaches the caller's storage only
@@ -1713,7 +2144,10 @@ class MemoryEmitter(FunctionEmitter):
                           for cache in lent)
         return self.flush_params(lent) + code + reload
 
-    def invoke_call(self, n):
+    def invoke_call(self, n, into=None):
+        """Code calling `n`; an aggregate result lands in a fresh slot whose
+        address is left on the stack, or, given `into`, at that address with
+        nothing left on the stack."""
         if n.attrs.get("indirect"):
             callee, *args = n.children
             return self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
@@ -1762,9 +2196,11 @@ class MemoryEmitter(FunctionEmitter):
             code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
             part, count = self.capture(self.expr(args[2]), Ty("usize"))
             code += part
-            result = self.slot(ty)
+            result = self.reserve_result_slot(n, ty)
             payload = add_offset(result, self.layout(ty).offset("value"))
-            code += self.zero(result, ty)
+            clear = self.fresh_buffer_clear(result, ty, buffer_ty)
+            if clear is None:
+                code += self.zero(result, ty)
             code += local_get(count) + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
             code += local_get(token) + local_get(count) + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_from if name.startswith("allocator_") else self.backend.allocator.arena_allocate)
             code += OP["else"] + const(0, "i32") + OP["end"]
@@ -1772,10 +2208,11 @@ class MemoryEmitter(FunctionEmitter):
             code += local_set(pointer) + local_get(pointer)
             if name.startswith("allocator_"):
                 code += local_get(token) + OP["i64.eqz"] + local_get(count) + OP["i64.eqz"] + OP["i32.and"] + OP["i32.or"]
-            code += OP["if"] + BLOCK_VOID
+            code += OP["if"] + BLOCK_VOID + (clear or b"")
             code += payload + local_get(pointer) + store(Ty("u32"), self.layout(buffer_ty).offset("data"))
             code += payload + local_get(count) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
-            code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+            code += OP["else"] + (b"" if clear is None else self.zero(result, ty))
+            code += self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
         if name == "identity_token":
             return self.backend.emit_identity_token()
@@ -1787,7 +2224,9 @@ class MemoryEmitter(FunctionEmitter):
             code += part
             result = self.slot(ty)
             payload = add_offset(result, self.layout(ty).offset("value"))
-            code += self.zero(result, ty)
+            clear = self.fresh_buffer_clear(result, ty, ty.elem)
+            if clear is None:
+                code += self.zero(result, ty)
             code += local_get(count) + const(CAP, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
             code += local_get(token) + local_get(count) + call(self.backend.allocator.allocate_from if name.startswith("allocator_") else self.backend.allocator.arena_allocate)
             code += OP["else"] + const(0, "i32") + OP["end"]
@@ -1795,10 +2234,11 @@ class MemoryEmitter(FunctionEmitter):
             code += local_set(pointer) + local_get(pointer)
             if name.startswith("allocator_"):
                 code += local_get(token) + OP["i64.eqz"] + local_get(count) + OP["i64.eqz"] + OP["i32.and"] + OP["i32.or"]
-            code += OP["if"] + BLOCK_VOID
+            code += OP["if"] + BLOCK_VOID + (clear or b"")
             code += payload + local_get(pointer) + store(Ty("u32"), self.layout(ty.elem).offset("data"))
             code += payload + local_get(count) + store(Ty("usize"), self.layout(ty.elem).offset("capacity"))
-            code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+            code += OP["else"] + (b"" if clear is None else self.zero(result, ty))
+            code += self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
         if name == "bytebuf_with_capacity":
             return self.make_bytebuf(n, args[0])
@@ -1866,16 +2306,21 @@ class MemoryEmitter(FunctionEmitter):
                         parts[i] = self.adapt(parts[i], step.source_type, step.target_type)
                 elif step.kind == StepKind.INVOKE:
                     internal = name in self.backend.internal_results
-                    result = self.slot(ty) if is_aggregate(ty) and not internal else b""
+                    if into is not None:
+                        result = into
+                    else:
+                        result = self.slot(ty) if is_aggregate(ty) and not internal else b""
                     code = result + b"".join(parts)
                     required = fn.attrs.get("using")
                     if required:
                         code += next(address for cap, address in reversed(self.capabilities) if cap == required)
                     code += call(self.backend.functions[name])
+                    if into is not None:
+                        return code
                     return self.internal_result(n, code, ty) if internal else code + result
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                     self.backend.fail(n, f"unsupported call step {step.kind}")
-        code, values, originals = b"", {}, {}
+        code, values, originals, staged, fresh = b"", {}, {}, {}, {}
         for step in steps:
             i = step.index
             if step.kind == StepKind.READONLY_BORROW:
@@ -1884,6 +2329,8 @@ class MemoryEmitter(FunctionEmitter):
                 code += part
                 originals[i] = values[i] = slot
             elif step.kind in {StepKind.EVALUATE, StepKind.BORROW, StepKind.MUTABLE_PLACE}:
+                scope = self.cleanup.current
+                mark = scope.mark()
                 value = self.argument(n, actuals[i], step)
                 capture_type = (Ty("u32") if params[i].mutable else
                                 step.target_type if step.kind == StepKind.BORROW else step.source_type)
@@ -1894,29 +2341,57 @@ class MemoryEmitter(FunctionEmitter):
                     part, slot = self.capture(value, capture_type)
                     code += part
                     originals[i] = values[i] = slot
+                    owner = scope.owners[mark] if len(scope.owners) == mark + 1 else None
+                    if (step.kind == StepKind.EVALUATE and not params[i].mutable
+                            and scope is self.cleanup.current and owner is not None and owner.temporary
+                            and owner.ty == step.target_type and step.source_type == step.target_type
+                            and (actuals[i].kind in {"call", "record", "array"}
+                                 or (actuals[i].kind == "prefix" and actuals[i].value == "move")
+                                 or (actuals[i].kind == "prefix" and actuals[i].value == "try"
+                                     and actuals[i].children[0].kind == "call"))):
+                        # A fresh owned value (as adopt_temporary binds) lies
+                        # in a slot only this operand uses, under its own
+                        # temporary owner: that owner is the staged one.
+                        fresh[i] = owner
             elif step.kind == StepKind.ADAPT:
                 if not params[i].mutable:
                     value = b"" if values[i] is None else local_get(values[i])
                     part, slot = self.capture(self.adapt(value, step.source_type, step.target_type), step.target_type)
                     code += part
                     values[i] = slot
+            elif step.kind == StepKind.STAGE_OWNER and i in fresh:
+                # Stage the temporary where it lies instead of copying it into
+                # a pending slot and clearing the source.
+                staged[i] = fresh[i]
             elif step.kind == StepKind.STAGE_OWNER:
                 pending = self.slot(step.target_type)
                 code += self.write(pending, local_get(values[i]), step.target_type)
-                self.cleanup.current.add_owner(pending, step.target_type, temporary=True)
+                staged[i] = self.cleanup.current.add_owner(pending, step.target_type, temporary=True)
                 part, values[i] = self.capture(pending, step.target_type)
                 code += part
             elif step.kind == StepKind.CLEAR_SOURCE:
-                code += self.clear(local_get(originals[i]), step.source_type)
+                if not (i in fresh and staged.get(i) is fresh[i]):
+                    code += self.clear(local_get(originals[i]), step.source_type)
             elif step.kind == StepKind.HANDOFF_OWNER:
                 pending = local_get(values[i])
+                owners = self.cleanup.current.owners
+                position = next((at for at, owner in enumerate(owners) if owner is staged.get(i)), None)
+                if position is not None:
+                    # The staged slot is this call's own: the callee takes it
+                    # as it lies once the caller no longer destroys it, so no
+                    # snapshot is copied and no slot is zeroed.
+                    del owners[position]
+                    continue
                 part, values[i] = self.capture(self.read(pending, step.target_type), step.target_type)
                 code += part + self.clear(pending, step.target_type)
             elif step.kind in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                 pass
             elif step.kind == StepKind.INVOKE:
                 internal = name in self.backend.internal_results
-                result = self.slot(ty) if is_aggregate(ty) and not internal else None
+                if into is not None:
+                    result = into
+                else:
+                    result = self.slot(ty) if is_aggregate(ty) and not internal else None
                 if result is not None:
                     code += result
                 code += b"".join(local_get(values[j]) for j in range(len(args)))
@@ -1924,6 +2399,8 @@ class MemoryEmitter(FunctionEmitter):
                 if required:
                     code += next(address for cap, address in reversed(self.capabilities) if cap == required)
                 code += call(self.backend.functions[name])
+                if into is not None:
+                    return code
                 if internal:
                     code = self.internal_result(n, code, ty)
                 if result is not None:
@@ -2074,7 +2551,9 @@ class MemoryEmitter(FunctionEmitter):
     def emit_statement(self, n):
         k = n.kind
         if k == "drop":
-            return self.destroy(self.bindings[n.attrs["binding"]], n.attrs["type"])
+            # Liveness drops a binding after its last use: nothing reads it
+            # again but its scope's destroy, which only tests owned pointers.
+            return self.destroy(self.bindings[n.attrs["binding"]], n.attrs["type"], disarm=True)
         if k in {"break", "continue"}:
             return self.emit_unwind(self.loop_depths[-1]) + super().statement(n)
         if k in {"while", "for"}:
@@ -2141,8 +2620,52 @@ class MemoryEmitter(FunctionEmitter):
                 return code
             if self.held_in_locals(n, ty):
                 return self.hold_result(n, ty)
+            hand_over = self.hand_over_binding(n, ty)
+            if hand_over:
+                self.reserve_destination = n.children[0].children[0]
+            adopted = self.adopt_temporary(n.children[0], ty) if not n.attrs.get("arena_backing_storage") else None
+            if hand_over:
+                # The reserve consumed the destination iff it built in the caller's slot.
+                built_in_place = self.reserve_destination is None
+                self.reserve_destination = None
+                if built_in_place and adopted is not None and self.adopted_where_it_lies:
+                    self.handed_over = (n.attrs["binding"], adopted[1])
+            if adopted is not None:
+                code, address = adopted
+                self.env[n.value] = address
+                self.cleanup.current.add_owner(address, ty)
+                self.bindings[n.attrs["binding"]] = address
+                return code
+            init = n.children[0]
+            if (init.kind == "enum_take" and is_aggregate(ty) and init.attrs.get("resolved") == ty
+                    and not self.owns(ty) and not n.attrs.get("mutable") and not n.attrs.get("arena_backing_storage")
+                    and n.attrs.get("binding") not in self.address_taken
+                    and init.children[0].kind == "name" and not self.owns(init.children[0].attrs["resolved"])
+                    and init.children[0].attrs.get("binding") in self.immutable_bindings()):
+                # The payload of an immutable scrutinee cannot change while
+                # the binding is in scope: bind its address, as element_alias does.
+                source = init.children[0]
+                source_type = source.attrs["resolved"]
+                code, base = self.capture(self.base_place(source), source_type)
+                if not self.tag_known(init):
+                    code += trap_if(local_get(base) + tag_is(self.backend.ir.records, source_type, init.attrs["tag"]) + OP["i32.eqz"])
+                offset = self.layout(source_type).offset("payload", "v_" + str(init.attrs["tag"]))
+                part, pointer = self.capture(add_offset(local_get(base), offset), Ty("u32"))
+                self.env[n.value] = local_get(pointer)
+                return code + part
+            if (init.kind == "slice" and ty.name == "slice" and init.attrs.get("resolved") == ty
+                    and not n.attrs.get("mutable") and not n.attrs.get("arena_backing_storage")):
+                # A subslice descriptor is built in a slot only this
+                # expression uses; the immutable binding keeps it there.
+                code, pointer = self.capture(self.expr(init), Ty("u32"))
+                self.env[n.value] = local_get(pointer)
+                return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
-            code = self.transfer(address, n.children[0], ty)
+            if ty.name != "slice" and not self.owns(ty) and init.attrs.get("resolved") == ty:
+                # A binding's new slot is not reachable from its initializer.
+                code = self.write_into(address, init, ty)
+            else:
+                code = self.transfer(address, init, ty)
             # Generate initializer before shadowing its name.
             self.env[n.value] = address
             if self.owns(ty):
@@ -2178,7 +2701,10 @@ class MemoryEmitter(FunctionEmitter):
             if self.ires:
                 return self.ires_return(n)
             code = b""
-            if n.children:
+            handed = self.return_handed_over(n, ty)
+            if handed is not None:
+                code = handed
+            elif n.children:
                 # Slice results borrow the original backing before the descriptor
                 # is copied out; an array snapshot would die with this frame.
                 if is_aggregate(ty):
