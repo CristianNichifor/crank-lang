@@ -118,7 +118,7 @@ nested in argument expressions and the `using` context), no read-only view of th
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,
 pinned while the record is live and returned only when they borrow read-only
-slice parameters (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
+slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
@@ -156,7 +156,9 @@ borrow. A borrowed parameter cannot be moved out.
 No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
-below. Mutable returned views are not supported.
+below. Mutable returned views are not supported. A function result may be a
+fallible view `![]T` (as `!ref T`): its success view follows the origin rules of
+a `[]T` result, and `try`/`catch` keep those origins; `![]T` stays E120 elsewhere.
 `clone(buffer)` explicitly allocates an independent owner of copyable elements
 and returns `!Buffer(T)`.
 
@@ -250,7 +252,11 @@ may reject valid programs whose safety requires path-sensitive reasoning.
 
 Call-scoped `mut items[index].field` captures the place and checks the index once
 against length. The whole transitive root stays exclusive through later argument
-evaluation and the call; disjoint indices are conservatively overlapping. A callee
+evaluation and the call; disjoint indices are conservatively overlapping. The one
+exception is subslices of a named base, `mut a[0..k]` with `mut a[k..]`: when each
+range's bounds are integer literals, immutable names or `a.len`, and one range's end
+is the other's start (equal names or ordered literals), the checked ranges cannot
+overlap and both may be passed. A callee
 cannot move or replace a borrowed owning field. For a deferred call, lexical binding
 identities are retained at registration, but place, index and bounds evaluate at
 cleanup against the current backing. Intervening growth is allowed; moving a root
