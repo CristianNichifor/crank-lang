@@ -15,8 +15,8 @@ fn render() -> !void using IO {
     return
 }
 
-fn main() -> !void {
-    with IO = IO {} {
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
         try render()
     }
     return

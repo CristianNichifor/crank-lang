@@ -171,6 +171,16 @@ class Origins:
                 return roots
             return set()
         if kind == "call":
+            if node.attrs.get("iteration_advance") and self.enforce:
+                # for mut steps the cursor right after binding the item alias
+                # and before the body runs: advance takes the collection by ref
+                # and only reads it, and no write through the alias has
+                # happened yet, so the read cannot observe a torn state.
+                self.enforce = False
+                try:
+                    return self.call(node, borrowed, exclusive)
+                finally:
+                    self.enforce = True
             return self.call(node, borrowed, exclusive)
         if kind == "binary":
             left = self.expression(node.children[0], borrowed, exclusive)

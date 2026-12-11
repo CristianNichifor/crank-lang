@@ -13,6 +13,7 @@ from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from backend_arena import uses_arena, uses_fixed_regions
+from float_facts import never_negative, record_binding
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
@@ -22,12 +23,13 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
-from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, tee_pairs
+from wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
+                       reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 import wasm_inline
 from native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
 from call_count_sums import module_call_count_additions
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_host_file"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
 
@@ -470,7 +472,7 @@ class DirectWasmBackend:
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
-            self.module.define_function(index, tuple(function.locals), tee_pairs(mask_tests(flatten_or(forward_loads(fold_offsets(function.code))))))
+            self.module.define_function(index, tuple(function.locals), thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(fold_offsets(function.code)))))))))
         for public, name in self.ir.exports.items():
             fn = self.ir.functions[name]
             self.export(public, "uni_" + name, self.functions[name], fn)
@@ -569,6 +571,7 @@ class FunctionEmitter:
         self.params = fn.attrs["params"]
         self.locals = []
         self.env = {p.value: i for i, p in enumerate(self.params)}
+        self.nonnegative_bindings = set()
         self.labels = []
 
     def numeric_in_place(self):
@@ -995,7 +998,9 @@ class FunctionEmitter:
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
-            if name == "sqrt": return code + self.numeric("sqrt", (ty.name,), n)
+            if name == "sqrt":
+                if never_negative(args[0], self.nonnegative_bindings): return code + OP[f"{ty.name}.sqrt"]
+                return code + self.numeric("sqrt", (ty.name,), n)
             if name == "assert_eq":
                 operand_type = args[0].attrs["resolved"].name
                 code += self.numeric("comparison", ("==", "i32" if operand_type == "bool" else operand_type), n)
@@ -1103,6 +1108,7 @@ class FunctionEmitter:
             found = None if n.attrs.get("mutable") else self.value_range(n.children[0])
             slot = self.local(n.attrs["resolved"])
             self.env[n.value] = slot
+            record_binding(n, self.nonnegative_bindings)
             if found is not None:
                 # A fresh local written only here: its range is the initializer's.
                 self.__dict__.setdefault("slot_ranges", {})[slot] = found

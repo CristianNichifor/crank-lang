@@ -1,4 +1,5 @@
 module demo.direct_capabilities
+import core.host.{Host, stdio}
 
 context Counter { count: mut i32 }
 fn next() -> i32 using Counter {
@@ -25,9 +26,9 @@ fn echo() -> !usize using IO {
     try write_stdout(bytes)
     return bytes.len
 }
-fn main() -> !void {
+fn main(host: Host) -> !void {
     print("Scoped counters:", counters(0))
-    with IO = IO {} {
+    with IO = stdio(host) {
         let count = try echo()
         print("\nInput bytes:", count)
     }

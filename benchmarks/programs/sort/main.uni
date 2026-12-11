@@ -1,0 +1,118 @@
+module benchmarks.programs.sort
+
+// LSD radix sort of newline-separated u32 values: four 8-bit passes that
+// ping-pong between the value buffer and a scratch buffer of equal length,
+// then a dedup scan that folds the distinct values into a digest.
+
+// Pieces between LF bytes; a final LF ends the last piece instead of opening one.
+fn piece_count(data: []u8) -> usize {
+    mut count: usize = 0
+    for byte in data {
+        if byte == 10 { count += 1 }
+    }
+    if data.len > 0 and data[data.len - 1] != 10 { count += 1 }
+    return count
+}
+
+// Each piece is 1..10 ASCII digits whose value fits in u32.
+fn parse(data: []u8, values: mut Buffer(u32)) -> !void {
+    mut pos: usize = 0
+    mut at: usize = 0
+    while pos < data.len {
+        let start = pos
+        mut n: u64 = 0
+        while pos < data.len and data[pos] != 10 {
+            let byte = data[pos]
+            if byte < 48 or byte > 57 or pos - start == 10 { return fail("error") }
+            n = n * 10 + ((byte - 48) as u64)
+            pos += 1
+        }
+        if pos == start or n > 4294967295 { return fail("error") }
+        values[at] = n as u32
+        at += 1
+        pos += 1
+    }
+    return
+}
+
+// counts is a fixed array, as in the C twin, so a bucket below 256 needs no
+// bounds check against a run-time length.
+fn radix_pass(source: []u32, target: mut Buffer(u32), shift: u32) {
+    mut counts = [256]usize {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    }
+    for value in source {
+        counts[((value >> shift) & 255) as usize] += 1
+    }
+    mut total: usize = 0
+    mut digit: usize = 0
+    while digit < 256 {
+        let count = counts[digit]
+        counts[digit] = total
+        total += count
+        digit += 1
+    }
+    for value in source {
+        let bucket = ((value >> shift) & 255) as usize
+        target[counts[bucket]] = value
+        counts[bucket] += 1
+    }
+}
+
+fn report(sorted: []u32) {
+    mut distinct: u64 = 0
+    mut digest: u64 = 0
+    mut i: usize = 0
+    while i < sorted.len {
+        let value = sorted[i]
+        if i == 0 or value != sorted[i - 1] {
+            distinct += 1
+            digest = (digest * 31 + (value as u64)) % 1000000007
+        }
+        i += 1
+    }
+    mut low: u32 = 0
+    mut high: u32 = 0
+    if sorted.len > 0 {
+        low = sorted[0]
+        high = sorted[sorted.len - 1]
+    }
+    print("count", sorted.len, "distinct", distinct, "min", low, "max", high, "digest", digest)
+}
+
+fn run() -> !i32 using IO {
+    let input = try read_stdin()
+    let count = piece_count(input)
+    mut values = try buffer(u32, count)
+    try parse(input, mut values)
+    mut scratch = try buffer(u32, count)
+    radix_pass(values, mut scratch, 0)
+    radix_pass(scratch, mut values, 8)
+    radix_pass(values, mut scratch, 16)
+    radix_pass(scratch, mut values, 24)
+    report(values)
+    return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = run() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}

@@ -221,7 +221,7 @@ class Ty:
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
         if self.size == "id": return f"Id({self.elem})"
-        if self.size == "task.Cancel": return "task.Cancel"
+        if self.size in {"task.Cancel", "time.Clock"}: return self.size
         if self.name == "error": return f"!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.name == "fn" and self.size == "own": return f"own fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
@@ -232,9 +232,13 @@ class Ty:
 
 VOID = Ty("void")
 BOOL = Ty("bool")
-# task.Cancel: a u8 at run time (0 running, 1 cancelled, 2 deadline), nominal
-# in the checker, so no integer passes where a token is expected.
-TASK_CANCEL = Ty("u8", None, "task.Cancel")
+# task.Cancel: an i64 at run time, nominal in the checker, so no integer passes
+# where a token is expected. 0 running, 1 cancelled, 2 deadline exceeded; from 4
+# up a deadline still running, read live by task.check: (deadline + 2) * 2 + the
+# raw time.Clock (see task_forms.live_deadline).
+TASK_CANCEL = Ty("i64", None, "task.Cancel")
+# time.Clock: a u8 at run time (0 test clock reading 0, 1 host monotonic), nominal.
+TIME_CLOCK = Ty("u8", None, "time.Clock")
 INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
@@ -320,7 +324,7 @@ NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read",
+                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -1013,6 +1017,12 @@ class Parser:
             self.take(); kind = self.ident().text
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty(f"int.{kind}({element})")
+        if name == "time" and self.accept("."):
+            member = self.ident()
+            if member.text != "Clock":
+                raise Fault("E309", f"time.{member.text} is not a type of this slice", member, "The time type is time.Clock.")
+            _TASK_FORMS_PARSED[0] = True
+            return TIME_CLOCK
         if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
             # namespace.Type, bound by a collection import (docs/COLLECTIONS.md),
             # or T.Item, an associated type of a type parameter.
@@ -1477,6 +1487,8 @@ class Parser:
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():
                 n = self.record_literal(t)
+            elif text == "time" and tokens[self.pos].text == ".":
+                _TASK_FORMS_PARSED[0] = True  # time.* forms lower in task_forms
             elif text == "task_scope" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == "=":
                 scope = self.take(); self.take()
                 init = self.expr(record=False)
@@ -1677,8 +1689,8 @@ class Checker:
             self.fail("E141", f"{self.display(declaration)} is a host capability and cannot be constructed outside core.host", node,
                       "Capabilities descend from the Host argument of main.")
         if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module():
-            self.warnings.append(Diagnostic("W140", "The IO {} literal is deprecated", node.token,
-                                            "Take fn main(host: Host) and bind with IO = stdio(host)."))
+            self.fail("E141", "IO is bound only from a Host: IO = stdio(host)", node,
+                      "Take using IO, or declare fn main(host: Host) and bind with IO = stdio(host).")
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
             self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be constructed here", node,
@@ -2890,6 +2902,8 @@ class Checker:
                 return target
             if TASK_CANCEL in (source, target) and source != target and not n.attrs.get("task_internal"):
                 self.fail("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled", n)
+            if TIME_CLOCK in (source, target) and source != target and not n.attrs.get("task_internal"):
+                self.fail("E103", "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -3517,6 +3531,9 @@ class Checker:
         if name == "identity_token":
             if args: self.fail("E108", "identity_token takes no arguments", n)
             return Ty("u64")
+        if name == "__time_monotonic_ns":
+            if args: self.fail("E108", "__time_monotonic_ns takes no arguments", n)
+            return Ty("i64")
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
@@ -3811,8 +3828,25 @@ def compile_source(source):
         except RecursionError:
             parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
             program = Node("program", parser.tokens[0])
-    checker = Checker(program)
     diagnostics = list(parser.diagnostics)
+    if not diagnostics and re.search(r"\b(?:Host|stdio)\b", source) \
+            and not any(node.kind == "import" for node in program.children):
+        # The prelude (Host, stdio) lives in core.host, so such sources go
+        # through the module loader with the source as an in-memory entry.
+        from modules import ModuleLoader
+        loader = ModuleLoader()
+        from pathlib import Path
+        entry = Path(__file__).resolve().parent / "<source>.uni"
+        loader.inline_sources[entry] = source
+        try:
+            with phase("checking"):
+                program, checker, diagnostics, _ = loader.load(entry)
+        except Fault as error:
+            return program, parser, Checker(program), [error.diagnostic]
+        except RecursionError:
+            return program, parser, Checker(program), [Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t)]
+        return program, parser, checker, diagnostics
+    checker = Checker(program)
     for node in program.children:
         if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))
     if not diagnostics:

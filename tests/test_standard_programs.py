@@ -52,6 +52,15 @@ class StandardProgramTests(unittest.TestCase):
     def test_word_count(self):
         self.check_workload('word-count')
 
+    def test_json(self):
+        self.check_workload('json')
+
+    def test_sort(self):
+        self.check_workload('sort')
+
+    def test_group_by(self):
+        self.check_workload('group-by')
+
 
 if __name__ == '__main__':
     unittest.main()

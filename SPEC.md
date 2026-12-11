@@ -745,14 +745,22 @@ docs/STDLIB-DESIGN.md, branch `docs/design-stdlib`). A token is an affine value
 of a `core.host` type whose fields are private: `Stream { handle: i32,
 rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
 
-- **One root.** `fn main(host: Host)` receives the only `Host`. The entry
+- **One root.** `fn main(host: Host)` (or a root export, below) receives the
+  only `Host`. The entry
   adapter rewrites it during module resolution to `fn main()` with a local
   minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
   backend therefore sees an ordinary record value and behaves identically.
   `main` takes `()` or `(host: Host)`; any other parameter list is E143.
 - **Not exportable.** A token in a parameter of a public C or Wasm export
   (an entry-module `export fn`) is E143; a token in its result, including
-  `!Stream`, is E144. Only `main` receives a `Host`.
+  `!Stream`, is E144. The one exception is a leading `host: Host` on an
+  entry-module export: the host enters exports as it enters `main`, so the
+  same adapter mints it and removes it from the exported signature.
+- **Prelude.** `Host` and `stdio` are in scope in every non-core module
+  without an import (an explicit `import core.host.{Host, stdio}` still
+  works). `core.host` is loaded only when a module names one of them, so
+  import-less sources, including the playground and `compile_source`, can
+  declare `fn main(host: Host)`.
 - **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
   cast (E141), compared (E141), have its fields read (E206) or be stored in
   `Buffer`, array or other element storage (E144).
@@ -768,14 +776,13 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
   `core.host` can fill them, and `stdio(host)` does so from the read right
   of `host.stdin` and the write right of `host.stdout`, so
-  `with IO = stdio(host)` is the only way to bind `IO` without the
-  deprecated literal. The checker type-checks the fields and then erases
+  `with IO = stdio(host)` is the only way to bind `IO`. The checker type-checks the fields and then erases
   them: `read_stdin` and `write_stdout` still use the fixed host imports
   in this slice, so `IO` keeps its empty runtime representation and no
-  backend reads a handle. The literal `IO {}` still compiles, with no
-  fields, and reports warning W140 on stderr from `run`, `test`, `check`
-  and `build`; it does not change the exit status and becomes E141 in a
-  later release. `print` stays capability-free as a diagnostic channel.
+  backend reads a handle. The literal `IO {}` is E141 everywhere outside
+  `core.host`, including `main`, tests and root exports; a test that needs
+  `IO` calls the code through `main` or an export that takes `Host`.
+  `print` stays capability-free as a diagnostic channel.
 - **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
   records with no host call of their own, and programs that do not import
   `core.host` compile as before (`bench_changed.py` count gate against
@@ -1432,12 +1439,41 @@ name here until `base:task` exists as a module (collection roots).
 - Under `fail_fast` a failed task sets the flag, so a later spawn does not
   start and a later `task.check` in the body fails with `task cancelled`
   (rule 1: the body error wins). Under `join_all` the flag stays clear.
-- The token is the cancellation state (0 running, 1 cancelled, 2 deadline).
-  No form sets the deadline state yet: `time.cancel_after` needs the
-  `core:time` clock capability. `task.request_cancel` and
-  `task.scope_under` are not implemented.
+- The token is the cancellation state, an `i64` at run time: 0 running,
+  1 cancelled, 2 deadline exceeded, and from 4 up a deadline still running
+  (`(deadline + 2) * 2 + clock`, deadline clamped to `[0, 2**61]` ns).
+  `time.cancel_after` (below) sets the deadline states.
+  `task.scope_under` is not implemented.
 - A program that names no cancellation form compiles to the same C and
   Direct Wasm as before this slice.
+
+## Clocks and deadlines
+
+Capabilities are explicit: reading the host clock is authority, so it
+descends from the `Host` token like `stdio`.
+
+- `time.Clock` is a copyable nominal token (E103 on a cast to or from it).
+- `time.monotonic(host)` borrows the `Host` and returns the host
+  monotonic clock. `time.monotonic()` without it, or a program with no
+  `Host`, is E309; declare `fn main(host: Host)`.
+- `time.test_clock()` needs no capability; it always reads 0.
+- `time.now(clock)` is monotonic nanoseconds as `i64`.
+- `time.cancel_after(scope, clock, ns)` is a statement at the top level of
+  that scope's block (E309 elsewhere, including a nested block; E300 when
+  the name is not a task scope in lexical scope). A scope takes one
+  deadline: a second `time.cancel_after` on it is E309. Once
+  `now >= start + ns`, a later spawn fails with `deadline exceeded`
+  without running and its tokens read the deadline state.
+- A token taken before the deadline passed carries the deadline, so
+  `task.check` inside a task already running reads that clock and fails
+  with `deadline exceeded` once it is past. A token without a deadline
+  returns before any clock read, and a program with no
+  `time.cancel_after` keeps the check that only tests the state.
+- The native clock is `CLOCK_MONOTONIC` on Linux, macOS, FreeBSD,
+  OpenBSD and NetBSD and `QueryPerformanceCounter` on Windows; Wasm
+  imports `env.monotonic_ns`.
+- `time` is a compiler-known name here until `core:time` exists as a
+  module (collection roots).
 
 ## Static traits
 

@@ -1,5 +1,6 @@
-fn main() -> !void {
-    with IO = IO {} {
+import core.host.{Host, stdio}
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
         try write_stdout([3]u8 { 0, 255, 10 })
     }
     return

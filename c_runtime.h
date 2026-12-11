@@ -32,6 +32,19 @@ typedef unsigned int uni_u32;
 typedef long long uni_i64;
 typedef unsigned long long uni_u64;
 typedef struct { const char *data; uni_u64 len; } uni_str;
+/* A C object spans at most PTRDIFF_MAX bytes and every slice element takes at
+   least one byte, so a slice length never exceeds UNI_OBJECT_SIZE_MAX. Stating
+   it at function entry lets Clang prove offset + k cannot wrap once offset is
+   below the length, dropping those overflow branches. */
+#define UNI_OBJECT_SIZE_MAX 0x7fffffffffffffffULL
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_assume)
+#define UNI_ASSUME(x) __builtin_assume(x)
+#endif
+#endif
+#ifndef UNI_ASSUME
+#define UNI_ASSUME(x) ((void)0)
+#endif
 /* Internal (non-exported) calls return scalar error results without a result
    struct; the message travels through a side slot written only on failure.
    Native returns the value and the flag in two registers. wasm32 would return
@@ -375,6 +388,50 @@ static __attribute__((unused)) int uni_output(const uni_u8 *data, uni_u32 count)
 static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 count) {
     if ((count && fwrite(data,1,count,stderr)!=count) || fflush(stderr)) return -1;
     return 0;
+}
+#endif
+/* time.now of a monotonic clock: nanoseconds from an unspecified origin. */
+#ifdef __wasm__
+__attribute__((import_module("env"), import_name("monotonic_ns")))
+extern uni_i64 uni_host_monotonic_ns(void);
+static inline uni_i64 uni_monotonic_ns(void) { return uni_host_monotonic_ns(); }
+#elif defined(_WIN32) && !defined(UNI_FREESTANDING)
+/* Declared by hand so the runtime does not pull in windows.h; a LARGE_INTEGER
+   is a 64-bit integer in memory. */
+__declspec(dllimport) int __stdcall QueryPerformanceCounter(long long *count);
+__declspec(dllimport) int __stdcall QueryPerformanceFrequency(long long *frequency);
+static inline uni_i64 uni_monotonic_ns(void) {
+    long long count, frequency;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&frequency);
+    /* Split so count * 1e9 does not overflow for long uptimes. */
+    return (uni_i64)(count / frequency) * 1000000000
+         + (uni_i64)((count % frequency) * 1000000000 / frequency);
+}
+#elif !defined(UNI_FREESTANDING)
+#include <time.h>
+#ifndef CLOCK_MONOTONIC /* -std=c11 hides the POSIX declarations */
+extern int clock_gettime(int, struct timespec *);
+#if defined(__APPLE__)
+#define CLOCK_MONOTONIC 6
+#elif defined(__FreeBSD__) || defined(__DragonFly__)
+#define CLOCK_MONOTONIC 4
+#elif defined(__OpenBSD__) || defined(__NetBSD__)
+#define CLOCK_MONOTONIC 3
+#elif defined(__linux__)
+#define CLOCK_MONOTONIC 1
+#else
+#define UNI_CLOCK_C11 /* unknown platform: C11 wall time, not monotonic */
+#endif
+#endif
+static inline uni_i64 uni_monotonic_ns(void) {
+    struct timespec ts;
+#ifdef UNI_CLOCK_C11
+    timespec_get(&ts, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
+    return (uni_i64)ts.tv_sec * 1000000000 + (uni_i64)ts.tv_nsec;
 }
 #endif
 /* Native first slab covers typical inputs in one lazily mapped block, so

@@ -18,7 +18,7 @@ _KNOWN_NODES = frozenset({
 })
 _IO = frozenset({'print', 'write_stdout', 'write_stderr', 'read_host_file', 'write_host_file',
                  'allocator_read_stdin', 'allocator_read_host_file', 'IO'})
-_STATE_OBSERVATION = frozenset({'identity_token', 'live_allocations'})
+_STATE_OBSERVATION = frozenset({'identity_token', 'live_allocations', '__time_monotonic_ns'})
 _ALLOCATE = frozenset({'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator',
                        'system_allocator', 'allocator_reserve',
                        'allocator_bytebuf_with_capacity', 'arena_reserve',

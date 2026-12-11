@@ -1,0 +1,51 @@
+// Section 4: task.request_cancel, in join_all and fail_fast scopes and in
+// conditionals; a never-started handle joins as "task cancelled".
+fn work(n: i64, cancel: task.Cancel) -> !i64 {
+    try task.check(cancel)
+    return n * 2
+}
+fn plain(n: i64) -> i64 {
+    return n + 1
+}
+fn fails(n: i64) -> !i64 {
+    if n > 1 { return fail("input too large") }
+    return n
+}
+fn joined_all(stop: bool) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let cancel = task.cancel_token(tasks)
+        let a = try spawn tasks, work(5, cancel)
+        if stop { task.request_cancel(tasks) }
+        let b = try spawn tasks, plain(10)
+        total = try task.join(move a)
+        try task.check(cancel)
+        total = total + try task.join(move b)
+    }
+    return total
+}
+fn unjoined(stop: bool) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        if stop { task.request_cancel(tasks) }
+        let a = try spawn tasks, plain(3)
+        total = 7
+    }
+    return total
+}
+fn real_error_first() -> !i64 {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, fails(4)
+        task.request_cancel(tasks)
+        let b = try spawn tasks, plain(1)
+    }
+    return 0
+}
+fn main() -> !void {
+    print(try joined_all(false))
+    print(joined_all(true) catch -1)
+    print(try unjoined(false))
+    print(unjoined(true) catch -2)
+    print(real_error_first() catch -3)
+    return
+}

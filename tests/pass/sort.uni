@@ -1,0 +1,190 @@
+// core.sort: unstable and stable sorts on adversarial inputs, searches,
+// and a record type whose Ord compares one field only.
+import core.sort.{Ord, Search, unstable, stable, lower_bound, binary_search, is_sorted}
+
+type Entry { key: i32, order: i32 }
+impl Ord for Entry { fn less(self: ref Entry, other: ref Entry) -> bool { return self.key < other.key } }
+
+// Patterns: 0 ascending, 1 descending, 2 all equal, 3 organ pipe, 4 sawtooth,
+// 5 pseudo-random, 6 three distinct values, 7 ascending with a few swaps,
+// 8 descending halves, 9 alternating ends.
+fn fill(values: mut []i32, pattern: u32) {
+    let n = values.len
+    mut state: u64 = 12345
+    mut i: usize = 0
+    while i < n {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let random = (state % 1000) as i32
+        let at = i as i32
+        let count = n as i32
+        if pattern == 0 { values[i] = at }
+        if pattern == 1 { values[i] = count - at }
+        if pattern == 2 { values[i] = 7 }
+        if pattern == 3 {
+            if i < n / 2 { values[i] = at } else { values[i] = count - at }
+        }
+        if pattern == 4 { values[i] = at % 7 }
+        if pattern == 5 { values[i] = random - 500 }
+        if pattern == 6 { values[i] = random % 3 }
+        if pattern == 7 { values[i] = at }
+        if pattern == 8 {
+            if i < n / 2 { values[i] = count / 2 - at } else { values[i] = count - at }
+        }
+        if pattern == 9 {
+            if i % 2 == 0 { values[i] = at } else { values[i] = count - at }
+        }
+        i += 1
+    }
+    if pattern == 7 and n > 4 {
+        let held = values[1]
+        values[1] = values[n - 2]
+        values[n - 2] = held
+    }
+}
+
+fn sum(values: []i32) -> i64 {
+    mut total: i64 = 0
+    mut i: usize = 0
+    while i < values.len {
+        total += values[i] as i64
+        i += 1
+    }
+    return total
+}
+
+fn square_sum(values: []i32) -> i64 {
+    mut total: i64 = 0
+    mut i: usize = 0
+    while i < values.len {
+        total += (values[i] as i64) * (values[i] as i64)
+        i += 1
+    }
+    return total
+}
+
+// Sorts one pattern both ways and checks order and contents.
+fn check(n: usize, pattern: u32) -> !bool {
+    mut values = try buffer(i32, n)
+    fill(mut values, pattern)
+    let before = sum(values)
+    let squares = square_sum(values)
+    unstable(i32, mut values)
+    if is_sorted(i32, values) == false { return false }
+    if sum(values) != before or square_sum(values) != squares { return false }
+    mut again = try buffer(i32, n)
+    mut scratch = try buffer(i32, n)
+    fill(mut again, pattern)
+    stable(i32, mut again, mut scratch)
+    if is_sorted(i32, again) == false { return false }
+    mut i: usize = 0
+    while i < n {
+        if again[i] != values[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+fn check_patterns(n: usize, first: u32, end: u32) -> bool {
+    mut pattern: u32 = first
+    while pattern < end {
+        if (check(n, pattern) catch false) == false {
+            print("failed", n, pattern)
+            return false
+        }
+        pattern += 1
+    }
+    return true
+}
+
+fn check_all(n: usize) -> bool {
+    return check_patterns(n, 0, 10)
+}
+
+fn stable_keeps_order(n: usize) -> !bool {
+    mut entries = try buffer_reserve(Entry, n)
+    mut scratch = try buffer_reserve(Entry, n)
+    mut state: u64 = 99
+    mut i: usize = 0
+    while i < n {
+        state = (state * 1103515245 + 12345) % 2147483648
+        try buffer_push(mut entries, Entry { key: (state % 5) as i32, order: i as i32 })
+        try buffer_push(mut scratch, Entry { key: 0, order: 0 })
+        i += 1
+    }
+    stable(Entry, mut entries, mut scratch)
+    i = 1
+    while i < n {
+        if entries[i].key < entries[i - 1].key { return false }
+        if entries[i].key == entries[i - 1].key and entries[i].order < entries[i - 1].order { return false }
+        i += 1
+    }
+    return true
+}
+
+fn main() {
+    mut values = [12]i32 {9, -3, 4, 4, 0, 11, -7, 2, 8, 4, 1, 6}
+    unstable(i32, mut values)
+    print(values[0], values[3], values[11])
+    let hit = binary_search(i32, values, 4)
+    let miss = binary_search(i32, values, 5)
+    print(hit.found, hit.index, miss.found, miss.index)
+}
+
+test "small and boundary lengths sort both ways" {
+    assert(check_all(0))
+    assert(check_all(1))
+    assert(check_all(2))
+    assert(check_all(3))
+    assert(check_all(16))
+    assert(check_all(17))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns sort past the insertion threshold" {
+    assert(check_all(32))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 0 to 2 sort past the ninther threshold" {
+    assert(check_patterns(129, 0, 3))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 3 to 4 sort past the ninther threshold" {
+    assert(check_patterns(129, 3, 5))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 5 to 6 sort past the ninther threshold" {
+    assert(check_patterns(129, 5, 7))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 7 to 7 sort past the ninther threshold" {
+    assert(check_patterns(129, 7, 8))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 8 to 8 sort past the ninther threshold" {
+    assert(check_patterns(129, 8, 9))
+    assert_eq(live_allocations(), 0)
+}
+test "adversarial patterns 9 to 9 sort past the ninther threshold" {
+    assert(check_patterns(129, 9, 10))
+    assert_eq(live_allocations(), 0)
+}
+test "stable sort keeps equal keys in input order" {
+    assert(stable_keeps_order(1) catch false)
+    assert(stable_keeps_order(40) catch false)
+    assert(stable_keeps_order(257) catch false)
+    assert_eq(live_allocations(), 0)
+}
+test "binary search and lower bound find keys and insertion points" {
+    let sorted = [8]i32 {1, 3, 3, 3, 5, 8, 13, 21}
+    assert_eq(lower_bound(i32, sorted, 3), 1)
+    assert_eq(lower_bound(i32, sorted, 0), 0)
+    assert_eq(lower_bound(i32, sorted, 4), 4)
+    assert_eq(lower_bound(i32, sorted, 22), 8)
+    let hit = binary_search(i32, sorted, 13)
+    assert(hit.found)
+    assert_eq(hit.index, 6)
+    let miss = binary_search(i32, sorted, 6)
+    assert(miss.found == false)
+    assert_eq(miss.index, 5)
+    let empty = [0]i32 {}
+    assert(binary_search(i32, empty, 1).found == false)
+}

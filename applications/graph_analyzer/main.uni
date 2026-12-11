@@ -3,6 +3,7 @@ module applications.graph_analyzer.main
 import parser.{parse, check}
 import analysis.{has_cycle}
 import model.{node_count, edge_count}
+import core.host.{Host, stdio}
 
 fn run() -> !i32 using IO {
     let input = try read_stdin()
@@ -17,9 +18,9 @@ fn run() -> !i32 using IO {
 
 fn operation_failed() -> i32 { print("error: operation failed"); return 1 }
 
-fn main() -> !i32 {
+fn main(host: Host) -> !i32 {
     mut status: i32 = 0
-    with IO = IO {} { status = run() catch operation_failed() }
+    with IO = stdio(host) { status = run() catch operation_failed() }
     assert(live_allocations() == 0)
     return status
 }

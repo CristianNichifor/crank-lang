@@ -186,8 +186,8 @@ fn work()->!Summary using IO {
     return Summary{length:borrowed.len,digest:sum}
 }
 export fn live()->usize{return live_allocations()}
-fn main()->!void {
-    with IO=IO{} {
+fn main(host:Host)->!void {
+    with IO=stdio(host) {
         let result=try work()
         assert_eq(live_allocations(),0)
         print("readonly input",result.length,result.digest)

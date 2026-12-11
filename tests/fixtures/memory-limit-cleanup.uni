@@ -1,0 +1,23 @@
+// A late failing try releases every earlier owner: 1008 + 1008 + 800 bytes
+// (16-byte rounding) are live when the final 2000-byte request is made.
+fn gather() -> !i32 {
+    let first = try buffer_fill(1000, 1 as u8)
+    let builder = try bytebuf_with_capacity(1000)
+    let rows = try buffer_reserve(i64, 100)
+    let last = try buffer_fill(2000, 4 as u8)
+    return (first[999] + last[1999]) as i32 + bytebuf_capacity(builder) as i32 + rows.len as i32
+}
+
+fn allocation_failed() -> !i32 { return fail("allocation failed") }
+
+fn main() {
+    let result = gather()
+    if result == allocation_failed() {
+        print("allocation failed")
+    } else {
+        print("gather", result catch -1)
+    }
+    assert_eq(live_allocations(), 0)
+    print("again", gather() catch -1)
+    assert_eq(live_allocations(), 0)
+}

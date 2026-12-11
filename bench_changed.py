@@ -280,7 +280,7 @@ def probe_clang_wasm(tree, work):
     return timed, static
 
 
-PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input')
+PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input', 'json', 'sort', 'group-by')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct'), 'clang': ('--release',)}
 # Runs inside the measured tree, so each arm uses its own inputs, oracle,
@@ -296,7 +296,8 @@ profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
 result = {}
 for workload in sys.argv[6].split(','):
-    if workload not in programs.GENERATORS:  # added after this tree
+    # A workload the measured tree predates has no count to compare yet.
+    if workload not in programs.GENERATORS:
         continue
     cases = {case.name: case for case in programs.GENERATORS[workload]()}
     for engine, flags in engines.items():
