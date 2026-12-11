@@ -157,6 +157,16 @@ fn after_broken_loop(source: []u8, limit: usize) -> u8 {
     return source[i]
 }
 
+fn or_read(source: []u8, at: usize) -> u8 {
+    if at >= source.len or source[at] == 32 { return 1 }
+    return 0
+}
+
+fn or_loose(source: []u8, at: usize) -> u8 {
+    if at > source.len or source[at] == 32 { return 1 }
+    return 0
+}
+
 fn unproven(source: []u8, at: usize) -> u8 {
     return source[at]
 }
@@ -172,6 +182,7 @@ fn main() -> !i32 {
     let numbers = [4]i32 {1, 2, 3, 4}
     print(fixed_sum(numbers), fixed_beyond(numbers), fixed_unguarded(numbers, 2))
     print(after_loop(text, 9), after_broken_loop(text, 9))
+    print(or_read(text, 2), or_read(text, 9), or_read(text, 0), or_loose(text, 3))
     print(unproven(text, 7))
     return 0
 }
@@ -179,7 +190,7 @@ fn main() -> !i32 {
 
 PROVEN = ('count_spaces', 'skip_digits', 'byte_or_zero', 'pair_sum')
 CHECKED = ('stepped', 'checked_once')
-LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'stepped_pair', 'overstepped', 'third_after', 'fixed_sum', 'fixed_beyond', 'fixed_unguarded', 'after_loop', 'after_broken_loop', 'unproven')
+LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'stepped_pair', 'overstepped', 'third_after', 'fixed_sum', 'fixed_beyond', 'fixed_unguarded', 'after_loop', 'after_broken_loop', 'or_read', 'or_loose', 'unproven')
 
 
 def function_bodies(emitted, names):
@@ -220,14 +231,16 @@ class NativeBoundsFactsTests(unittest.TestCase):
             self.assertNotIn('uni_index(', bodies['fixed_beyond'])
             # A loop without break leaves only through a failed condition.
             self.assertNotIn('uni_index(', bodies['after_loop'])
-            for name in CHECKED + ('lent_index', 'else_moves', 'overstepped', 'fixed_unguarded', 'after_broken_loop', 'unproven'):
+            # The right operand of `a or b` runs only when `a` failed.
+            self.assertNotIn('uni_index(', bodies['or_read'])
+            for name in CHECKED + ('lent_index', 'else_moves', 'overstepped', 'fixed_unguarded', 'after_broken_loop', 'or_loose', 'unproven'):
                 with self.subTest(name=name):
                     self.assertIn('uni_index(', bodies[name])
             # The first read is checked; the two later reads reuse its check.
             self.assertEqual(bodies['checked_once'].count('uni_index('), 1)
             self.assertEqual(bodies['checked_once'].count('.data[(uni_u64)'), 2)
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
-            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n14 9 3\n52 52\n')
+            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n14 9 3\n52 52\n1 1 0 0\n')
             self.assertNotEqual(run.returncode, 0)
 
 

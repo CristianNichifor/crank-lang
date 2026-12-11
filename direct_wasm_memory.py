@@ -1430,12 +1430,14 @@ class MemoryEmitter(FunctionEmitter):
             return code + OP["end"]
         if n.kind == "binary" and n.value == "or":
             # The right side runs only after the left was false, so index
-            # checks the left always runs have passed.
+            # checks the left always runs have passed and its comparisons failed.
             left, right = n.children
             code = self.expr(left) + OP["if"] + VALTYPE["i32"] + const(1, "i32") + OP["else"]
             self.labels.append(None)
             saved = self.proven
-            self.proven = saved | refuted_indexes(left, n, self.slice_fields)
+            self.proven = (saved | refuted_indexes(left, n, self.slice_fields)
+                           | {fact for fact in bound_facts(left, self.slice_fields, self.remaining, holds=False)
+                              if not may_write(right, fact[1])})
             self.cleanup.push()
             code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
             self.cleanup.pop()

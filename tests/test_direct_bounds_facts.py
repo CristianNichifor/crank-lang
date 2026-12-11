@@ -8,7 +8,7 @@ import unittest
 from test_native_bounds_facts import SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n14 9 3\n52 52\n'
+EXPECTED = b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n14 9 3\n52 52\n1 1 0 0\n'
 
 
 class DirectBoundsFactsTests(unittest.TestCase):

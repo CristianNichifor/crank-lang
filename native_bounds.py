@@ -114,11 +114,13 @@ class NativeBoundsFacts:
         if n.value not in {"and", "or"}:
             return
         left, right = n.children
+        # Facts the right operand may invalidate before its reads are dropped.
+        may_write = self.may_write_index
         if n.value == "and":
-            may_write = self.may_write_index
             extra = frozenset(fact for fact in self.guard_facts(left) if not may_write(right, fact[1]))
         else:
-            extra = self.refuted_facts(left, n)
+            extra = self.refuted_facts(left, n) | frozenset(
+                fact for fact in self.guard_facts(left, holds=False) if not may_write(right, fact[1]))
         if extra:
             self.operand_facts = {**self.operand_facts, id(right): extra}
 
