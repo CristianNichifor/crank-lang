@@ -183,10 +183,9 @@ LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_
 
 
 def function_bodies(emitted, names):
-    """Map each source function, in declaration order, to its C body."""
-    bodies = re.findall(r'u_function_(\d+)\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S)
-    by_index = {int(index): body for index, body in bodies}
-    return {name: by_index[i] for i, name in enumerate(names)}
+    """Map each named source function to its C body."""
+    bodies = dict(re.findall(r'u_function_(\w+?)_[0-9a-f]{12}\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S))
+    return {name: bodies[name] for name in names}
 
 
 @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
