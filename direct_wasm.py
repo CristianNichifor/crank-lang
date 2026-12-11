@@ -29,7 +29,7 @@ import wasm_inline
 from native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
 from call_count_sums import module_call_count_additions
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_file_open", "host_file_read", "host_file_write", "host_file_close", "__time_monotonic_ns",
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_file",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"

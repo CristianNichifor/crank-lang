@@ -1289,7 +1289,7 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
         if name in HOST_FILE_INTRINSICS:
-            self.uses_files = True
+            if name != "host_stdin_read": self.uses_files = True
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             if name == "host_file_open":
                 path=self.expr(args[0]); write=self.expr(args[1])
@@ -1297,6 +1297,11 @@ class CBackend(NativeBoundsFacts):
             elif name == "host_file_read":
                 handle=self.expr(args[0]); into=self.expr(args[1].children[0])
                 call=f"uni_file_read_some({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},&{result}.value)"
+            elif name == "host_stdin_read":
+                into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
+                count=self.temporary(Ty("i32"), f"uni_input({into}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length}))")
+                self.line(f"if ({count}<0) {{ {result}.failed=1; {result}.error={self.text('input read failed')}; }} else {result}.value=(uni_u64){count};")
+                return result
             elif name == "host_file_write":
                 handle=self.expr(args[0]); data=self.expr(args[1])
                 call=f"uni_file_write_all({handle},{data}.data,{self.length(data,self.ty(args[1]))})"

@@ -30,6 +30,7 @@ FILE_IMPORTS = {
     "host_file_write": ("file_write", ("file write failed",)),
     "host_file_close": ("file_close", ("file close failed",)),
     "allocator_read_file": ("file_read", ("input read failed", "allocation failed")),
+    "host_stdin_read": ("read", ("input read failed",)),
 }
 OS_MESSAGES = ("environment variable not set", "host query failed", "allocation failed")
 OS_QUERY_ATTEMPTS = 3
@@ -462,6 +463,8 @@ def emit_file(emitter, name, args, result, ty):
         code += set_error(backend, result, ty, "file open failed") + OP["end"] + OP["else"]
         code += result + local_get(handle) + memory_op("i32.store", offset=payload) + OP["end"]
         return code + result
+    if name == "host_stdin_read":
+        return read_some(emitter, args[0].children[0], b"", imports["read"], result, ty, payload)
     code, handle = emitter.capture(emitter.expr(args[0]), Ty("i32"))
     if name == "host_file_close":
         code += emitter.zero(result, ty) + local_get(handle) + call(imports["file_close"])

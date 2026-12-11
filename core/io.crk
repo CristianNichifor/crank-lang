@@ -21,6 +21,13 @@ export fn read_stream(input: ref Stream, space: mut Allocator) -> !Buffer(u8) {
     return allocator_read_stdin(mut space)
 }
 
+// One read of at most into.len bytes from the stream; 0 means end of input.
+export fn read(input: ref Stream, into: mut []u8) -> !usize {
+    if !can_read(input) { return fail("stream is not readable") }
+    if stream_handle(input) != 0 { return fail("stream cannot be read") }
+    return host_stdin_read(mut into)
+}
+
 export fn write_stream(output: ref Stream, data: []u8) -> !void {
     if !can_write(output) { return fail("stream is not writable") }
     let handle = stream_handle(output)

@@ -1108,6 +1108,13 @@ class Interpreter:
             except OSError: return Result(error="input read failed")
             for index, byte in enumerate(raw): into[index] = byte
             return Result(len(raw))
+        if name == "host_stdin_read":
+            into = self.expr(args[0].children[0])
+            if self.input_reader is None: return Result(error="input read failed")
+            try: raw = self.input_reader(min(len(into), 1 << 30)) if len(into) else b""
+            except OSError: return Result(error="input read failed")
+            for index, byte in enumerate(raw): into[index] = byte
+            return Result(len(raw))
         if name == "host_file_write":
             import os
             handle = self.expr(args[0]); data = memoryview(bytes(self.expr(args[1])))

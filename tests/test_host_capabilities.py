@@ -36,6 +36,7 @@ REJECTED = {
     'host-file-mint-private': 'E204',
     'host-file-closed-twice': 'E160',
     'host-write-host-file-removed': 'E204',
+    'host-stdin-read-direct': 'E204',
 }
 STREAMS = ROOT / 'tests/fixtures/host-streams.crk'
 DENIED = ROOT / 'tests/exit/host-stream-denied.crk'
@@ -46,6 +47,7 @@ FILE_READ = ROOT / 'tests/fixtures/host-file-read.crk'
 FILE_BACKENDS = BACKENDS
 READ_ARENA = ROOT / 'tests/fixtures/host-read-arena.crk'
 FILE_STREAM = ROOT / 'tests/fixtures/host-file-stream.crk'
+STREAM_READ = ROOT / 'tests/fixtures/host-stream-read.crk'
 TEST_BLOCK = ROOT / 'tests/fixtures/host-test-block.crk'
 
 
@@ -67,6 +69,14 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, b'a\x00bout\n')
                 self.assertTrue(run.stderr.startswith(b'err\n'), run.stderr)
+
+    def test_stdin_streams_in_chunks_on_all_backends(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, STREAM_READ],
+                                     input=b'abcdefg\x00h', capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'abcdefg\x00h3\nstream is not readable\n')
 
     def test_missing_write_right_fails_on_all_backends(self):
         for backend in BACKENDS:

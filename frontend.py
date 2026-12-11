@@ -283,8 +283,8 @@ TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_file"}
-# File handle primitives behind core.fs (HOST-ABI.md file_* imports).
-HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close"})
+# Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
+HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read"})
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -3979,9 +3979,10 @@ class Checker:
         """File handle primitives behind core.fs: the handle is a host descriptor
         that only core.host can wrap in a File token, so these are core-only."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
-            self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
-        arity = 1 if name == "host_file_close" else 2
+            self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs or core.io with a host capability.")
+        arity = 1 if name in {"host_file_close", "host_stdin_read"} else 2
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
+        if name == "host_stdin_read": return self.read_into_view(name, args[0])
         if name == "host_file_open":
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])
             self.expect_type(Ty("bool"), self.expr(args[1]), args[1])

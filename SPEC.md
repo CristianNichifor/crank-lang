@@ -713,7 +713,11 @@ imports and no backend reads a handle.
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
 `core.io.read_stream(ref Stream, space: mut Allocator) -> !Buffer(u8)` and
 `core.io.write_stream(ref Stream, []u8) -> !void` need no context: the Stream
-token is the authority. Each checks its right first (`stream is not readable`,
+token is the authority. `core.io.read(ref Stream, into: mut []u8) -> !usize`
+streams: one host read of at most `into.len` bytes (at most 2^30 per call),
+returning the count, 0 at end of input, with the same right and handle checks
+and `input read failed` (`tests/fixtures/host-stream-read.crk`). It uses the
+`read` import on Wasm and `fd_read` under `--wasi`. Each checks its right first (`stream is not readable`,
 `stream is not writable`) and then the handle: stdin reads, stdout and stderr
 write. Results that allocate take the allocator explicitly: `read_stream` and
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
