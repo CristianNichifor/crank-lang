@@ -89,10 +89,11 @@ class ZeroStoreTests(unittest.TestCase):
                 (Path(temp) / 'module.json').write_text(json.dumps(manifest))
                 self.assertEqual(self.execute(Path(temp), cases), wanted)
         # String slots and the wider Row result keep their fill. checked and
-        # relay return by the internal convention and clear no slot, so only
-        # the result recovered materializes for its catch switches to stores.
+        # relay return by the internal convention and clear no slot, and the
+        # temporary recovered materializes for its catch is released without
+        # a clear, so no small slot is left for stores to take over from fill.
         self.assertGreater(counts[memory.INLINE_ZERO_BYTES], 0)
-        self.assertGreater(counts[0], counts[memory.INLINE_ZERO_BYTES])
+        self.assertGreaterEqual(counts[0], counts[memory.INLINE_ZERO_BYTES])
 
 
 if __name__ == '__main__':
