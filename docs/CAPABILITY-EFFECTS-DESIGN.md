@@ -54,7 +54,7 @@ effect polymorphism beyond what section 6 needs, async effects.
   docs/function-effects.md:3-8). It neither annotates IR nor rejects
   programs (docs/function-effects.md:4-5); its report "does not authorize
   optimization or rejection decisions" (docs/function-effects.md:27-28).
-  `uni.py effects` prints it under a scope line saying so (uni.py:69-75).
+  `crank effects` prints it under a scope line saying so (crank.py:69-75).
 - It has one I/O flag, `may_io`, set by the intrinsics in `_IO`: `print`,
   `write_stdout`, `write_stderr`, `read_host_file`, `write_host_file`,
   `allocator_read_stdin`, `allocator_read_host_file`, `IO`
@@ -69,17 +69,17 @@ effect polymorphism beyond what section 6 needs, async effects.
 **Authority is already a value at the intrinsic layer.**
 
 - `main(host: Host)` receives the only `Host`, minted by `core.host.mint`,
-  which is `export(core)` (SPEC.md:754-759; core/host.uni:25-33). Tokens
+  which is `export(core)` (SPEC.md:754-759; core/host.crk:25-33). Tokens
   cannot be constructed, cast, compared or field-read outside `core.host`
   (E141, E206; SPEC.md:770-772), are affine (E160; SPEC.md:773-775), and
-  rights only shrink (SPEC.md:776-780; core/host.uni:35-49).
+  rights only shrink (SPEC.md:776-780; core/host.crk:35-49).
 - The file and stderr intrinsics are reserved to `core.*` (E204;
   SPEC.md:673-674, :685-687). User code reaches files only through
   `core.fs.read_file`/`write_file`, which take `ref Files`
-  (SPEC.md:675-688; core/fs.uni:9-17).
+  (SPEC.md:675-688; core/fs.crk:9-17).
 - `read_stdin` and `write_stdout` require `IO`, bound only by
   `with IO = stdio(host)`; `IO {}` is E141 (SPEC.md:660-666, :781-790;
-  core/host.uni:65-73). The fields are erased; no backend reads a handle
+  core/host.crk:65-73). The fields are erased; no backend reads a handle
   (SPEC.md:785-788).
 - The clock descends from `Host`: `time.monotonic(host)` borrows the whole
   `Host`; without it the call is E309 (SPEC.md:1461-1467).
@@ -89,13 +89,13 @@ effect polymorphism beyond what section 6 needs, async effects.
 
 | # | Hole | Evidence |
 | --- | --- | --- |
-| H1 | `Files` has rights but no directory: "Paths are host paths" (core/host.uni:13). A path is `[]u8` passed straight to the host (core/fs.uni:9-17), so `..` and absolute paths reach the OS. `file_open` takes raw bytes (HOST-ABI.md:33). | cited |
+| H1 | `Files` has rights but no directory: "Paths are host paths" (core/host.crk:13). A path is `[]u8` passed straight to the host (core/fs.crk:9-17), so `..` and absolute paths reach the OS. `file_open` takes raw bytes (HOST-ABI.md:33). | cited |
 | H2 | `extern "C"` calls do anything; their effects are only "unknown" and propagate through wrappers (SPEC.md:1028-1033; function_effects.py:125-127). A function with no token can call a wrapper that opens a socket. | cited |
 | H3 | `print` is capability-free (SPEC.md:791; HOST-ABI.md:43-44). | cited; kept as a diagnostic channel, see Q2 |
 | H4 | A token can sit in an ordinary record field; the record's type in a signature does not say it carries authority. Only element storage is forbidden (E144, SPEC.md:771-772). | cited |
 | H5 | `time.monotonic(host)` needs the whole `Host`, so a function that only reads a clock holds every authority (SPEC.md:1465). | cited |
 | H6 | Indirect calls are "unknown" (function_effects.py:116-118), so a function value hides what it reaches. | cited |
-| H7 | No process or network capability exists; `Host` has `stdin`, `stdout`, `stderr`, `files` (core/host.uni:18-23). SPEC.md:752 still lists only the three streams. | cited; SPEC line is stale |
+| H7 | No process or network capability exists; `Host` has `stdin`, `stdout`, `stderr`, `files` (core/host.crk:18-23). SPEC.md:752 still lists only the three streams. | cited; SPEC line is stale |
 
 docs/LANGUAGE-GAPS.md:226 says only docs/TOOLING-DESIGN.md mentions
 `DirCap` or `openat`; neither word appears there at 9b601f41. The existing
@@ -200,7 +200,7 @@ signature taking `ref Host` grants every kind and says nothing to a reviewer.
 ### 5.1 Path
 
 ```
-// core/path.uni
+// core/path.crk
 export distinct type SegmentName = Buffer(u8) { base }
 export enum Segment { Name(SegmentName) }
 export type Path { private bytes: SafePath, private count: u32 }
@@ -233,7 +233,7 @@ export fn segments(p: ref Path) -> PathSegments   // iterator of Segment
 ### 5.2 DirCap and FileCap
 
 ```
-// core/fs.uni
+// core/fs.crk
 export fn open_dir(d: ref DirCap, p: ref Path) -> !DirCap
 export fn open_read(d: ref DirCap, p: ref Path) -> !FileCap
 export fn create(d: ref DirCap, p: ref Path) -> !FileCap
@@ -244,7 +244,7 @@ export fn read_only(d: DirCap) -> DirCap
 - F1. Every operation takes a `DirCap` and a `Path`, never bytes. The result
   is beneath the directory or the call fails.
 - F2. Rights are `read`, `write`, `create`, `list`, as bits that only shrink
-  (the `rights & mask` rule of core/host.uni:35-49).
+  (the `rights & mask` rule of core/host.crk:35-49).
 - F3. Symlinks are the host's half of P1. Native opens component by component
   with `openat(..., O_NOFOLLOW | O_CLOEXEC)`, or one `openat2` with
   `RESOLVE_BENEATH` on Linux where available; Clang and Direct Wasm use WASI
@@ -300,7 +300,7 @@ fn serve(root: ref DirCap, request: ref UntrustedText, space: mut Arena) -> !voi
 | M5 | `Files`, `file_open` and the raw-path intrinsics removed | sources that ignored W413 |
 
 `ProcessCap` and `NetCap` are new, so their rules are errors from the
-start. Existing tests in `tests/reject/host-*.uni` keep their codes
+start. Existing tests in `tests/reject/host-*.crk` keep their codes
 (SPEC.md:798-800).
 
 ## 8. Cost

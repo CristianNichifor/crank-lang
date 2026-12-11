@@ -48,7 +48,7 @@ class IncrementalPassSkipTests(unittest.TestCase):
             from unittest.mock import patch
             import frontend, ownership, liveness, origins, arena_provenance, ir_verify
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             source = ('fn keep(x:i32)->i32 { let n=x+1 return n }\\n'
                       'fn called(x:i32)->i32 { print(x) return keep(x) }\\n'
                       'fn edit(x:i32)->i32 { return x+1 }\\n'

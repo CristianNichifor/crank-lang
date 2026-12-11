@@ -47,7 +47,7 @@ The compiler ties the result to the actual Entry and its storage domain. This
 does not copy Entry or its Buffer and does not permit returning a view into a
 consumed by-value owner, a local owner, a temporary, or mutable input. It also
 does not enable slices whose elements themselves own storage, such as
-`[]Entry`. See [readonly-views.uni](../examples/readonly-views.uni), which prints
+`[]Entry`. See [readonly-views.crk](../examples/readonly-views.crk), which prints
 `readonly 42` after checking shared views, forwarding, Arena-backed Text and
 zero live allocations after cleanup.
 
@@ -55,7 +55,7 @@ The same example uses `core.owned_list.len_readonly(T, list)` to inspect a List
 of owning Entry values through a shared reference. It leaves the existing
 `len(T, mut list)` API unchanged and does not create an owning-element slice.
 
-[Example](../examples/text-validate.uni) prints, identically on the interpreter,
+[Example](../examples/text-validate.crk) prints, identically on the interpreter,
 native, Clang Wasm and direct Wasm:
 
 ```text

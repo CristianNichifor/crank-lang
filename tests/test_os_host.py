@@ -93,7 +93,7 @@ process.exitCode = status;
 
 
 def build(source, out, *extra):
-    return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(out), *extra],
+    return subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), "-o", str(out), *extra],
                           capture_output=True, text=True, timeout=300)
 
 
@@ -102,7 +102,7 @@ class OsHost(unittest.TestCase):
     def setUpClass(cls):
         cls.scratch = tempfile.TemporaryDirectory()
         cls.dir = Path(cls.scratch.name)
-        cls.source = cls.dir / "os.uni"
+        cls.source = cls.dir / "os.crk"
         cls.source.write_text(PROGRAM)
 
     @classmethod
@@ -111,7 +111,7 @@ class OsHost(unittest.TestCase):
 
     def test_interpreter(self):
         env = {**os.environ, "UNI_OS_TEST": VALUE}
-        result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", str(self.source)],
+        result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", str(self.source)],
                                 capture_output=True, env=env, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         # The interpreter host has no program arguments.
@@ -135,7 +135,7 @@ class OsHost(unittest.TestCase):
                 self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
 
     def test_wasm_host_answer_change_is_resized(self):
-        source = self.dir / "race.uni"
+        source = self.dir / "race.crk"
         source.write_text(RACE_PROGRAM)
         runner = RACE_RUNNER % json.dumps((ROOT / "wasm-runtime.mjs").as_uri())
         for backend in ("clang", "direct"):
@@ -158,9 +158,9 @@ class OsHost(unittest.TestCase):
                 self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
 
     def test_requires_host_capability(self):
-        source = self.dir / "nohost.uni"
+        source = self.dir / "nohost.crk"
         source.write_text("fn main() -> !void {\n    mut system = system_allocator()\n    let a = try os.args(1, mut system)\n    return\n}\n")
-        result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "check", str(source)],
+        result = subprocess.run([sys.executable, str(ROOT / "crank"), "check", str(source)],
                                 capture_output=True, text=True, timeout=120)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("E140", result.stdout + result.stderr)

@@ -4050,7 +4050,7 @@ def compile_source(source):
         from modules import ModuleLoader
         loader = ModuleLoader()
         from pathlib import Path
-        entry = Path(__file__).resolve().parent / "<source>.uni"
+        entry = Path(__file__).resolve().parent / "<source>.crk"
         loader.inline_sources[entry] = source
         try:
             with phase("checking"):

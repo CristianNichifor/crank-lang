@@ -101,7 +101,7 @@ class DirectWasmTests(unittest.TestCase):
         return direct
 
     def test_example_control_flow_and_interpreter(self):
-        checker = self.checked((ROOT / 'examples/direct-scalar.uni').read_text())
+        checker = self.checked((ROOT / 'examples/direct-scalar.crk').read_text())
         typed = lower(checker)
         vm = Interpreter(typed, limit=10000)
         for test in typed.tests:
@@ -154,11 +154,11 @@ class DirectWasmTests(unittest.TestCase):
     def test_imports_and_specialized_generics(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            (directory / 'maths.uni').write_text(
+            (directory / 'maths.crk').write_text(
                 'fn twice(x: i32) -> i32 { return x * 2 } '
                 'export fn apply(x: i32) -> i32 { return twice(x) } '
                 'export fn id(comptime T: Type, x: T) -> T { return x }')
-            entry = directory / 'main.uni'
+            entry = directory / 'main.crk'
             entry.write_text('import maths.{apply,id}\n'
                              'export fn answer(x: i32) -> i32 { return id(i32,apply(x)) }')
             _, checker, diagnostics, _ = compile_path(entry)

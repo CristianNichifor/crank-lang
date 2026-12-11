@@ -7,7 +7,7 @@ import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests' / 'fixtures' / 'session_connected' / 'main.uni'
+FIXTURE = ROOT / 'tests' / 'fixtures' / 'session_connected' / 'main.crk'
 
 
 class SessionConnectedFixtureTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                 import incremental_functions as reuse
                 import ir as ir_module
 
-                path = root / 'main.uni'
+                path = root / 'main.crk'
                 source = fixture.read_text()
                 path.write_text(source)
                 session = CEmissionSession(reuse_unchanged_bundle=False)

@@ -16,7 +16,7 @@ from test_packet_program import frame
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROGRAM = ROOT / 'examples/owned-packet-report.uni'
+PROGRAM = ROOT / 'examples/owned-packet-report.crk'
 IMPORTS = 'import "core:owned_list"\n'
 
 
@@ -46,7 +46,7 @@ class OwnedListTests(unittest.TestCase):
         self.directory = Path(temp.name)
 
     def check_module(self, source):
-        path = self.directory / 'main.uni'
+        path = self.directory / 'main.crk'
         path.write_text(IMPORTS + source)
         return checked(path)
 
@@ -286,7 +286,7 @@ class OwnedListTests(unittest.TestCase):
         direct = self.directory / 'direct'
         build(ir, native, optimize=True)
         build_direct(ir, direct)
-        for command in ([sys.executable, ROOT/'uni.py','run',PROGRAM], [native/'program'],
+        for command in ([sys.executable, ROOT/'crank','run',PROGRAM], [native/'program'],
                         ['node',ROOT/'wasm-call.mjs',native], ['node',ROOT/'wasm-call.mjs',direct]):
             for wire, status, output in packet_cases():
                 with self.subTest(command=command, wire=wire.hex()[:16], expected=output):

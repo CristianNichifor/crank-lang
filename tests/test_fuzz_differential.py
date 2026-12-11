@@ -25,7 +25,7 @@ class GeneratorTests(unittest.TestCase):
         from conformance import checked
         with tempfile.TemporaryDirectory() as temp:
             for seed in range(60):
-                path = Path(temp) / f'{seed}.uni'
+                path = Path(temp) / f'{seed}.crk'
                 path.write_text(fuzz.generate(seed))
                 checked(path)
 
@@ -34,7 +34,7 @@ class GeneratorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             for seed in range(40):
                 self.assertEqual(fuzz.generate_elision(seed), fuzz.generate_elision(seed))
-                path = Path(temp) / f'{seed}.uni'
+                path = Path(temp) / f'{seed}.crk'
                 path.write_text(fuzz.generate_elision(seed))
                 checked(path)
 

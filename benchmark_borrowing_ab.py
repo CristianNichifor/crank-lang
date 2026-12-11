@@ -45,7 +45,7 @@ def artifact_pins(dest):
 def shared_pins(snapshots):
     base, candidate = (snapshots[name]['sources'] for name in REFS)
     identical = SHARED | {name for name in base.keys() | candidate.keys()
-                          if name.startswith('core/') and name.endswith('.uni')}
+                          if name.startswith('core/') and name.endswith('.crk')}
     for name in sorted(identical):
         if name not in base or base[name] != candidate.get(name):
             raise AssertionError('Changed workload, oracle or host support: ' + name)

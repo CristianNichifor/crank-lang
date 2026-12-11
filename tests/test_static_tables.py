@@ -46,17 +46,17 @@ fn main() -> i32 {
 
 def run(source, backend):
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "main.uni"
+        path = Path(directory) / "main.crk"
         path.write_text(source)
-        return subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", backend, str(path)],
+        return subprocess.run([sys.executable, str(ROOT / "crank"), "run", "--backend", backend, str(path)],
                               capture_output=True, text=True, timeout=300)
 
 
 def check(source):
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "main.uni"
+        path = Path(directory) / "main.crk"
         path.write_text(source)
-        return subprocess.run([sys.executable, str(ROOT / "uni.py"), "check", str(path)],
+        return subprocess.run([sys.executable, str(ROOT / "crank"), "check", str(path)],
                               capture_output=True, text=True, timeout=60)
 
 
@@ -75,12 +75,12 @@ class StaticTableTests(unittest.TestCase):
 
     def test_imported_table_reads_on_every_backend(self):
         with tempfile.TemporaryDirectory() as directory:
-            Path(directory, "table.uni").write_text("module table\nexport const PRIMES: [4]u32 = [4]u32 { 2, 3, 5, 7 }\n")
-            main = Path(directory, "main.uni")
+            Path(directory, "table.crk").write_text("module table\nexport const PRIMES: [4]u32 = [4]u32 { 2, 3, 5, 7 }\n")
+            main = Path(directory, "main.crk")
             main.write_text("import table.{PRIMES}\nfn main() -> i32 {\n    if PRIMES[3] != 7 { return 1 }\n    return 0\n}\n")
             for backend in BACKENDS:
                 with self.subTest(backend=backend):
-                    result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", backend, str(main)],
+                    result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", "--backend", backend, str(main)],
                                             capture_output=True, text=True, timeout=300)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

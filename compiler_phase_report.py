@@ -1,4 +1,4 @@
-"""Compiler phase report for uni.py profile --compiler.
+"""Compiler phase report for crank profile --compiler.
 
 Aggregates compiler_profile events by phase. With memory=True each phase also
 carries its tracemalloc peak (Python heap only; tracing slows the compile, so

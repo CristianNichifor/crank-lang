@@ -1,19 +1,19 @@
 """Focused differential checks against the actual Crank interpreter entrypoint."""
 from pathlib import Path
 import unittest
-import uni
+import crank
 from applications.graph_analyzer.oracle import analyze, syntax_error
 
-SOURCE = Path("applications/graph_analyzer/main.uni").read_text()
+SOURCE = Path("applications/graph_analyzer/main.crk").read_text()
 
 class DifferentialTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        _, ast, _, checker, diagnostics = uni.load("applications/graph_analyzer/main.uni")
+        _, ast, _, checker, diagnostics = crank.load("applications/graph_analyzer/main.crk")
         cls.compiled = (ast, checker, diagnostics)
 
     def crank(self, data):
-        return uni.evaluate(SOURCE, compiled=self.compiled,
+        return crank.evaluate(SOURCE, compiled=self.compiled,
                             input_reader=lambda _limit: data, steps=20_000_000)
 
     def test_valid_and_malformed_inputs_match_oracle(self):

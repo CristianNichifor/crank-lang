@@ -62,7 +62,7 @@ def run(command):
 
 
 def build(source, output, extra=()):
-    run([sys.executable, 'uni.py', 'build', source, '--target', 'native', '--release',
+    run([sys.executable, 'crank', 'build', source, '--target', 'native', '--release',
          '--native-artifact', 'exe', '-o', output, *extra])
     return output / 'program'
 
@@ -70,7 +70,7 @@ def build(source, output, extra=()):
 def programs(work, count):
     """Build every variant for one loop count; return {variant: executable}."""
     loop = LOOP.replace('COUNT', str(count))
-    guest, extern = work / f'guest-{count}.uni', work / f'extern-{count}.uni'
+    guest, extern = work / f'guest-{count}.crk', work / f'extern-{count}.crk'
     guest.write_text(GUEST_KERNEL + loop)
     extern.write_text(EXTERN_KERNEL + loop)
     foreign = ('--foreign-object', work / 'kernel.o')

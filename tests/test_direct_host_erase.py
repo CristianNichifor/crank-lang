@@ -54,7 +54,7 @@ class ReuseCheckedByteLoadTests(unittest.TestCase):
 
 class LoweringTests(unittest.TestCase):
     def test_for_mut_advances_the_cursor_without_a_next_local(self):
-        ir = compile_file(ROOT / "pass" / "iteration-for-mut.uni")
+        ir = compile_file(ROOT / "pass" / "iteration-for-mut.crk")
         names = set()
         def walk(node):
             if node.kind == "bind": names.add(node.value)
@@ -66,7 +66,7 @@ class LoweringTests(unittest.TestCase):
         self.assertNotIn("for", kinds(ir.functions["scale"], set()))
 
     def test_host_read_only_by_stdio_is_erased(self):
-        ir = compile_file(ROOT / "pass" / "io-order.uni")
+        ir = compile_file(ROOT / "pass" / "io-order.crk")
         self.assertEqual(len(erased_host_bindings(ir, ir.functions["main"])), 1)
 
 

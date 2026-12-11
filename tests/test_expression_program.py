@@ -11,7 +11,7 @@ from conformance import checked
 from direct_wasm import build as build_direct
 
 ROOT = Path(__file__).resolve().parents[1]
-PROGRAM = ROOT / 'examples/expression-evaluator.uni'
+PROGRAM = ROOT / 'examples/expression-evaluator.crk'
 PORTS = ROOT / 'benchmarks/programs/expressions'
 
 
@@ -61,7 +61,7 @@ class ExpressionProgramTests(unittest.TestCase):
                                  result.stderr.decode(errors='replace'))
 
     def test_interpreter(self):
-        self.verify_protocol([sys.executable, ROOT / 'uni.py', 'run', PROGRAM])
+        self.verify_protocol([sys.executable, ROOT / 'crank', 'run', PROGRAM])
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang required for native Unified')
     def test_native(self):

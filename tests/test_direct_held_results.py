@@ -7,8 +7,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-HELD = ROOT / "tests" / "exit" / "held-result-order.uni"
-FANOUT = ROOT / "benchmarks" / "tasks-fanout.uni"
+HELD = ROOT / "tests" / "exit" / "held-result-order.crk"
+FANOUT = ROOT / "benchmarks" / "tasks-fanout.crk"
 
 
 def run(*command):
@@ -18,13 +18,13 @@ def run(*command):
 class HeldResultTest(unittest.TestCase):
     def test_held_failures_keep_their_own_message(self):
         expected = (1, "7\nfirst failed\n")
-        interpreter = run(sys.executable, ROOT / "uni.py", "run", HELD)
+        interpreter = run(sys.executable, ROOT / "crank", "run", HELD)
         self.assertEqual(interpreter.returncode, 1)
         self.assertTrue((interpreter.stdout + interpreter.stderr).startswith(expected[1]))
         with tempfile.TemporaryDirectory() as folder:
             for backend in ("clang", "direct"):
                 out = Path(folder) / backend
-                built = run(sys.executable, ROOT / "uni.py", "build", "-o", out, "--target", "wasm",
+                built = run(sys.executable, ROOT / "crank", "build", "-o", out, "--target", "wasm",
                             "--wasm-backend", backend, HELD)
                 self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
                 done = run("node", ROOT / "wasm-call.mjs", out, "__run")

@@ -1,6 +1,6 @@
 # Native resident-input parser experiment
 
-`benchmarks/config-arena/resident.uni` is a benchmark-only evaluator of the
+`benchmarks/config-arena/resident.crk` is a benchmark-only evaluator of the
 existing arena parser. Each invocation creates a fresh Arena, parses borrowed
 resident bytes, computes the same complete summary as the CLI example and drops
 all parser owners and the Arena. It asserts zero live allocations before

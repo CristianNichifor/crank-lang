@@ -14,14 +14,14 @@ FLOATS = "fn main() -> i32 {\n    let x: f32 = 0.1\n    print(x)\n    print(1e21
 
 
 def build(source, output, *args):
-    return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", *args, "-o", str(output), str(source)],
+    return subprocess.run([sys.executable, str(ROOT / "crank"), "build", *args, "-o", str(output), str(source)],
                           capture_output=True, text=True)
 
 
 class FloatPrintCostTests(unittest.TestCase):
     def check(self, text):
         with tempfile.TemporaryDirectory() as scratch:
-            path = Path(scratch) / "p.uni"
+            path = Path(scratch) / "p.crk"
             path.write_text(text)
             checker, diagnostics, _ = _compile_path_owned(str(path))
             self.assertEqual(diagnostics, [])
@@ -36,8 +36,8 @@ class FloatPrintCostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
             for name, text, expected in (("i", INTEGER, False), ("f", FLOATS, True)):
-                (scratch / f"{name}.uni").write_text(text)
-                result = build(scratch / f"{name}.uni", scratch / name, "--target", "native")
+                (scratch / f"{name}.crk").write_text(text)
+                result = build(scratch / f"{name}.crk", scratch / name, "--target", "native")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 c = (scratch / name / "module.c").read_text()
                 self.assertEqual("UNI_POW5_INVERSE" in c, expected)
@@ -53,8 +53,8 @@ class FloatPrintCostTests(unittest.TestCase):
     def test_direct_f64_output_leaves_the_f32_path_out(self):
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
-            (scratch / "r.uni").write_text(RECORD)
-            result = build(scratch / "r.uni", scratch / "out", "--target", "wasm", "--wasm-backend", "direct")
+            (scratch / "r.crk").write_text(RECORD)
+            result = build(scratch / "r.crk", scratch / "out", "--target", "wasm", "--wasm-backend", "direct")
             self.assertEqual(result.returncode, 0, result.stderr)
             ir = (scratch / "out" / "module.ir.json").read_text()
             self.assertIn("append_f64_bits", ir)
@@ -72,8 +72,8 @@ class FloatPrintCostTests(unittest.TestCase):
         body = "".join(f"    print({value!r})\n" for value in values)
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
-            (scratch / "r.uni").write_text("fn main() -> i32 {\n" + body + "    return 0\n}\n")
-            result = build(scratch / "r.uni", scratch / "out", "--target", "native")
+            (scratch / "r.crk").write_text("fn main() -> i32 {\n" + body + "    return 0\n}\n")
+            result = build(scratch / "r.crk", scratch / "out", "--target", "native")
             self.assertEqual(result.returncode, 0, result.stderr)
             run = subprocess.run([str(scratch / "out" / "program")], capture_output=True, text=True)
         self.assertEqual(run.stdout.splitlines(), [float_text(value, 64) for value in values])

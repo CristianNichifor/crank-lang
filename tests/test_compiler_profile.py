@@ -106,13 +106,13 @@ class CompilerProfileTests(unittest.TestCase):
         environment.pop("UNI_COMPILER_PROFILE", None)
         if destination is not None:
             environment["UNI_COMPILER_PROFILE"] = str(destination)
-        return subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "uni.py"), *map(str,args)],
+        return subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "crank"), *map(str,args)],
                               capture_output=True, text=True, env=environment, timeout=60)
 
     def test_cli_failure_has_actual_status_and_no_output_change(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            source = root / "bad.uni"
+            source = root / "bad.crk"
             source.write_text("fn broken( {")
             plain = self.cli(["check", source])
             profiled = self.cli(["check", source], root / "failure.json")
@@ -140,7 +140,7 @@ class CompilerProfileTests(unittest.TestCase):
     def test_native_cache_counters_and_cli_success(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            source = root / "good.uni"
+            source = root / "good.crk"
             source.write_text("fn main() { print(7) }")
             args = ["build", source, "--target", "native", "--native-artifact", "exe", "-o", root / "build"]
             first = self.cli(args, root / "first.json")

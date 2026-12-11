@@ -29,10 +29,10 @@ class SessionAggregateFixtureTests(unittest.TestCase):
 
                 project = root / 'project'
                 shutil.copytree(fixture, project)
-                entry = project / 'main.uni'
-                model = project / 'model.uni'
-                scalar = project / 'scalar.uni'
-                worker = project / 'worker.uni'
+                entry = project / 'main.crk'
+                model = project / 'model.crk'
+                scalar = project / 'scalar.crk'
+                worker = project / 'worker.crk'
 
                 def bundle(result):
                     return (canonical_ir_sha256(result.ir), result.source,

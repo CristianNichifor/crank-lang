@@ -48,7 +48,7 @@ for scenario in SCENARIOS:
     if scenario != 'cold':
         assert cache.hits > 0, scenario
 # A broken edit to one module reports the fresh diagnostic, then recovers.
-report = work / 'workload' / 'report.uni'
+report = work / 'workload' / 'report.crk'
 text = report.read_text()
 report.write_text(text.replace('{ return value + 3 }', '{ return value + }', 1))
 assert diagnostic(emitted) == diagnostic(fresh)

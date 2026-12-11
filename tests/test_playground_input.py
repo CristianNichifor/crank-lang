@@ -35,7 +35,7 @@ class PlaygroundInputTests(unittest.TestCase):
         return responses[0]
 
     def test_expression_input_reaches_run(self):
-        source = (Path(__file__).resolve().parents[1] / 'examples/expression-evaluator.uni').read_text()
+        source = (Path(__file__).resolve().parents[1] / 'examples/expression-evaluator.crk').read_text()
         status, result = self.request(source, input='1 + 2 * 3\n(8 - 3) * 2\n')
         self.assertEqual(status, 200)
         self.assertTrue(result['ok'], result)

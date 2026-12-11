@@ -2485,7 +2485,7 @@ def target_cpu_option(target_cpu, target, optimize):
     raise ValueError(f"--target-cpu is not supported on host architecture {machine}")
 
 
-# Set only by uni.py profile --alloc; the define selects the runtime hook.
+# Set only by crank profile --alloc; the define selects the runtime hook.
 NATIVE_ALLOC_PROFILE = False
 # Native pool threads for spawns (uni build --threads N); 0 keeps the sequential executor.
 NATIVE_THREADS = 0

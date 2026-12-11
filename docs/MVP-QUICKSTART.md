@@ -28,7 +28,7 @@ from another working directory.
 To edit and run the reference application without a build step:
 
 ```sh
-python3 uni.py run examples/config-report.uni < examples/config/sample.cfg
+./crank run examples/config-report.crk < examples/config/sample.cfg
 ```
 
 Expected output:
@@ -77,5 +77,5 @@ Freestanding and fixed-memory Wasm builds have explicit profiles; this I/O and
 allocation-using configuration application is hosted.
 
 For benchmark reproduction, use [the benchmark protocol](../benchmarks/config/README.md).
-A full development check is `python3 uni.py verify`; leak sanitizer execution
+A full development check is `./crank verify`; leak sanitizer execution
 requires an environment where ptrace/sandbox restrictions do not block LSan.

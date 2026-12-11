@@ -15,11 +15,11 @@ class SelectionTests(unittest.TestCase):
         cases = {
             ('semantic_session.py',): {'compile', 'edit-reuse'},
             ('direct_wasm_memory.py',): {'compile', 'direct-wasm', 'config-arena', 'programs'},
-            ('core/map.uni',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena', 'programs'},
+            ('core/map.crk',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena', 'programs'},
             ('backend_ops.py',): {'compile', 'clang-wasm', 'config-arena', 'programs'},
-            ('examples/word-count.uni',): {'programs'},
-            ('examples/utf8-echo.uni',): {'direct-wasm', 'clang-wasm', 'programs'},
-            ('benchmarks/programs/nbody/main.uni',): {'programs'},
+            ('examples/word-count.crk',): {'programs'},
+            ('examples/utf8-echo.crk',): {'direct-wasm', 'clang-wasm', 'programs'},
+            ('benchmarks/programs/nbody/main.crk',): {'programs'},
             ('frontend.py',): {'compile', 'edit-reuse', 'direct-wasm', 'clang-wasm'},
             ('docs/CI.md', 'tests/test_map.py'): set(),
         }
@@ -48,7 +48,7 @@ class MainWorkloadTests(unittest.TestCase):
             # The profiler imports the measured tree's wasm_binary.
             (tree / 'wasm_binary.py').symlink_to(bench_changed.ROOT / 'wasm_binary.py')
             found = bench_changed._main_instructions(tree, work, 'direct',
-                                                     (('missing', 'examples/missing.uni', b'input'),))
+                                                     (('missing', 'examples/missing.crk', b'input'),))
         self.assertEqual(found, {})
 
     def test_counts_use_the_gated_cost_keys(self):

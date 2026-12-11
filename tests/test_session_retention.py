@@ -24,7 +24,7 @@ class SessionRetentionTests(unittest.TestCase):
             from frontend import Fault
             from immutable_ir import freeze_function
 
-            path = Path(__file__).with_name('main.uni')
+            path = Path(__file__).with_name('main.crk')
             session = CEmissionSession()
 
             def source_for(revision):

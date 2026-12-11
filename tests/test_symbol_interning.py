@@ -75,9 +75,9 @@ def legacy_frontend():
 
 def corpus():
     paths = sorted(path for folder in ("applications", "benchmarks", "core", "examples", "selfhost", "tests")
-                   for path in (ROOT / folder).rglob("*.uni"))
+                   for path in (ROOT / folder).rglob("*.crk"))
     if len(paths) < 300:
-        raise AssertionError("expected the .uni corpus")
+        raise AssertionError("expected the .crk corpus")
     return paths
 
 
@@ -173,8 +173,8 @@ class SymbolTableTests(unittest.TestCase):
         self.assertEqual(set(operators), every_op)
 
     def test_side_table_names_each_significant_token(self):
-        for path in (ROOT / "examples" / "compiler-workload" / "lexer.uni", ROOT / "core" / "map.uni",
-                     ROOT / "examples" / "generic-data.uni"):
+        for path in (ROOT / "examples" / "compiler-workload" / "lexer.crk", ROOT / "core" / "map.crk",
+                     ROOT / "examples" / "generic-data.crk"):
             with self.subTest(path=path.name):
                 parser = Parser(path.read_text())
                 significant = [t for t in parser.lossless if t.kind not in ("space", "comment", "nl")]
@@ -266,10 +266,10 @@ class ParserParityTests(unittest.TestCase):
         from unittest.mock import Mock
         spy = Mock(wraps=frontend.lex)
         with patch.object(frontend, "lex", spy):
-            parser = Parser("fn f() { }", file="unit.uni")
+            parser = Parser("fn f() { }", file="unit.crk")
             parser.program()
         self.assertEqual(spy.call_count, 1)
-        tokens, diagnostics = lex("fn f() { }", file="unit.uni")
+        tokens, diagnostics = lex("fn f() { }", file="unit.crk")
         self.assertEqual(token_states(parser.lossless), token_states(tokens))
         self.assertEqual(diagnostics, [])
         table = new_symbol_table()
@@ -277,20 +277,20 @@ class ParserParityTests(unittest.TestCase):
         self.assertEqual(table.find("shared"), frontend.FIXED_SYMBOL_COUNT)
 
     def test_file_names_are_stamped_while_lexing(self):
-        parser = Parser("fn f() { $ }", file="dir/unit.uni")
-        self.assertEqual({token.file for token in parser.lossless}, {"dir/unit.uni"})
+        parser = Parser("fn f() { $ }", file="dir/unit.crk")
+        self.assertEqual({token.file for token in parser.lossless}, {"dir/unit.crk"})
         self.assertEqual(parser.lossless[-1].kind, "eof")
-        self.assertEqual([d.token.file for d in parser.diagnostics], ["dir/unit.uni"])
+        self.assertEqual([d.token.file for d in parser.diagnostics], ["dir/unit.crk"])
         self.assertEqual({token.file for token in Parser("fn f() { }").lossless}, {""})
         self.assertEqual({token.file for token in lex("fn f() { }")[0]}, {""})
-        for bad in (None, Path("unit.uni"), 1):
+        for bad in (None, Path("unit.crk"), 1):
             with self.subTest(bad=bad), self.assertRaises(TypeError):
                 Parser("", file=bad)
 
     def test_reserved_identifiers_are_reported_at_their_first_token(self):
         def outcome(source, parse_module):
             try:
-                return json.dumps(parse_module("m.uni", source).dump(), sort_keys=True)
+                return json.dumps(parse_module("m.crk", source).dump(), sort_keys=True)
             except Fault as fault:
                 return diagnostic_states([fault.diagnostic])
         current, legacy = modules._parse_module, legacy_parse_module
@@ -311,9 +311,9 @@ class ParserParityTests(unittest.TestCase):
 
 
 class ArtifactParityTests(unittest.TestCase):
-    SAMPLE = ("examples/compiler-workload/main.uni", "examples/generic-data.uni",
-              "examples/config-arena-report.uni", "examples/expression-evaluator.uni",
-              "examples/direct-aggregates.uni", "examples/enums.uni")
+    SAMPLE = ("examples/compiler-workload/main.crk", "examples/generic-data.crk",
+              "examples/config-arena-report.crk", "examples/expression-evaluator.crk",
+              "examples/direct-aggregates.crk", "examples/enums.crk")
 
     @staticmethod
     def artifacts(path):
@@ -361,9 +361,9 @@ class ArtifactParityTests(unittest.TestCase):
             except Fault as fault:
                 diagnostics = [fault.diagnostic]
             return [d.render(path.read_text(), str(path)) for d in diagnostics]
-        paths = [*sorted((ROOT / "examples" / "invalid").glob("*.uni")),
-                 *sorted((ROOT / "tests" / "reject").rglob("main.uni")),
-                 *sorted((ROOT / "tests" / "reject").glob("*.uni"))]
+        paths = [*sorted((ROOT / "examples" / "invalid").glob("*.crk")),
+                 *sorted((ROOT / "tests" / "reject").rglob("main.crk")),
+                 *sorted((ROOT / "tests" / "reject").glob("*.crk"))]
         self.assertGreater(len(paths), 150)
         for path in paths:
             with self.subTest(path=path.name):

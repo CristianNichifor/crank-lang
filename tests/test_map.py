@@ -195,7 +195,7 @@ class MapTests(unittest.TestCase):
 
     def rejected(self, text, codes):
         with self.assertRaises(Fault, msg=text) as caught:
-            self.source(text, 'reject.uni')
+            self.source(text, 'reject.crk')
         self.assertIn(caught.exception.diagnostic.code, codes, caught.exception.diagnostic.message)
 
     def guests(self, ir, name, cases, pages=None):
@@ -232,7 +232,7 @@ export fn probe(word: u32, length: usize) -> u64 {
     return raw
 }
 fn main() {}
-""", 'hash.uni')
+""", 'hash.crk')
         vm = Interpreter(ir, limit=50000000)
         fn = ir.functions[ir.exports['probe']]
         out = self.folder / 'hash-native'
@@ -288,9 +288,9 @@ fn main() -> !void {{
     return
 }}
 """
-        lines, live = self.run_main(program, 'collide.uni', limit=200000000)
+        lines, live = self.run_main(program, 'collide.crk', limit=200000000)
         self.assertEqual((lines, live), (['0', '0'], 0))
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', self.folder / 'collide.uni', '--steps', '200000000'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', self.folder / 'collide.crk', '--steps', '200000000'],
                              capture_output=True, timeout=300)
         self.assertEqual((run.returncode, run.stdout.splitlines()[:2]), (0, [b'0', b'0']), run.stderr.decode()[-500:])
 
@@ -328,7 +328,7 @@ fn main() -> !void {
     print(live_allocations())
     return
 }
-""", 'semantics.uni')
+""", 'semantics.crk')
         self.assertEqual((lines, live), (['0', '0'], 0))
 
     def test_capacity_limits(self):
@@ -344,7 +344,7 @@ fn main() {
     print(status(new(i32, 3)) == ok())
     print(live_allocations())
 }
-""", 'limits.uni')
+""", 'limits.crk')
         self.assertEqual((lines, live), (['true', 'true', 'true', 'true', '0'], 0))
         # The maximum bucket count is accepted on native (24 MiB of descriptors).
         ir = self.source(MAP + """
@@ -356,7 +356,7 @@ fn run() -> !i32 {
 }
 export fn probe() -> i32 { return run() catch -1 }
 fn main() {}
-""", 'max.uni')
+""", 'max.crk')
         out = self.folder / 'max-native'
         _, manifest = build(ir, out, optimize=True, target='native')
         native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
@@ -426,7 +426,7 @@ export fn probe() -> i32 {
     return v
 }
 fn main() {}
-""", 'oom.uni')
+""", 'oom.crk')
         for engine, got in self.guests(ir, 'oom', [('probe', [])] * 3, pages=3).items():
             values = [int(r['value']) for r in got]
             self.assertGreaterEqual(values[0], 20, (engine, values))
@@ -458,7 +458,7 @@ fn main() -> !void {
     print(try run())
     return
 }
-""", 'pop.uni')
+""", 'pop.crk')
         lines = []
         Interpreter(ir, lines.append).run('main')
         self.assertEqual(lines, ['12'])
@@ -481,7 +481,7 @@ fn main() -> !void {
     print(p.a + p.b as i32 + len(Map(i32), mut nested) as i32)
     return
 }
-""", 'admission.uni')
+""", 'admission.crk')
         self.assertEqual((lines, live), (['8'], 0))
 
     def test_internals_stay_private(self):
@@ -497,8 +497,8 @@ fn main() -> !void {
 
     def test_invalid_slice_keys_fail_before_any_allocation(self):
         # Every slice-key insert path, at a growth threshold, on all backends.
-        ir = self.source(INVALID_KEYS, 'invalid-keys.uni')
-        lines, live = self.run_main(INVALID_KEYS, 'invalid-keys-run.uni')
+        ir = self.source(INVALID_KEYS, 'invalid-keys.crk')
+        lines, live = self.run_main(INVALID_KEYS, 'invalid-keys-run.crk')
         self.assertEqual((lines, live), (['0'], 0))
         out = self.folder / 'invalid-keys-native'
         _, manifest = build(ir, out, optimize=True, target='native')
@@ -536,7 +536,7 @@ fn main() -> !void {{
     }}
     return
 }}
-""", f'once-{name}.uni')
+""", f'once-{name}.crk')
                 vm = counting_interpreter(Interpreter, ROOT)(ir, lambda line: None)
                 vm.run('main')
                 self.assertEqual(vm.live, 0)
@@ -572,9 +572,9 @@ fn main() -> !void {{
     return
 }}
 """
-        lines, live = self.run_main(program, 'increment.uni', limit=200000000)
+        lines, live = self.run_main(program, 'increment.crk', limit=200000000)
         self.assertEqual((lines, live), (['0', '0'], 0))
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', self.folder / 'increment.uni', '--steps', '200000000'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', self.folder / 'increment.crk', '--steps', '200000000'],
                              capture_output=True, timeout=300)
         self.assertEqual((run.returncode, run.stdout.splitlines()[:2]), (0, [b'0', b'0']), run.stderr.decode()[-500:])
 
@@ -597,11 +597,11 @@ fn main() -> !void {
     return
 }
 """
-        lines, live = self.run_main(program, 'get_or_add.uni', limit=20000000)
+        lines, live = self.run_main(program, 'get_or_add.crk', limit=20000000)
         self.assertEqual((lines, live), (['2070713', '0'], 0))
 
     def test_pass_fixture_exact_output(self):
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/map.uni'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'tests/pass/map.crk'],
                              capture_output=True, timeout=120)
         self.assertEqual((run.returncode, run.stdout), (0, b'24\n2\n0\n'), run.stderr.decode())
 

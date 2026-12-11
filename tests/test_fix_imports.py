@@ -1,4 +1,4 @@
-"""uni.py fix-imports: selective core.* imports become qualified collection imports."""
+"""crank fix-imports: selective core.* imports become qualified collection imports."""
 import subprocess
 import sys
 import tempfile
@@ -58,7 +58,7 @@ class FixImportsTests(unittest.TestCase):
         return path
 
     def test_calls_rewrites_local_method_calls_to_the_same_ir(self):
-        path = self.write('calls.uni', 'fn twice(v: i32) -> i32 { return v * 2 }\n'
+        path = self.write('calls.crk', 'fn twice(v: i32) -> i32 { return v * 2 }\n'
                           'fn main() -> !void {\n    let x: i32 = 3\n'
                           '    print(x.twice())\n    print([2]i32 {1, 2}.view().len)\n    return\n}\n')
         before = fix_imports.ir_sha256(path)
@@ -71,15 +71,15 @@ class FixImportsTests(unittest.TestCase):
         self.assertEqual(fix_imports.fix_file(path, calls=True), 'unchanged')
 
     def test_rewrites_imports_types_calls_and_method_calls(self):
-        self.assertEqual(fix_imports.rewrite_source(LEGACY, self.write('legacy.uni', LEGACY)), QUALIFIED)
+        self.assertEqual(fix_imports.rewrite_source(LEGACY, self.write('legacy.crk', LEGACY)), QUALIFIED)
 
     def test_rewrite_is_idempotent(self):
-        path = self.write('legacy.uni', LEGACY)
+        path = self.write('legacy.crk', LEGACY)
         once = fix_imports.rewrite_source(LEGACY, path)
         self.assertEqual(fix_imports.rewrite_source(once, path), once)
 
     def test_rewritten_file_lowers_to_the_same_ir(self):
-        path = self.write('echo.uni', 'import core.utf8.{validate}\n'
+        path = self.write('echo.crk', 'import core.utf8.{validate}\n'
                           'fn main() -> !void { try validate([1]u8 {65})\n return }\n')
         before = fix_imports.ir_sha256(path)
         self.assertEqual(fix_imports.fix_file(path), 'rewritten')
@@ -89,7 +89,7 @@ class FixImportsTests(unittest.TestCase):
         self.assertEqual(fix_imports.fix_file(path), 'unchanged')
 
     def test_qualifies_record_patterns_to_the_same_ir(self):
-        path = self.write('pattern.uni', 'import core.bytes.{Statistics,inspect}\n'
+        path = self.write('pattern.crk', 'import core.bytes.{Statistics,inspect}\n'
                           'fn main() { let data = [2]u8 {49, 50}\n'
                           '    let Statistics {bytes: n, lines: l, digits: d, checksum: c} = inspect(data)\n'
                           '    print(n + d) }\n')
@@ -100,9 +100,9 @@ class FixImportsTests(unittest.TestCase):
 
     def test_check_reports_without_writing(self):
         source = 'import core.utf8.{validate}\nfn main() -> !void { try validate([1]u8 {65})\n return }\n'
-        path = self.write('echo.uni', source)
+        path = self.write('echo.crk', source)
         run = lambda *flags: subprocess.run(
-            [sys.executable, str(ROOT / 'uni.py'), 'fix-imports', *flags, str(self.root)],
+            [sys.executable, str(ROOT / 'crank'), 'fix-imports', *flags, str(self.root)],
             capture_output=True, text=True)
         pending = run('--check')
         self.assertEqual((pending.returncode, path.read_text()), (1, source), pending.stdout)
@@ -113,14 +113,14 @@ class FixImportsTests(unittest.TestCase):
     def test_a_taken_namespace_gets_an_alias(self):
         source = ('import core.utf8.{validate}\n'
                   'fn main() -> !void { let utf8 = [1]u8 {65}\n try validate(utf8)\n return }\n')
-        rewritten = fix_imports.rewrite_source(source, self.write('alias.uni', source))
+        rewritten = fix_imports.rewrite_source(source, self.write('alias.crk', source))
         self.assertIn('import "core:utf8" as core_utf8\n', rewritten)
         self.assertIn('try core_utf8.validate(utf8)', rewritten)
 
     def test_refuses_a_namespace_conflict_it_cannot_resolve(self):
         source = ('import core.utf8.{validate}\n'
                   'fn main() -> !void { let utf8 = [1]u8 {65}\n let core_utf8 = 1\n try validate(utf8)\n return }\n')
-        path = self.write('conflict.uni', source)
+        path = self.write('conflict.crk', source)
         with self.assertRaisesRegex(fix_imports.Refusal, 'utf8 and core_utf8 are already names'):
             fix_imports.rewrite_source(source, path)
         output = []
@@ -130,9 +130,9 @@ class FixImportsTests(unittest.TestCase):
 
     def test_local_core_directory_is_not_a_collection(self):
         (self.root / 'core').mkdir()
-        self.write('core/utf8.uni', 'export fn validate() -> i32 { return 1 }\n')
+        self.write('core/utf8.crk', 'export fn validate() -> i32 { return 1 }\n')
         source = 'import core.utf8.{validate}\nfn main() -> i32 { return validate() }\n'
-        self.assertEqual(fix_imports.rewrite_source(source, self.write('local.uni', source)), source)
+        self.assertEqual(fix_imports.rewrite_source(source, self.write('local.crk', source)), source)
 
 
 if __name__ == '__main__':

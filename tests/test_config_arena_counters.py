@@ -40,7 +40,7 @@ fn main() -> !i32 {
 class CounterTests(unittest.TestCase):
     def test_counts_calls_validations_hashes_and_u8_writes_by_function(self):
         with tempfile.TemporaryDirectory() as directory:
-            program = Path(directory) / 'probe.uni'
+            program = Path(directory) / 'probe.crk'
             program.write_text(PROBE)
             raw = counters.count(ROOT, b'', program)
         self.assertEqual(bytes.fromhex(raw['stdout_hex']), b'done\n')

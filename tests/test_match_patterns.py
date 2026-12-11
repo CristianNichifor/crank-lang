@@ -9,14 +9,14 @@ import unittest
 from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = ("match-wildcard-literals.uni", "match-wildcard-owner.uni", "match-nested.uni")
+FIXTURES = ("match-wildcard-literals.crk", "match-wildcard-owner.crk", "match-nested.crk")
 REJECTS = {
-    "match-wildcard-not-last.uni": "E700", "match-wildcard-duplicate.uni": "E700",
-    "match-literal-overlap.uni": "E701", "match-literal-type.uni": "E701",
-    "match-literal-out-of-range.uni": "E701", "match-literal-non-exhaustive.uni": "E702",
-    "match-bool-non-exhaustive.uni": "E702", "match-string-scrutinee.uni": "E704",
-    "match-float-scrutinee.uni": "E704", "match-nested-too-deep.uni": "E703",
-    "match-nested-non-exhaustive.uni": "E192",
+    "match-wildcard-not-last.crk": "E700", "match-wildcard-duplicate.crk": "E700",
+    "match-literal-overlap.crk": "E701", "match-literal-type.crk": "E701",
+    "match-literal-out-of-range.crk": "E701", "match-literal-non-exhaustive.crk": "E702",
+    "match-bool-non-exhaustive.crk": "E702", "match-string-scrutinee.crk": "E704",
+    "match-float-scrutinee.crk": "E704", "match-nested-too-deep.crk": "E703",
+    "match-nested-non-exhaustive.crk": "E192",
 }
 
 
@@ -45,7 +45,7 @@ class MatchPatternTests(unittest.TestCase):
         for name in FIXTURES:
             path = ROOT / "tests/pass" / name
             with self.subTest(name), tempfile.TemporaryDirectory() as temp:
-                interpreter = run(sys.executable, "uni.py", "run", path)
+                interpreter = run(sys.executable, "crank", "run", path)
                 self.assertEqual(interpreter.returncode, 0, interpreter.stdout + interpreter.stderr)
                 expected = interpreter.stdout.splitlines()[0]
                 outputs = {}
@@ -53,7 +53,7 @@ class MatchPatternTests(unittest.TestCase):
                                      ("clang-wasm", ["--target", "wasm", "--wasm-backend", "clang"]),
                                      ("direct-wasm", ["--target", "wasm", "--wasm-backend", "direct"])):
                     out = Path(temp) / label
-                    built = run(sys.executable, "uni.py", "build", *flags, "-o", out, path)
+                    built = run(sys.executable, "crank", "build", *flags, "-o", out, path)
                     self.assertEqual(built.returncode, 0, label + built.stdout + built.stderr)
                     ran = run(out / "program") if label == "native" else run("node", "wasm-call.mjs", out, "__run")
                     self.assertEqual(ran.returncode, 0, label + ran.stderr)

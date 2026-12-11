@@ -36,7 +36,7 @@ class CollectionRemovalTests(unittest.TestCase):
                 self.assertEqual(self.execute(Path(folder), calls), wanted)
 
     def test_owned_map_and_set_remove_reuse(self):
-        for path, want in [('map-removal.uni', 42), ('set-removal.uni', 23)]:
+        for path, want in [('map-removal.crk', 42), ('set-removal.crk', 23)]:
             with self.subTest(path=path):
                 self.compare(checked(ROOT / 'tests/pass' / path), want, pages=2)
 
@@ -69,7 +69,7 @@ export fn probe() -> i32 {
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'collisions.uni'
+            path = Path(folder) / 'collisions.crk'
             path.write_text(source)
             self.compare(checked(path), 31)
 
@@ -149,11 +149,11 @@ export fn probe() -> i32 {
 fn main() {}
 """
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / 'set_removal.uni').write_text(
+            (Path(folder) / 'set_removal.crk').write_text(
                 'import core.set.{Set,remove}\n'
                 'export fn erase(words: mut Set, key: []u8) -> bool {\n'
                 '    return remove(mut words, key)\n}\n')
-            path = Path(folder) / 'exhausted.uni'
+            path = Path(folder) / 'exhausted.crk'
             path.write_text(source)
             ir = checked(path)
             # Exhaustion is meaningful only in fixed-budget Wasm guests. Repeat
@@ -193,7 +193,7 @@ fn discard(table:Map(Buffer(u8))) {}
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'noalloc.uni'
+            path = Path(folder) / 'noalloc.crk'
             path.write_text(source)
             ir = checked(path)
             vm = Interpreter(ir)

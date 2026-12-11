@@ -8,13 +8,13 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MIX = ROOT / "examples" / "freestanding-mix-checksum.uni"
-SHIFTING = ROOT / "examples" / "freestanding-kernel.uni"
+MIX = ROOT / "examples" / "freestanding-mix-checksum.crk"
+SHIFTING = ROOT / "examples" / "freestanding-kernel.crk"
 
 
 def build(source, output, *extra, target="native"):
     backend = ("--wasm-backend", "direct") if target == "wasm" else ()
-    return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(output),
+    return subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), "-o", str(output),
                            "--target", target, *backend, "--profile", "freestanding", *extra],
                           capture_output=True, text=True, timeout=120)
 
@@ -99,11 +99,11 @@ class NativeFreestandingTests(unittest.TestCase):
         source = "module demo.case\nexport fn f(a: u32) -> u32 {\n    return (a ^ 1) << 3\n}\n"
         for target in ("native", "wasm"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / "case.uni"
+                path = Path(directory) / "case.crk"
                 path.write_text(source)
                 result = build(path, Path(directory) / "out", "--no-trap", target=target)
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("case.uni:3:20: error[E720]: checked u32 shl", result.stderr)
+                self.assertIn("case.crk:3:20: error[E720]: checked u32 shl", result.stderr)
 
     def test_unproven_index_and_division_are_e720(self):
         cases = {
@@ -112,7 +112,7 @@ class NativeFreestandingTests(unittest.TestCase):
         }
         for operation, body in cases.items():
             with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
-                source = Path(directory) / "case.uni"
+                source = Path(directory) / "case.crk"
                 source.write_text("module demo.case\n" + body + "\n")
                 result = build(source, Path(directory) / "out", "--no-trap")
                 self.assertEqual(result.returncode, 1, result.stderr)
@@ -120,14 +120,14 @@ class NativeFreestandingTests(unittest.TestCase):
 
     def test_literal_divisor_is_proven(self):
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "case.uni"
+            source = Path(directory) / "case.crk"
             source.write_text("module demo.case\nexport fn h(a: u32) -> u32 { return (a / 3) >> 1 }\n")
             result = build(source, Path(directory) / "out", "--no-trap")
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_combined_target_still_rejects_freestanding(self):
         with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(MIX), "-o", directory,
+            result = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(MIX), "-o", directory,
                                      "--target", "both", "--profile", "freestanding"],
                                     capture_output=True, text=True, timeout=60)
             self.assertNotEqual(result.returncode, 0)

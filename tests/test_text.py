@@ -105,18 +105,18 @@ class TextTests(unittest.TestCase):
         cls.folder = Path(temp.name)
         cls.vectors = [(int.from_bytes(w, 'little'), len(w), int(accepted(w))) for w in scalar_vectors()]
 
-    def source(self, text, name='main.uni'):
+    def source(self, text, name='main.crk'):
         path = self.folder / name
         path.write_text(text)
         return checked(path)
 
     def rejected(self, body, codes=('E206',)):
         with self.assertRaises(Fault, msg=body) as caught:
-            self.source(IMPORT + body, 'reject.uni')
+            self.source(IMPORT + body, 'reject.crk')
         self.assertIn(caught.exception.diagnostic.code, codes, caught.exception.diagnostic.message)
 
     def test_strict_oracle_interpreter_and_native(self):
-        ir = self.source(PROBE, 'probe.uni')
+        ir = self.source(PROBE, 'probe.crk')
         vm = Interpreter(ir, limit=50000000)
         fn = ir.functions[ir.exports['probe']]
         out = self.folder / 'native-probe'
@@ -130,7 +130,7 @@ class TextTests(unittest.TestCase):
         self.assertEqual(vm.live, 0)
 
     def test_oracle_sample_on_both_guests(self):
-        ir = self.source(PROBE, 'probe-wasm.uni')
+        ir = self.source(PROBE, 'probe-wasm.crk')
         sample = self.vectors[::7]
         expected = [{'value': str(e)} for _, _, e in sample]
         for engine in ('clang', 'direct'):
@@ -144,7 +144,7 @@ class TextTests(unittest.TestCase):
                 self.assertEqual(scalar.DirectWasmTests.execute(self, out, cases), expected)
 
     def test_fixed_budget_validates_before_allocating_and_recovers(self):
-        ir = self.source(BUDGET, 'budget.uni')
+        ir = self.source(BUDGET, 'budget.crk')
         cases = [('malformed', []), ('valid', []), ('malformed', []), ('valid', [])]
         for engine in ('clang', 'direct'):
             with self.subTest(engine=engine):
@@ -177,14 +177,14 @@ class TextTests(unittest.TestCase):
         # Moving a whole Text through a generic wrapper stays legal.
         ir = self.source(IMPORT + 'type Wrap(comptime T: Type) { item: T }\n'
                                   'fn open(comptime T: Type, w: Wrap(T)) -> T { let Wrap(T) {item: v} = move w return move v }\n'
-                                  'fn main() -> !void { let s = [1]u8 {90} mut t = open(text.Text, Wrap(text.Text) {item: try text.from_slice(s)}) print(text.len(mut t)) return }\n', 'wrap.uni')
+                                  'fn main() -> !void { let s = [1]u8 {90} mut t = open(text.Text, Wrap(text.Text) {item: try text.from_slice(s)}) print(text.len(mut t)) return }\n', 'wrap.crk')
         lines = []
         vm = Interpreter(ir, lines.append)
         vm.run('main')
         self.assertEqual((lines, vm.live), (['1'], 0))
 
     def test_pass_fixture_exact_output(self):
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/text.uni'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'tests/pass/text.crk'],
                              capture_output=True, timeout=60)
         self.assertEqual((run.returncode, run.stdout.splitlines()[:1]), (0, [b'233']), run.stderr.decode())
 

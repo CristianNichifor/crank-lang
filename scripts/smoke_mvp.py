@@ -23,7 +23,7 @@ def main():
     for tool in ('clang','node'):
         if shutil.which(tool) is None:
             parser.error(f'{tool} must be on PATH')
-    uni = [sys.executable,str(ROOT/'uni.py'),'build',str(ROOT/'examples/config-report.uni')]
+    uni = [sys.executable,str(ROOT/'crank'),'build',str(ROOT/'examples/config-report.crk')]
     variants = {
         'native': ['--target','native','--release','--native-artifact','exe'],
         'direct': ['--target','wasm','--wasm-backend','direct'],

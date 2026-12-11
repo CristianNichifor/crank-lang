@@ -36,9 +36,9 @@ class GenericDataTests(unittest.TestCase):
 
     def test_examples_have_exact_output_including_plain_type_names(self):
         for relative, expected in [
-            ('examples/generic-data.uni', ['Choice(Box(i32)).Value(Box(i32) {value: 7})',
+            ('examples/generic-data.crk', ['Choice(Box(i32)).Value(Box(i32) {value: 7})',
                                            'borrowed sum 15', 'consumed bytes 3']),
-            ('tests/pass/generic-data-values.uni', ['Pair(str, Plain) {first: ok, last: Plain {first: 3}}',
+            ('tests/pass/generic-data-values.crk', ['Pair(str, Plain) {first: ok, last: Plain {first: 3}}',
                                                     'Message(i32).Idle()', 'Plain {first: 5}']),
         ]:
             with self.subTest(path=relative):
@@ -97,7 +97,7 @@ class GenericDataTests(unittest.TestCase):
         self.assertEqual(instances[choice_ty.name].attrs['display_name'], 'Choice(Box(i32))')
 
     def test_owner_reserve_push_rollback_and_subsequent_reuse(self):
-        _, checker, ds, _ = compile_path(ROOT / 'tests/pass/generic-data-ownership.uni')
+        _, checker, ds, _ = compile_path(ROOT / 'tests/pass/generic-data-ownership.crk')
         self.assertEqual(ds, [])
         ir = lower(checker)
         vm = Interpreter(ir)
@@ -182,9 +182,9 @@ class GenericDataTests(unittest.TestCase):
 
     def load_modules(self, directory, sources):
         for name, contents in sources.items():
-            (directory / (name + '.uni')).write_text(contents)
+            (directory / (name + '.crk')).write_text(contents)
         try:
-            _, checker, diagnostics, _ = compile_path(directory / 'main.uni')
+            _, checker, diagnostics, _ = compile_path(directory / 'main.crk')
             return checker, diagnostics
         except Fault as e:
             return None, [e.diagnostic]
@@ -252,7 +252,7 @@ class GenericDataTests(unittest.TestCase):
                         'import lib.{ok}\nfn sneaky(x:' + name + '(i32))->i32{return x.x}'})
                     self.assertTrue(ds)
                     self.assertIn(ds[0].code, codes)
-                    self.assertEqual((Path(ds[0].token.file).name, ds[0].token.line), ('main.uni', 2))
+                    self.assertEqual((Path(ds[0].token.file).name, ds[0].token.line), ('main.crk', 2))
             _, ds = self.load_modules(path, {'lib': library, 'main': '''import lib.{ok}
                 type m1__Hidden(comptime A:Type){y:A}
                 export fn read()->i32{return ok()}
@@ -294,7 +294,7 @@ class GenericDataTests(unittest.TestCase):
                 main = 'import lib.{Wrapped}\n' + secret + '\nfn f(v:Wrapped(i32)){}'
                 _, ds = self.load_modules(path, {'lib': lib, 'main': main})
                 self.assertTrue(ds, 'private entry declaration was silently imported')
-                self.assertEqual(Path(ds[0].token.file).name, 'lib.uni')
+                self.assertEqual(Path(ds[0].token.file).name, 'lib.crk')
                 self.assertIn(ds[0].code, ('E102', 'E130', 'E204'))
                 # Supply the dependency from an explicit import, exposing it in
                 # lib's exported wrapper. The identically spelled entry type is separate.

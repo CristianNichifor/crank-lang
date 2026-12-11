@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   fmt:
-    name: uni.py fmt --check
+    name: crank fmt --check
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -21,8 +21,8 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
-      - name: Check tracked .uni files are formatted
+      - name: Check tracked .crk files are formatted
         # Syntax-rejection fixtures do not parse and are left as written. The
         # config-arena workload is pinned byte-for-byte by the A/B benchmark
         # (benchmark_config_arena_ab.py SHARED), so it is formatted on its own.
-        run: git ls-files -z '*.uni' ':!examples/config-arena-report.uni' | xargs -0 python3 uni.py fmt --check --skip-invalid
+        run: git ls-files -z '*.crk' ':!examples/config-arena-report.crk' | xargs -0 python3 crank fmt --check --skip-invalid

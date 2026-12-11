@@ -17,7 +17,7 @@ CLANG = shutil.which("clang")
 
 
 def kernel_build(source, output):
-    return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(output),
+    return subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), "-o", str(output),
                            "--target", "native", "--profile", "freestanding", "--no-trap"],
                           capture_output=True, text=True, timeout=120)
 
@@ -25,12 +25,12 @@ def kernel_build(source, output):
 class KernelProviderRejectTests(unittest.TestCase):
     def assert_rejected(self, text, column):
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "case.uni"
+            source = Path(directory) / "case.crk"
             source.write_text(text)
             output = Path(directory) / "out"
             result = kernel_build(source, output)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn(f"case.uni:1:{column}: error[E721]: native allocator providers", result.stderr)
+            self.assertIn(f"case.crk:1:{column}: error[E721]: native allocator providers", result.stderr)
             # Rejected before the foreign-object opt-in and before any emission.
             self.assertNotIn("--foreign-object", result.stderr)
             self.assertFalse((output / "module.o").exists())
@@ -45,9 +45,9 @@ class KernelProviderRejectTests(unittest.TestCase):
     def test_hosted_freestanding_keeps_its_e212_rule(self):
         # Outside the kernel target (no --no-trap) the profile rule still applies.
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "case.uni"
+            source = Path(directory) / "case.crk"
             source.write_text('extern "C" allocator pool;\nexport fn add(x: u32) -> u32 { return x }\n')
-            result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source),
+            result = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source),
                                      "-o", str(Path(directory) / "out"), "--target", "native",
                                      "--profile", "freestanding"], capture_output=True, text=True, timeout=120)
             self.assertNotEqual(result.returncode, 0)
@@ -72,7 +72,7 @@ class ProviderHeaderGuardTests(unittest.TestCase):
 
 class KernelArenaTrapCountTests(unittest.TestCase):
     def test_kernel_arena_object_has_no_provider_runtime_and_no_trap(self):
-        for example in ("kernel-allocator-hook.uni", "kernel-arena-reuse.uni"):
+        for example in ("kernel-allocator-hook.crk", "kernel-arena-reuse.crk"):
             with self.subTest(example=example), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory)
                 result = kernel_build(ROOT / "examples" / example, output)

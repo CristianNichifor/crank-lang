@@ -68,7 +68,7 @@ class ParallelPlanTests(unittest.TestCase):
         self.assertTrue(errors)
 
     def test_cli_rejects_explicit_shards_with_parallel(self):
-        result = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'verify', '--parallel',
+        result = subprocess.run([sys.executable, str(ROOT / 'crank'), 'verify', '--parallel',
                                  '--shard-index', '0', '--shard-count', '5'],
                                 cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertNotEqual(result.returncode, 0)

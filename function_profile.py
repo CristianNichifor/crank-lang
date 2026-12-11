@@ -1,4 +1,4 @@
-"""Whole-run and per-function native cost for uni.py profile --functions."""
+"""Whole-run and per-function native cost for crank profile --functions."""
 import subprocess
 from pathlib import Path
 

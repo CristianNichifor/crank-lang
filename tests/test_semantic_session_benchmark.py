@@ -14,7 +14,7 @@ class SemanticSessionBenchmarkTests(unittest.TestCase):
     def test_graph_fingerprint_includes_metadata_omitted_from_ir_dump(self):
         from conformance import checked
         with tempfile.TemporaryDirectory() as directory:
-            entry = Path(directory) / 'main.uni'
+            entry = Path(directory) / 'main.crk'
             entry.write_text('fn main()->i32 { let n = 7 return n }')
             ir = checked(entry)
         fingerprint = bench.canonical_ir_sha256(ir)
@@ -55,7 +55,7 @@ class SemanticSessionBenchmarkTests(unittest.TestCase):
         from frontend import expression_children
         from runtime import Interpreter
         with tempfile.TemporaryDirectory() as directory:
-            entry = Path(directory) / 'main.uni'
+            entry = Path(directory) / 'main.crk'
             entry.write_text(
                 'type Pair { first: i32, second: i32 }\n'
                 'fn tick(n: i32)->i32 { print(n) return n }\n'
@@ -132,7 +132,7 @@ class SemanticSessionWorkerTests(unittest.TestCase):
     def test_wrong_semantics_sources_scenario_order_and_cache_evidence_are_rejected(self):
         changes = [
             lambda record: record['samples'][1].update(ir_sha256='0' * 64),
-            lambda record: record['samples'][2].update(sources={'changed.uni': '0' * 64}),
+            lambda record: record['samples'][2].update(sources={'changed.crk': '0' * 64}),
             lambda record: record['samples'].reverse(),
             lambda record: record['samples'][2]['cache_after'].update(hits=2, misses=1),
             lambda record: record['samples'][1].update(duration_ns=1),
@@ -209,7 +209,7 @@ class SemanticSessionWorkerTests(unittest.TestCase):
 
     def test_worker_refuses_source_reference_drift(self):
         reference = copy.deepcopy(self.fresh)
-        reference['samples'][0]['sources']['bench_changed.uni'] = '0' * 64
+        reference['samples'][0]['sources']['bench_changed.crk'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'source/reference drift'):
             bench._launch(self.root, {**self.config, 'mode': 'measure', 'arm': 'session',
                                       'reference': reference}, 'source-drift')

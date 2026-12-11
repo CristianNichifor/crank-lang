@@ -31,7 +31,7 @@ class LivenessSidecarTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.path = Path(temporary.name) / 'main.uni'
+        self.path = Path(temporary.name) / 'main.crk'
 
     def lower(self, source, *, stable=False, stamped=True):
         self.path.write_text(source)

@@ -33,8 +33,8 @@ class DependencyManifestTests(unittest.TestCase):
         return capture_manifest(path, parse_cache=self.cache)
 
     def program(self):
-        library = self.write('lib.uni', 'export fn value()->i32{return 1}')
-        entry = self.write('main.uni', 'import lib.{value}\nfn main()->i32{return value()}')
+        library = self.write('lib.crk', 'export fn value()->i32{return 1}')
+        entry = self.write('main.crk', 'import lib.{value}\nfn main()->i32{return value()}')
         return entry, library
 
     def test_ordered_sources_edges_and_spans_are_deterministic(self):
@@ -70,14 +70,14 @@ class DependencyManifestTests(unittest.TestCase):
             self.capture(entry)
 
     def test_import_order_and_each_edge_are_recorded(self):
-        self.write('a.uni', 'export fn a(){}')
-        self.write('b.uni', 'export fn b(){}')
-        entry = self.write('main.uni', 'import a.{a}\nimport b.{b}\nfn main(){a() b()}')
+        self.write('a.crk', 'export fn a(){}')
+        self.write('b.crk', 'export fn b(){}')
+        entry = self.write('main.crk', 'import a.{a}\nimport b.{b}\nfn main(){a() b()}')
         before = self.capture(entry)
         entry.write_text('import b.{b}\nimport a.{a}\nfn main(){a() b()}')
         after = self.capture(entry)
         self.assertNotEqual(before.key, after.key)
-        self.assertEqual([Path(edge.resolved_path).name for edge in after.imports], ['b.uni', 'a.uni'])
+        self.assertEqual([Path(edge.resolved_path).name for edge in after.imports], ['b.crk', 'a.crk'])
 
     def test_missing_import_privacy_and_cycles_still_fail_when_warm(self):
         entry, library = self.program()
@@ -97,28 +97,28 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertEqual(caught.exception.diagnostic.code, 'E201')
 
     def test_new_local_core_shadow_is_resolved_again(self):
-        entry = self.write('main.uni', 'import core.text.{Text}\nfn main(){}')
+        entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
         before = self.capture(entry)
-        shadow = self.write('core/text.uni', 'export type Text {value:i32}')
+        shadow = self.write('core/text.crk', 'export type Text {value:i32}')
         after = self.capture(entry)
         self.assertNotEqual(before.key, after.key)
         self.assertEqual(after.imports[0].resolved_path, str(shadow))
 
     def test_local_core_shadow_appearing_during_lowering_rejects_capture(self):
-        entry = self.write('main.uni', 'import core.text.{Text}\nfn main(){}')
+        entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
         def mutate(checker):
             result = lower(checker)
-            self.write('core/text.uni', 'export type Text {value:i32}')
+            self.write('core/text.crk', 'export type Text {value:i32}')
             return result
         with patch('semantic_dependencies.lower', side_effect=mutate):
             with self.assertRaises(DependencyChanged):
                 self.capture(entry)
 
     def test_selected_local_file_removed_or_replaced_by_directory_rejects_capture(self):
-        entry = self.write('main.uni', 'import core.text.{Text}\nfn main(){}')
+        entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
         for replacement in ('missing', 'directory'):
             with self.subTest(replacement=replacement):
-                shadow = self.write('core/text.uni', 'export type Text {value:i32}')
+                shadow = self.write('core/text.crk', 'export type Text {value:i32}')
                 def mutate(checker):
                     result = lower(checker)
                     shadow.unlink()
@@ -136,10 +136,10 @@ class DependencyManifestTests(unittest.TestCase):
                 self.capture(entry)
 
     def test_dangling_local_core_link_becoming_file_rejects_capture(self):
-        entry = self.write('main.uni', 'import core.text.{Text}\nfn main(){}')
-        shadow = self.root / 'core/text.uni'
+        entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
+        shadow = self.root / 'core/text.crk'
         shadow.parent.mkdir()
-        target = self.root / 'replacement.uni'
+        target = self.root / 'replacement.crk'
         shadow.symlink_to(target)
         before = self.capture(entry)
         probe = next(probe for probe in before.resolution_probes if probe.path == str(shadow))
@@ -156,12 +156,12 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertEqual(after.imports[0].resolved_path, str(target))
 
     def test_resolution_probes_are_ordered_frozen_and_detached(self):
-        self.write('shared.uni', 'export fn value()->i32{return 1}')
-        library = self.write('nested/lib.uni', 'import other.{other}\nexport fn second()->i32{return other()}')
-        other = self.write('nested/other.uni', 'export fn other()->i32{return 2}')
-        entry = self.write('main.uni', 'import shared.{value}\nimport nested.lib.{second}\nfn main(){}')
+        self.write('shared.crk', 'export fn value()->i32{return 1}')
+        library = self.write('nested/lib.crk', 'import other.{other}\nexport fn second()->i32{return other()}')
+        other = self.write('nested/other.crk', 'export fn other()->i32{return 2}')
+        entry = self.write('main.crk', 'import shared.{value}\nimport nested.lib.{second}\nfn main(){}')
         manifest = self.capture(entry)
-        expected = [str(self.root / 'shared.uni'), str(library), str(other)]
+        expected = [str(self.root / 'shared.crk'), str(library), str(other)]
         self.assertEqual([probe.path for probe in manifest.resolution_probes], expected)
         self.assertTrue(all(probe.is_file for probe in manifest.resolution_probes))
         self.assertEqual(manifest.format, 'unified.semantic-dependencies.v2')
@@ -177,17 +177,17 @@ class DependencyManifestTests(unittest.TestCase):
         plain = ModuleLoader()
         self.assertEqual(plain.resolve_import(entry, 'lib'), library)
         missing = plain.resolve_import(entry, 'missing.library')
-        self.assertEqual(missing, self.root / 'missing/library.uni')
+        self.assertEqual(missing, self.root / 'missing/library.crk')
         entry.write_text('import missing.library.{value}\nfn main(){}')
         with self.assertRaises(Fault) as caught:
             self.capture(entry)
         self.assertEqual(caught.exception.diagnostic.code, 'E202')
 
     def test_equal_source_paths_and_symlink_targets_remain_distinct(self):
-        a = self.write('a.uni', 'fn main(){}')
-        b = self.write('b.uni', 'fn main(){}')
+        a = self.write('a.crk', 'fn main(){}')
+        b = self.write('b.crk', 'fn main(){}')
         self.assertNotEqual(self.capture(a).key, self.capture(b).key)
-        link = self.root / 'entry.uni'
+        link = self.root / 'entry.crk'
         link.symlink_to(a)
         before = self.capture(link)
         link.unlink()
@@ -195,7 +195,7 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertNotEqual(before.key, self.capture(link).key)
 
     def test_raw_newline_content_is_distinct_while_spans_use_decoded_text(self):
-        entry = self.write('main.uni', '// note\nfn main(){}\n')
+        entry = self.write('main.crk', '// note\nfn main(){}\n')
         before = self.capture(entry)
         entry.write_bytes(entry.read_bytes().replace(b'\n', b'\r\n'))
         after = self.capture(entry)
@@ -218,7 +218,7 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertEqual(self.capture(entry), manifest)
 
     def test_every_capture_runs_lowering_and_lifetime_checks(self):
-        entry = self.write('main.uni', 'fn main(){}')
+        entry = self.write('main.crk', 'fn main(){}')
         import ownership
         import origins
         with patch('semantic_dependencies.lower', wraps=lower) as lowering, \
@@ -229,7 +229,7 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertEqual((lowering.call_count, ownership_check.call_count, origins_check.call_count), (2, 2, 2))
 
     def test_generic_concrete_failure_and_ownership_failure_produce_no_manifest(self):
-        entry = self.write('main.uni', 'fn mod(comptime T:Type,a:T,b:T)->T{return a%b}\n'
+        entry = self.write('main.crk', 'fn mod(comptime T:Type,a:T,b:T)->T{return a%b}\n'
                            'fn main()->i32{return mod(i32,7,3)}')
         self.capture(entry)
         entry.write_text(entry.read_text().replace('->i32{return mod(i32,7,3)}',
@@ -254,7 +254,7 @@ class DependencyManifestTests(unittest.TestCase):
                 self.capture(entry)
 
     def test_compiler_identity_change_is_part_of_key_and_checked_during_capture(self):
-        entry = self.write('main.uni', 'fn main(){}')
+        entry = self.write('main.crk', 'fn main(){}')
         before = self.capture(entry)
         changed = replace(before.compiler, python_version='different compiler runtime')
         with patch('semantic_dependencies._compiler_identity', return_value=changed):

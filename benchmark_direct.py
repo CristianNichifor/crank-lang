@@ -24,7 +24,7 @@ def samples(action, count):
 
 
 def measure(label):
-    source = ROOT / "examples" / "direct-scalar.uni"
+    source = ROOT / "examples" / "direct-scalar.crk"
     dest = ROOT / "outputs" / "benchmarks" / label
     def frontend():
         _, checker, diagnostics, _ = compile_path(source)

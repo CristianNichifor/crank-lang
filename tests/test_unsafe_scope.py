@@ -40,8 +40,8 @@ class UnsafeScopeTests(unittest.TestCase):
             self.assertFalse(plain_pointee(ty), ty)
 
     def test_core_collection_membership(self):
-        self.assertTrue(in_core_collection(Token(ROOT / "core" / "bytes.uni")))
-        self.assertFalse(in_core_collection(Token(ROOT / "examples" / "bytes.uni")))
+        self.assertTrue(in_core_collection(Token(ROOT / "core" / "bytes.crk")))
+        self.assertFalse(in_core_collection(Token(ROOT / "examples" / "bytes.crk")))
         self.assertFalse(in_core_collection(Token(None)))
 
 

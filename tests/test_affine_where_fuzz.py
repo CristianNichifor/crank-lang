@@ -82,7 +82,7 @@ def generate(seed):
 
 def accepted(source):
     with tempfile.TemporaryDirectory() as temp:
-        path = Path(temp, "case.uni")
+        path = Path(temp, "case.crk")
         path.write_text(source)
         diagnostics = compile_path(path)[2]
     return not diagnostics, [d.code for d in diagnostics]

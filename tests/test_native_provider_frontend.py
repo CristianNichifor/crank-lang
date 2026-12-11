@@ -16,7 +16,7 @@ OPEN = 'mut a=try native_allocator(pool) '
 class NativeProviderFrontendTests(unittest.TestCase):
     def compile(self, source, modules=None):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'probe.uni'
+            path = Path(directory) / 'probe.crk'
             path.write_text(source)
             for name, text in (modules or {}).items(): (Path(directory) / name).write_text(text)
             return checked(path)
@@ -135,17 +135,17 @@ class NativeProviderFrontendTests(unittest.TestCase):
 
     def test_module_visibility_and_exact_symbol_identity(self):
         module = 'export extern "C" allocator foreign_pool;'
-        ir = self.compile('import storage.{foreign_pool}\nfn probe()->!void { unsafe { mut a=try native_allocator(foreign_pool) return } }', {'storage.uni': module})
+        ir = self.compile('import storage.{foreign_pool}\nfn probe()->!void { unsafe { mut a=try native_allocator(foreign_pool) return } }', {'storage.crk': module})
         self.assertEqual(next(iter(ir.native_providers.values())).attrs['c_symbol'], 'foreign_pool')
-        self.reject('import storage.{foreign_pool}\nfn main() {}', {'storage.uni': module.replace('export ', '')})
+        self.reject('import storage.{foreign_pool}\nfn main() {}', {'storage.crk': module.replace('export ', '')})
         self.reject('import storage.{open}\nfn probe()->!void { unsafe { mut a=try native_allocator(foreign_pool) return } }',
-                    {'storage.uni': 'extern "C" allocator foreign_pool; export fn open() {}'})
+                    {'storage.crk': 'extern "C" allocator foreign_pool; export fn open() {}'})
 
     def test_symbol_collision_and_reserved_symbols(self):
         self.reject('extern "C" allocator pool; extern "C" fn pool();')
         self.reject('import one.{open}\nimport two.{call}\nfn main() {}',
-                    {'one.uni': 'extern "C" allocator same; export fn open() {}',
-                     'two.uni': 'extern "C" fn same(); export fn call() {}'})
+                    {'one.crk': 'extern "C" allocator same; export fn open() {}',
+                     'two.crk': 'extern "C" fn same(); export fn call() {}'})
         for name in ('main', 'uni_pool', 'UNI_pool', 'u_function_pool', 'int'):
             with self.subTest(name=name): self.reject('extern "C" allocator '+name+';')
 

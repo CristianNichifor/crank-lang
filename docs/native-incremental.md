@@ -36,7 +36,7 @@ are `noinline` so an inlined slow path does not push its caller's hit path
 over Clang's inline budget.
 
 Measured against both header-inline alternatives (user-space instructions,
-`uni.py build FILE --target native --release --native-artifact exe`, then
+`crank build FILE --target native --release --native-artifact exe`, then
 `python3 native_instruction_profile.py --json PROGRAM`):
 
 | program                       | per-module | leaves <= 200 lines | closures <= 256 lines | one unit |
@@ -46,7 +46,7 @@ Measured against both header-inline alternatives (user-space instructions,
 | fmt-ints, 100000 rounds       | 45,050,993 | 43,365,037 | 41,161,092 | 41,061,090 |
 
 
-`uni.py build --release` defaults to `--native-lto auto`: ThinLTO with the
+`crank build --release` defaults to `--native-lto auto`: ThinLTO with the
 persistent backend cache when `ld.lld` is on PATH, else one C unit. The
 detection runs once per process (`native_build.release_thinlto_linker`).
 `auto` resolves to `none` for debug and Wasm-only builds, so it never fails.
@@ -114,8 +114,8 @@ and the directory stays under 1 GiB. Backend jobs run at most
 compiles use. A profile records the number of backend
 jobs that were not reused as `native_thinlto_backends_compiled`.
 
-Smoke check, not a benchmark (`examples/map-words.uni`,
-`uni.py build ... --target native --release --native-lto thin --native-artifact exe -o DIR`
+Smoke check, not a benchmark (`examples/map-words.crk`,
+`crank build ... --target native --release --native-lto thin --native-artifact exe -o DIR`
 run twice): the first build left 6 `llvmcache-*` entries, the second build
 added none and took 0.40 s wall against 2.04 s for the first (`time`, one run
 each, warm disk). `python3 native_instruction_profile.py --json DIR/program`
@@ -127,8 +127,8 @@ the comparison still to run (untested).
 Edit-loop check, also one run per step, not a benchmark:
 
 ```sh
-python3 scripts/release_incremental_compare.py examples/compiler-workload/main.uni \
-    examples/compiler-workload/evaluator.uni \
+python3 scripts/release_incremental_compare.py examples/compiler-workload/main.crk \
+    examples/compiler-workload/evaluator.crk \
     --replace "digest * 131 + value" "digest * 137 + value" -o SCRATCH/compare
 ```
 
@@ -181,7 +181,7 @@ site in the IR (not self-recursive, not a `noinline` growth path) with
 compiler optimizes (`__OPTIMIZE__`) and empty at `-O0`. Only split units use
 it; the one-unit source keeps `static inline` and is unchanged.
 
-word-count, 400,000 words of 1,500 distinct (`examples/word-count.uni`, input
+word-count, 400,000 words of 1,500 distinct (`examples/word-count.crk`, input
 of 100 lines of 4,000 generated words), user-space instructions from
 `python3 native_instruction_profile.py --json --input FILE PROGRAM`, one run
 each:
@@ -244,7 +244,7 @@ leaving one unit for toolchains without it.
 ### Default ThinLTO for `--release` (implemented)
 
 `--release` now selects ThinLTO when `ld.lld` is present (see the LTO note
-above). User-space instructions, `uni.py build FILE --target native --release
+above). User-space instructions, `crank build FILE --target native --release
 --native-artifact exe --native-lto none|auto`, then
 `python3 native_instruction_profile.py --json [--input FILE] PROGRAM`, one
 run each (word-count repeated twice: within 2,000 instructions):

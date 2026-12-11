@@ -70,9 +70,9 @@ class CollectionRootTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name).resolve()
         self.addCleanup(modules.set_cli_collections, [])
-        self.write('packages/shapes.uni', SHAPES)
-        self.write('packages/nested/inner.uni', INNER)
-        self.entry = self.write('app/src/main.uni', MAIN)
+        self.write('packages/shapes.crk', SHAPES)
+        self.write('packages/nested/inner.crk', INNER)
+        self.entry = self.write('app/src/main.crk', MAIN)
 
     def write(self, name, source):
         path = self.folder / name
@@ -81,7 +81,7 @@ class CollectionRootTests(unittest.TestCase):
         return path
 
     def run_cli(self, *arguments, entry=None):
-        return subprocess.run([sys.executable, ROOT / 'uni.py', *arguments[:1], entry or self.entry, *arguments[1:]],
+        return subprocess.run([sys.executable, ROOT / 'crank', *arguments[:1], entry or self.entry, *arguments[1:]],
                               capture_output=True, text=True, timeout=300)
 
     def code(self, entry):
@@ -98,8 +98,8 @@ class CollectionRootTests(unittest.TestCase):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
         run = self.run_cli('run')
         self.assertEqual((run.returncode, run.stdout.splitlines()), (0, EXPECTED), run.stderr)
-        self.write('other/shapes.uni', 'pub fn area(n: i32) -> i32 { return n }\n')
-        entry = self.write('app/src/small.uni', 'import "geo:shapes"\nfn main() { print(shapes.area(41)) }\n')
+        self.write('other/shapes.crk', 'pub fn area(n: i32) -> i32 { return n }\n')
+        entry = self.write('app/src/small.crk', 'import "geo:shapes"\nfn main() { print(shapes.area(41)) }\n')
         run = self.run_cli('run', '--collection', f'geo={self.folder / "other"}', entry=entry)
         self.assertEqual((run.returncode, run.stdout.splitlines()), (0, ['41']), run.stderr)
 
@@ -125,11 +125,11 @@ class CollectionRootTests(unittest.TestCase):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
         for body in ('fn main() { print(shapes.helper()) }', 'fn main() { let h = shapes.Hidden { value: 1 } }',
                      'fn take(h: shapes.Hidden) {}\nfn main() {}'):
-            entry = self.write('app/src/outside.uni', f'import "geo:shapes"\n{body}\n')
+            entry = self.write('app/src/outside.crk', f'import "geo:shapes"\n{body}\n')
             code, message = self.code(entry)
             self.assertEqual(code, 'E204', body)
             self.assertIn('only to modules in its package', message)
-        entry = self.write('app/src/scope.uni', 'pub(core) fn f() {}\nfn main() {}\n')
+        entry = self.write('app/src/scope.crk', 'pub(core) fn f() {}\nfn main() {}\n')
         self.assertEqual(self.code(entry), ('E002', 'The only pub scope is pub(package)'))
 
     def test_pub_and_export_lower_to_the_same_program(self):
@@ -140,13 +140,13 @@ class CollectionRootTests(unittest.TestCase):
             ir = checked(self.entry)
             return CBackend(ir).generate(), DirectWasmBackend(ir).generate()
         with_pub = emitted()
-        self.write('packages/shapes.uni', SHAPES.replace('pub(package) type', 'pub type')
+        self.write('packages/shapes.crk', SHAPES.replace('pub(package) type', 'pub type')
                    .replace('pub(package) fn', 'pub fn').replace('pub ', 'export '))
-        self.write('packages/nested/inner.uni', INNER.replace('pub ', 'export '))
+        self.write('packages/nested/inner.crk', INNER.replace('pub ', 'export '))
         self.assertEqual(emitted(), with_pub)
 
     def test_selective_core_imports_are_deprecated_with_e297(self):
-        entry = self.write('legacy.uni', 'import core.utf8.{validate}\nimport "core:text"\n'
+        entry = self.write('legacy.crk', 'import core.utf8.{validate}\nimport "core:text"\n'
                            'fn main() -> !void { try validate([1]u8 {65})\n return }\n')
         loader = modules.ModuleLoader()
         loader.discover(entry)
@@ -161,14 +161,14 @@ class CollectionRootTests(unittest.TestCase):
 
     def test_semantic_session_hits_after_a_named_root_moves(self):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
-        self.write('moved/shapes.uni', SHAPES)
-        self.write('moved/nested/inner.uni', INNER)
+        self.write('moved/shapes.crk', SHAPES)
+        self.write('moved/nested/inner.crk', INNER)
         client = self.write('client.py', textwrap.dedent('''
             from pathlib import Path
             from semantic_session import SemanticSession
             from benchmark_semantic_session import canonical_ir_sha256
             folder = Path(__file__).parent
-            entry = folder / 'app/src/main.uni'
+            entry = folder / 'app/src/main.crk'
             session = SemanticSession(max_entries=4)
             first = canonical_ir_sha256(session.compile(entry))
             assert canonical_ir_sha256(session.compile(entry)) == first
@@ -183,15 +183,15 @@ class CollectionRootTests(unittest.TestCase):
             assert spelled(moved) == spelled(checked(entry))
             assert spelled(session.compile(entry)) == spelled(moved)
             assert (session.hits, session.misses) == (3, 1), (session.hits, session.misses)
-            (folder / 'moved/shapes.uni').write_text((folder / 'moved/shapes.uni').read_text() + '\\n')
+            (folder / 'moved/shapes.crk').write_text((folder / 'moved/shapes.crk').read_text() + '\\n')
             session.compile(entry)
             assert (session.hits, session.misses) == (3, 2), (session.hits, session.misses)
             # A source that spells the path of a module under a named root pins the snapshot.
             import shutil
             shutil.copytree(folder / 'moved', folder / 'third')
-            pinned = folder / 'app/src/pinned.uni'
+            pinned = folder / 'app/src/pinned.crk'
             pinned.write_text('import "geo:shapes"\\nfn main() -> i32 {\\n    let spelled_path = "'
-                              + str(folder / 'moved/shapes.uni') + '"\\n    return shapes.via_helper()\\n}\\n')
+                              + str(folder / 'moved/shapes.crk') + '"\\n    return shapes.via_helper()\\n}\\n')
             session.compile(pinned)
             session.compile(pinned)
             assert (session.hits, session.misses) == (4, 3), (session.hits, session.misses)
@@ -200,7 +200,7 @@ class CollectionRootTests(unittest.TestCase):
             assert (session.hits, session.misses) == (4, 4), (session.hits, session.misses)
             session.compile(entry)
             assert (session.hits, session.misses) == (5, 4), (session.hits, session.misses)
-            plain = folder / 'plain.uni'
+            plain = folder / 'plain.crk'
             plain.write_text('import "core:text"\\nfn main() {}\\n')
             session.compile(plain)
             assert session._manifests[str(plain)].collections == ()

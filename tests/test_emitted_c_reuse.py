@@ -74,13 +74,13 @@ class EmittedCReuseTests(unittest.TestCase):
             # Insert an earlier specialization, leaving worker1's source intact.
             score = next(name for name in recovered.ir.functions if name.endswith('__score_1'))
             previous = recovered.compilation.snapshot(score)
-            worker = root / 'bench' / 'worker0.uni'
+            worker = root / 'bench' / 'worker0.crk'
             worker.write_text(worker.read_text().replace('export fn score_0',
                 'fn extra(x:i64)->i64 { return identity(i64, x) }\\nexport fn score_0', 1))
             remapped = session.compile(workload.source)
             assert emitted(remapped) == fresh(workload.source)
             assert remapped.compilation.snapshot(score) is not previous
-            generic = root / 'bench' / 'generic.uni'
+            generic = root / 'bench' / 'generic.crk'
             generic.write_text(generic.read_text().replace('return value', 'return value + value', 1))
             revised = session.compile(workload.source)
             assert emitted(revised) == fresh(workload.source)
@@ -96,7 +96,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from backend import CBackend
             from frontend import Node
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('fn leaf(x:i32)->i32 { return x+1 }\\n'
                             'fn other(x:i32)->i32 { return x+2 }\\n'
                             'fn main()->i32 { return leaf(1)+other(2) }')
@@ -225,7 +225,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from ir_verify import IRInvariantError, verify_ir
             from unittest.mock import patch
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('fn main()->i32 { return 1 }')
             session = CEmissionSession()
             with patch('ir_verify.verify_ir', wraps=verify_ir) as checked:
@@ -278,7 +278,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from emitted_c import CEmissionSession
             from unittest.mock import patch
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             session = CEmissionSession(reuse_unchanged_bundle=False)
             pure = 'fn main()->i32 { return 1 }'
             arena = 'fn main()->!void { mut a=try arena(64) return }'
@@ -341,7 +341,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from unittest.mock import patch
             import incremental_functions
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             # The nominal namespace forces ordinary lowered replay, whose
             # graph must still pass whole-program verification before emission.
             path.write_text('type Record { value:i32 } fn main()->i32 { return 1 }')
@@ -381,7 +381,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from emitted_c import CEmissionSession
             from immutable_ir import freeze_function, FunctionSnapshot, _CheckedGeneration
             from incremental_functions import FunctionCompilation
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             source = 'fn leaf(x:i32)->i32 { let n = x + 1 return n }'
             path.write_text(source)
             session = CEmissionSession()
@@ -427,7 +427,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from semantic_session import CompilerDrift
             from frontend import Fault
             import checked_dependencies
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             original = 'fn leaf(x:i32)->i32 { return x+1 }'
             path.write_text(original)
             session = CEmissionSession()
@@ -465,7 +465,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from unittest.mock import patch
             import semantic_dependencies
 
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             source.write_text('fn main()->i32 { return 1 }')
             session = CEmissionSession(verify_executable_hash=True, reuse_unchanged_bundle=False)
             cold = session.emit(source)
@@ -486,7 +486,7 @@ class EmittedCReuseTests(unittest.TestCase):
             import semantic_dependencies
 
             os.environ.pop(semantic_dependencies.STRICT_REHASH_ENV, None)
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             source.write_text('fn main()->i32 { return 1 }')
             session = CEmissionSession(reuse_unchanged_bundle=False)
             cold = session.emit(source)
@@ -536,7 +536,7 @@ class EmittedCReuseTests(unittest.TestCase):
                     import semantic_dependencies
                     import sys
 
-                    source = root / 'main.uni'
+                    source = root / 'main.crk'
                     source.write_text('fn main()->i32 { return 1 }')
                     session = CEmissionSession(verify_executable_hash=True)
                     successful = session.emit(source)
@@ -594,7 +594,7 @@ class EmittedCReuseTests(unittest.TestCase):
         self.client('''
             from emitted_c import CEmissionSession
             from backend import CBackend
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             source = 'fn leaf(x:i32)->i32 { return x+1 }'
             session = CEmissionSession()
             for declaration in ('extern "C" fn external(x:i32)->i32;',
@@ -617,7 +617,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from semantic_session import CompilerDrift
             from unittest.mock import patch
 
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             source.write_text('fn main()->i32 { return 1 }')
             session = CEmissionSession(reuse_unchanged_bundle=False)
             session.emit(source)
@@ -644,7 +644,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from modules import ModuleLoader
             from ir import lower
             from backend import CBackend
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             source = ('fn early(x:i32)->i32 { return x+1 }\\n'
                       'fn late(x:i32)->i32 { return x+2 }\\n'
                       'fn main()->i32 { return early(1)+late(2) }')
@@ -675,7 +675,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from emitted_c import CEmissionSession
             from backend import CBackend
             from unittest.mock import patch
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             original = ('fn left(x:i32)->i32 { return x+1 }\\n'
                         'fn right(x:i32)->i32 { return x+2 }\\n'
                         'fn main()->i32 { return left(1)+right(2) }')
@@ -710,7 +710,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from modules import ModuleLoader
             from ir import lower
             from backend import CBackend
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             source = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
                       'fn mode(x:i32)->i32 { return x+2 }\\n'
                       'fn main()->i32 { return leaf(1)+mode(2) }')

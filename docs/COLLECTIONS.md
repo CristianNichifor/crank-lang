@@ -15,7 +15,7 @@ implemented apart from the items listed under [Slices](#slices). The unit of che
 
   Further roots are named by the project (`--collection name=dir`). There is no
   registry and no network resolution.
-- **Module.** One `.uni` file. A folder is only a namespace segment in an import
+- **Module.** One `.crk` file. A folder is only a namespace segment in an import
   path (`import "core:collections/map"`); a folder is never a compilation unit
   and has no flat shared scope.
 - **No implicit context.** Allocators and capabilities stay explicit arguments.
@@ -58,7 +58,7 @@ rejects it with E295. New library code must not use it.
 - `pub(package)` generalizes today's `export(core)`: the declaration is
   importable only by modules in the same package. A package is the directory
   that holds the file, with its subdirectories, inside one collection. Every
-  current `core/*.uni` file sits directly in `core/`, so `export(core)` and
+  current `core/*.crk` file sits directly in `core/`, so `export(core)` and
   `pub(package)` mean the same thing there today. `pub(package)` applies to
   functions, types, enums and contexts.
 - Record fields keep the existing `private` marker.
@@ -78,8 +78,8 @@ A collection import resolves in exactly one place:
 
 1. Split `collection:path`. Unknown collection: E291.
 2. `base:` admits only the modules listed in the mapping below: E292 otherwise.
-3. The target is `<root>/<path>.uni`. Nothing beside the importer is searched,
-   so a local `core/text.uni` cannot shadow `core:text`.
+3. The target is `<root>/<path>.crk`. Nothing beside the importer is searched,
+   so a local `core/text.crk` cannot shadow `core:text`.
 4. A missing file is E202, a cycle E201, as for any import.
 
 Legacy selective imports (`import core.text.{Text}`, `import lib.{f}`) keep
@@ -93,7 +93,7 @@ the project config or of the entry file).
 ### Named roots
 
 ```
-uni.py build main.uni --collection conofto=./packages --collection shared=../shared
+crank build main.crk --collection conofto=./packages --collection shared=../shared
 ```
 
 ```toml
@@ -107,7 +107,7 @@ shared = "../shared"
 - `project:` is implicit and cannot be rebound: it is the directory that holds
   the nearest `crank.toml` at or above the entry file, or the entry file's
   directory when there is none. `import "project:foo/bar"` binds `bar` from
-  `foo/bar.uni` under that directory, from any file of the build.
+  `foo/bar.crk` under that directory, from any file of the build.
 - `base`, `core`, `vendor` and `project` cannot be rebound.
 - Two names may not resolve to the same directory, so a file has one identity.
 - A root must exist when the build starts; the table is fixed for the build.
@@ -156,25 +156,25 @@ lands once the queued branches are merged.
 
 | File | Collection | Target import | Reason |
 | --- | --- | --- | --- |
-| `pool.uni` | base | `base:pool` | generational pool over buffers, no OS |
-| `views.uni` | base | `base:slice` | slice helpers |
-| `fixed_buffers.uni` | base | `base:fixed_buffer` | fixed-capacity storage |
-| `bytebuf.uni` | core | `core:bytes/buffer` | growable byte buffer |
-| `arena_bytebuf.uni` | core | `core:bytes/buffer` (merged: the allocator is an argument) | arena constructors |
-| `bytes.uni` | core | `core:bytes` | byte parsing helpers |
-| `text.uni` | core | `core:text` | validated UTF-8 text |
-| `arena_text.uni` | core | `core:text` (merged) | arena constructors |
-| `utf8.uni` | core | `core:text/utf8` | validation |
-| `owned_list.uni` | core | `core:collections/list` | |
-| `map.uni` | core | `core:collections/map` | |
-| `set.uni` | core | `core:collections/set` | |
-| `key_map.uni` | core | `core:collections/key_map` | |
-| `key_set.uni` | core | `core:collections/key_set` | |
-| `config.uni` | core | `core:config` | |
-| `config_arena.uni` | core | `core:config/arena` | |
-| `config_hashed.uni` | core | `core:config/hashed` | |
-| `io.uni` | core | `core:io` | the only module that uses `IO` |
-| `shapes.uni` | core for now | moves to `examples/` | a sample, not library code |
+| `pool.crk` | base | `base:pool` | generational pool over buffers, no OS |
+| `views.crk` | base | `base:slice` | slice helpers |
+| `fixed_buffers.crk` | base | `base:fixed_buffer` | fixed-capacity storage |
+| `bytebuf.crk` | core | `core:bytes/buffer` | growable byte buffer |
+| `arena_bytebuf.crk` | core | `core:bytes/buffer` (merged: the allocator is an argument) | arena constructors |
+| `bytes.crk` | core | `core:bytes` | byte parsing helpers |
+| `text.crk` | core | `core:text` | validated UTF-8 text |
+| `arena_text.crk` | core | `core:text` (merged) | arena constructors |
+| `utf8.crk` | core | `core:text/utf8` | validation |
+| `owned_list.crk` | core | `core:collections/list` | |
+| `map.crk` | core | `core:collections/map` | |
+| `set.crk` | core | `core:collections/set` | |
+| `key_map.crk` | core | `core:collections/key_map` | |
+| `key_set.crk` | core | `core:collections/key_set` | |
+| `config.crk` | core | `core:config` | |
+| `config_arena.crk` | core | `core:config/arena` | |
+| `config_hashed.crk` | core | `core:config/hashed` | |
+| `io.crk` | core | `core:io` | the only module that uses `IO` |
+| `shapes.crk` | core for now | moves to `examples/` | a sample, not library code |
 
 Arena, slice, buffer and result primitives are compiler builtins today
 (`arena`, `buffer_reserve`, `!T`). When they gain source modules they are
@@ -192,7 +192,7 @@ Defined now; **no binding ships until a real program needs one**, and
 ```
 vendor/simdjson/
   vendor.toml
-  simdjson.uni          # the safe wrapper: arena-scoped slices, explicit allocators
+  simdjson.crk          # the safe wrapper: arena-scoped slices, explicit allocators
   include/simdjson.h
   lib/x86_64-linux/libsimdjson.a
 ```
@@ -243,7 +243,7 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 
 1. **Slice 1 (now):** both forms are accepted in the same file.
 2. **Slice 2:** a legacy selective import of `core.*` warns with the qualified
-   rewrite in the hint; `uni.py fix-imports` rewrites a file mechanically.
+   rewrite in the hint; `crank fix-imports` rewrites a file mechanically.
 3. **After the queued branches merge:** `core/`, `examples/` and `tests/` are
    rewritten in one change together with the `pub` rename and the file moves.
 4. **Removal:** selective imports and the `core.*` fallback are errors.
@@ -263,7 +263,8 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, two names for one directory, or a malformed `crank.toml` |
 | E806 | warning: legacy selective import of a bundled `core.*` module (on by default; `--no-deprecations` silences it) |
 | E807 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
-| E808 | warning: a `value.method()` call; call the function by its qualified name (on by default; `uni.py fix-imports --calls` rewrites it) |
+| E808 | warning: a `value.method()` call; call the function by its qualified name (on by default; `crank fix-imports --calls` rewrites it) |
+| E818 | warning: a source file still named `.uni`; rename it to `.crk` (on by default; `--no-deprecations` silences it) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 
@@ -274,7 +275,7 @@ E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits
 - Qualified calls, including generic functions with type operands, and
   qualified types in type positions.
 - E290 to E294, and E204/E202 for qualified names.
-- Fixtures `tests/pass/collection-imports.uni`, `tests/reject/collection-*.uni`;
+- Fixtures `tests/pass/collection-imports.crk`, `tests/reject/collection-*.crk`;
   tests in `tests/test_collection_imports.py` (four backends, identical emitted
   C and Direct Wasm for the two spellings, zero probes, session reuse).
 
@@ -287,7 +288,7 @@ Not in slice 1:
   warnings and the removal of `value.method()`.
 
 **Slice 2 (implemented).**
-- `--collection name=dir` on every `uni.py` command that compiles a file, and
+- `--collection name=dir` on every `crank` command that compiles a file, and
   `[collections]` in `crank.toml`. The table joins the session key as
   `DependencyManifest.collections` (name and resolved directory, in name
   order; empty when no import names a root) and is compared again on every
@@ -303,7 +304,7 @@ Not in slice 1:
   rewritten, because every current program would report it.
 - Tests in `tests/test_collection_roots.py`.
 
-Later on slice 2: `uni.py fix-imports`, the `export` and `value.method()`
+Later on slice 2: `crank fix-imports`, the `export` and `value.method()`
 warnings, the implicit `project:` root and module identity by
 `(collection, path)` landed. The deprecation warnings are numbered E806-E808
 in the shared warning registry. `core/` and `examples/` use qualified
@@ -312,7 +313,7 @@ under `examples/` and `tests/pass/`. Selective imports stay accepted with the
 opt-in E806 warning until `tests/` is rewritten.
 
 Later still: `tests/` is rewritten (`tools/qualify_test_sources.py` for the
-Crank embedded in Python tests, `uni.py fix-imports --calls` for the fixture
+Crank embedded in Python tests, `crank fix-imports --calls` for the fixture
 corpus), so E806 and E808 warn by default. They are collected from the
 compile the command already runs (`modules.DeprecationSink`), not from a
 second discover. E807 needs a lexical pass over every source and stays behind

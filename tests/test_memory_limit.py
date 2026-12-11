@@ -16,35 +16,35 @@ BACKENDS = ["interpreter"] + (["native", "wasm"] if shutil.which("clang") and sh
 # (fixture, limit) -> output; each fixture runs below, at and above its exact limit.
 EXPECTED = {
     # 4080 + 16 live bytes.
-    ("memory-limit.uni", "4095"): ["allocation failed", "again -1"],
-    ("memory-limit.uni", "4096"): ["sum 8", "again 8"],
-    ("memory-limit.uni", "4KiB"): ["sum 8", "again 8"],
-    ("memory-limit.uni", "4097"): ["sum 8", "again 8"],
-    ("memory-limit.uni", None): ["sum 8", "again 8"],
+    ("memory-limit.crk", "4095"): ["allocation failed", "again -1"],
+    ("memory-limit.crk", "4096"): ["sum 8", "again 8"],
+    ("memory-limit.crk", "4KiB"): ["sum 8", "again 8"],
+    ("memory-limit.crk", "4097"): ["sum 8", "again 8"],
+    ("memory-limit.crk", None): ["sum 8", "again 8"],
     # Growth peaks at 2000 + 80 + 1600 while the old slab is still live; a
     # reused larger free block is charged its request, not its capacity.
-    ("memory-limit-growth.uni", "3679"): ["grow -1"],
-    ("memory-limit-growth.uni", "3680"): ["grow 2000"],
-    ("memory-limit-growth.uni", "3681"): ["grow 2000"],
+    ("memory-limit-growth.crk", "3679"): ["grow -1"],
+    ("memory-limit-growth.crk", "3680"): ["grow 2000"],
+    ("memory-limit-growth.crk", "3681"): ["grow 2000"],
     # Heap-backed arena budget 5000 rounds to 5008.
-    ("memory-limit-arena.uni", "5007"): ["arena -1"],
-    ("memory-limit-arena.uni", "5008"): ["arena 1"],
-    ("memory-limit-arena.uni", "5009"): ["arena 1"],
+    ("memory-limit-arena.crk", "5007"): ["arena -1"],
+    ("memory-limit-arena.crk", "5008"): ["arena 1"],
+    ("memory-limit-arena.crk", "5009"): ["arena 1"],
     # Live 1008 + 1008 + 1504 after the middle 1008-byte block moves out; d
     # cannot fit that hole, but only live bytes count.
-    ("memory-limit-fragment.uni", "3519"): ["allocation failed", "again -1"],
-    ("memory-limit-fragment.uni", "3520"): ["fragment 1008", "again 1008"],
-    ("memory-limit-fragment.uni", "3521"): ["fragment 1008", "again 1008"],
+    ("memory-limit-fragment.crk", "3519"): ["allocation failed", "again -1"],
+    ("memory-limit-fragment.crk", "3520"): ["fragment 1008", "again 1008"],
+    ("memory-limit-fragment.crk", "3521"): ["fragment 1008", "again 1008"],
     # Source and clone are live together: 3008 + 3008.
-    ("memory-limit-clone.uni", "6015"): ["allocation failed", "again -1"],
-    ("memory-limit-clone.uni", "6016"): ["clone 10", "again 10"],
-    ("memory-limit-clone.uni", "6017"): ["clone 10", "again 10"],
+    ("memory-limit-clone.crk", "6015"): ["allocation failed", "again -1"],
+    ("memory-limit-clone.crk", "6016"): ["clone 10", "again 10"],
+    ("memory-limit-clone.crk", "6017"): ["clone 10", "again 10"],
     # 1008 + 1008 + 800 earlier owners, then 2000; a failure at the last or
     # the second try must release what was already acquired.
-    ("memory-limit-cleanup.uni", "1500"): ["allocation failed", "again -1"],
-    ("memory-limit-cleanup.uni", "4815"): ["allocation failed", "again -1"],
-    ("memory-limit-cleanup.uni", "4816"): ["gather 1005", "again 1005"],
-    ("memory-limit-cleanup.uni", "4817"): ["gather 1005", "again 1005"],
+    ("memory-limit-cleanup.crk", "1500"): ["allocation failed", "again -1"],
+    ("memory-limit-cleanup.crk", "4815"): ["allocation failed", "again -1"],
+    ("memory-limit-cleanup.crk", "4816"): ["gather 1005", "again 1005"],
+    ("memory-limit-cleanup.crk", "4817"): ["gather 1005", "again 1005"],
 }
 
 
@@ -61,7 +61,7 @@ STDIN_EXPECTED = {
 
 
 def run(fixture, backend, limit, stdin=b""):
-    command = [sys.executable, str(ROOT / "uni.py"), "run", str(FIXTURES / fixture), "--backend", backend]
+    command = [sys.executable, str(ROOT / "crank"), "run", str(FIXTURES / fixture), "--backend", backend]
     if limit is not None:
         command += ["--memory-limit", limit]
     result = subprocess.run(command, capture_output=True, input=stdin, timeout=120, cwd=ROOT)
@@ -94,7 +94,7 @@ class MemoryLimitDifferential(unittest.TestCase):
         for (data, limit), expected in STDIN_EXPECTED.items():
             for backend in BACKENDS:
                 with self.subTest(size=len(data), limit=limit, backend=backend):
-                    self.assertEqual(run("memory-limit-stdin.uni", backend, limit, data), (0, expected))
+                    self.assertEqual(run("memory-limit-stdin.crk", backend, limit, data), (0, expected))
 
 
 class MemoryLimitWasmPages(unittest.TestCase):
@@ -114,9 +114,9 @@ class MemoryLimitWasmPages(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_wasm_memory_pages(7, 1 << 20, "wasm")
 
-    def build(self, *options, source=FIXTURES / "memory-limit.uni", backend="direct"):
+    def build(self, *options, source=FIXTURES / "memory-limit.crk", backend="direct"):
         with tempfile.TemporaryDirectory() as folder:
-            result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source),
+            result = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source),
                                      "--target", "wasm", "--wasm-backend", backend, "-o", folder, *options],
                                     capture_output=True, text=True, timeout=120, cwd=ROOT)
             memory = Path(folder) / "module.memory.json"
@@ -130,7 +130,7 @@ class MemoryLimitWasmPages(unittest.TestCase):
     def test_static_data_past_one_page_is_provisioned(self):
         # 200 KB of string data sits above the 64 KiB stack: four static pages.
         with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "static.uni"
+            source = Path(folder) / "static.crk"
             source.write_text('fn main() {\n    print("' + "x" * 200_000 + '".len)\n}\n')
             backends = ["direct"] + (["clang"] if shutil.which("clang") else [])
             for backend in backends:

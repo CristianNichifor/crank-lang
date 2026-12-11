@@ -17,15 +17,15 @@ EXPECTED = ["19", "19", "0", "42", "1512"]
 # base.iter trait, read-only use of the walked collection, text bytes.
 BASE_EXPECTED = ["46", "11", "12", "21", "22", "4"]
 REJECTS = {
-    "iteration-mutates-collection.uni": "E112", "iteration-moves-collection.uni": "E112",
-    "iteration-mutates-through-call.uni": "E112", "iteration-mutates-outer-collection.uni": "E112",
-    "iteration-mutable-item.uni": "E391", "iteration-temporary-collection.uni": "E390",
-    "iteration-not-implemented.uni": "E223", "iteration-without-trait.uni": "E103",
-    "iteration-cursor-type-differs.uni": "E221", "iteration-unknown-associated-type.uni": "E392",
-    "iteration-pushes-collection.uni": "E112", "iteration-mutable-inner-loop.uni": "E112",
-    "iteration-generic-unbounded.uni": "E392", "iteration-generic-not-implemented.uni": "E223",
-    "iteration-code-points-outlive.uni": "E715", "iteration-slab-push.uni": "E112",
-    "ref-mut-view-record.uni": "E172",
+    "iteration-mutates-collection.crk": "E112", "iteration-moves-collection.crk": "E112",
+    "iteration-mutates-through-call.crk": "E112", "iteration-mutates-outer-collection.crk": "E112",
+    "iteration-mutable-item.crk": "E391", "iteration-temporary-collection.crk": "E390",
+    "iteration-not-implemented.crk": "E223", "iteration-without-trait.crk": "E103",
+    "iteration-cursor-type-differs.crk": "E221", "iteration-unknown-associated-type.crk": "E392",
+    "iteration-pushes-collection.crk": "E112", "iteration-mutable-inner-loop.crk": "E112",
+    "iteration-generic-unbounded.crk": "E392", "iteration-generic-not-implemented.crk": "E223",
+    "iteration-code-points-outlive.crk": "E715", "iteration-slab-push.crk": "E112",
+    "ref-mut-view-record.crk": "E172",
 }
 LIBRARY = """module walk
 export trait Iter {
@@ -71,7 +71,7 @@ def kinds(node, found):
 
 class IterationTests(unittest.TestCase):
     def test_for_in_reaches_the_backends_as_a_while_loop_of_direct_calls(self):
-        ir = compile_file(ROOT / "pass" / "iteration-for-in.uni")
+        ir = compile_file(ROOT / "pass" / "iteration-for-in.crk")
         self.assertNotIn("for", kinds(ir.functions["sum_for"], set()))
         self.assertIn("Iter__Ring__has_item", ir.functions)
         self.assertNotIn("Iter__has_item", ir.functions)
@@ -88,9 +88,9 @@ class IterationTests(unittest.TestCase):
 
     def test_imported_trait_drives_for_in(self):
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "walk.uni").write_text(LIBRARY)
-            (Path(folder) / "main.uni").write_text(MAIN)
-            ir = compile_file(Path(folder) / "main.uni")
+            (Path(folder) / "walk.crk").write_text(LIBRARY)
+            (Path(folder) / "main.crk").write_text(MAIN)
+            ir = compile_file(Path(folder) / "main.crk")
         lines = []
         Interpreter(ir, lines.append).run()
         self.assertEqual(lines, ["3", "2", "1"])
@@ -99,7 +99,7 @@ class IterationTests(unittest.TestCase):
     def test_fixture_agrees_on_four_backends(self):
         import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
-            results = fuzz.execute((ROOT / "pass" / "iteration-for-in.uni").read_text(), folder)
+            results = fuzz.execute((ROOT / "pass" / "iteration-for-in.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")
@@ -109,7 +109,7 @@ class IterationTests(unittest.TestCase):
     def test_base_iter_module_and_collection_reads_agree_on_four_backends(self):
         import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
-            results = fuzz.execute((ROOT / "pass" / "iteration-base.uni").read_text(), folder)
+            results = fuzz.execute((ROOT / "pass" / "iteration-base.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")
@@ -119,7 +119,7 @@ class IterationTests(unittest.TestCase):
     def test_bounded_generic_functions_agree_on_four_backends(self):
         import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
-            results = fuzz.execute((ROOT / "pass" / "iteration-generic.uni").read_text(), folder)
+            results = fuzz.execute((ROOT / "pass" / "iteration-generic.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")
@@ -129,7 +129,7 @@ class IterationTests(unittest.TestCase):
     def test_borrowed_items_and_map_entries_agree_on_four_backends(self):
         import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
-            results = fuzz.execute((ROOT / "pass" / "iteration-collections.uni").read_text(), folder)
+            results = fuzz.execute((ROOT / "pass" / "iteration-collections.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")
@@ -139,7 +139,7 @@ class IterationTests(unittest.TestCase):
     def test_slab_and_text_code_points_agree_on_four_backends(self):
         import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
-            results = fuzz.execute((ROOT / "pass" / "iteration-slab-text.uni").read_text(), folder)
+            results = fuzz.execute((ROOT / "pass" / "iteration-slab-text.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")

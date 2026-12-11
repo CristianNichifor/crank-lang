@@ -2,7 +2,7 @@
 """Compile the emitted C of example and benchmark programs with GCC.
 
 Kernel phase K0 audit (docs/KERNEL-SUITABILITY.md): builds each program with
-`uni.py build --target native`, keeps its module.c, compiles that file with GCC
+`crank build --target native`, keeps its module.c, compiles that file with GCC
 at -O2 and -O3 under -std=c11 -Wall -Wextra and the kernel flags, runs the GCC
 binaries and compares stdout and exit status with the Clang-built program.
 Not part of required CI; exits 0 when gcc is absent.
@@ -34,7 +34,7 @@ CONSTRUCTS = {
 def discover():
     found = []
     for base in ("examples", "benchmarks"):
-        for path in sorted((ROOT / base).rglob("*.uni")):
+        for path in sorted((ROOT / base).rglob("*.crk")):
             rel = path.relative_to(ROOT)
             if "invalid" in rel.parts:
                 continue
@@ -69,7 +69,7 @@ def constructs(source):
 def audit(program, gcc, work, timeout, werror=False):
     out = work / str(program).replace("/", "__")
     result = {"program": str(program)}
-    built = run([sys.executable, str(ROOT / "uni.py"), "build", "--target", "native",
+    built = run([sys.executable, str(ROOT / "crank"), "build", "--target", "native",
                  "--native-artifact", "exe", str(ROOT / program), "-o", str(out)], cwd=ROOT)
     if built.returncode or not (out / "program").exists():
         result["status"] = "uni-build-failed"

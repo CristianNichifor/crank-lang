@@ -1,4 +1,4 @@
-"""uni.py fix-imports: rewrite selective core.* imports into qualified collection imports.
+"""crank fix-imports: rewrite selective core.* imports into qualified collection imports.
 
 `import core.text.{Text,len}` becomes `import "core:text"`, every use of a selected
 name is qualified (text.Text, text.len(value)) and value.len() calls of a
@@ -274,11 +274,11 @@ def fix_file(path, *, check=False, calls=False):
 
 
 def fix_imports(paths, *, check=False, calls=False, out=print):
-    """Rewrite every .uni file under paths. Exit status: 0 clean, 1 pending (--check), 2 refused."""
+    """Rewrite every .crk (and legacy .uni) file under paths. Exit status: 0 clean, 1 pending (--check), 2 refused."""
     files = []
     for item in paths or ["."]:
         item = Path(item)
-        files.extend(sorted(item.rglob("*.uni")) if item.is_dir() else [item])
+        files.extend(sorted([*item.rglob("*.crk"), *item.rglob("*.uni")]) if item.is_dir() else [item])
     pending = refused = 0
     for file in files:
         try:

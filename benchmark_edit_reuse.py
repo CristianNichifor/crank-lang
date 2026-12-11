@@ -33,7 +33,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 WORKLOAD = ROOT / "benchmarks" / "edit-reuse" / "workload"
-WORKLOAD_SHA256 = "81b313671f57020b300c2c70a7ae08f0423a07feb84a763fc8e05dc205c150ab"
+WORKLOAD_SHA256 = "1c2f33d74ccac712422b66e57f214f519afc67f95c54130d6ee429c0f63c623c"
 FORMAT = "unified.edit-reuse-benchmark.v2"
 # Arm name -> CEmissionSession(reuse_unchanged_bundle=...).
 ARMS = {"session": False, "session+bundle": True}
@@ -42,25 +42,25 @@ SCENARIOS = ("cold", "unchanged", "scalar-leaf-body", "leaf-body", "unchanged-af
 # (file, old, new) replacements; each old text must occur exactly once.
 EDITS = {
     "scalar-leaf-body": (
-        ("graph/parser.uni", "{ return byte == 32 or byte == 9 }",
+        ("graph/parser.crk", "{ return byte == 32 or byte == 9 }",
          "{ return byte == 9 or byte == 32 }"),),
     "leaf-body": (
-        ("report.uni", "Outcome.Scalar(value) { return value + 2 }",
+        ("report.crk", "Outcome.Scalar(value) { return value + 2 }",
          "Outcome.Scalar(value) { return value + 3 }"),),
     "interface": (
-        ("report.uni", "export fn weigh(outcome: Outcome) -> u64 {",
+        ("report.crk", "export fn weigh(outcome: Outcome) -> u64 {",
          "export fn weigh(outcome: Outcome, bias: u64) -> u64 {"),
-        ("report.uni", "Outcome.Empty { return 1 }", "Outcome.Empty { return 1 + bias }"),
-        ("report.uni", "weigh(move outcome)", "weigh(move outcome, 7)"),
-        ("main.uni", "weigh(move first)", "weigh(move first, 7)")),
+        ("report.crk", "Outcome.Empty { return 1 }", "Outcome.Empty { return 1 + bias }"),
+        ("report.crk", "weigh(move outcome)", "weigh(move outcome, 7)"),
+        ("main.crk", "weigh(move first)", "weigh(move first, 7)")),
     "layout": (
-        ("report.uni", "export type Sample { id: u64, weight: u64 }",
+        ("report.crk", "export type Sample { id: u64, weight: u64 }",
          "export type Sample { id: u64, weight: u64, scale: u64 }"),
-        ("report.uni", "Sample { id: value, weight: value % 7 }",
+        ("report.crk", "Sample { id: value, weight: value % 7 }",
          "Sample { id: value, weight: value % 7, scale: 2 }"),
-        ("report.uni", "sample.weight * 3", "sample.weight * 3 * sample.scale")),
+        ("report.crk", "sample.weight * 3", "sample.weight * 3 * sample.scale")),
     "generic-body": (
-        ("report.uni", "export fn identity(comptime T: Type, value: T) -> T { return value }",
+        ("report.crk", "export fn identity(comptime T: Type, value: T) -> T { return value }",
          "export fn identity(comptime T: Type, value: T) -> T {\n"
          "    let copy = value\n    return copy\n}"),),
 }
@@ -68,7 +68,7 @@ EDITS = {
 
 def inventory(root):
     return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(Path(root).rglob("*.uni"))}
+            for path in sorted(Path(root).rglob("*.crk"))}
 
 
 def workload_sha256(root=WORKLOAD):
@@ -81,7 +81,7 @@ def prepare(destination):
     if workload_sha256() != WORKLOAD_SHA256:
         raise ValueError("Edit-reuse workload differs from its pinned inventory")
     shutil.copytree(WORKLOAD, destination)
-    return Path(destination) / "main.uni"
+    return Path(destination) / "main.crk"
 
 
 def mutate(root, scenario):
@@ -274,7 +274,7 @@ def run(destination, *, rounds=3):
               "workload_sha256": WORKLOAD_SHA256, "rounds": rounds,
               "workload": {"files": len(inventory(WORKLOAD)),
                            "lines": sum(path.read_text().count("\n")
-                                        for path in WORKLOAD.rglob("*.uni"))},
+                                        for path in WORKLOAD.rglob("*.crk"))},
               "summary": summary}
     (destination / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (destination / "report.md").write_text(render(report))

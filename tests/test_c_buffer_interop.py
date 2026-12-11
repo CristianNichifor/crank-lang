@@ -23,7 +23,7 @@ class CBufferInteropTests(unittest.TestCase):
         self.output = self.root / 'out'
 
     def compile(self, source):
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(source)
         _, checker, diagnostics, _ = compile_path(path)
         if diagnostics:
@@ -129,11 +129,11 @@ class CBufferInteropTests(unittest.TestCase):
             reject_foreign_features(ir, 'wasm')
 
     def test_signature_conflict_includes_slice_write_qualifier(self):
-        (self.root / 'readonly.uni').write_text(
+        (self.root / 'readonly.crk').write_text(
             'extern "C" fn exchange(bytes:[]u8)->void; export fn read()->i32 {unsafe {exchange([1]u8{0}) return 0}}')
-        (self.root / 'mutable.uni').write_text(
+        (self.root / 'mutable.crk').write_text(
             'extern "C" fn exchange(bytes:mut []u8)->void; export fn write()->i32 {mut b=[1]u8{0} unsafe {exchange(mut b) return 0}}')
-        entry = self.root / 'main.uni'
+        entry = self.root / 'main.crk'
         entry.write_text('import readonly.{read}\nimport mutable.{write}\nfn main()->i32 {return read()+write()}')
         _, _, diagnostics, _ = compile_path(entry)
         self.assertTrue(diagnostics)

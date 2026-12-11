@@ -60,7 +60,7 @@ provider. Slab, key and value lifetime dependencies remain separate, including
 mixed-provider containers. A local Arena cannot escape through a stored key,
 and every Arena dependency must outlive the receiving container's cleanup.
 
-[owning-key-policies.uni](../examples/owning-key-policies.uni) exercises Text
+[owning-key-policies.crk](../examples/owning-key-policies.crk) exercises Text
 keys with deliberate collisions, growth, duplicate cleanup, owning values,
 update/take/removal and Set duplicates. Hash/equality helpers inspect Text's
 private bytes inside core.text; the table has no permission to mutate them.

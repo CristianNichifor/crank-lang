@@ -46,7 +46,7 @@ class ScopedAliasTests(unittest.TestCase):
         self.root = Path(temp.name)
 
     def compile(self, source):
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(TYPES + source)
         return checked(path)
 

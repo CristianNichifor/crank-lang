@@ -22,7 +22,7 @@ fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq
 
 def compile_source(source, extra=None):
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "main.uni"
+        path = Path(folder) / "main.crk"
         path.write_text(source)
         for name, text in (extra or {}).items(): (Path(folder) / name).write_text(text)
         _, checker, diagnostics, _ = compile_path(path)
@@ -71,7 +71,7 @@ class StaticTraitTests(unittest.TestCase):
                    "    let x = Uid { raw: a }\n    let y = Uid { raw: b }\n"
                    "    return same(Uid, x, y) == Eq.eq(x, y) and Eq.eq(x, y)\n}\n")
         ir = compile_source("module main\nimport ids.{equal_ids}\nfn main() { print(equal_ids(3, 3)) }\n",
-                            {"ids.uni": library})
+                            {"ids.crk": library})
         self.assertEqual(run_main(ir), ["true"])
 
     def test_generic_impl_is_specialised_per_use_and_free_when_unused(self):
@@ -143,7 +143,7 @@ class CrossModuleTraitTests(unittest.TestCase):
     print(same(i32, n, n))
     print(Eq.eq(t, t))
 }
-""", {"shapes.uni": LIB})
+""", {"shapes.crk": LIB})
         self.assertEqual(run_main(ir), ["false", "true", "true", "true", "true"])
         found = set()
         for fn in ir.functions.values(): calls(fn, found)
@@ -156,16 +156,16 @@ class CrossModuleTraitTests(unittest.TestCase):
                  "export fn nine(n: i32) -> i32 { return Eq.eq(n) }\n")
         ir = compile_source("module main\nimport shapes.{Eq,same}\nimport other.{nine}\n"
                             "fn main() { let n: i32 = 4\n print(same(i32, n, n))\n print(Eq.eq(n, n))\n print(nine(n)) }\n",
-                            {"shapes.uni": LIB, "other.uni": other})
+                            {"shapes.crk": LIB, "other.crk": other})
         self.assertEqual(run_main(ir), ["true", "true", "9"])
 
     def test_method_needs_its_trait_in_scope(self):
         with self.assertRaises(Fault):
             compile_source("module main\nimport shapes.{Tag}\nfn main() { let t = Tag { raw: 1 }\n print(Eq.eq(t, t)) }\n",
-                           {"shapes.uni": LIB})
+                           {"shapes.crk": LIB})
 
     def test_cross_module_diagnostics(self):
-        extra = {"shapes.uni": LIB}
+        extra = {"shapes.crk": LIB}
         cases = {
             "E204": "module main\nimport shapes.{Hidden}\nfn main() {}\n",
             "E220": "module main\nimport shapes.{Tag}\ntype Uid { raw: u32 }\n" + ID_IMPL + "fn main() {}\n",
@@ -183,8 +183,8 @@ class CrossModuleTraitTests(unittest.TestCase):
         root = Path(__file__).resolve().parent / "pass"
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "support").mkdir()
-            shutil.copy(root / "support" / "trait_shapes.uni", Path(folder) / "support")
-            results = fuzz.execute((root / "traits-modules.uni").read_text(), folder)
+            shutil.copy(root / "support" / "trait_shapes.crk", Path(folder) / "support")
+            results = fuzz.execute((root / "traits-modules.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"} & set(results))
         self.assertEqual(len(results), 4)
         self.assertFalse(fuzz.divergence(results), results)
@@ -203,13 +203,13 @@ class CrossModuleTraitTests(unittest.TestCase):
         wanted = ["Uid does not implement Eq", "Uid does not implement Eq", "Box(u8) does not implement Eq", "Eq.eq(value)"]
         for source, text in zip(cases, wanted):
             with self.subTest(source=source):
-                with self.assertRaises(Fault) as raised: compile_source(source, {"shapes.uni": library})
+                with self.assertRaises(Fault) as raised: compile_source(source, {"shapes.crk": library})
                 message = raised.exception.diagnostic.message
                 self.assertIn(text, message)
                 self.assertNotRegex(message, r"m\d+__|@data_")
 
     def test_orphan_impls_are_rejected(self):
-        extra = {"shapes.uni": LIB}
+        extra = {"shapes.crk": LIB}
         body = "{ fn eq(self: ref Self, other: ref Self) -> bool { return true } }\nfn main() {}\n"
         for head in ("u8", "Tag"):
             with self.subTest(head=head):
@@ -298,23 +298,23 @@ class DefaultAssociatedSupertraitTests(unittest.TestCase):
         main = "module main\nimport lib.{Eq,Ord,Marker,marked}\ntype Uid { raw: u32 }\n"
         less = "impl Ord for Uid { fn less(self: ref Uid, other: ref Uid) -> bool { return self.raw < other.raw } }\n"
         ir = compile_source(main + ID_IMPL + less + "impl Marker for Uid { }\n"
-                            "fn main() { let a = Uid { raw: 1 }\n print(Eq.ne(a, a))\n print(marked(Uid, a)) }\n", {"lib.uni": library})
+                            "fn main() { let a = Uid { raw: 1 }\n print(Eq.ne(a, a))\n print(marked(Uid, a)) }\n", {"lib.crk": library})
         self.assertEqual(run_main(ir), ["false", "true"])
-        self.assertEqual(self.fault(main + less + "fn main() {}\n", {"lib.uni": library}), "E229")
-        self.assertEqual(self.fault(main + "fn main() { let a = Uid { raw: 1 }\n print(marked(Uid, a)) }\n", {"lib.uni": library}), "E223")
+        self.assertEqual(self.fault(main + less + "fn main() {}\n", {"lib.crk": library}), "E229")
+        self.assertEqual(self.fault(main + "fn main() { let a = Uid { raw: 1 }\n print(marked(Uid, a)) }\n", {"lib.crk": library}), "E223")
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_fixtures_agree_on_four_backends(self):
         import fuzz_differential as fuzz
         root = Path(__file__).resolve().parent / "pass"
         expected = {
-            "traits-defaults.uni": ["true", "false", "7", "true", "false", "true", "false", "42", "7", "1", "2", "42", "true", "1"],
-            "traits-defaults-modules.uni": ["true", "false", "true", "true", "8", "9", "true", "false", "1", "13"],
+            "traits-defaults.crk": ["true", "false", "7", "true", "false", "true", "false", "42", "7", "1", "2", "42", "true", "1"],
+            "traits-defaults-modules.crk": ["true", "false", "true", "true", "8", "9", "true", "false", "1", "13"],
         }
         for name, output in expected.items():
             with self.subTest(fixture=name), tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "support").mkdir()
-                shutil.copy(root / "support" / "trait_defaults.uni", Path(folder) / "support")
+                shutil.copy(root / "support" / "trait_defaults.crk", Path(folder) / "support")
                 results = fuzz.execute((root / name).read_text(), folder)
                 self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
                 self.assertFalse(fuzz.divergence(results), results)

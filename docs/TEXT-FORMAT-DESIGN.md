@@ -34,12 +34,12 @@ in this document was measured; every figure is labelled *estimate* or *target*.
 - `print` rejects error unions and anything containing one (E193,
   `SPEC.md:320-322`, `frontend.py:1826`) and values whose type graph reaches
   another module's private field (`SPEC.md:548-549`). So `core.text.Text`
-  (`core/text.uni:8-10`) cannot be printed outside its module.
+  (`core/text.crk:8-10`) cannot be printed outside its module.
 - An error is an immutable UTF-8 string (`SPEC.md:504`). `main` prints a
   returned error and exits 1 (`SPEC.md:596-597`); freestanding returns status
   1 without printing (`docs/FREESTANDING.md:27`).
 - Byte output is `write_stdout` under `using IO`, wrapped by
-  `core.io.write_all` (`core/io.uni:7-10`). There is no `Stream` type, no
+  `core.io.write_all` (`core/io.crk:7-10`). There is no `Stream` type, no
   writer, no integer-to-bytes function and no way to format into a caller's
   buffer. String literals are deduplicated UTF-8 with byte lengths
   (`SPEC.md:631-633`); `core.utf8.validate` is the only UTF-8 routine
@@ -74,9 +74,9 @@ Following the owner's collection layout:
 | `core:format` | `Writer`, the sinks, traits `Display` and `Debug`, padding, escaping, the checked format string | `base:format`, `core:io` (`Stream`), `core:bytes/buffer` |
 | `core:io` | `Stream`: the stdin/stdout/stderr and file stream capability from D3 (`core.host.Stream` in `docs/STDLIB-DESIGN.md:92-111`), plus today's `read_all`/`write_all` | host |
 
-New files are written as `core/format.uni` and `core/format_digits.uni`
+New files are written as `core/format.crk` and `core/format_digits.crk`
 (the latter is the `base:format` row once files move). No existing
-`core/*.uni` file moves. `base:format` imports nothing from `core:`.
+`core/*.crk` file moves. `base:format` imports nothing from `core:`.
 
 ## 4. Decided rules
 
@@ -172,7 +172,7 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> !void
 - `stream_writer`: a full scratch is written to the stream; the stream's
   error is returned unchanged from the append that triggered the drain.
 - `bytebuf_writer` is the only growing sink and its name says so. Growth
-  can fail with the `ByteBuf`'s own error (`core/bytebuf.uni:21`), at the
+  can fail with the `ByteBuf`'s own error (`core/bytebuf.crk:21`), at the
   `try` of the append that drains.
 - **One failure rule.** Every append and `flush` is `!void` and is `try`d
   where it is called. The writer stores no error and has no "check later"
@@ -267,7 +267,7 @@ export fn padded_float(comptime T: Type, out: mut Writer, value: T, padding: Pad
 
 - A writer is a byte sink. `format.bytes` writes any bytes; `format.text`
   takes `str`, which is UTF-8 by construction (`SPEC.md:631-633`), and
-  `Text`, validated at construction (`core/text.uni:5-17`). Nothing is
+  `Text`, validated at construction (`core/text.crk:5-17`). Nothing is
   validated again on output and nothing is transcoded. No BOM is written or
   removed, no normalization, no locale; embedded NULs pass through
   (`SPEC.md:633`, `HOST-ABI.md:27`).
@@ -484,8 +484,8 @@ Rules:
 | Slice | Content | Exit (measurable) |
 | --- | --- | --- |
 | F0 | This document; registry note for E340-E349 | merged |
-| F1 | `core/format_digits.uni`: integer kernels, `scalar_utf8`, constants | every integer width at its limits and all radices identical on four backends; `fmt-ints` kernel loop <= 1.05x hand-written C by instruction count; 0 allocations |
-| F2 | `core/format.uni`: `Writer`, `slice_writer`, `bytebuf_writer`, `bytes`/`text`/`byte`/`scalar`/`repeat`, padding; E344 | reject tests for E344; a program not importing the module is `cmp`-identical in emitted C and Wasm; full `fmt-ints` meets its target |
+| F1 | `core/format_digits.crk`: integer kernels, `scalar_utf8`, constants | every integer width at its limits and all radices identical on four backends; `fmt-ints` kernel loop <= 1.05x hand-written C by instruction count; 0 allocations |
+| F2 | `core/format.crk`: `Writer`, `slice_writer`, `bytebuf_writer`, `bytes`/`text`/`byte`/`scalar`/`repeat`, padding; E344 | reject tests for E344; a program not importing the module is `cmp`-identical in emitted C and Wasm; full `fmt-ints` meets its target |
 | F3 | `Display` and `Debug` for built-ins, `str`, `Text`; escapes | needs `feat/traits-2` merged; escape table test identical on four backends; `fmt-debug` with hand-written impls recorded |
 | F4 | `float_shortest` for `f32`/`f64` | round-trip on 10^6 random bit patterns per width plus the boundary corpus (subnormals, powers of two and ten) on native, a 10^4 subset on the other three; digits equal the reference corpus; `fmt-floats` meets its target; decision on a `mul_high_u64` intrinsic recorded with counts |
 | F5 | `float_fixed`, `float_exponent`; `print` floats move to shortest if question 1 is accepted; `number` import retired | fixed/exponent equal `%.*f`/`%.*e` of the C baseline on the corpus; golden outputs updated in one commit; `wasm-runtime.mjs` formatter deleted |

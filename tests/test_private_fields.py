@@ -26,12 +26,12 @@ class PrivateFieldTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        (self.root / 'lib.uni').write_text(LIB)
+        (self.root / 'lib.crk').write_text(LIB)
 
     def compile(self, main, extra=None):
         for name, source in (extra or {}).items():
             (self.root / name).write_text(source)
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(main)
         return checked(path)
 
@@ -78,7 +78,7 @@ class PrivateFieldTests(unittest.TestCase):
         # A diamond of importers: neither intermediate module gains access.
         mid = 'module {0}\nimport lib.{{Account,open}}\nexport fn {0}_peek(a: mut Account) -> i32 {{ return a.balance }}\n'
         self.rejected('import left.{left_peek}\nimport right.{right_peek}\nfn main() {}\n',
-                      extra={'left.uni': mid.format('left'), 'right.uni': mid.format('right')})
+                      extra={'left.crk': mid.format('left'), 'right.crk': mid.format('right')})
 
     def test_whole_value_ownership_is_unrestricted(self):
         self.compile(PREFIX + 'type Wrap { a: Account }\n'
@@ -106,7 +106,7 @@ class PrivateFieldTests(unittest.TestCase):
                      'fn arm(k: EntryKind) -> i32 { match k { EntryKind.A { return 1 } EntryKind.B { return 2 } } }\nexport fn probe() -> i32 { return 1 }\n',
                      'fn ctx() -> i32 using EntryCtx { return context.n }\nexport fn probe() -> i32 { return 1 }\n']:
             with self.subTest(body=body):
-                self.rejected(main, ('E101', 'E102', 'E130'), extra={'back.uni': 'module back\n' + body})
+                self.rejected(main, ('E101', 'E102', 'E130'), extra={'back.crk': 'module back\n' + body})
 
     def test_contextual_marker_keeps_private_an_ordinary_name(self):
         self.compile('type Legacy { private: i32 }\nfn private(v: Legacy) -> i32 { return v.private }\n'
@@ -122,11 +122,11 @@ class PrivateFieldTests(unittest.TestCase):
         lib = 'module deep\n' + chain + f'export fn make() -> P399 {{ return {literal} }}\n'
         main = 'import deep.{P399,make}\nfn main() { let a = make() let b = make() assert(a == b) }\n'
         try:
-            self.rejected(main, ('E206', 'E003', 'E121', 'E183'), extra={'deep.uni': lib})
+            self.rejected(main, ('E206', 'E003', 'E121', 'E183'), extra={'deep.crk': lib})
         except RecursionError:
             self.fail('deep private graph raised a host RecursionError')
         cyclic = 'module cyc\nexport type A { private b: B }\nexport type B { private a: A }\n'
-        self.rejected('import cyc.{A}\nfn main() {}\n', ('E121',), extra={'cyc.uni': cyclic})
+        self.rejected('import cyc.{A}\nfn main() {}\n', ('E121',), extra={'cyc.crk': cyclic})
 
 
 if __name__ == '__main__':

@@ -27,7 +27,7 @@ class TextInternTests(unittest.TestCase):
 
     def compare(self, source, expected):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'probe.uni'
+            path = Path(directory) / 'probe.crk'
             path.write_text(source)
             ir = checked(path)
         vm = Interpreter(ir)
@@ -135,7 +135,7 @@ class IdentifierInternProgramTests(unittest.TestCase):
                     with self.subTest(case=case.name, engine=key):
                         bench.execute(dest, key, case, TOOLS)
                 if len(case.data) <= 2048:
-                    run = subprocess.run([sys.executable, bench.ROOT / 'uni.py', 'run', bench.source_path('identifier-intern'),
+                    run = subprocess.run([sys.executable, bench.ROOT / 'crank', 'run', bench.source_path('identifier-intern'),
                                           '--steps', '2000000'], input=case.data, capture_output=True, timeout=300)
                     with self.subTest(case=case.name, engine='interpreter'):
                         bench.check_outcome(case, run.returncode, run.stdout, 'interpreter')

@@ -431,10 +431,10 @@ the existing benchmark programs are byte-identical.
 | S5 | Shared-memory lowering: native under `core:thread`, Clang Wasm `-matomics`, Direct Wasm `0xFE` encoder | concurrency C4 and C6, S4 | hardware litmus runs: zero outcomes outside the S4 table over a fixed iteration count per test on native x86-64, native AArch64 (CI) and Node workers for both Wasm backends; ThreadSanitizer clean on cell fixtures; runtime counters (`live_allocations()`, identity tokens) switched to `relaxed` cells only in `core:thread` artifacts |
 | S6 | `core:sync` (mutex, once, wait/notify) on `unsafe` acquire/release and futex / `memory.atomic.wait32` | S5, its own design | separate design document; litmus MP/WRC with acquire/release on the mutex implementation pass on all hardware targets |
 
-S1 progress (2026-12-10, branch `feat/atomics-s1`): `base/atomic.uni` gives
+S1 progress (2026-12-10, branch `feat/atomics-s1`): `base/atomic.crk` gives
 the single-thread reference semantics of `cell`, `load`, `store`, `swap`,
 `compare_exchange` and `wrapping_add` (all `T`) with
-`Order { relaxed, seq_cst }`; `tests/pass/atomic-cell.uni` agrees on the
+`Order { relaxed, seq_cst }`; `tests/pass/atomic-cell.crk` agrees on the
 interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
 with today's loader as `import base.atomic.{...}`, which maps onto
 `base:atomic`. Differences from section 3 that the rest of S1 removes:
@@ -445,29 +445,29 @@ each operation to a compiler `__atomic_*` builtin on the cell's storage
 (originally C11 `stdatomic.h`; the builtins need no header, so native
 freestanding objects pass E721); Clang Wasm keeps
 the plain body under `#ifdef __wasm__` while memory is not shared. A
-release native build of `tests/pass/atomic-cell.uni` disassembles
+release native build of `tests/pass/atomic-cell.crk` disassembles
 (`objdump -d`) to `xchg` for a `seq_cst` store or swap, `mov` for a
 `relaxed` store, `mov` for every load, `lock xadd` for `wrapping_add` and `lock cmpxchg` for
 `compare_exchange`. `Order` also names `acquire`, `release` and
 `acq_rel`, which need `unsafe`; see the S2 follow-up below for how they
 lower. E760
-(`atomic-cell-float.uni`), E762 (`atomic-order-runtime.uni`), E763
-(`atomic-order-unsafe.uni`, `atomic-order-load-release.uni`) and E768
-(`atomic-cell-foreign.uni`) are checked. E765 rejects `Ptr`/`MutPtr` of a
+(`atomic-cell-float.crk`), E762 (`atomic-order-runtime.crk`), E763
+(`atomic-order-unsafe.crk`, `atomic-order-load-release.crk`) and E768
+(`atomic-cell-foreign.crk`) are checked. E765 rejects `Ptr`/`MutPtr` of a
 cell or of storage holding one, in a type, `ptr.null`, `ptr.size_of` and
-`ptr.from_address` (`atomic-cell-pointer.uni`, `atomic-cell-pointer-record.uni`,
-`atomic-cell-pointer-null.uni`, `atomic-cell-device-address.uni`). E767
+`ptr.from_address` (`atomic-cell-pointer.crk`, `atomic-cell-pointer-record.crk`,
+`atomic-cell-pointer-null.crk`, `atomic-cell-device-address.crk`). E767
 rejects a reachable `base:atomic` call in the kernel target, a native
 `--profile freestanding --no-trap` build
-(`tests/kernel-reject/atomic-cell-kernel-target.uni`, run by
+(`tests/kernel-reject/atomic-cell-kernel-target.crk`, run by
 `tests/test_kernel_k2.py`); its `vendor:linux` half waits for that
 collection. Projection, equality, printing and destructuring of a cell
-outside the module are E764 (`tests/reject/atomic-cell-projection.uni`,
-`atomic-cell-equality.uni`); binding or assigning a cell, or a record
-holding one, from a place is E761 (`atomic-cell-copy.uni`,
-`atomic-cell-field-copy.uni`). The `wrapping_add` intrinsic now wraps at
-every integer width (`tests/pass/wrapping-add-widths.uni`), and
-`atomic.wrapping_add` reaches it through `base/wrapping.uni`. The Wasm
+outside the module are E764 (`tests/reject/atomic-cell-projection.crk`,
+`atomic-cell-equality.crk`); binding or assigning a cell, or a record
+holding one, from a place is E761 (`atomic-cell-copy.crk`,
+`atomic-cell-field-copy.crk`). The `wrapping_add` intrinsic now wraps at
+every integer width (`tests/pass/wrapping-add-widths.crk`), and
+`atomic.wrapping_add` reaches it through `base/wrapping.crk`. The Wasm
 modules for that test decode with `llvm-objdump -d` to no atomic opcode
 and have no shared memory flag (Direct Wasm limits `01 01 01`, Clang Wasm
 `00 01`).
@@ -480,9 +480,9 @@ reordering the enum cannot change the emitted ordering. `acquire`,
 `acquire` store, a `release` compare-exchange failure) is already E763 and
 would fall back to `seq_cst`. E760 now also covers written types: a field,
 local or parameter typed `Cell(f32)` or `Cell(Point)` is rejected wherever
-the concrete cell type is formed (`atomic-cell-field-float.uni`,
-`atomic-cell-param-record.uni`); a generic `Cell(T)` waits for its
-argument. `tests/native-atomics/orderings.uni` (native only, since `unsafe`
+the concrete cell type is formed (`atomic-cell-field-float.crk`,
+`atomic-cell-param-record.crk`); a generic `Cell(T)` waits for its
+argument. `tests/native-atomics/orderings.crk` (native only, since `unsafe`
 is E212 elsewhere) cross-compiles with `clang --target=aarch64-linux-gnu
 -O2 -fno-inline` and disassembles with `llvm-objdump -d` to `ldar`/`stlr`
 for the acquire load and release store, `ldaxr`/`stlxr` for the `acq_rel`

@@ -9,7 +9,7 @@ import subprocess
 from frontend import compile_source, Fault
 from backend import build
 from urllib.parse import urlparse
-from uni import ROOT, evaluate
+from crank import ROOT, evaluate
 
 class Handler(BaseHTTPRequestHandler):
     def respond(self, status, data, content_type="application/json"):
@@ -28,7 +28,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in {"/wasm-runtime.mjs","/wasm-worker.mjs"}:
             return self.respond(200,(ROOT/path[1:]).read_bytes(),"text/javascript; charset=utf-8")
         if path == "/examples":
-            return self.respond(200, {str(p.relative_to(ROOT / "examples")): p.read_text() for p in sorted((ROOT / "examples").rglob("*.uni"))})
+            return self.respond(200, {str(p.relative_to(ROOT / "examples")): p.read_text() for p in sorted((ROOT / "examples").rglob("*.crk"))})
         if path in {"/module.wasm", "/module.json"}:
             p = ROOT / "outputs" / path[1:]
             if p.exists(): return self.respond(200, p.read_bytes(), "application/wasm" if p.suffix == ".wasm" else "application/json")
@@ -49,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
                 if backend not in {"clang", "direct"}: raise ValueError("Invalid Wasm backend")
                 ast,parser,checker,diagnostics=compile_source(source)
                 if diagnostics:
-                    return self.respond(200,{"ok":False,"diagnostics":[d.render(source,"editor.uni") for d in diagnostics]})
+                    return self.respond(200,{"ok":False,"diagnostics":[d.render(source,"editor.crk") for d in diagnostics]})
                 directory=ROOT/"outputs"/"playground"
                 directory.mkdir(parents=True,exist_ok=True)
                 with tempfile.TemporaryDirectory(prefix="build-",dir=directory) as tmp:
@@ -65,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
             input_stream = io.BytesIO(input_text.encode("utf-8"))
             result = evaluate(source, action, input_reader=input_stream.read)
             return self.respond(200, result)
-        except Fault as e: return self.respond(200,{"ok":False,"diagnostics":[e.diagnostic.render(source,"editor.uni")]})
+        except Fault as e: return self.respond(200,{"ok":False,"diagnostics":[e.diagnostic.render(source,"editor.crk")]})
         except subprocess.CalledProcessError as e: return self.respond(500,{"error":e.stderr})
         except subprocess.TimeoutExpired: return self.respond(500,{"error":"Compilation timed out"})
         except (ValueError, RecursionError) as e: return self.respond(400, {"error": str(e)})

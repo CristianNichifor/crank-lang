@@ -44,7 +44,7 @@ VARIANTS = ('baseline', 'candidate')
 BACKENDS = {'native': ('process',), 'direct-wasm': ('first', 'fourth')}
 WARMUPS = {'process': 0, 'first': 0, 'fourth': 3}
 # Same workload program and host adapters, so only the library under test differs.
-SHARED = ('examples/config-arena-report.uni', 'benchmark_programs_wasm.mjs', 'wasm-runtime.mjs',
+SHARED = ('examples/config-arena-report.crk', 'benchmark_programs_wasm.mjs', 'wasm-runtime.mjs',
           'benchmarks/config-arena/verify_wasm.mjs')
 INLINING = {'decided_to_inline': 'decided to inline!',
             'not_enough_budget': 'not enough inlining budget',
@@ -113,7 +113,7 @@ def artifact(dest, variant, backend):
 
 def build_commands(dest, variant):
     tree = source(dest, variant)
-    uni = [sys.executable, str(tree / 'uni.py'), 'build', str(tree / 'examples/config-arena-report.uni')]
+    uni = [sys.executable, str(tree / 'crank'), 'build', str(tree / 'examples/config-arena-report.crk')]
     return {'native': [*uni, '--target', 'native', '--release', '--native-artifact', 'exe',
                        '-o', str(dest / variant / 'native')],
             'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct',
@@ -143,7 +143,7 @@ def imports_only_changed(base_text, candidate_text):
 # signature and the `with IO = ...` binding. Every other line (all the work it
 # measures) must match, and prepare() then requires the workload's own calls in
 # the counted interpreter run to match too.
-WORKLOAD = 'examples/config-arena-report.uni'
+WORKLOAD = 'examples/config-arena-report.crk'
 WORKLOAD_MODULE = 'examples.config-arena-report.'
 ENTRY_LINE = re.compile(r'(?:'
                         r'import [\w.]+(?:\.\{[\w, ]*\})?'

@@ -121,7 +121,7 @@ class SourceCheckReuseTests(unittest.TestCase):
         self.client(r'''
             from dataclasses import replace
 
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             source = ('fn alpha(x:i32)->i32 { let y=x+1 return y }\n'
                       'fn beta(x:i32,y:i32)->i32 { if x<0 { return y } return x*2 }\n'
                       'fn main()->i32 { return beta(alpha(7),2) }\n')
@@ -198,9 +198,9 @@ class SourceCheckReuseTests(unittest.TestCase):
 
     def test_imported_namespace_and_later_native_evidence_keep_source_checks(self):
         self.client(r'''
-            lib = root / 'lib.uni'
+            lib = root / 'lib.crk'
             library = 'export fn helper(x:i32)->i32 { return x*2 }\n'
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('import lib.{helper}\n'
                             'fn leaf(x:i32)->i32 { return x+1 }\n'
                             'fn main()->i32 { return helper(leaf(7)) }\n')
@@ -251,12 +251,12 @@ class SourceCheckReuseTests(unittest.TestCase):
 
     def test_erased_policy_call_still_checks_current_policy(self):
         self.client(r'''
-            policy = root / 'policies.uni'
+            policy = root / 'policies.crk'
             original = ('fn hash_key(k:i32)->u64 { return k as u64 }\n'
                         'fn equal_key(a:i32,b:i32)->bool { return a == b }\n'
                         'export keypolicy Key(i32) { hash:hash_key, equal:equal_key }\n')
             policy.write_text(original)
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             path.write_text('import policies.{Key}\n'
                             'fn probe()->bool { return key_policy_check(Key,i32) }\n')
             session = FunctionReuseSession()

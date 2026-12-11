@@ -27,7 +27,7 @@ class RecordDestructureTests(unittest.TestCase):
     def compile(self, main, extra=None):
         for name, source in (extra or {}).items():
             (self.root / name).write_text(source)
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(main)
         return checked(path)
 
@@ -150,13 +150,13 @@ export fn reveal(s: Secret) -> i32 { let Secret {shown: v, key: k} = move s retu
 export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: k, shown: v} = move s return k }
 """
         self.rejected('import lib.{Secret,make}\nfn main() { let Secret {key: k, shown: v} = make() print(k) }\n',
-                      ('E206',), {'lib.uni': lib})
+                      ('E206',), {'lib.crk': lib})
         # Naming only the public field is still an exactness error, never a bypass.
         self.rejected('import lib.{Secret,make}\nfn main() { let Secret {shown: v} = make() print(v) }\n',
-                      ('E103', 'E206'), {'lib.uni': lib})
+                      ('E103', 'E206'), {'lib.crk': lib})
         ir = self.compile('import lib.{Secret,Open,make,reveal,peek}\n'
                           'fn main() { let Open {shown: v} = Open {shown: 3} '
-                          'print(reveal(make()) + peek(u8, make(), 1) + v) }\n', {'lib.uni': lib})
+                          'print(reveal(make()) + peek(u8, make(), 1) + v) }\n', {'lib.crk': lib})
         lines = []
         vm = Interpreter(ir, lines.append)
         vm.run('main')
@@ -193,9 +193,9 @@ export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: 
                       'let bytes.Missing {bytes: n} = bytes.inspect(data) print(n) }\n', ('E204',))
 
     def test_examples_exact_output(self):
-        for path, out in (('tests/pass/record-destructure.uni', b'22\n'),
-                          ('examples/record-destructure.uni', None)):
-            run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / path],
+        for path, out in (('tests/pass/record-destructure.crk', b'22\n'),
+                          ('examples/record-destructure.crk', None)):
+            run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / path],
                                  capture_output=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr.decode())
             if out is not None:

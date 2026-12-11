@@ -18,12 +18,12 @@ FOUR_BACKEND_FIXTURES = ("ptr-of-local", "ptr-of-elements", "ptr-of-slice-parame
 
 
 def fixture(name):
-    path = FIXTURES / f"{name}.uni"
-    return path if path.exists() else ROOT / "tests" / "pass" / f"{name}.uni"
+    path = FIXTURES / f"{name}.crk"
+    return path if path.exists() else ROOT / "tests" / "pass" / f"{name}.crk"
 
 
 def run(path):
-    done = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", str(path)],
+    done = subprocess.run([sys.executable, str(ROOT / "crank"), "run", str(path)],
                           capture_output=True, text=True, cwd=ROOT, timeout=120)
     output = done.stdout + done.stderr
     printed = [line for line in done.stdout.splitlines() if line and not line.startswith("[")]
@@ -33,7 +33,7 @@ def run(path):
 
 class PointerAllocationModelTests(unittest.TestCase):
     def test_fixtures(self):
-        fixtures = sorted(FIXTURES.glob("*.uni")) + [fixture(name) for name in FOUR_BACKEND_FIXTURES]
+        fixtures = sorted(FIXTURES.glob("*.crk")) + [fixture(name) for name in FOUR_BACKEND_FIXTURES]
         self.assertTrue(fixtures)
         for path in fixtures:
             expected = path.read_text().splitlines()[0].removeprefix("// expect: ").split()
@@ -43,7 +43,7 @@ class PointerAllocationModelTests(unittest.TestCase):
     def build(self, source, *options):
         import tempfile
         with tempfile.TemporaryDirectory() as scratch:
-            done = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), *options, "-o", scratch],
+            done = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), *options, "-o", scratch],
                                   capture_output=True, text=True, cwd=ROOT, timeout=300)
             program = Path(scratch) / "program"
             ran = (subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
@@ -62,7 +62,7 @@ class PointerAllocationModelTests(unittest.TestCase):
         for name in FOUR_BACKEND_FIXTURES:
             source = fixture(name)
             with self.subTest(fixture=name):
-                done = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", "direct-wasm", str(source)],
+                done = subprocess.run([sys.executable, str(ROOT / "crank"), "run", "--backend", "direct-wasm", str(source)],
                                       capture_output=True, text=True, cwd=ROOT, timeout=120)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(done.stdout.split(), run(source))

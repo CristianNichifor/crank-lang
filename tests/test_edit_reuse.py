@@ -15,7 +15,7 @@ EXPECTED = "edit-reuse workload 669258675"
 
 
 def uni(*arguments, timeout=300):
-    return subprocess.run([sys.executable, str(ROOT / "uni.py"), *map(str, arguments)],
+    return subprocess.run([sys.executable, str(ROOT / "crank"), *map(str, arguments)],
                           cwd=ROOT, capture_output=True, text=True, timeout=timeout)
 
 
@@ -41,14 +41,14 @@ class EditReuseWorkloadTests(unittest.TestCase):
         self.assertEqual(harness.workload_sha256(), harness.WORKLOAD_SHA256)
 
     def test_workload_agrees_between_the_interpreter_and_native_code(self):
-        interpreted = uni("run", harness.WORKLOAD / "main.uni")
+        interpreted = uni("run", harness.WORKLOAD / "main.crk")
         self.assertEqual(interpreted.returncode, 0, interpreted.stdout + interpreted.stderr)
         self.assertEqual(interpreted.stdout.splitlines()[0], EXPECTED)
         if shutil.which("clang") is None and shutil.which("cc") is None:
             self.skipTest("no C compiler")
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "workload"
-            built = uni("build", harness.WORKLOAD / "main.uni", "--target", "native",
+            built = uni("build", harness.WORKLOAD / "main.crk", "--target", "native",
                         "--native-artifact", "exe", "-o", output)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             executable = next(path for path in Path(directory).rglob("*")

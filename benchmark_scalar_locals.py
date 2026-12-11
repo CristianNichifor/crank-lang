@@ -87,14 +87,14 @@ def module_path(revision, name, backend):
 
 def build_args(revision, name, kind, dest):
     root = source_root(revision)
-    source = root / 'examples' / (programs.SOURCES[name] + '.uni')
+    source = root / 'examples' / (programs.SOURCES[name] + '.crk')
     flags = {
         'direct-wasm': ['--target', 'wasm', '--wasm-backend', 'direct'],
         'clang-wasm': ['--target', 'wasm', '--release'],
         'native-default': ['--target', 'native', '--release'],
         'native-exe': ['--target', 'native', '--release', '--native-artifact', 'exe'],
     }
-    return [sys.executable, str(root / 'uni.py'), 'build', str(source), *flags[kind], '-o', str(dest)]
+    return [sys.executable, str(root / 'crank'), 'build', str(source), *flags[kind], '-o', str(dest)]
 
 
 def compile_sources(archive):
@@ -239,7 +239,7 @@ def build_samples(rng):
             root = source_root(rev)
             dest = OUT / 'build-timing' / rev / name / key
             if key == 'stages':
-                source = root / 'examples' / (programs.SOURCES[name] + '.uni')
+                source = root / 'examples' / (programs.SOURCES[name] + '.crk')
                 args = [sys.executable, '-c', STAGES, str(source), str(dest)]
                 run = subprocess.run(args, cwd=root, capture_output=True, check=True, timeout=30)
                 metrics = json.loads(run.stdout)

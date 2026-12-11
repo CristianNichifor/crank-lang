@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 def measure(label, target="both"):
     report = {"label": label, "target": target, "python": platform.python_version(), "platform": platform.platform(), "cases": {}}
     out = ROOT / "outputs" / "benchmarks" / label
-    for path in [ROOT/"examples"/"telemetry.uni", ROOT/"benchmarks"/"checksum.uni"]:
+    for path in [ROOT/"examples"/"telemetry.crk", ROOT/"benchmarks"/"checksum.crk"]:
         frontend = []
         for _ in range(15):
             start = time.perf_counter()

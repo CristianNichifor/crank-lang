@@ -30,22 +30,22 @@ class ScalabilityBenchmarkTests(unittest.TestCase):
             b = bench.generate_workload(root / 'b', lines=120, modules=3)
             self.assertEqual(bench.inventory(root / 'a'), bench.inventory(root / 'b'))
             values = [int(line.rsplit(',', 1)[1].rstrip(') ')) % 97
-                      for p in (root / 'a/bench').glob('worker*.uni')
+                      for p in (root / 'a/bench').glob('worker*.crk')
                       for line in p.read_text().splitlines() if 'let token_' in line]
             self.assertEqual(a.expected, sum(values))
             before = bench.inventory(root / 'a/bench')
             bench.mutate(root / 'a', 'leaf-body')
             leaf = bench.inventory(root / 'a/bench')
-            self.assertEqual([name for name in before if before[name] != leaf[name]], ['worker0.uni'])
+            self.assertEqual([name for name in before if before[name] != leaf[name]], ['worker0.crk'])
             bench.mutate(root / 'a', 'public-interface')
             public = bench.inventory(root / 'a/bench')
-            self.assertEqual(set(name for name in leaf if leaf[name] != public[name]), {'main.uni', 'worker0.uni'})
+            self.assertEqual(set(name for name in leaf if leaf[name] != public[name]), {'main.crk', 'worker0.crk'})
             self.assertEqual(a.expected, b.expected)
 
     def test_large_shape_has_one_generic_definition(self):
         with tempfile.TemporaryDirectory() as temp:
             workload = bench.generate_workload(Path(temp), 'large')
-            sources = list((Path(temp) / 'bench').glob('*.uni'))
+            sources = list((Path(temp) / 'bench').glob('*.crk'))
             self.assertEqual(workload.modules, 400)
             self.assertGreater(workload.lines, 99_000)
             self.assertLess(workload.lines, 102_000)
@@ -170,7 +170,7 @@ class ScalabilityBenchmarkTests(unittest.TestCase):
             with patch.object(bench, 'command', return_value=clean), patch.object(bench, 'pins', return_value={'changed': True}):
                 with self.assertRaisesRegex(ValueError, 'compiler/tool drift'):
                     bench.measure(root)
-            for relative in ('small/work/bench/main.uni', 'small/verified/cold/native/program'):
+            for relative in ('small/work/bench/main.crk', 'small/verified/cold/native/program'):
                 target = root / relative
                 original = target.read_bytes()
                 target.write_bytes(original + b'changed')

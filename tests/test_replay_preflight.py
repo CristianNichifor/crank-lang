@@ -32,12 +32,12 @@ class ReplayPreflightTests(unittest.TestCase):
             import incremental_functions as reuse
             import ir as lowering
 
-            generic = root / 'generic.uni'
+            generic = root / 'generic.crk'
             generic_source = ('module generic\n'
                               'export fn identity(comptime T:Type,x:T)->T { return x }\n'
                               'export fn offset(comptime T:Type,x:T)->T { return x }\n')
             generic.write_text(generic_source)
-            entry = root / 'main.uni'
+            entry = root / 'main.crk'
             entry.write_text('import generic.{identity,offset}\n'
                              'fn wrapper(x:i32)->i32 { return identity(i32,x)+offset(i32,x) }\n'
                              'fn leaf(x:i32)->i32 { return x+1 }\n'
@@ -191,16 +191,16 @@ class ReplayPreflightTests(unittest.TestCase):
             from incremental_functions import FunctionReuseSession
             import incremental_functions as reuse
 
-            (root / 'generic.uni').write_text(
+            (root / 'generic.crk').write_text(
                 'module generic\nexport fn identity(comptime T:Type,x:T)->T { return x }\n')
-            worker0 = root / 'worker0.uni'
+            worker0 = root / 'worker0.crk'
             worker0.write_text('module worker0\nimport generic.{identity}\n'
                                'export fn score_0(x:i32)->i32 { return identity(i32,x) }\n')
-            worker1 = root / 'worker1.uni'
+            worker1 = root / 'worker1.crk'
             worker1.write_text('module worker1\nimport generic.{identity}\n'
                                'export fn wrapper(x:i32)->i32 { return identity(i32,x) }\n'
                                'fn leaf(x:i32)->i32 { return x+1 }\n')
-            entry = root / 'main.uni'
+            entry = root / 'main.crk'
             entry.write_text('module main\nimport worker0.{score_0}\nimport worker1.{wrapper}\n'
                              'fn main()->i32 { return score_0(1)+wrapper(2) }\n')
             session = FunctionReuseSession()

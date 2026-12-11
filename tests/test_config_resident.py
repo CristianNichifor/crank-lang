@@ -19,8 +19,8 @@ class ResidentControlTests(unittest.TestCase):
         with self.assertRaises(ValueError): resident.expected_report((1,b'unexpected error\n'))
 
     def test_archived_builder_is_a_fresh_interpreter_and_lto_is_explicit(self):
-        command=resident.build_command(Path('/baseline'),Path('/wrapper.uni'),Path('/out'),'full')
-        self.assertEqual(command[2:],['_build','/baseline','/wrapper.uni','/out','full'])
+        command=resident.build_command(Path('/baseline'),Path('/wrapper.crk'),Path('/out'),'full')
+        self.assertEqual(command[2:],['_build','/baseline','/wrapper.crk','/out','full'])
         with self.assertRaises(ValueError):resident.build_command('/baseline','/wrapper','/out','thin')
 
     def test_seeded_pairs_stay_adjacent_for_each_input_and_round(self):
@@ -48,7 +48,7 @@ class ResidentControlTests(unittest.TestCase):
             dest=Path(temporary)
             (dest/'snapshots').mkdir()
             (dest/'snapshots/baseline.tar').write_bytes(b'archive')
-            wrapper=dest/'resident.uni'
+            wrapper=dest/'resident.crk'
             wrapper.write_bytes(b'wrapper')
             state={'dirty':'','head':'commit','sources':{}}
             tools={'ld.lld':{'path':'/tools/lld','invocation':'/tools/ld.lld','sha256':'binary','version':'LLD'}}

@@ -1,6 +1,6 @@
 // Full dispatch: one call site reached by eight closure literals of one
 // signature, against the same eight bodies selected by a direct branch.
-// Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/dispatch.uni --function <direct_many|through_many>
+// Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/dispatch.crk --function <direct_many|through_many>
 fn make(space: mut Arena, which: i32, k: i32) -> !own fn(i32) -> i32 {
     if which == 0 {
         return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 3 + k) % 1000003 })

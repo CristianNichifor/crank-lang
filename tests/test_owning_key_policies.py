@@ -24,7 +24,7 @@ class OwningKeyPolicies(unittest.TestCase):
     reject=helpers.ArenaDomainTests.reject
 
     def test_text_collision_growth_duplicate_update_take_and_set(self):
-        self.compare((ROOT/'examples/owning-key-policies.uni').read_text(),42)
+        self.compare((ROOT/'examples/owning-key-policies.crk').read_text(),42)
 
     def test_failed_insert_consumes_offered_key_once_without_changing_map(self):
         self.compare(probe('''

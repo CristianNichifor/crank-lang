@@ -59,8 +59,8 @@ Direct Wasm applies the same rule (the C emitter decides what is proven, so
 both backends accept the same programs) and writes `module.no-trap.json`
 with its remaining `unreachable` and integer division instruction counts;
 the `unreachable` directly after a `return` is a stack-typing filler no path
-executes and is counted apart. `examples/freestanding-mix-checksum.uni` and
-`examples/freestanding-kernel.uni` both build this way.
+executes and is counted apart. `examples/freestanding-mix-checksum.crk` and
+`examples/freestanding-kernel.crk` both build this way.
 
 The arena runtime's own checks (a token no live arena issued, a reset or
 destroy with live allocations, a double release) are cases the checker
@@ -69,7 +69,7 @@ there a failed check refuses the operation instead of trapping: the lookup
 finds no slot, an allocation fails through its ordinary `try`, and a reset,
 destroy or release leaves memory as it was rather than reusing it. So an
 embedder region from `arena_from_address` builds in the kernel target
-(`examples/kernel-allocator-hook.uni`, `examples/kernel-arena-reuse.uni`).
+(`examples/kernel-allocator-hook.crk`, `examples/kernel-arena-reuse.crk`).
 
 `base:atomic` lowers to the compiler's `__atomic_*` builtins, which need no
 header, so a native freestanding object passes E721 with atomic cells; the
@@ -123,7 +123,7 @@ alone does not establish either property. See [resource profiles](RESOURCE-PROFI
 Compile with the profile in CI rather than trusting a previously copied sidecar:
 
 ```sh
-python3 uni.py build examples/freestanding-kernel.uni --target wasm --profile freestanding --wasm-backend direct -o outputs/ci-kernel
+./crank build examples/freestanding-kernel.crk --target wasm --profile freestanding --wasm-backend direct -o outputs/ci-kernel
 python3 - outputs/ci-kernel <<'PY'
 import hashlib
 import json
@@ -147,4 +147,4 @@ authenticate the producer. Allocator absence also relies on the trusted compiler
 reachable-type and effect checks. The structural scanner is scoped to the Wasm
 instructions produced by these backends and is not a general-purpose validator.
 The independent `test_freestanding_profile.py` suite checks both backends and is
-included in `python3 uni.py verify`.
+included in `./crank verify`.

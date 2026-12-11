@@ -23,7 +23,7 @@ def _worker(config, *, measured=False, hits=((0, 0), (2, 2), (1, 1))):
     samples = []
     for index, scenario in enumerate(bench.QUICK_SCENARIOS):
         sample = {'scenario': scenario, 'duration_ns': index + 10 if measured else None,
-                  'sources': {'bench/main.uni': str(index if index != 1 else 0)},
+                  'sources': {'bench/main.crk': str(index if index != 1 else 0)},
                   'cache_before': None, 'cache_after': None}
         if config['arm'] == 'function-reuse':
             sample['reuse_counters'] = counters[index]

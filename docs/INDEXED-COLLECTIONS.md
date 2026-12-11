@@ -1,7 +1,7 @@
 # Indexed collection changes
 
 Use replacement to keep the previous owner, extraction to remove and keep it,
-and removal to discard it. The [indexed collections example](../examples/indexed-collections.uni)
+and removal to discard it. The [indexed collections example](../examples/indexed-collections.crk)
 uses owning `Buffer(u8)` values so both the old and new values can be read after
 a transfer.
 
@@ -54,7 +54,7 @@ fn discard_payload() -> !bool {
 ## Run the example
 
 ```sh
-python uni.py run examples/indexed-collections.uni
+python crank run examples/indexed-collections.crk
 ```
 
 ```text

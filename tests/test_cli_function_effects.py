@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 class FunctionEffectsCliTests(unittest.TestCase):
     def run_cli(self, source_text):
         with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / 'program.uni'
+            source = Path(folder) / 'program.crk'
             source.write_text(source_text)
-            return subprocess.run([sys.executable, ROOT / 'uni.py', 'effects', source],
+            return subprocess.run([sys.executable, ROOT / 'crank', 'effects', source],
                                   capture_output=True, text=True, timeout=20)
 
     def test_valid_report_is_deterministic_and_observational(self):

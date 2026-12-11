@@ -1,5 +1,5 @@
 // Call through an escaping closure versus a direct call with the same captures.
-// Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/main.uni --function <direct|through_closure>
+// Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/main.crk --function <direct|through_closure>
 fn mix(x: i32, k: i32) -> i32 {
     return (x * 31 + k) % 1000003
 }

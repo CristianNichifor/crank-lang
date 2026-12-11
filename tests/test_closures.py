@@ -7,16 +7,16 @@ import unittest
 from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / 'examples' / 'closures.uni'
+EXAMPLE = ROOT / 'examples' / 'closures.crk'
 EXPECTED = ['each 3', 'each 6', 'each 9', 'each 12', 'each 15', 'kept 7', 'even 6', 'fold 171', 'none 15', 'mut 45 5', 'down 9', 'down 6', 'down 3', 'nest 9', 'forward 6']
 REJECTS = {
-    'closure-uncaptured.uni': 'E229',
-    'closure-mut-capture.uni': 'E232',
-    'closure-stored.uni': 'E233',
-    'closure-signature.uni': 'E234',
-    'closure-duplicate-capture.uni': 'E235',
-    'closure-global-capture.uni': 'E235',
-    'closure-generic-callee.uni': 'E233',
+    'closure-uncaptured.crk': 'E229',
+    'closure-mut-capture.crk': 'E232',
+    'closure-stored.crk': 'E233',
+    'closure-signature.crk': 'E234',
+    'closure-duplicate-capture.crk': 'E235',
+    'closure-global-capture.crk': 'E235',
+    'closure-generic-callee.crk': 'E233',
 }
 
 
@@ -24,7 +24,7 @@ class ClosureTests(unittest.TestCase):
     def test_four_backends_agree(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
-                result = subprocess.run([sys.executable, 'uni.py', 'run', '--backend', backend, str(EXAMPLE)],
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend, str(EXAMPLE)],
                                         cwd=ROOT, capture_output=True, text=True, check=True)
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, EXPECTED)
@@ -32,8 +32,8 @@ class ClosureTests(unittest.TestCase):
     def test_aggregate_and_error_signatures(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
-                result = subprocess.run([sys.executable, 'uni.py', 'run', '--backend', backend,
-                                         str(ROOT / 'examples' / 'closures-values.uni')],
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend,
+                                         str(ROOT / 'examples' / 'closures-values.crk')],
                                         cwd=ROOT, capture_output=True, text=True, check=True)
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, ['rich 46', 'bad -1'])
@@ -42,10 +42,10 @@ class ClosureTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'lib.uni').write_text('export fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }\n')
-            (root / 'main.uni').write_text('import lib.{each}\nfn main() {\n    let items = [2]i32{1, 2}\n'
+            (root / 'lib.crk').write_text('export fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }\n')
+            (root / 'main.crk').write_text('import lib.{each}\nfn main() {\n    let items = [2]i32{1, 2}\n'
                                            '    let k: i32 = 5\n    each(items[0..2], fn [copy k](x: i32) { print("mod", x * k) })\n}\n')
-            result = subprocess.run([sys.executable, 'uni.py', 'run', str(root / 'main.uni')],
+            result = subprocess.run([sys.executable, 'crank', 'run', str(root / 'main.crk')],
                                     cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], ['mod 5', 'mod 10'])
 
@@ -86,15 +86,15 @@ class ClosureTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'shapes.uni').write_text('export type Point {\n    x: i32\n    y: i32\n}\n')
-            (root / 'lib.uni').write_text(
+            (root / 'shapes.crk').write_text('export type Point {\n    x: i32\n    y: i32\n}\n')
+            (root / 'lib.crk').write_text(
                 'import shapes.{Point}\ntype Pair {\n    a: i32\n    b: i32\n}\n'
                 'fn first(ps: []Pair, f: ref fn(Pair) -> Point) -> i32 {\n    mut s: i32 = 0\n'
                 '    for p in ps { s = s + f(p).x }\n    return s\n}\n'
                 'export fn total() -> i32 {\n    let ps = [2]Pair{Pair{a: 1, b: 2}, Pair{a: 3, b: 4}}\n    let k: i32 = 2\n'
                 '    return first(ps[0..2], fn [copy k](p: Pair) -> Point { return Point{x: p.a * k, y: p.b} })\n}\n')
-            (root / 'main.uni').write_text('import lib.{total}\nfn main() {\n    print("total", total())\n}\n')
-            result = subprocess.run([sys.executable, 'uni.py', 'run', str(root / 'main.uni')],
+            (root / 'main.crk').write_text('import lib.{total}\nfn main() {\n    print("total", total())\n}\n')
+            result = subprocess.run([sys.executable, 'crank', 'run', str(root / 'main.crk')],
                                     cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], ['total 8'])
 
@@ -112,9 +112,9 @@ class ClosureTests(unittest.TestCase):
         self.assertFalse(any(p.attrs['comptime'] for spec in specs for p in spec.attrs['params']))
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'main.uni'
+            path = Path(folder) / 'main.crk'
             path.write_text(source)
-            result = subprocess.run([sys.executable, 'uni.py', 'run', str(path)],
+            result = subprocess.run([sys.executable, 'crank', 'run', str(path)],
                                     cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
                          ['g 2', 'g 4', 'g 6', 'w 20', 'w 40', 'p 1', 'p 2'])
@@ -132,9 +132,9 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual(diagnostics, [])
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'main.uni'
+            path = Path(folder) / 'main.crk'
             path.write_text(source)
-            result = subprocess.run([sys.executable, 'uni.py', 'run', str(path)],
+            result = subprocess.run([sys.executable, 'crank', 'run', str(path)],
                                     cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
                          ['sum 9', 's 4', 's 5'])
@@ -147,15 +147,15 @@ class ClosureTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'lib.uni').write_text(
+            (root / 'lib.crk').write_text(
                 'export fn each(comptime T: Type, items: []T, f: ref fn(T)) { for x in items { f(x) } }\n'
                 'export fn total(comptime T: Type, items: []T, init: T) -> T {\n    mut acc: T = init\n'
                 '    each(T, items, fn [mut acc](x: T) { acc = acc + x })\n    return acc\n}\n')
-            (root / 'main.uni').write_text(
+            (root / 'main.crk').write_text(
                 'import lib.{each, total}\nfn main() {\n    let items = [2]i32{1, 2}\n    let k: i32 = 5\n'
                 '    each(i32, items[0..2], fn [copy k](x: i32) { print("mod", x * k) })\n'
                 '    print("total", total(i32, items[0..2], 0))\n}\n')
-            result = subprocess.run([sys.executable, 'uni.py', 'run', str(root / 'main.uni')],
+            result = subprocess.run([sys.executable, 'crank', 'run', str(root / 'main.crk')],
                                     cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
                          ['mod 5', 'mod 10', 'total 3'])
@@ -170,9 +170,9 @@ class ClosureTests(unittest.TestCase):
                   '    each(Box(i32), bs[0..2], fn [copy k](b: Box(i32)) { print("box", b.value * k) })\n}\n')
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'main.uni'
+            path = Path(folder) / 'main.crk'
             path.write_text(source)
-            result = subprocess.run([sys.executable, 'uni.py', 'run', str(path)],
+            result = subprocess.run([sys.executable, 'crank', 'run', str(path)],
                                     cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
                          ['pt 3', 'pt 6', 'box 21', 'box 24'])

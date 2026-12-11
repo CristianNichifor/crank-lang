@@ -92,7 +92,7 @@ Also not goals, each for a stated reason:
 | `core:time` (phase 2/3) | core | yes | deadlines, through a Host clock capability |
 
 `base:task` has no host imports and allocates nothing, so it is legal in the
-[freestanding profile](FREESTANDING.md). Existing `core/*.uni` files do not
+[freestanding profile](FREESTANDING.md). Existing `core/*.crk` files do not
 move; the new files are placed so that they map onto these collection names
 when collection roots land.
 

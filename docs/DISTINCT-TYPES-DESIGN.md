@@ -51,14 +51,14 @@ compiler, inheritance of base-type operators, subtyping.
   native C struct in every case was not measured.
 - **Nominal tokens exist ad hoc.** `time.Clock` is "a copyable nominal token"
   with E103 on a cast (SPEC.md:1464). Host capability tokens are records with
-  private fields (core/host.uni:8-23), unforgeable by E141 (SPEC.md:770-772).
+  private fields (core/host.crk:8-23), unforgeable by E141 (SPEC.md:770-772).
 - **Numeric conversion is explicit** (SPEC.md:68-69).
 - **`keypolicy` is the one declared nominal form.** `keypolicy P(K) { hash: h,
   equal: eq }` makes `P` "a nominal type" carried in `Map(K,V,P)` and
   `Set(K,P)`; invalid pairing is E184 and forbidden policy effects are E185
   (SPEC.md:1393-1401).
 - **Text** is a record with one private `Buffer(u8)` field whose constructors
-  validate UTF-8 (core/text.uni:5-10). It is today's example of the
+  validate UTF-8 (core/text.crk:5-10). It is today's example of the
   convention and has the costs below.
 
 Gaps of the record convention, each a reason for this design:
@@ -151,7 +151,7 @@ exported operations and the functions of its module that call `wrap`.
   Equality, ordering and hashing come only from trait impls (section 6).
 - C4. **No concatenation with Text or bytes.** A distinct value never
   converts to `[]u8`, `str` or `Text`, so `core.text_builder.push_slice`
-  (which takes `[]u8`, core/text_builder.uni:34) and every byte sink reject
+  (which takes `[]u8`, core/text_builder.crk:34) and every byte sink reject
   it by C1. A distinct value is also not an argument of `print`, `assert_eq`
   or a format call outside the declaring module unless the type implements
   the formatting trait (E405). This extends the private-field printing rule
@@ -227,11 +227,11 @@ token slice did, SPEC.md:792-796).
 ### 8.1 SafePath and UntrustedText
 
 ```
-// core/path.uni (proposal)
+// core/path.crk (proposal)
 export distinct type SafePath = Buffer(u8) { base }
 export fn parse(space: mut Allocator, raw: []u8) -> !SafePath
 
-// core/untrusted.uni (proposal)
+// core/untrusted.crk (proposal)
 export distinct type UntrustedText = text.Text
 export fn escape_html(space: mut Allocator, t: ref UntrustedText) -> !text.Text
 ```

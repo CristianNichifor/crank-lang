@@ -75,9 +75,9 @@ class BufferAppendTests(unittest.TestCase):
         return checker
 
     def run_program(self, source, backend):
-        path = self.directory / 'program.uni'
+        path = self.directory / 'program.crk'
         path.write_text(source)
-        result = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'run', '--backend', backend, str(path)],
+        result = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', backend, str(path)],
                                 capture_output=True, text=True, timeout=600, cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.splitlines()[0]

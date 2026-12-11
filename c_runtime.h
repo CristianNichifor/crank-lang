@@ -231,7 +231,7 @@ void *memset(void *dst, int value, __SIZE_TYPE__ n) {
 #include <string.h>
 #include <math.h>
 #if defined(UNI_ALLOC_PROFILE) && !defined(__wasm__)
-/* Opt-in allocation profile (uni.py profile --alloc). Domain 0 is the system
+/* Opt-in allocation profile (crank profile --alloc). Domain 0 is the system
    heap, 1 is arena blocks. Preprocessed away unless the flag is given. */
 static uni_u64 uni_alloc_profile_counts[2][3], uni_alloc_profile_live, uni_alloc_profile_peak;
 static __attribute__((unused)) void uni_alloc_profile_dump(void) {

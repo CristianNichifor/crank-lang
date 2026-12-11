@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run every units and corpus shard concurrently in one checkout.
 
-Each shard is an ordinary `uni.py verify --phase P --shard-index I
+Each shard is an ordinary `crank verify --phase P --shard-index I
 --shard-count N` process writing to its own default evidence directory. After
 all shards finish, the summary applies the same per-receipt inventory and
 shard-union checks as the CI aggregate, so a parallel pass covers exactly the
@@ -104,7 +104,7 @@ def run_parallel(phase='all', jobs=None, *, stream=sys.stdout):
             while pending and len(running) < jobs:
                 index = pending.pop(0)
                 name, shard, count = shards[index]
-                command = [sys.executable, str(ROOT / 'uni.py'), 'verify', '--phase', name,
+                command = [sys.executable, str(ROOT / 'crank'), 'verify', '--phase', name,
                            '--shard-index', str(shard), '--shard-count', str(count)]
                 with logs[index].open('wb') as log:
                     process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,

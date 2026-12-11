@@ -80,7 +80,7 @@ def install_io_imports(backend):
                 backend.intern_string(message, node)
 
     floats = sorted(int(ty.name[1:]) for ty in printed if ty.name in {"f32", "f64"})
-    # A build that can recompile (uni.py build) prints floats with the compiled
+    # A build that can recompile (crank build) prints floats with the compiled
     # core/format_float on every host, so no Direct Wasm module needs a host
     # formatter; WASI hosts have none, so --wasi always does.
     compiled = backend.float_formatter is not None or backend.can_recompile or getattr(backend, "wasi", False)

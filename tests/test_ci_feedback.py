@@ -221,7 +221,7 @@ class NestedUnitLogTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / 'examples' / 'cli').mkdir(parents=True)
-        (root / 'examples' / 'cli' / 'main.uni').write_text('placeholder')
+        (root / 'examples' / 'cli' / 'main.crk').write_text('placeholder')
 
         class EmptyIR:
             tests = ()

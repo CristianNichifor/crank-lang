@@ -111,8 +111,8 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
                     pending.extend(vars(value).values())
             return seen
 
-        for relative in ('benchmarks/edit-reuse/workload/main.uni',
-                         'examples/compiler-workload/main.uni'):
+        for relative in ('benchmarks/edit-reuse/workload/main.crk',
+                         'examples/compiler-workload/main.crk'):
             with self.subTest(application=relative):
                 program, checker, diagnostics, _ = compile_path(ROOT / relative)
                 self.assertEqual(diagnostics, [])
@@ -132,10 +132,10 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
 
     def test_application_ir_and_both_emitter_outputs_match(self):
         for relative in (
-            'benchmarks/edit-reuse/workload/main.uni',
-            'examples/compiler-workload/main.uni',
-            'examples/config-arena-report.uni',
-            'examples/borrowed-lookup.uni',
+            'benchmarks/edit-reuse/workload/main.crk',
+            'examples/compiler-workload/main.crk',
+            'examples/config-arena-report.crk',
+            'examples/borrowed-lookup.crk',
         ):
             with self.subTest(application=relative):
                 bundles = []

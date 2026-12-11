@@ -31,20 +31,20 @@ class ResolverFreshnessTests(unittest.TestCase):
         return path
 
     def simple(self):
-        lib = self.write('lib.uni', 'export fn value()->i32{return 1}')
-        entry = self.write('main.uni', 'import lib.{value}\nfn main()->i32{return value()}')
+        lib = self.write('lib.crk', 'export fn value()->i32{return 1}')
+        entry = self.write('main.crk', 'import lib.{value}\nfn main()->i32{return value()}')
         return entry, lib
 
     def core(self):
-        entry = self.write('main.uni', 'import core.fixture.{value}\nfn main()->i32{return value()}')
-        builtin = self.write('compiler/core/fixture.uni', 'export fn value()->i32{return 1}')
-        return entry, builtin, self.root / 'core/fixture.uni'
+        entry = self.write('main.crk', 'import core.fixture.{value}\nfn main()->i32{return value()}')
+        builtin = self.write('compiler/core/fixture.crk', 'export fn value()->i32{return 1}')
+        return entry, builtin, self.root / 'core/fixture.crk'
 
     def test_shared_choice_short_circuits_without_unused_builtin_probe(self):
         entry, builtin, shadow = self.core()
         original = Path.is_file
         for selected_local in (False, True):
-            if selected_local: self.write('core/fixture.uni', builtin.read_text())
+            if selected_local: self.write('core/fixture.crk', builtin.read_text())
             calls, observed = [], []
             def is_file(path):
                 calls.append(path)
@@ -52,26 +52,28 @@ class ResolverFreshnessTests(unittest.TestCase):
             with patch.object(Path, 'is_file', is_file):
                 target = modules.resolve_import(entry, 'core.fixture',
                     observe=lambda path, value: observed.append((path, value)))
-            self.assertEqual(calls, [shadow])
-            self.assertEqual(observed, [(shadow, selected_local)])
+            # An absent .crk shadow is followed by the legacy .uni probe.
+            legacy = shadow.with_suffix('.uni')
+            self.assertEqual(calls, [shadow] if selected_local else [shadow, legacy])
+            self.assertEqual(observed, [(shadow, True)] if selected_local else [(shadow, False), (legacy, False)])
             self.assertEqual(target, shadow if selected_local else builtin)
         with patch.object(Path, 'is_file', side_effect=PermissionError('probe failure')):
             with self.assertRaises(PermissionError): modules.resolve_import(entry, 'core.fixture')
 
     def test_missing_noncore_choice_still_tests_local_candidate(self):
-        entry = self.write('main.uni', 'fn main(){}')
-        candidate = self.root / 'missing.uni'
+        entry = self.write('main.crk', 'fn main(){}')
+        candidate = self.root / 'missing.crk'
         observed = []
         with patch.object(Path, 'is_file', return_value=False) as predicate:
             self.assertEqual(modules.resolve_import(entry, 'missing',
                 observe=lambda path, value: observed.append((path, value))), candidate)
-        predicate.assert_called_once_with()
-        self.assertEqual(observed, [(candidate, False)])
+        self.assertEqual(predicate.call_count, 2)
+        self.assertEqual(observed, [(candidate, False), (candidate.with_suffix('.uni'), False)])
 
     def test_graph_ordinals_import_occurrences_and_decoded_spans_match_loader(self):
-        self.write('leaf.uni', 'export fn one(){}\nexport fn two(){}')
-        self.write('a.uni', 'import leaf.{two,one}\nexport fn a(){}')
-        entry = self.write('main.uni', '// café\nimport a.{a}\nimport leaf.{one}\nfn main(){a() one()}')
+        self.write('leaf.crk', 'export fn one(){}\nexport fn two(){}')
+        self.write('a.crk', 'import leaf.{two,one}\nexport fn a(){}')
+        entry = self.write('main.crk', '// café\nimport a.{a}\nimport leaf.{one}\nfn main(){a() one()}')
         record = freshness.capture_resolution(entry)
         loader = ModuleLoader()
         _, _, diagnostics, sources = loader.load(entry)
@@ -90,14 +92,15 @@ class ResolverFreshnessTests(unittest.TestCase):
         entry, builtin, shadow = self.core()
         record = freshness.capture_resolution(entry)
         edge, = record.imports
-        self.assertEqual(edge.probes, (freshness.SearchProbe(str(shadow), False),))
+        self.assertEqual(edge.probes, (freshness.SearchProbe(str(shadow), False),
+                                       freshness.SearchProbe(str(shadow.with_suffix('.uni')), False)))
         self.assertEqual(edge.selected_path, str(builtin))
-        self.write('core/fixture.uni', builtin.read_text())
+        self.write('core/fixture.crk', builtin.read_text())
         with self.assertRaises(freshness.ResolutionChanged): record.revalidate()
 
     def test_deleting_selected_shadow_reveals_builtin(self):
         entry, builtin, shadow = self.core()
-        self.write('core/fixture.uni', builtin.read_text())
+        self.write('core/fixture.crk', builtin.read_text())
         record = freshness.capture_resolution(entry)
         shadow.unlink()
         with self.assertRaises(freshness.ResolutionChanged): record.revalidate()
@@ -115,7 +118,7 @@ class ResolverFreshnessTests(unittest.TestCase):
     def test_dangling_symlink_becoming_regular_file_changes_probe(self):
         entry, builtin, shadow = self.core()
         shadow.parent.mkdir()
-        target = self.root / 'later.uni'
+        target = self.root / 'later.crk'
         shadow.symlink_to(target)
         record = freshness.capture_resolution(entry)
         target.write_text(builtin.read_text())
@@ -123,32 +126,32 @@ class ResolverFreshnessTests(unittest.TestCase):
 
     def test_unused_lower_priority_file_and_directory_changes_are_irrelevant(self):
         entry, builtin, shadow = self.core()
-        self.write('core/fixture.uni', builtin.read_text())
+        self.write('core/fixture.crk', builtin.read_text())
         record = freshness.capture_resolution(entry)
         builtin.write_text('broken unused builtin')
-        self.write('core/unrelated.uni', 'irrelevant')
+        self.write('core/unrelated.crk', 'irrelevant')
         self.assertEqual(record.revalidate(), record)
         # Only the local search candidate is probed, not the unused builtin.
         self.assertEqual(len(record.imports[0].probes), 1)
 
     def test_selected_import_symlink_retarget_with_identical_bytes(self):
         entry, lib = self.simple()
-        other = self.write('other.uni', lib.read_text())
+        other = self.write('other.crk', lib.read_text())
         lib.unlink()
         lib.symlink_to(other)
         record = freshness.capture_resolution(entry)
-        another = self.write('another.uni', other.read_text())
+        another = self.write('another.crk', other.read_text())
         lib.unlink()
         lib.symlink_to(another)
         with self.assertRaises(freshness.ResolutionChanged): record.revalidate()
 
     def test_entry_alias_spelling_and_retarget_are_identity(self):
         entry, _ = self.simple()
-        alias = self.root / 'alias.uni'
+        alias = self.root / 'alias.crk'
         alias.symlink_to(entry)
         record = freshness.capture_resolution(alias)
         self.assertNotEqual(record, freshness.capture_resolution(entry))
-        other = self.write('other-main.uni', entry.read_text())
+        other = self.write('other-main.crk', entry.read_text())
         alias.unlink()
         alias.symlink_to(other)
         with self.assertRaises(freshness.ResolutionChanged): record.revalidate()
@@ -175,9 +178,9 @@ class ResolverFreshnessTests(unittest.TestCase):
         with self.assertRaises(freshness.ResolutionChanged): record.revalidate()
 
     def test_selective_symbol_order_and_import_order_remain_distinct(self):
-        self.write('lib.uni', 'export fn one(){}\nexport fn two(){}')
-        self.write('other.uni', 'export fn other(){}')
-        entry = self.write('main.uni', 'import lib.{one,two}\nimport other.{other}\nfn main(){}')
+        self.write('lib.crk', 'export fn one(){}\nexport fn two(){}')
+        self.write('other.crk', 'export fn other(){}')
+        entry = self.write('main.crk', 'import lib.{one,two}\nimport other.{other}\nfn main(){}')
         record = freshness.capture_resolution(entry)
         entry.write_text(entry.read_text().replace('{one,two}', '{two,one}'))
         with self.assertRaises(freshness.ResolutionChanged): record.revalidate()
@@ -187,7 +190,7 @@ class ResolverFreshnessTests(unittest.TestCase):
 
     def test_failed_resolution_and_cycle_preserve_cold_loader_diagnostics(self):
         for source in ('import missing.{value}\nfn main(){}', 'import lib\nfn main(){}'):
-            entry = self.write('main.uni', source)
+            entry = self.write('main.crk', source)
             with self.assertRaises(Fault) as cold: compile_path(entry)
             with self.assertRaises(Fault) as observed: freshness.capture_resolution(entry)
             self.assertEqual(observed.exception.diagnostic, cold.exception.diagnostic)
@@ -223,7 +226,7 @@ class ResolverFreshnessTests(unittest.TestCase):
             nonlocal count
             result = discover(*args)
             count += 1
-            if count == 1: self.write('core/fixture.uni', builtin.read_text())
+            if count == 1: self.write('core/fixture.crk', builtin.read_text())
             return result
         with patch.object(freshness, '_discover', side_effect=mutate):
             with self.assertRaises(freshness.ResolutionChanged): freshness.capture_resolution(entry)

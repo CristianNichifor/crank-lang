@@ -57,7 +57,7 @@ Each owning slot is in exactly one state: **Uninit** (no value, no obligation), 
 
 ### Partial initialization and rollback
 
-A fallible builder keeps `0 <= k <= capacity`. When a language error unwinds the builder, the in-progress element's temporaries unwind first. Each committed element is then destroyed exactly once in ascending order, and the backing is released through its original domain ([BUFFER-FOUNDATION.md](BUFFER-FOUNDATION.md)). Pending owning call arguments are released if a later argument propagates (`tests/pass/argument-cleanup.uni`). [existing] The same rule for partially built record and array literal fields is specified in SPEC but is not directly covered by a named test. Matrix row 8 must cover it. [verify]
+A fallible builder keeps `0 <= k <= capacity`. When a language error unwinds the builder, the in-progress element's temporaries unwind first. Each committed element is then destroyed exactly once in ascending order, and the backing is released through its original domain ([BUFFER-FOUNDATION.md](BUFFER-FOUNDATION.md)). Pending owning call arguments are released if a later argument propagates (`tests/pass/argument-cleanup.crk`). [existing] The same rule for partially built record and array literal fields is specified in SPEC but is not directly covered by a named test. Matrix row 8 must cover it. [verify]
 
 ### Ownership transfer
 
@@ -98,32 +98,32 @@ Destruction order is only indirectly observable from source. Tests can watch `li
 ## 5. Slice 1 test matrix
 
 Row kinds:
-- `+`: an accepted program. Every `.uni` fixture runs under `conformance.py`, which requires identical stdout on the interpreter, native, Clang Wasm and direct Wasm, and clean native ASan, UBSan and LSan. Each fixture asserts its live-allocation count.
+- `+`: an accepted program. Every `.crk` fixture runs under `conformance.py`, which requires identical stdout on the interpreter, native, Clang Wasm and direct Wasm, and clean native ASan, UBSan and LSan. Each fixture asserts its live-allocation count.
 - `−`: a reject test with the expected code on its first line.
 - `E`: error recovery.
 - `T`: a trap.
 - `S`: a structural or unit check.
 
-The new `.uni` fixtures and `examples/storage-collections.uni` are listed in `DIRECT_REQUIRED`.
+The new `.crk` fixtures and `examples/storage-collections.crk` are listed in `DIRECT_REQUIRED`.
 
 | # | Kind | Evidence | Trace |
 | --- | --- | --- | --- |
-| C1 | + | `tests/pass/storage-copyable-elements.uni` | Reserve, push to `buffer full`, grow, LIFO pop, `buffer empty`, and capacity that never shrinks. Covers u8, i64 (pop values, a scalar regression), bool, a copyable record with a `[2]u32` field, and a copyable enum with unit, scalar and record payloads. Copy independence holds after push and pop. |
-| C2 | + | `tests/pass/storage-legacy-capacity.uni` | `buffer`, `buffer_fill`, `clone`, zero-length `buffer` and zero-count fill give `capacity == len`. Zero length adds no live allocation. A full legacy buffer rejects push with `buffer full`, grows, then accepts push. A view, a range and a `mut []u8` argument work after relocation. |
-| C3 | + | `tests/pass/copyable-move.uni` | `move` of a scalar, record, fixed array or enum, and of a unit enum through `match move`, leaves the source live. Deep independence holds after mutating either side. Covered as an argument, a field initializer and a return. |
-| C4 | + | `tests/pass/owned-list-copyable.uni`, `examples/storage-collections.uni` | `core.owned_list` over u8, i32, copyable records and copyable enums: growth from zero and from one, LIFO pop, and `buffer empty`. The caller's value survives a copy-in. The example's exact stdout (`123`) and zero live allocations are checked in `tests/test_storage_slice.py`. |
+| C1 | + | `tests/pass/storage-copyable-elements.crk` | Reserve, push to `buffer full`, grow, LIFO pop, `buffer empty`, and capacity that never shrinks. Covers u8, i64 (pop values, a scalar regression), bool, a copyable record with a `[2]u32` field, and a copyable enum with unit, scalar and record payloads. Copy independence holds after push and pop. |
+| C2 | + | `tests/pass/storage-legacy-capacity.crk` | `buffer`, `buffer_fill`, `clone`, zero-length `buffer` and zero-count fill give `capacity == len`. Zero length adds no live allocation. A full legacy buffer rejects push with `buffer full`, grows, then accepts push. A view, a range and a `mut []u8` argument work after relocation. |
+| C3 | + | `tests/pass/copyable-move.crk` | `move` of a scalar, record, fixed array or enum, and of a unit enum through `match move`, leaves the source live. Deep independence holds after mutating either side. Covered as an argument, a field initializer and a return. |
+| C4 | + | `tests/pass/owned-list-copyable.crk`, `examples/storage-collections.crk` | `core.owned_list` over u8, i32, copyable records and copyable enums: growth from zero and from one, LIFO pop, and `buffer empty`. The caller's value survives a copy-in. The example's exact stdout (`123`) and zero live allocations are checked in `tests/test_storage_slice.py`. |
 | C5 | E | C1 | A grow to an oversized request returns `allocation failed` and preserves `len`, capacity and values. |
-| O1 | + | `tests/exit/storage-destination-order.uni` | Exact trace on legacy-constructed copyable buffers. Each indexed push, pop or grow destination is evaluated exactly once, before later operands. A `try` failure in a later item or capacity operand exits after the destination has been evaluated, and the buffer is unchanged. |
-| M1 | + | `tests/pass/storage-mut-projection.uni` | `bump(mut items[index()].n)` on owning-record storage: a counter shows a single evaluation, and the write is visible. `poke(mut items[i].bytes)` mutates an inner byte. On copyable-record storage, the index is captured before it later changes. |
+| O1 | + | `tests/exit/storage-destination-order.crk` | Exact trace on legacy-constructed copyable buffers. Each indexed push, pop or grow destination is evaluated exactly once, before later operands. A `try` failure in a later item or capacity operand exits after the destination has been evaluated, and the buffer is unchanged. |
+| M1 | + | `tests/pass/storage-mut-projection.crk` | `bump(mut items[index()].n)` on owning-record storage: a counter shows a single evaluation, and the write is visible. `poke(mut items[i].bytes)` mutates an inner byte. On copyable-record storage, the index is captured before it later changes. |
 | M2 | E | M1 | `add(mut items[index()].n, try bad())`: the index is evaluated once, propagation leaves the element and the live count unchanged. |
-| M3 | − | `tests/reject/storage-mut-projection-{read,helper,push,sibling}.uni` | E112 for a projection combined with any of: a later read of the root, a helper taking the root, the whole root as a second `mut`, or a sibling element's owning field. |
-| M4 | − | `tests/reject/storage-mut-projection-owner.uni` | E160: a callee replaces the projected owning field. |
-| M5 | − | `tests/reject/storage-deferred-projection-move.uni` | E160: a deferred projection blocks moving the root. |
-| M6 | + | `tests/pass/storage-deferred-projection.uni` | `defer bump(mut items[i].n)`, then a relocating grow, a push and a change to `i`. The write lands at cleanup at the new index, in the new slab, on both the return path and the `try`-failure path. |
-| M7 | T | `tests/trap/storage-projection-spare.uni` | A projection at `items.len` inside spare capacity traps (R004). |
-| M8 | T | `tests/trap/storage-deferred-projection-shortened.uni` | A deferred projection registered in bounds, followed by a pop that shortens the prefix, traps at cleanup (R004). |
-| R1 | − | `tests/reject/storage-{owning-enum-element,str-element,nested-owning-element,context-element}.uni` | E122 for a direct owning enum, `str`, a nested owning-element buffer, and a context. |
-| R2 | − | `tests/reject/copyable-move-owner-consumed.uni`, `enum-extra-unit-move.uni`, existing `use-after-move`, `partial-move`, `defer-move` | E160: owners still consume, and a field projection is still a partial move. |
+| M3 | − | `tests/reject/storage-mut-projection-{read,helper,push,sibling}.crk` | E112 for a projection combined with any of: a later read of the root, a helper taking the root, the whole root as a second `mut`, or a sibling element's owning field. |
+| M4 | − | `tests/reject/storage-mut-projection-owner.crk` | E160: a callee replaces the projected owning field. |
+| M5 | − | `tests/reject/storage-deferred-projection-move.crk` | E160: a deferred projection blocks moving the root. |
+| M6 | + | `tests/pass/storage-deferred-projection.crk` | `defer bump(mut items[i].n)`, then a relocating grow, a push and a change to `i`. The write lands at cleanup at the new index, in the new slab, on both the return path and the `try`-failure path. |
+| M7 | T | `tests/trap/storage-projection-spare.crk` | A projection at `items.len` inside spare capacity traps (R004). |
+| M8 | T | `tests/trap/storage-deferred-projection-shortened.crk` | A deferred projection registered in bounds, followed by a pop that shortens the prefix, traps at cleanup (R004). |
+| R1 | − | `tests/reject/storage-{owning-enum-element,str-element,nested-owning-element,context-element}.crk` | E122 for a direct owning enum, `str`, a nested owning-element buffer, and a context. |
+| R2 | − | `tests/reject/copyable-move-owner-consumed.crk`, `enum-extra-unit-move.crk`, existing `use-after-move`, `partial-move`, `defer-move` | E160: owners still consume, and a field projection is still a partial move. |
 | A1 | S | `tests/test_owning_buffer_construction.py` (`test_reserve_element_admission`, `test_reserve_rejects_context_buffer_field`), `tests/test_buffer_foundation.py` (`test_fill_type_boundary`) | Admits scalars, records with arrays, copyable enums, and a record with a copyable enum field and an owner. Rejects an owning enum, a context, and a context nested in a record field, a fixed array, an enum payload or a `Buffer` field, for both reserve and fill. |
 | W1 | E | `tests/test_storage_slice.py` (`test_copyable_growth_oom_recovers_on_a_two_page_instance`), `tests/test_owned_list.py` (`test_geometric_failure_exact_retry_and_both_fail_recovery`) | Real two-page Wasm instances on Clang and direct. A 4100-slot `List(i64)` cannot grow, preserves its prefix and recovers, three times on the same instance. An owning list fits 1001 slots and fails at 1002. |
 | W2 | S | `tests/test_storage_slice.py` (`test_copyable_pop_returns_values_not_addresses`) | Clang and direct Wasm return popped i64 values, not addresses. |
@@ -133,7 +133,7 @@ The new `.uni` fixtures and `examples/storage-collections.uni` are listed in `DI
 
 The post-gate audit found and fixed nested owning-enum admission: enum payload
 paths now require copyable data even when the containing record owns buffers.
-`tests/reject/storage-nested-owning-enum-field.uni` and unit vectors cover nested
+`tests/reject/storage-nested-owning-enum-field.crk` and unit vectors cover nested
 fields, arrays and owning-record payloads; `Tagged {mode: Mode, item: Item}` stays
 admitted. Interpreter adoption is now allocation-free and preserves the backing
 object. Private logical capacity metadata keeps ByteBuf finish at `capacity=len`
@@ -158,8 +158,8 @@ interpreter identity test cover no-op growth, failed growth, pop and push.
 
 ### Storage-specific ARM64 smoke
 
-Generated C for `examples/storage-collections.uni` and
-`tests/pass/storage-deferred-projection.uni` was compiled with Zig 0.17.1:
+Generated C for `examples/storage-collections.crk` and
+`tests/pass/storage-deferred-projection.crk` was compiled with Zig 0.17.1:
 
 ```sh
 ZIG_GLOBAL_CACHE_DIR=/tmp/zigc ZIG_LOCAL_CACHE_DIR=/tmp/zigl \
@@ -183,7 +183,7 @@ A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of 
 **Two limits.** The pre-existing generic-data guard independently limits a whole instantiated layout to 64 levels, and the two are counted differently. `core.owned_list.List(T)` adds its own record and `Buffer` levels to that guard. So `buffer_reserve(L31, n)` is accepted, but `new(L31)` from `core.owned_list` is rejected with E183. Not every maximally deep element fits inside `List`. Evidence: `tests/test_nested_storage.py`.
 
 
-The [owning rows example](../examples/owning-rows.uni) retains a popped Group and
+The [owning rows example](../examples/owning-rows.crk) retains a popped Group and
 the remaining collection across a live-allocation checkpoint, then uses both.
 Independent tests cover nested buffers, active owning enum variants, grow failure,
 pending-argument cleanup, alias rejection and depth/cycle boundaries. Existing
@@ -270,9 +270,9 @@ There is no layout, ABI or allocator change.
 
 **Coverage.**
 - `tests/test_record_destructure.py`: excluded forms, generic and type-parameter rejects, single evaluation, copyable source lifetime, immediate drops, exits (`try`, return, `break`/`continue`, defer), the lowered IR shape and order, and privacy inside and outside the module.
-- `tests/pass/record-destructure.uni`.
-- `tests/exit/record-destructure-order.uni` and `tests/exit/record-destructure-once.uni`, which cover literal, `catch` and fallible sources.
-- 23 `tests/reject/destructure-*.uni` fixtures.
+- `tests/pass/record-destructure.crk`.
+- `tests/exit/record-destructure-order.crk` and `tests/exit/record-destructure-once.crk`, which cover literal, `catch` and fallible sources.
+- 23 `tests/reject/destructure-*.crk` fixtures.
 
 All of these are in the direct-Wasm required list in `conformance.py`.
 
@@ -285,8 +285,8 @@ The library contract is `docs/TEXT.md`, owned by pA. This section lists the inde
   - A malformed input reports `invalid UTF-8` from `from_slice`, which proves validation runs before allocation, and from `from_bytes`, which drops the consumed buffer.
   - A valid input reports `allocation failed` from `from_slice`, leaves the source intact, and is then adopted by `from_bytes` without copying.
   - Alternating calls on one instance recover to zero live allocations on both guests.
-- **Privacy, E206.** Outside `core.text` the following are rejected: reading, writing, viewing or iterating the field; buffer operations on it; a literal; destructuring; printing `Text` or a record containing one; and structural `==` on `Text` or `!Text`. A generic body cannot name the field of an unconstrained `T` (E107). Moving a whole `Text` through a generic wrapper stays legal. The reject fixtures are `tests/reject/text-*.uni`.
-- **Semantics fixture.** `tests/pass/text.uni` prints 233 and covers:
+- **Privacy, E206.** Outside `core.text` the following are rejected: reading, writing, viewing or iterating the field; buffer operations on it; a literal; destructuring; printing `Text` or a record containing one; and structural `==` on `Text` or `!Text`. A generic body cannot name the field of an unconstrained `T` (E107). Moving a whole `Text` through a generic wrapper stays legal. The reject fixtures are `tests/reject/text-*.crk`.
+- **Semantics fixture.** `tests/pass/text.crk` prints 233 and covers:
   - the BOM, NUL, noncharacters and empty text;
   - index boundaries at `len` and at `usize` max;
   - `from_slice` failing without allocating;
@@ -294,7 +294,7 @@ The library contract is `docs/TEXT.md`, owned by pA. This section lists the inde
   - the `into_bytes` round trip;
   - storing Text in records and owning buffers and popping it out by destructuring.
 
-  This fixture and `examples/text-validate.uni` are in the direct-Wasm required list.
+  This fixture and `examples/text-validate.crk` are in the direct-Wasm required list.
 
 ## 13. Scoped mutable aliases (independent acceptance, in progress)
 
@@ -339,7 +339,7 @@ The design is p9's scoped-permission plan with root's decisions. `let a = mut PL
 
 A redirect on only one branch, or inside a loop, keeps the root after the join. A defer registered on the branch that holds the alias cannot name the parent; one registered before the branch can.
 
-`tests/pass/scoped-alias.uni` prints 1, 3, 15, 158, 5. It and `examples/scoped-alias.uni` are in the direct-Wasm required list. The obsolete owning `for mut` rejection in `tests/test_owning_buffer_construction.py` became move (E160) and copy (E122) of the element alias.
+`tests/pass/scoped-alias.crk` prints 1, 3, 15, 158, 5. It and `examples/scoped-alias.crk` are in the direct-Wasm required list. The obsolete owning `for mut` rejection in `tests/test_owning_buffer_construction.py` became move (E160) and copy (E122) of the element alias.
 
 No `restrict`/`noalias`, no layout change.
 
@@ -350,7 +350,7 @@ The library contracts are `docs/MAP.md` and `docs/TEXT.md`, owned by pA. This sl
 - **Hash.** `hash_unstable(Text)` and `hash_bytes_unstable(slice)` equal an independent Python port of the seeded multiply-mix on every `test_utf8` vector of four bytes or fewer.
   - Valid texts hash exactly like their bytes, and the probe leaks nothing.
   - Checked on the interpreter and native, and on a sample on both Wasm guests.
-- **Forced collisions.** 240 ASCII keys share a hash residue mod 1024, so they share one bucket at every size the map reaches (active 128). `add`, `get`, `set` overwrite in place (no allocation), `duplicate key`, and absent congruent keys are checked on the interpreter and through `uni.py run` with a raised step budget. The workload is not reduced.
+- **Forced collisions.** 240 ASCII keys share a hash residue mod 1024, so they share one bucket at every size the map reaches (active 128). `add`, `get`, `set` overwrite in place (no allocation), `duplicate key`, and absent congruent keys are checked on the interpreter and through `crank run` with a raised step budget. The workload is not reduced.
 - **Semantics.**
   - Insertion/replacement mutators (`add`, `set`, `update`) validate first: an invalid key gives `invalid UTF-8`, and the consumed value is dropped once with an exact live count.
   - Duplicates give `duplicate key` with an exact live count.
@@ -373,9 +373,9 @@ The library contracts are `docs/MAP.md` and `docs/TEXT.md`, owned by pA. This sl
   - Copyable records and nested `Map(Map(i32))` work.
   - `Map` literal, field, `==`, print and destructuring give E206.
   - `Entry`, `Bucket` and `rehash` are not importable (E204).
-- **Code audit of `core/map.uni`.** `catch assert(true)` wraps only `rehash`. That function can return only pass-1 or pass-2 allocation errors, before any entry moves. Every move-phase pop is preceded by an `assert` on its length, and every push uses `catch assert(false)`, so a broken invariant traps and is never swallowed. Pass 1 is idempotent over leftovers of a failed rehash. Bucket growth is geometric with an exact retry, and is atomic.
+- **Code audit of `core/map.crk`.** `catch assert(true)` wraps only `rehash`. That function can return only pass-1 or pass-2 allocation errors, before any entry moves. Every move-phase pop is preceded by an `assert` on its length, and every push uses `catch assert(false)`, so a broken invariant traps and is never swallowed. Pass 1 is idempotent over leftovers of a failed rehash. Bucket growth is geometric with an exact retry, and is atomic.
 
-`tests/pass/map.uni` (24, 2, 0) and `examples/map-words.uni` are in the direct-Wasm required list.
+`tests/pass/map.crk` (24, 2, 0) and `examples/map-words.crk` are in the direct-Wasm required list.
 
 ## 15. Hashed configuration parser (independent checks)
 
@@ -398,7 +398,7 @@ pA owns the parser contract (`docs/CONFIG-HASHED.md`). The linear parser, its po
 - **Ports.** The C, Rust, Go and Zig ports, built with the exact harness commands, match the oracle on the collision and precedence documents. This test builds four toolchains and runs only with `UNIFIED_PORT_TESTS=1`, so it is the one skip in the gated unit suite. It passed when run separately with the flag, and the harness's seven-variant verify checks the ports on all 223 inputs. The shared corpus is the harness `verify` run.
 - **Comparison limitation, not a defect.** The ports partition chains in place and use a slot struct. Unified relocates through a reserved scratch buffer and copies the composite into a Text. Work, peak storage and out-of-memory points therefore differ, and the README must say so. No equal-allocation or compiler-only claim is made.
 
-`examples/config-hashed-report.uni` is in the direct-Wasm required list. The first gate for this slice failed at the old 240 s unit timeout before conformance ran. Its log is kept, and its leftover `report.json` from the Map gate is labelled stale and is not evidence.
+`examples/config-hashed-report.crk` is in the direct-Wasm required list. The first gate for this slice failed at the old 240 s unit timeout before conformance ran. Its log is kept, and its leftover `report.json` from the Map gate is labelled stale and is not evidence.
 
 ## 16. Insert-only Set (independent checks)
 
@@ -411,9 +411,9 @@ pA owns the library contract (`docs/SET.md`). `core.set` wraps a private `Map(bo
 - **Limits.** `create(0)` and `create(3)` work. `create(1048577)` and `create(usize max)` give `map too large`. `create(1048576)` is checked on native only.
 - **Fixed budget.** On three-page guests, filling until failure reports only `allocation failed`. Every acknowledged key stays present, the size is exact, and a duplicate still answers `false` without allocating. A retry at the failure point changes nothing. Three repeated calls on one instance each insert at least 50 keys and end with live count 0.
 - **Error discrimination.** In `insert`, only the exact `duplicate key` error from `Map.add` becomes `false`; every other error propagates.
-- **Privacy.** Field read, assignment, print, destructuring and the literal `Set {members: ...}` give E206 (fixture `tests/reject/set-private-members.uni`). The private helper is not importable (E204).
+- **Privacy.** Field read, assignment, print, destructuring and the literal `Set {members: ...}` give E206 (fixture `tests/reject/set-private-members.crk`). The private helper is not importable (E204).
 
-`tests/pass/set.uni` (3, false, true, 2, 0) and `examples/set-words.uni` are in the direct-Wasm required list.
+`tests/pass/set.crk` (3, false, true, 2, 0) and `examples/set-words.crk` are in the direct-Wasm required list.
 
 
 ## 17. Indexed transfers and collection removal

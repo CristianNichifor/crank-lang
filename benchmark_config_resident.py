@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-WRAPPER = ROOT / "benchmarks/config-arena/resident.uni"
+WRAPPER = ROOT / "benchmarks/config-arena/resident.crk"
 FIELDS = ("status", "diagnostic", "start", "end", "entries", "section_bytes", "key_bytes", "value_bytes", "digest")
 BUDGET = 67108864
 BASELINE = "638735c697dded21749cacbb80c22fe10c332760"
@@ -329,7 +329,7 @@ def prepare_and_verify(dest, lto="none", baseline=BASELINE):
     tool_pins=controlled.tool_pins(tools)
     dest.mkdir(parents=True,exist_ok=True)
     snapshots=controlled.prepare_snapshots(dest,before,baseline_ref=baseline)
-    wrapper=dest/"resident.uni"
+    wrapper=dest/"resident.crk"
     shutil.copy2(WRAPPER,wrapper)
     wrapper_hash=arena.sha(wrapper.read_bytes())
     inputs=dest/"inputs"

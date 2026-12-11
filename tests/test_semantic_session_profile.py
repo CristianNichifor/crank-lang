@@ -109,7 +109,7 @@ class SemanticSessionProfileTests(unittest.TestCase):
                 '    global calls\n'
                 '    calls += 1\n'
                 '    if calls == 2:\n'
-                "        source = next(Path(root).rglob('*.uni'))\n"
+                "        source = next(Path(root).rglob('*.crk'))\n"
                 "        source.write_text(source.read_text() + '\\n// drift\\n')\n"
                 '    return original(root)\n'
                 f'profile.scaling.inventory = inventory\nprofile.run({str(destination)!r}, lines=40, modules=2)\n')

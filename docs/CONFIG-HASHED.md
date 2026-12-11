@@ -1,6 +1,6 @@
 # Hashed configuration parser
 
-[`core.config_hashed`](../core/config_hashed.uni) parses the same
+[`core.config_hashed`](../core/config_hashed.crk) parses the same
 [configuration format](CONFIG-FORMAT.md) as `core.config` and returns the same
 `ParseResult`, entries in source order, diagnostics, spans and digest. Only
 duplicate detection changes: instead of scanning every prior entry it keeps a
@@ -9,7 +9,7 @@ parser-local `Map(usize)` ([`core.map`](MAP.md)) from the composite key
 never contain NUL, so the pair is injective and the bytes are valid UTF-8.
 `core.config` is unchanged and remains the linear reference.
 
-[Example](../examples/config-hashed-report.uni): the same report program with the
+[Example](../examples/config-hashed-report.crk): the same report program with the
 import swapped. On the [sample](../examples/config/sample.cfg) it prints
 `entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794`, and on the
 [duplicate sample](../examples/config/malformed.cfg) `error duplicate-key bytes 41 45`.

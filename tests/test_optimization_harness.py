@@ -21,10 +21,10 @@ class OptimizationHarnessTests(unittest.TestCase):
             command = commands["native-" + mode]
             self.assertEqual(command[command.index("--native-lto") + 1], mode)
             self.assertIn("--release", command)
-            self.assertIn(str(dest / "snapshots/candidate/uni.py"), command)
+            self.assertIn(str(dest / "snapshots/candidate/crank"), command)
         for name in ("baseline", "candidate"):
             command = commands["direct-" + name]
-            self.assertIn(str(dest / "snapshots" / name / "uni.py"), command)
+            self.assertIn(str(dest / "snapshots" / name / "crank"), command)
             self.assertIn("--wasm-backend", command)
             self.assertNotIn("--native-lto", command)
 
@@ -162,8 +162,8 @@ class OptimizationHarnessTests(unittest.TestCase):
                 root = Path(temporary) / "source"
                 dest = Path(temporary) / "results"
                 dest.mkdir()
-                contents = {"core/library.uni": b"module library\n",
-                            "examples/config-arena-report.uni": b"fn main(){}\n"}
+                contents = {"core/library.crk": b"module library\n",
+                            "examples/config-arena-report.crk": b"fn main(){}\n"}
                 for name, content in contents.items():
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class PoolTests(unittest.TestCase):
     def test_handles_swap_mapping_and_owning_cleanup(self):
-        ir = checked(ROOT / 'tests/pass/pool.uni')
+        ir = checked(ROOT / 'tests/pass/pool.crk')
         vm = Interpreter(ir)
         self.assertEqual(vm.run('probe'), 3)
         self.assertEqual(vm.live, 0)
@@ -45,7 +45,7 @@ fn probe() -> !i32 {
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'failure.uni'
+            path = Path(temp) / 'failure.crk'
             path.write_text(source)
             ir = checked(path)
         vm = Interpreter(ir)
@@ -96,7 +96,7 @@ fn probe() -> !i32 {
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'nonempty-failure.uni'
+            path = Path(temp) / 'nonempty-failure.crk'
             path.write_text(source)
             ir = checked(path)
         vm = Interpreter(ir)
@@ -138,7 +138,7 @@ fn probe() -> !i32 {
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'empty-owner.uni'
+            path = Path(temp) / 'empty-owner.crk'
             path.write_text(source)
             ir = checked(path)
         vm = Interpreter(ir)
@@ -146,13 +146,13 @@ fn main() {}
         self.assertEqual(vm.live, 0)
 
     def test_handle_fields_are_private(self):
-        path = ROOT / 'tests/reject/pool-handle-fields-private.uni'
+        path = ROOT / 'tests/reject/pool-handle-fields-private.crk'
         with self.assertRaises(Fault) as caught:
             checked(path)
         self.assertEqual(caught.exception.diagnostic.code, 'E206')
 
     def test_borrow_blocks_removal(self):
-        path = ROOT / 'tests/reject/pool-borrow-blocks-remove.uni'
+        path = ROOT / 'tests/reject/pool-borrow-blocks-remove.crk'
         with self.assertRaises(Fault) as caught:
             checked(path)
         self.assertEqual(caught.exception.diagnostic.code, 'E172')
@@ -196,7 +196,7 @@ export fn probe() -> i32 {
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'replace.uni'
+            path = Path(temp) / 'replace.crk'
             path.write_text(source)
             ir = checked(path)
         vm = Interpreter(ir)
@@ -225,7 +225,7 @@ fn discard(pool: core_pool.Pool(i32)) {}
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'retirement.uni'
+            path = Path(temp) / 'retirement.crk'
             path.write_text(source)
             ir = checked(path)
         vm = Interpreter(ir)

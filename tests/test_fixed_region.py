@@ -248,7 +248,7 @@ class FixedRegionTests(unittest.TestCase):
                     self.assertEqual(self.execute(out,[('probe',[])]*3),[{'value':'43'}]*3)
 
     def test_nested_collections_are_fixed_only_in_both_freestanding_emitters(self):
-        source=(ROOT/'tests/support/fixed-region-collections.uni').read_text()
+        source=(ROOT/'tests/support/fixed-region-collections.crk').read_text()
         self.compare_without_optimization(source,53)
         ir=self.compile(source)
         with tempfile.TemporaryDirectory() as temporary:

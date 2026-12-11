@@ -39,8 +39,8 @@ PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort
 
 def source_path(workload: str) -> Path:
     if workload in PORT_SOURCES:
-        return ROOT / 'benchmarks' / 'programs' / workload / 'main.uni'
-    return ROOT / 'examples' / ({**WORKLOADS, **LIBRARY}[workload] + '.uni')
+        return ROOT / 'benchmarks' / 'programs' / workload / 'main.crk'
+    return ROOT / 'examples' / ({**WORKLOADS, **LIBRARY}[workload] + '.crk')
 WASM = ('clang-wasm', 'direct-wasm')
 NATIVE = ('unified-release', 'c', 'rust', 'go')
 SIZES = ('small', 'medium', 'large')
@@ -521,7 +521,7 @@ def frontend(source):
 def build_commands(workload, dest, tools):
     source = source_path(workload)
     port = ROOT / 'benchmarks/programs' / workload
-    uni = [sys.executable, str(ROOT / 'uni.py'), 'build', str(source)]
+    uni = [sys.executable, str(ROOT / 'crank'), 'build', str(source)]
     commands = {
         'unified-debug': [*uni, '--target', 'native'],
         'unified-release': [*uni, '--target', 'native', '--release'],
@@ -672,7 +672,7 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
         'backend_sequence', 'benchmark_programs', 'compiler_data', 'direct_wasm', 'direct_wasm_io', 'direct_wasm_memory',
         'enum_lowering', 'frontend', 'ir', 'liveness', 'modules', 'origins', 'ownership', 'runtime',
         'uni', 'wasm_abi', 'wasm_allocator', 'wasm_binary', 'wasm_numeric')]
-    sources += list((ROOT / 'core').rglob('*.uni'))
+    sources += list((ROOT / 'core').rglob('*.crk'))
     sources += [ROOT / f for f in ('benchmark_programs_wasm.mjs', 'wasm-runtime.mjs', 'c_runtime.h')]
     hashes = file_hashes(sources)
     datasets = {k: {c.name: c.metadata() for c in cases} for k, cases in inputs.items()}
@@ -693,7 +693,7 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
             source = source_path(workload)
             for case in cases:
                 if interpreted(workload, case):
-                    result = command([sys.executable, ROOT / 'uni.py', 'run', source, '--steps', '200000'],
+                    result = command([sys.executable, ROOT / 'crank', 'run', source, '--steps', '200000'],
                                      data=case.data, check=False)
                     check_outcome(case, result.returncode, result.stdout, 'interpreter')
                     interpreter_checks[case.name] = {'status': result.returncode, 'stdout': result.stdout.decode('ascii')}

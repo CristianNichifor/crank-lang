@@ -1,4 +1,4 @@
-"""Allocation profiling for Crank programs (uni.py profile --alloc).
+"""Allocation profiling for Crank programs (crank profile --alloc).
 
 The interpreter profile is exact and backend independent: it observes every
 Buffer and owned Arena the interpreter creates, grows or releases, and

@@ -32,8 +32,8 @@ class CollectionDeprecationTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        (self.root / 'library.uni').write_text(LIBRARY.replace('export(core)', 'pub(package)'))
-        self.entry = self.root / 'entry.uni'
+        (self.root / 'library.crk').write_text(LIBRARY.replace('export(core)', 'pub(package)'))
+        self.entry = self.root / 'entry.crk'
         self.entry.write_text(ENTRY)
 
     def warnings(self):
@@ -44,32 +44,32 @@ class CollectionDeprecationTests(unittest.TestCase):
 
     def test_export_warns_e298_and_suggests_pub(self):
         found = [w for w in self.warnings() if w[0] == 'E807']
-        self.assertEqual([w[1:3] for w in found], [('library.uni', 1)])
+        self.assertEqual([w[1:3] for w in found], [('library.crk', 1)])
         self.assertEqual(found[0][3], 'Write pub')
 
     def test_method_call_warns_e299_but_namespace_and_variant_calls_do_not(self):
         found = [w for w in self.warnings() if w[0] == 'E808']
-        self.assertEqual([w[1:3] for w in found], [('entry.uni', 7)])
+        self.assertEqual([w[1:3] for w in found], [('entry.crk', 7)])
         self.assertIn('double(value, ...)', found[0][3])
 
     def test_export_core_suggests_pub_package(self):
         source = 'export(core) fn hidden() -> i32 { return 1 }\n'
         loader = modules.ModuleLoader()
-        loader.sources = {str(self.root / 'scoped.uni'): source}
+        loader.sources = {str(self.root / 'scoped.crk'): source}
         warning, = loader.deprecations()
         self.assertEqual((warning.code, warning.hint), ('E807', 'Write pub(package)'))
 
     def test_bundled_core_is_exempt(self):
         loader = modules.ModuleLoader()
         loader.record_method_calls = True
-        entry = self.root / 'only_core.uni'
+        entry = self.root / 'only_core.crk'
         entry.write_text('import "core:utf8"\nfn main() -> !void { try utf8.validate([1]u8 {65})\n return }\n')
         loader.discover(entry)
         self.assertEqual(loader.deprecations(), [])
 
     def test_method_calls_warn_by_default_exports_on_request_and_never_fail(self):
         run = lambda *flags: subprocess.run(
-            [sys.executable, str(ROOT / 'uni.py'), 'check', *flags, str(self.entry)],
+            [sys.executable, str(ROOT / 'crank'), 'check', *flags, str(self.entry)],
             capture_output=True, text=True)
         default, loud, silent = run(), run('--deprecations'), run('--no-deprecations')
         self.assertEqual(default.returncode, 0, default.stderr)

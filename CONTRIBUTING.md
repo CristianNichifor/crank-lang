@@ -15,9 +15,9 @@ requirements documented beside each benchmark.
 From the repository root:
 
 ```sh
-python3 uni.py run examples/telemetry.uni
+./crank run examples/telemetry.crk
 python3 -m unittest discover -s tests -p 'test_*.py'
-python3 uni.py verify
+./crank verify
 ```
 
 The full gate checks interpreter/native/Clang-Wasm/direct-Wasm agreement,
@@ -55,7 +55,7 @@ Do not overwrite existing benchmark archives.
 
 ## Reporting a problem
 
-Provide a minimal `.uni` source, exact command, compiler commit, operating system,
+Provide a minimal `.crk` source, exact command, compiler commit, operating system,
 architecture and tool versions. Include expected and actual output or the full
 diagnostic. For crashes, indicate whether the program trapped intentionally or
 the compiler/host failed. Do not include private input data or credentials.

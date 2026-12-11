@@ -41,7 +41,7 @@ class StableFunctionIdentityTests(unittest.TestCase):
             fn main()->i32 { return target(4) }
         '''
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "main.uni"
+            path = Path(directory) / "main.crk"
             observed = []
             for source in (first, changed):
                 path.write_text(source)
@@ -71,7 +71,7 @@ class StableFunctionIdentityTests(unittest.TestCase):
             fn main()->i32 { return target(4) }
         '''
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "main.uni"
+            path = Path(directory) / "main.crk"
             path.write_text(source)
             _, _, checker = self.loader(path)
             ir = lower(checker, stable_bindings=True)
@@ -96,7 +96,7 @@ class StableFunctionIdentityTests(unittest.TestCase):
             fn main()->i32 { return identity(i32,1) + identity(u32,2) as i32 }
         '''
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "main.uni"
+            path = Path(directory) / "main.crk"
             identities = []
             bindings = []
             for text in (source, changed):
@@ -118,9 +118,9 @@ class StableFunctionIdentityTests(unittest.TestCase):
     def test_import_order_and_nominal_substitution_do_not_use_module_ordinals(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            lib = root / "lib.uni"
-            other = root / "other.uni"
-            entry = root / "main.uni"
+            lib = root / "lib.crk"
+            other = root / "other.crk"
+            entry = root / "main.crk"
             lib.write_text('''
                 export type Pair { value:i32 }
                 export fn identity(comptime T:Type, value:T)->T { return value }
@@ -165,7 +165,7 @@ class StableFunctionIdentityTests(unittest.TestCase):
         shifted = "// inserted before the declaration\n" + first
         identities = []
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "main.uni"
+            path = Path(directory) / "main.crk"
             for source in (first, sibling_changed, shifted):
                 path.write_text(source)
                 loader = ModuleLoader(stable_identities=True)
@@ -188,7 +188,7 @@ class StableFunctionIdentityTests(unittest.TestCase):
     def test_duplicate_declarations_are_ambiguous_and_default_loader_unstamped(self):
         source = "fn duplicate()->i32{return 1} fn duplicate()->i32{return 2}"
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "main.uni"
+            path = Path(directory) / "main.crk"
             path.write_text(source)
             program = ModuleLoader(stable_identities=True).discover(path)
             duplicate_ids = [node.attrs["source_declaration_id"]
@@ -201,7 +201,7 @@ class StableFunctionIdentityTests(unittest.TestCase):
     def test_stable_path_uses_parser_tokens_without_relexing(self):
         source = "fn value()->i32{return 1}"
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "main.uni"
+            path = Path(directory) / "main.crk"
             path.write_text(source)
             from semantic_identity import lex as identity_lex
             from unittest.mock import patch

@@ -20,7 +20,7 @@ import incremental_functions as reuse
 from ir import Lowerer
 
 
-path = root / 'main.uni'
+path = root / 'main.crk'
 session = CEmissionSession(reuse_unchanged_bundle=False)
 
 
@@ -137,7 +137,7 @@ class OrdinaryScalarCallReuseTests(unittest.TestCase):
 
     def test_warm_hits_and_leaf_caller_signature_and_transitive_edits(self):
         self.client(r'''
-            lib = root / 'lib.uni'
+            lib = root / 'lib.crk'
             helper = ('export fn leaf(x:i32,p:i32)->i32 { return x+1 }\n'
                       'fn deeper(x:i32)->i32 { return x-1 }\n')
             entry = ('import lib.{leaf}\n'
@@ -211,10 +211,10 @@ class OrdinaryScalarCallReuseTests(unittest.TestCase):
 
     def test_resolution_retarget_mangling_and_shadowing(self):
         self.client(r'''
-            (root / 'left.uni').write_text(
+            (root / 'left.crk').write_text(
                 'export fn keep()->i32 { return 7 }\n'
                 'export fn leaf(x:i32)->i32 { return x+1 }\n')
-            right_module = root / 'rght.uni'
+            right_module = root / 'rght.crk'
             right_source = ('export fn also()->i32 { return 8 }\n'
                             'export fn leaf(x:i32)->i32 { return x+1 }\n')
             right_module.write_text(right_source)

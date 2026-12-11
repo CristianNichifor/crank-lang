@@ -29,7 +29,7 @@ class ArenaProvenanceGateTests(unittest.TestCase):
         return None if diagnostics else lower(checker)
 
     def test_gate_matches_reference_over_corpus(self):
-        paths = sorted([*ROOT.glob('tests/pass/*.uni'), *ROOT.glob('examples/*.uni')])
+        paths = sorted([*ROOT.glob('tests/pass/*.crk'), *ROOT.glob('examples/*.crk')])
         decisions = set()
         for path in paths:
             with self.subTest(path=path.name):

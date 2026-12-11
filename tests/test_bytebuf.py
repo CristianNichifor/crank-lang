@@ -17,7 +17,7 @@ import test_direct_wasm as scalar
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests/pass/bytebuf.uni'
+FIXTURE = ROOT / 'tests/pass/bytebuf.crk'
 IMPORTS = 'import "core:bytebuf"\n'
 
 
@@ -28,7 +28,7 @@ class ByteBufTests(unittest.TestCase):
         self.directory = Path(temp.name)
 
     def program(self, source):
-        path = self.directory / 'main.uni'
+        path = self.directory / 'main.crk'
         path.write_text(IMPORTS + source)
         return checked(path)
 
@@ -80,7 +80,7 @@ class ByteBufTests(unittest.TestCase):
         direct = self.directory / 'direct'
         build(ir, clang, optimize=True)
         build_direct(ir, direct)
-        for command in ([sys.executable, ROOT/'uni.py','run',FIXTURE], [clang/'program']):
+        for command in ([sys.executable, ROOT/'crank','run',FIXTURE], [clang/'program']):
             with self.subTest(command=command):
                 run = subprocess.run(command, capture_output=True, timeout=30)
                 self.assertEqual((run.returncode,run.stdout), (0,b'\x00\xff'), run.stderr)

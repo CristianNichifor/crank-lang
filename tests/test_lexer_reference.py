@@ -47,7 +47,7 @@ def reference_lex(source, *, symbols=None, file="", _view=None):
 def _run(lexer, source):
     symbols = new_symbol_table()
     view = ([], array("I"))
-    tokens, diagnostics = lexer(source, symbols=symbols, file="f.uni", _view=view)
+    tokens, diagnostics = lexer(source, symbols=symbols, file="f.crk", _view=view)
     return (tokens, diagnostics, view[0], list(view[1]), list(symbols.texts))
 
 
@@ -56,7 +56,7 @@ class LexerReferenceTests(unittest.TestCase):
         self.assertEqual(_run(lex, source), _run(reference_lex, source), label)
 
     def test_every_repository_source_lexes_identically(self):
-        paths = sorted(p for p in ROOT.rglob("*.uni") if ".worktrees" not in p.relative_to(ROOT).parts)
+        paths = sorted(p for p in ROOT.rglob("*.crk") if ".worktrees" not in p.relative_to(ROOT).parts)
         self.assertTrue(paths)
         for path in paths:
             self.assert_same(path.read_text(encoding="utf-8"), str(path))
