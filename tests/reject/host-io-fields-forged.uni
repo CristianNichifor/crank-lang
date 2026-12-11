@@ -1,4 +1,4 @@
-// expect: E103
+// expect: E141
 fn main() -> !void {
     with IO = IO { input: 0, output: 1 } {
         try write_stdout([1]u8 { 10 })
