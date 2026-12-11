@@ -5,6 +5,15 @@
 #ifndef UNI_RUNTIME_INIT
 #define UNI_RUNTIME_INIT(...) __VA_ARGS__
 #endif
+/* Small functions returning a reference or view into their arguments; see
+   CBackend.borrowed_lookup. */
+#ifndef UNI_LOOKUP
+#ifdef __OPTIMIZE__
+#define UNI_LOOKUP __attribute__((always_inline))
+#else
+#define UNI_LOOKUP
+#endif
+#endif
 typedef signed char uni_i8;
 typedef unsigned char uni_u8;
 typedef int uni_i32;
