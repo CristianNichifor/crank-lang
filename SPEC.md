@@ -595,20 +595,28 @@ produced. The check is static and emits no code. A marker on a type with no
 owning field is E334, because such a value is copied and the move analysis does
 not track it.
 
-### Infallible destruction (checked, not yet run)
+### Infallible destruction
 
 `base/drop.crk` also declares `trait Drop { fn drop(self: mut Self) }`. Both
 cleanup traits are recognised by their declaring module, `base.drop`; a user
-trait spelled `Drop` is an ordinary trait. Checked today: an impl outside the
-module that declares the type is E330, as is an impl for anything but a named
-record or enum; calling `Drop.drop` from source is E333; a value whose type
-has a `Drop` impl, or that contains one, moved on only some paths to a join is
-E332, as is destructuring such a value. So at every scope exit each such local
-is statically either live or moved, and no drop flag is needed. A type with a
-`Drop` impl owns, even with no owning field. Running the impl is not
-provided yet on any backend, so a program with a `Drop` impl is rejected with
-E330 rather than accepted with its impl silently skipped. Not provided yet:
-W330.
+trait spelled `Drop` is an ordinary trait. An impl outside the module that
+declares the type is E330, as is an impl for anything but a named record or
+enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
+catches its own failures. Calling `Drop.drop` from source is E333. A value
+whose type has a `Drop` impl, or that contains one, moved on only some paths
+to a join is E332, as is destructuring a value whose own type has a `Drop`
+impl (it is destroyed whole). So at every scope exit each such local is
+statically either live or moved, and no backend keeps a drop flag. A type with
+a `Drop` impl owns, even with no owning field.
+
+The impl runs exactly once per value, on every backend, wherever the
+destruction order above destroys it: at its last use, at the exit that leaves
+its scope (after that scope's defers), at the end of the statement for a
+temporary, or in the callee it was moved to. It runs on the whole value before
+the value's owning fields are released. A value moved away is not dropped where
+it was. A `let` of a `Drop` value whose binding is never used after its
+initialiser is warning W330, since last-use timing destroys it at once; a
+`defer` that uses it keeps it to the end of the block.
 
 ### Additions bounded by call count
 
