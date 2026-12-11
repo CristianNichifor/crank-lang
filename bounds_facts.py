@@ -302,6 +302,49 @@ def descriptor_untouched(fn, binding):
     return True
 
 
+def continues(body):
+    """Whether a continue in `body` can reach the loop that owns it."""
+    pending = list(body)
+    while pending:
+        item = pending.pop()
+        if item.kind == "continue":
+            return True
+        if item.kind in {"while", "for"}:
+            continue
+        pending.extend(item.attrs.get("body", ()))
+        pending.extend(item.attrs.get("else", ()))
+    return False
+
+
+def loop_invariant_facts(loop, entry, body_end, may_write_index):
+    """Length facts on an index the while `loop` writes that hold after it.
+
+    The condition is tested after entry and after each run of the body to
+    its end; without break or continue nothing else reaches it. When
+    `(s, i, a)` holds at entry and `(s, i, b)` at the body's end, `(s, i,
+    min(a, b))` holds at every test, so also past the loop. A condition
+    that may write `i` proves nothing."""
+    body = loop.attrs.get("body") or ()
+    if breaks_out(body) or continues(body):
+        return frozenset()
+    condition = loop.children[0]
+
+    def best(facts):
+        found = {}
+        for fact in facts:
+            if len(fact) != 3 or isinstance(fact[0], tuple):
+                continue
+            key = (fact[0], fact[1])
+            found[key] = max(found.get(key, fact[2]), fact[2])
+        return found
+    at_end = best(body_end)
+    result = set()
+    for (view, key), slack in best(entry).items():
+        if (view, key) in at_end and may_write_index(loop, key) and not may_write_index(condition, key):
+            result.add((view, key, min(slack, at_end[(view, key)])))
+    return frozenset(result)
+
+
 def breaks_out(body):
     """Whether a break in `body` can leave the loop that owns it."""
     pending = list(body)
@@ -461,14 +504,16 @@ def exact_step(n, proven):
     """True when `n` is `i += k` and a fact makes `i + k` fit a usize.
 
     From `i + j < len` with k <= j + 1, `i + k <= len`, and a length fits
-    its type."""
+    its type. Every length stays below 2**63 (backend_access), so for a
+    view fact k <= j + 2 also fits: `i + k <= len + 1 <= 2**63`."""
     if not (n.kind == "assign" and n.value == "+=" and proven):
         return False
     target, step = n.children
     binding = index_key(target) if target.kind in {"name", "member"} else None
     if binding is None or step.kind != "literal" or type(step.value) is not int:
         return False
-    return any(fact[1] == binding and 0 <= step.value <= fact[2] + 1 and not is_floor(fact) for fact in proven)
+    return any(fact[1] == binding and not is_floor(fact)
+               and 0 <= step.value <= fact[2] + (1 if isinstance(fact[0], tuple) else 2) for fact in proven)
 
 
 def stepped_facts(n, proven, address_taken):
@@ -501,7 +546,8 @@ def stepped_facts(n, proven, address_taken):
             if n.value == "-=" or k == 0:
                 facts.add((view, index, j))
         elif n.value == "+=":
-            if j >= k:
+            # j - k = -1 still says something: `i <= len`.
+            if j - k >= -1:
                 facts.add((view, index, j - k))
         else:
             facts.add((view, index, j + k))

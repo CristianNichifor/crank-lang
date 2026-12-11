@@ -14,7 +14,7 @@ from bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_in
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
-                          length_fact, sum_fact, descriptor_untouched)
+                          length_fact, sum_fact, descriptor_untouched, loop_invariant_facts)
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
@@ -2639,10 +2639,14 @@ class MemoryEmitter(FunctionEmitter):
     def leave_branch(self, saved):
         self.proven = saved
 
+    def loop_body_end(self, n):
+        self.loop_end_facts = (n, self.proven)
+
     def statement(self, n):
         # `i + k < len` holds and a length fits its type, so the step cannot
         # overflow (see bounds_facts.exact_step).
         self.exact_step = n if exact_step(n, self.proven) else None
+        entry = self.proven
         stepped = stepped_facts(n, self.proven, self.fact_blockers)
         outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
         self.sure_indexes = sure_indexes(n)
@@ -2671,6 +2675,10 @@ class MemoryEmitter(FunctionEmitter):
         length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
         if length is not None and length[1] not in self.fact_blockers:
             self.proven.add(length)
+        end = self.__dict__.get("loop_end_facts")
+        if n.kind == "while" and end is not None and end[0] is n:
+            self.proven |= loop_invariant_facts(n, entry, end[1], written)
+        self.loop_end_facts = None
         alias = remaining_alias(n, self.slice_fields)
         if alias is not None:
             self.remaining[n.attrs["binding"]] = alias

@@ -47,5 +47,45 @@ fn main(host: Host) -> !i32 {
             self.assertIn(b'unreachable', run.stdout + run.stderr)
 
 
+    def test_loop_invariant_bounds_hold_only_for_unit_steps(self):
+        # A loop that steps i by 1 under i < s.len leaves i <= s.len, which
+        # proves s[i - 1] under i > 0; a step of 2 can overshoot, so the
+        # same read must still trap.
+        source_text = """module tests.loop_invariant
+
+fn last_by_one(s: []u8) -> u8 {
+    mut i: usize = 0
+    while i < s.len { i += 1 }
+    if i > 0 { return s[i - 1] }
+    return 0
+}
+
+fn last_by_two(s: []u8) -> u8 {
+    mut i: usize = 0
+    while i < s.len { i += 2 }
+    if i > 0 { return s[i - 1] }
+    return 0
+}
+
+fn main(host: Host) -> !i32 {
+    let text = [3]u8 {1, 2, 3}
+    print(last_by_one(text))
+    print(last_by_two(text))
+    return 0
+}
+"""
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, 'invariant.crk')
+            source.write_text(source_text)
+            for backend in ('direct-wasm', None):
+                with self.subTest(backend=backend):
+                    flags = ['--backend', backend] if backend else []
+                    run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', *flags, str(source)],
+                                         capture_output=True, timeout=120, cwd=tmp)
+                    self.assertTrue(run.stdout.startswith(b'3\n'), run.stdout + run.stderr)
+                    self.assertNotIn(b'3\n3', run.stdout)
+                    self.assertNotEqual(run.returncode, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

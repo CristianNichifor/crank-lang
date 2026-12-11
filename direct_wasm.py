@@ -1022,6 +1022,9 @@ class FunctionEmitter:
     def leave_branch(self, state):
         """Hook after a branch entered with enter_branch."""
 
+    def loop_body_end(self, n):
+        """Called when the body of the while `n` has been emitted to its end."""
+
     def block(self, body):
         previous = self.env.copy()
         ranges = dict(self.__dict__.setdefault("slot_ranges", {}))
@@ -1176,7 +1179,9 @@ class FunctionEmitter:
             # A constant true condition never exits: leave only break and return.
             if condition != const(1, "i32"):
                 code += condition + OP["i32.eqz"] + OP["br_if"] + uleb(1)
-            code += self.block(n.attrs["body"]) + OP["br"] + uleb(0) + OP["end"] + OP["end"]
+            code += self.block(n.attrs["body"])
+            self.loop_body_end(n)
+            code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
             self.labels.pop(); self.labels.pop()
             return code
         if k in {"break", "continue"}:

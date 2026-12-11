@@ -633,7 +633,14 @@ change, its descriptor cannot.
   and the negated condition of an early-returning `if`. A `while` condition's
   facts enter the body only after the condition held in that iteration.
 - Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
-  cannot overflow, because the result is at most a length.
+  cannot overflow, because the result is at most a length; for a length
+  fact `k <= k' + 2` also holds, since every length stays below `2**63`.
+  `i += k` turns `(s, i, j)` into `(s, i, j - k)` while `j - k >= -1`.
+- While-loop invariants (Direct Wasm): a `while` without break or continue
+  whose condition cannot write `i` tests its condition only on entry and
+  at the end of its body, so `(s, i, min(a, b))` holds after the loop when
+  `(s, i, a)` holds on entry and `(s, i, b)` at the end of the body.
+  `while i < s.len { ...; i += 1 }` thus leaves `i <= s.len`.
 - Floors and descending indexes: `L < i`, `L <= i` (L ≥ 1) or `j + L < i`
   with `j` a usize records `i >= L + 1` (`i >= L`) in the guarded region.
   `mut i = s.len` or `i = s.len` records `(s, i, -1)`. `s[i - c]` with
