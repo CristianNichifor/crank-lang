@@ -1912,6 +1912,8 @@ class CBackend:
             self.native_modules[name] = "\n".join(declarations(used) + local
                                                   + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
         self.native_entry = "\n".join(declarations(referenced(native_entry))) + "\n" + native_entry
+        # A harness that replaces the entry declares the shared functions its own text calls.
+        self.declare_shared_for = lambda text: "\n".join(declarations(referenced(text))) + "\n"
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
