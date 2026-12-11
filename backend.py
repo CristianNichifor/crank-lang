@@ -220,6 +220,7 @@ class CBackend:
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
         linkage = "" if fn.value in self.external_functions else "static inline "
         if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
+        elif self.borrowed_lookup(fn): linkage += "UNI_LOOKUP "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
@@ -245,6 +246,25 @@ class CBackend:
                                  if count == 1 and name not in recursive
                                  and not self.grows_storage(self.ir.functions[name])}
         return self._single_call
+    # IR nodes of the largest borrowed lookup that is always inlined.
+    LOOKUP_NODES = 96
+    def borrowed_lookup(self, fn):
+        # A small function returning a reference or view into its arguments
+        # (core.map get_ref, get_key_ref) is always inlined. Clang's budget
+        # weighs the out-of-line body: one more bounds check on a lookup
+        # (a key-buffer slice) tips it, and the caller then loses the key
+        # length it knows, so the hash and compare stay generic loops.
+        # Inlined, the reference needs no result struct either.
+        cache = self.__dict__.setdefault("_borrowed_lookup", {})
+        if fn.value not in cache:
+            from arena_provenance import walk
+            result = fn.attrs["return"]
+            if result.name == "error": result = result.elem
+            nodes = list(walk(fn))
+            cache[fn.value] = (result is not None and result.name in {"ref", "slice"}
+                               and len(nodes) <= self.LOOKUP_NODES
+                               and not any(n.kind == "call" and self.ir.call_parts(n)[0] == fn.value for n in nodes))
+        return cache[fn.value]
     def grows_storage(self, fn):
         # A function that calls buffer_grow is a growth slow path (map insert,
         # rehash). Inlined, it swells every caller past Clang's inline budget,

@@ -9,6 +9,15 @@
    in the program. One unit inlines such a function whatever its size, because
    it is static with a single use; across units (ThinLTO) it is external, so
    optimizing builds ask for the same inlining explicitly. -O0 keeps calls. */
+/* Small functions returning a reference or view into their arguments; see
+   CEmitter.borrowed_lookup. */
+#ifndef UNI_LOOKUP
+#ifdef __OPTIMIZE__
+#define UNI_LOOKUP __attribute__((always_inline))
+#else
+#define UNI_LOOKUP
+#endif
+#endif
 #ifndef UNI_SINGLE_CALL
 #ifdef __OPTIMIZE__
 #define UNI_SINGLE_CALL __attribute__((always_inline))
