@@ -209,8 +209,8 @@ def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
     parser.add_argument("--deprecations", action="store_true",
-                        help="Warn about legacy selective core.* imports (E297), export and export(core) "
-                             "(E298) and value.method() calls (E299)")
+                        help="Warn about legacy selective core.* imports (E806), export and export(core) "
+                             "(E807) and value.method() calls (E808)")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

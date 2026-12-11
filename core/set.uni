@@ -1,27 +1,27 @@
 module core.set
 
-import core.map.{Map, new, len, contains, add, take, get_key_ref}
-import core.text.{Text}
+import "core:map"
+import "core:text"
 
 // Set of valid UTF-8 keys, stored as owned Text inside a private
 // Map(bool). Inherits the Map's bounds, hash and cost (O(chain) per call, no
 // worst-case or adversarial guarantee).
 export type Set {
-    private members: Map(bool)
+    private members: map.Map(bool)
 }
 
 fn duplicate() -> !void { return fail("duplicate key") }
 
 // buckets == 0 means one bucket; more than 1048576 is "map too large".
 export fn create(buckets: usize) -> !Set {
-    return Set { members: try new(bool, buckets) }
+    return Set { members: try map.new(bool, buckets) }
 }
 
 // true: newly inserted. false: already present, nothing allocated or changed.
 // An invalid UTF-8 key is the error "invalid UTF-8" and changes nothing; so does
 // allocation failure ("allocation failed"), which preserves the logical contents.
 export fn insert(set: mut Set, key: []u8) -> !bool {
-    let added = add(bool, mut set.members, key, true)
+    let added = map.add(bool, mut set.members, key, true)
     if added == duplicate() { return false }
     try added
     return true
@@ -29,33 +29,32 @@ export fn insert(set: mut Set, key: []u8) -> !bool {
 
 // Bytewise lookup; an invalid slice is simply absent.
 export fn has(set: mut Set, key: []u8) -> bool {
-    return contains(bool, mut set.members, key)
+    return map.contains(bool, mut set.members, key)
 }
 
 // All present entries store true; an absent or invalid key returns false.
 export fn remove(set: mut Set, key: []u8) -> bool {
-    return take(bool, mut set.members, key) catch false
+    return map.take(bool, mut set.members, key) catch false
 }
 
 export fn size(set: mut Set) -> usize {
-    return len(bool, mut set.members)
+    return map.len(bool, mut set.members)
 }
 
 // Fresh storage uses a; grown slabs keep their original allocation domain.
-import core.map.{new_in, add_in}
 
 export fn create_in(a: mut Allocator, buckets: usize) -> !Set {
-    return Set { members: try new_in(bool, mut a, buckets) }
+    return Set { members: try map.new_in(bool, mut a, buckets) }
 }
 
 export fn insert_in(a: mut Allocator, set: mut Set, key: []u8) -> !bool {
-    let added = add_in(bool, mut a, mut set.members, key, true)
+    let added = map.add_in(bool, mut a, mut set.members, key, true)
     if added == duplicate() { return false }
     try added
     return true
 }
 
 // Borrow the stored Text. Missing/invalid query bytes give "key not found".
-export fn get_ref(set: ref Set, key: []u8) -> !ref Text {
-    return get_key_ref(bool, set.members, key)
+export fn get_ref(set: ref Set, key: []u8) -> !ref text.Text {
+    return map.get_key_ref(bool, set.members, key)
 }

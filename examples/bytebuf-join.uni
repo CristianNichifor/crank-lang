@@ -1,22 +1,22 @@
 module examples.bytebuf_join
 
-import core.bytebuf.{new, append_byte, append_slice, into_bytes}
+import "core:bytebuf"
 
 // Each input chunk starts with a one-byte length. Preserve all payload bytes
 // and append a line feed after each chunk, including empty chunks.
 fn join_chunks(data: []u8) -> !Buffer(u8) {
-    mut output = try new()
+    mut output = try bytebuf.new()
     mut offset: usize = 0
     while offset < data.len {
         let length = data[offset] as usize
         let start = offset + 1
         if length > data.len - start { return fail("truncated chunk") }
         let end = start + length
-        try append_slice(mut output, data[start..end])
-        try append_byte(mut output, 10)
+        try bytebuf.append_slice(mut output, data[start..end])
+        try bytebuf.append_byte(mut output, 10)
         offset = end
     }
-    return into_bytes(move output)
+    return bytebuf.into_bytes(move output)
 }
 
 fn write_joined() -> !void using IO {

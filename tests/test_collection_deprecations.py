@@ -1,4 +1,4 @@
-"""--deprecations warnings of docs/COLLECTIONS.md: E298 export, E299 value.method()."""
+"""--deprecations warnings of docs/COLLECTIONS.md: E807 export, E808 value.method()."""
 import subprocess
 import sys
 import tempfile
@@ -43,12 +43,12 @@ class CollectionDeprecationTests(unittest.TestCase):
         return [(d.code, Path(d.token.file).name, d.token.line, d.hint) for d in loader.deprecations()]
 
     def test_export_warns_e298_and_suggests_pub(self):
-        found = [w for w in self.warnings() if w[0] == 'E298']
+        found = [w for w in self.warnings() if w[0] == 'E807']
         self.assertEqual([w[1:3] for w in found], [('library.uni', 1)])
         self.assertEqual(found[0][3], 'Write pub')
 
     def test_method_call_warns_e299_but_namespace_and_variant_calls_do_not(self):
-        found = [w for w in self.warnings() if w[0] == 'E299']
+        found = [w for w in self.warnings() if w[0] == 'E808']
         self.assertEqual([w[1:3] for w in found], [('entry.uni', 7)])
         self.assertIn('double(value, ...)', found[0][3])
 
@@ -57,7 +57,7 @@ class CollectionDeprecationTests(unittest.TestCase):
         loader = modules.ModuleLoader()
         loader.sources = {str(self.root / 'scoped.uni'): source}
         warning, = loader.deprecations()
-        self.assertEqual((warning.code, warning.hint), ('E298', 'Write pub(package)'))
+        self.assertEqual((warning.code, warning.hint), ('E807', 'Write pub(package)'))
 
     def test_bundled_core_is_exempt(self):
         loader = modules.ModuleLoader()
@@ -74,7 +74,7 @@ class CollectionDeprecationTests(unittest.TestCase):
         quiet, loud = run(), run('--deprecations')
         self.assertEqual((quiet.returncode, 'warning' in quiet.stderr), (0, False), quiet.stderr)
         self.assertEqual(loud.returncode, 0, loud.stderr)
-        self.assertEqual((loud.stderr.count('E298'), loud.stderr.count('E299')), (1, 1), loud.stderr)
+        self.assertEqual((loud.stderr.count('E807'), loud.stderr.count('E808')), (1, 1), loud.stderr)
 
 
 if __name__ == '__main__':

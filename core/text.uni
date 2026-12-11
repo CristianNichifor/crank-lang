@@ -1,6 +1,6 @@
 module core.text
 
-import core.utf8.{validate}
+import "core:utf8"
 
 // Valid UTF-8 owned by this module. The field is private and every constructor
 // validates, so an imported Text always holds valid bytes. There is no mutation,
@@ -11,13 +11,13 @@ export type Text {
 
 // Validates, then takes the buffer. Invalid input drops the consumed buffer once.
 export fn from_bytes(bytes: Buffer(u8)) -> !Text {
-    try validate(bytes.view())
+    try utf8.validate(bytes.view())
     return Text { bytes: move bytes }
 }
 
 // Validates before allocating; the source is only borrowed.
 export fn from_slice(source: []u8) -> !Text {
-    try validate(source)
+    try utf8.validate(source)
     mut copy = try buffer(u8, source.len)
     mut i: usize = 0
     while i < source.len {

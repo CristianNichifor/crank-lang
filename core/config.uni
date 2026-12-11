@@ -1,8 +1,8 @@
 module core.config
 
-import core.bytebuf.{with_capacity, append_slice, append_byte, into_bytes}
-import core.owned_list.{List, new, push}
-import core.utf8.{validate}
+import "core:bytebuf"
+import "core:owned_list"
+import "core:utf8"
 
 export type Entry {
     section: Buffer(u8),
@@ -19,7 +19,7 @@ export type Diagnostic {
 }
 
 export enum ParseResult {
-    Parsed(List(Entry)),
+    Parsed(owned_list.List(Entry)),
     Invalid(Diagnostic)
 }
 
@@ -140,31 +140,31 @@ fn copy_name(input: []u8) -> !Buffer(u8) {
 }
 
 fn decode_value(input: []u8, length: usize) -> !Buffer(u8) {
-    mut output = try with_capacity(length)
+    mut output = try bytebuf.with_capacity(length)
     mut run: usize = 0
     mut cursor: usize = 0
     // The scan has already checked every escape and the exact decoded length.
     while cursor < input.len {
         if input[cursor] == 92 {
-            if run < cursor { try append_slice(mut output, input[run..cursor]) }
-            try append_byte(mut output, unescape(input[cursor + 1]))
+            if run < cursor { try bytebuf.append_slice(mut output, input[run..cursor]) }
+            try bytebuf.append_byte(mut output, unescape(input[cursor + 1]))
             cursor += 2
             run = cursor
         } else {
             cursor += 1
         }
     }
-    if run < cursor { try append_slice(mut output, input[run..cursor]) }
-    return into_bytes(move output)
+    if run < cursor { try bytebuf.append_slice(mut output, input[run..cursor]) }
+    return bytebuf.into_bytes(move output)
 }
 
 fn invalid_utf8() -> !void { return fail("invalid UTF-8") }
 
 export fn parse(input: []u8) -> !ParseResult {
-    if validate(input) == invalid_utf8() {
+    if utf8.validate(input) == invalid_utf8() {
         return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8(), start: 0, end: input.len})
     }
-    mut entries = try new(Entry)
+    mut entries = try owned_list.new(Entry)
     mut section = Span {start: 0, end: 0}
     mut offset: usize = 0
     while offset < input.len {
@@ -201,7 +201,7 @@ export fn parse(input: []u8) -> !ParseResult {
                 let stored_section = try copy_name(section_bytes)
                 let stored_key = try copy_name(key_bytes)
                 let stored_value = try decode_value(input[pair.contents.start..pair.contents.end], pair.decoded_length)
-                try push(Entry, mut entries, Entry {
+                try owned_list.push(Entry, mut entries, Entry {
                         section: move stored_section, key: move stored_key, value: move stored_value
                 })
             }

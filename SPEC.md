@@ -660,7 +660,7 @@ variants, match arms, record literals and type operands are qualified the same
 way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
 `pub(package)` are accepted as synonyms of `export` and `export(core)`;
 `pub(package)` limits importers to the declaring file's directory. A selective
-import of a bundled `core.*` module is deprecated (warning E297, shown with
+import of a bundled `core.*` module is deprecated (warning E806, shown with
 `--deprecations`). See [collections](docs/COLLECTIONS.md) for the design,
 the migration from selective imports and the slices not yet implemented. Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol

@@ -305,8 +305,8 @@ class ModuleLoader:
     def deprecations(self):
         """Warnings for forms docs/COLLECTIONS.md retires, outside bundled core/.
 
-        E297: a selective import of a bundled core.* module. E298: export and
-        export(core), now spelled pub and pub(package). E299: a value.method()
+        E806: a selective import of a bundled core.* module. E807: export and
+        export(core), now spelled pub and pub(package). E808: a value.method()
         call (collected only when record_method_calls was set before discover).
         """
         found = self._import_deprecations()
@@ -317,19 +317,20 @@ class ModuleLoader:
                 if token.kind != "id" or token.text != "export": continue
                 scoped = index + 1 < len(tokens) and tokens[index + 1].text == "("
                 found.append(Diagnostic(
-                    "E298", f"{'export(core)' if scoped else 'export'} is deprecated", token,
+                    "E807", f"{'export(core)' if scoped else 'export'} is deprecated", token,
                     f"Write {'pub(package)' if scoped else 'pub'}"))
         found.extend(Diagnostic(
-            "E299", f"Method call syntax value.{method}(...) is deprecated", token,
+            "E808", f"Method call syntax value.{method}(...) is deprecated", token,
             f"Call the function by name with the value as its first argument: "
             f"{method}(value, ...) or namespace.{method}(value, ...); uni.py fix-imports rewrites core.* calls")
             for token, method in self.method_calls)
         return found
     def _import_deprecations(self):
         return [Diagnostic(
-            "E297", f"Selective import of {module_name} is deprecated", token,
+            "E806", f"Selective import of {module_name} is deprecated", token,
             f'Write import "core:{module_name.removeprefix("core.").replace(".", "/")}" and qualify the names: '
-            + ", ".join(f'{module_name.rsplit(".", 1)[-1]}.{name}' for name in names))
+            + ", ".join(f'{module_name.rsplit(".", 1)[-1]}.{name}' for name in names)
+            + "; uni.py fix-imports rewrites the file")
             for token, module_name, names in self.selective_core_imports]
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
