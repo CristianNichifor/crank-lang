@@ -1,6 +1,7 @@
 """base:atomic lowers to compiler __atomic builtins on native only, and checks its orderings."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,6 +64,63 @@ class NativeLoweringTest(unittest.TestCase):
         self.assertNotIn("_Atomic", source)
 
 
+ORDERINGS = ROOT / "tests" / "native-atomics" / "orderings.uni"
+
+
+class OrderingLoweringTest(unittest.TestCase):
+    def test_unsafe_orderings_keep_their_own_memory_order(self):
+        source = emitted_c(ORDERINGS)
+        for order in ("relaxed", "acquire", "release", "acq_rel", "seq_cst"):
+            self.assertIn(f"__ATOMIC_{order.upper()}", source)
+
+    def test_orderings_map_by_member_name_not_position(self):
+        source = emitted_c(ORDERINGS)
+        # Order is { relaxed, seq_cst, acquire, release, acq_rel }: tags 1..5.
+        self.assertIn(".tag == 1 ? __ATOMIC_RELAXED", source)
+        self.assertIn(".tag == 3 ? __ATOMIC_ACQUIRE", source)
+        self.assertIn(".tag == 4 ? __ATOMIC_RELEASE", source)
+        self.assertIn(".tag == 5 ? __ATOMIC_ACQ_REL", source)
+
+    def test_forbidden_orderings_fall_back_to_seq_cst(self):
+        source = emitted_c(ORDERINGS)
+        for line in source.splitlines():
+            if "atomic_load_explicit" in line:
+                self.assertNotIn("__ATOMIC_RELEASE", line)
+                self.assertNotIn("__ATOMIC_ACQ_REL", line)
+            if "atomic_store_explicit" in line:
+                self.assertNotIn("__ATOMIC_ACQUIRE", line)
+
+
+def aarch64_disassembly(source, march):
+    with tempfile.TemporaryDirectory() as folder:
+        c_path, object_path = Path(folder) / "main.c", Path(folder) / "main.o"
+        c_path.write_text(source)
+        # glibc's x86-64 headers name __float128; on AArch64 long double is that type.
+        subprocess.run(["clang", "--target=aarch64-linux-gnu", f"-march={march}", "-O2", "-fno-inline", "-std=c11",
+                        "-D__float128=long double", "-I", str(ROOT), "-c", str(c_path), "-o", str(object_path)],
+                       check=True, capture_output=True)
+        return subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(object_path)],
+                              check=True, capture_output=True, text=True).stdout
+
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-objdump"), "needs clang and llvm-objdump")
+class AArch64LoweringTest(unittest.TestCase):
+    def test_armv8_uses_acquire_release_loads_stores_and_exclusives(self):
+        text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8-a")
+        self.assertIn("ldar\tw", text)     # acquire load of Cell(u32)
+        self.assertIn("stlr\tw", text)     # release store of Cell(u32)
+        self.assertIn("ldaxr\t", text)     # acq_rel read-modify-write
+        self.assertIn("stlxr\t", text)
+        self.assertIn("ldxrb\t", text)     # release swap: no acquire half
+        self.assertIn("stlxrb\t", text)
+
+    def test_armv8_1_uses_lse_with_the_requested_ordering(self):
+        text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8.1-a")
+        self.assertIn("ldaddal\t", text)   # acq_rel wrapping_add
+        self.assertIn("casal\t", text)     # acq_rel compare_exchange
+        self.assertIn("swplb\t", text)     # release swap of Cell(u8)
+
+
 class OrderingCheckTest(unittest.TestCase):
     def check(self, body):
         return diagnostic_code(PRELUDE + "fn main() -> i32 {\n" + body + "\n}\n")
@@ -73,6 +131,33 @@ class OrderingCheckTest(unittest.TestCase):
 
     def test_cell_of_float_is_e760(self):
         self.assertEqual(self.check("let c = cell(f32, 1.0)\nreturn 0"), "E760")
+
+    def test_field_annotation_of_float_cell_is_e760(self):
+        self.assertEqual(diagnostic_code(PRELUDE + "type Gauge { level: Cell(f32) }\nfn main() -> i32 { return 0 }\n"),
+                         "E760")
+
+    def test_local_annotation_of_record_cell_is_e760(self):
+        self.assertEqual(diagnostic_code(PRELUDE + "type Point { x: i32 }\nfn main() -> i32 {\n"
+                                         "let c: Cell(Point) = cell(Point, Point { x: 1 })\nreturn 0\n}\n"), "E760")
+
+    def test_annotated_float_cell_reports_e760_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "main.uni"
+            path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: Cell(f64) = cell(f64, 1.0)\nreturn 0\n}\n")
+            _, _, diagnostics, _ = compile_path(path)
+        self.assertEqual([d.code for d in diagnostics], ["E760"])
+
+    def test_parameter_annotation_of_float_cell_is_e760(self):
+        self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref Cell(f64)) -> i32 { return 0 }\n"
+                                         "fn main() -> i32 { return 0 }\n"), "E760")
+
+    def test_generic_field_cell_waits_for_its_argument(self):
+        self.assertIsNone(diagnostic_code(PRELUDE + "type Holder(comptime T: Type) { c: Cell(T) }\n"
+                                          "fn main() -> i32 { return 0 }\n"))
+
+    def test_integer_cell_annotations_pass(self):
+        self.assertIsNone(diagnostic_code(PRELUDE + "type Gauge { level: Cell(u64) }\n"
+                                          "fn read(c: ref Cell(i64)) -> i32 { return 0 }\nfn main() -> i32 { return 0 }\n"))
 
     def test_ordering_from_a_binding_is_e762(self):
         self.assertEqual(self.check("let o = Order.seq_cst()\nlet c = cell(u32, 1)\n"

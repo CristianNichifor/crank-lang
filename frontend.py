@@ -246,6 +246,7 @@ ATOMIC_ORDERS = frozenset({"relaxed", "seq_cst", "acquire", "release", "acq_rel"
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "seq_cst"})
 _ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
 _ATOMIC_ORDER_TYPE = re.compile(r"(^|_)Order$")
+_ATOMIC_CELL_TYPE = re.compile(r"(^|_)Cell$")
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
@@ -1061,6 +1062,8 @@ class Checker:
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
+        # Cell element types already reported as E760 where a type was written.
+        self.reported_cell_elements = set()
         self.diagnostics = []
         self.warnings = []
         self.scopes = [{}]
@@ -1159,6 +1162,19 @@ class Checker:
         if hidden.attrs.get("base_atomic"):
             self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
                       "Move it with move, or borrow it as a call argument.")
+    def atomic_cell_type_diagnostics(self):
+        """Every concrete Cell(T), written as a field, local or parameter type, holds an allowed T (E760)."""
+        found, self.reported_cell_elements = [], set()
+        for (template, arguments), instance in list(self.data.instances.items()):
+            declaration = self.data.templates.get(template)
+            if declaration is None or not declaration.attrs.get("base_atomic") or not _ATOMIC_CELL_TYPE.search(template):
+                continue
+            if len(arguments) != 1 or arguments[0].name in ATOMIC_CELL_TYPES: continue
+            site = self.data.sites[instance.name]
+            self.reported_cell_elements.add(arguments[0])
+            found.append(Diagnostic("E760", f"atomic.Cell({self.data.display_type(arguments[0], site)}) is not allowed",
+                                    site.token, "A cell holds bool or an integer of at most 64 bits."))
+        return found
     def check_atomic_orders(self, fn, params, args):
         """Orderings are compile-time Order members valid for the operation (E762, E763)."""
         operation = _ATOMIC_OPERATION_NAME.search(fn.value)
@@ -1566,6 +1582,7 @@ class Checker:
             except Fault as error: self.diagnostics.append(error.diagnostic)
         from c_interop import c_layout_records, validate_c_layout
         c_records = c_layout_records(self.records)
+        self.diagnostics.extend(self.atomic_cell_type_diagnostics())
         for n in self.records.values():
             seen = set()
             if n.attrs.get("c_layout"):
@@ -2802,7 +2819,8 @@ class Checker:
                 argument_type = self.resolve_data_type(argument_type, arg)
                 self.valid_type(argument_type, arg)
                 if fn.attrs.get("base_atomic") and not self.same_module(fn) \
-                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics:
+                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics \
+                        and argument_type not in self.reported_cell_elements:
                     self.fail("E760", f"atomic.Cell({argument_type}) is not allowed", arg,
                               "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
