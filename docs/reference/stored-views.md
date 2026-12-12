@@ -184,6 +184,8 @@ origins of the whole, so a value over two texts pins both.
   or a move of the storage before that is E715. A temporary with such a `Drop` pins
   its sources to the end of its statement (E172), a `while` condition's to the end
   of the condition.
+- An alias, `let part = mut p.part`, keeps `p` itself alive until the last use of
+  the alias, beside what the views of `p` borrow.
 - Replacing a field whose type has `Drop` runs the old value's `Drop`, so its
   sources are still pinned there (E715).
 - A nested record with a `mut []T` field is E713: a copy of it would be a second

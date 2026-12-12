@@ -690,7 +690,7 @@ value is reached through a `mut` parameter, or borrows one, only static bytes (E
 A value whose `Drop` can read a view uses that view until it is
 destroyed, on every path and after the deferred calls of its block: the storage is not
 written, moved or released before (E715), nor before the end of the statement for a
-temporary (E172).
+temporary (E172). A mutable alias keeps the value it points into alive until its last use.
 It is stored in no array, buffer, context or closure, and a record with a `mut []T`
 field in no other value (E713, E122) (docs/reference/stored-views.md, slice 7).
 

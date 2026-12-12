@@ -640,13 +640,21 @@ class Origins:
         self.parents[identity] = parent if parent in self.iterations else None
         self.views[identity] = roots
         self.info[identity]["origins"] = set(roots)
+        self.keep_owner(identity, place)
         self.iterations = {**self.iterations, identity: roots}
         self.iteration_places[identity] = {identity}
         if self.scopes:
             self.scopes[-1][2] = self.iterations
 
+    def keep_owner(self, identity, place):
+        """An alias points into the value it names, whatever that value borrows: the value is
+        destroyed after the last use of the alias (effective_live)."""
+        owner = self.place_identity(place)
+        if owner is not None and owner != identity: self.info[identity]["origins"].add(owner)
+
     def bind_alias(self, node, roots):
         self.bind_origins(node, roots)
+        self.keep_owner(node.attrs["binding"], node.children[0])
         self.forced_loans.update(roots)
         # The alias points into the value itself, which borrows other storage.
         place = self.place_identity(node.children[0])
