@@ -241,7 +241,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E211 | foreign call outside a lexical `unsafe` block |
 | E212 | C interop or native allocator on a non-native target |
 | E232 | closure capture mode not available, or copy-capture of an owner |
-| E233 | parameter takes only a closure literal or named function, or a `ref fn` template limit |
+| E233 | parameter takes only a closure literal or named function, a `ref fn` template limit, or an escaping closure that depends on a compile-time parameter |
 | E234 | closure or function argument does not match the parameter's function type |
 | E235 | duplicate capture, or a capture that is not a local of the enclosing function |
 | E236 | name internal to the closure lowering used in source |

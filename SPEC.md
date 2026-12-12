@@ -2079,6 +2079,10 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
   `f(x)`; a `ref own fn` parameter borrows one. Values move like any owner,
   can be returned and stored in record fields; a field is read into a local
   before it is called.
+- A capture, parameter or result may be an instance of generic data, as in
+  `copy box` of a `Box(i32)` or `move boxes` of a `Buffer(Box(i32))`. Inside
+  a generic function the literal may not depend on a compile-time parameter,
+  in a type or by name (E233): one environment serves every copy.
 - Inside the body, `copy` captures are immutable values and `move` captures
   are read through a borrow of the environment. The body is checked as its
   own function: `try` returns from the closure, and it may create and call

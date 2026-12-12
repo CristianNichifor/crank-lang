@@ -33,6 +33,8 @@ REJECTS = {
     'closure-escaping-returned-after-reset.crk': 'E230',
     'closure-escaping-reset-in-loop.crk': 'E230',
     'closure-env-pointer-type.crk': 'E236',
+    'closure-escaping-type-parameter.crk': 'E233',
+    'closure-escaping-size-parameter.crk': 'E233',
 }
 
 
@@ -46,6 +48,16 @@ class EscapingClosureTests(unittest.TestCase):
                                             cwd=ROOT, capture_output=True, text=True, check=True)
                     lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                     self.assertEqual(lines, expected)
+
+    def test_generic_data_is_captured_in_both_forms(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend,
+                                         str(ROOT / 'tests' / 'pass' / 'closure-generic-captures.crk')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, ['copied 4 14 3', 'option 6', 'nested 31', 'field 42', 'constant 5 6',
+                                         'moved 30', 'plain 27 6 1', 'live 0'])
 
     def test_closure_from_another_module(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):

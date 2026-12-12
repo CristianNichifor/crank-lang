@@ -39,6 +39,7 @@ types recorded), then the rewritten program is checked with the full
 ownership rules. Programs without `closure_in` take the single-pass path and
 compile to byte-identical output.
 """
+from affine import Affine
 from frontend import Node, Parser, Ty, VOID, clone_ast
 
 INTRINSIC = "closure_in"
@@ -136,6 +137,7 @@ def check_two_pass(checker):
         checker.__dict__.update(probe.__dict__)
         return diagnostics
     probe.escaping_records["sites"] = literal_sets(probe)
+    write_out_instances(probe)
     rewritten = rewrite(pristine, probe.escaping_records)
     final = Checker(rewritten)
     final.escaping_done = True
@@ -144,6 +146,29 @@ def check_two_pass(checker):
     checker.__dict__.update(final.__dict__)
     checker.__dict__.update(keep)
     return diagnostics
+
+
+def write_out_instances(probe):
+    """Spell recorded types as the rewritten source does: Box(i32), not its instance.
+
+    The probe's generic elaboration names each instance (@data_0). The rewrite
+    starts from the tree before it and is elaborated again, so an instance name
+    there would be unknown, and a signature would not match its own spelling."""
+    applications = {instance.name: Ty(name, args=arguments)
+                    for (name, arguments), instance in probe.data.instances.items()}
+    if not applications:
+        return
+
+    def written(ty):
+        if not isinstance(ty, Ty):
+            return ty
+        ty = applications.get(ty.name, ty)
+        return Ty(ty.name, written(ty.elem), ty.size, tuple(written(a) for a in ty.args))
+    records = probe.escaping_records
+    for record in records["creations"].values():
+        record["type"] = written(record["type"])
+        record["captures"] = [(name, mode, written(ty)) for name, mode, ty in record["captures"]]
+    records["calls"] = {key: written(ty) for key, ty in records["calls"].items()}
 
 
 # ----------------------------------------------------------------- probe pass
@@ -194,6 +219,7 @@ def check_creation(checker, n):
         if m.kind == "name" and m.value not in declared and any(m.value in scope for scope in checker.scopes):
             checker.fail("E229", f"Closure uses {m.value} without capturing it", m,
                          f"Add it to the capture list, e.g. [copy {m.value}].")
+    _refuse_type_parameters(checker, literal, captures, declared)
     _check_body(checker, literal, captures)
     for value, mode, ty in captures:
         if mode == "move":
@@ -203,6 +229,24 @@ def check_creation(checker, n):
     checker.escaping_records["creations"][n.attrs["escaping_id"]] = {
         "captures": captures, "type": ty}
     return Ty("error", ty)
+
+
+def _refuse_type_parameters(checker, literal, captures, declared):
+    """One environment record and one lifted body serve every copy of a generic
+    function, so the literal cannot depend on its compile-time parameters."""
+    parameters = checker.generics | set(checker.integer_params)
+    if not parameters:
+        return
+
+    def depends(ty):
+        return isinstance(ty, Ty) and (ty.name in parameters or isinstance(ty.size, Affine)
+                                       or depends(ty.elem) or any(depends(a) for a in ty.args))
+    if (any(depends(ty) for _, _, ty in captures)
+            or any(depends(ty) for m in nodes([literal]) for ty in m.attrs.values())
+            or any(m.kind == "name" and m.value in parameters and m.value not in declared
+                   for m in nodes(literal.children))):
+        checker.fail("E233", "An escaping closure cannot use a compile-time parameter of its generic function yet", literal,
+                     "Create it in a function with concrete types.")
 
 
 def _check_body(checker, literal, captures):
@@ -488,13 +532,6 @@ def literal_sets(probe):
 
 # --------------------------------------------------------------------- rewrite
 
-def _spell(ty):
-    """Source spelling of a type for synthesised declarations."""
-    if is_own_function_type(ty):
-        raise ValueError("own fn must be renamed before spelling")
-    return str(ty)
-
-
 class _Rewriter:
     def __init__(self, program, records):
         self.program = program
@@ -505,6 +542,41 @@ class _Rewriter:
         self.numbers = {}         # creation escaping_id -> literal number
         self.partial = {}         # enum name -> {tuple of literal numbers}
         self.two_word = set()     # own fn Ty lowered to {code, env}
+        self.stand_ins = {}       # name in synthesised text -> type it stands for
+
+    def spell(self, ty):
+        """Spelling of a type for synthesised declarations.
+
+        The compiler's own name of a generic declaration (@template_0_Box) is
+        no source text, so such a type is written as a stand-in that parse
+        replaces by the type itself."""
+        if is_own_function_type(ty):
+            raise ValueError("own fn must be renamed before spelling")
+        text = str(ty)
+        if "@" not in text:
+            return text
+        for name, known in self.stand_ins.items():
+            if known == ty:
+                return name
+        name = f"closure_env_type_{len(self.stand_ins)}"  # E236 in source, so no program type has it
+        self.stand_ins[name] = ty
+        return name
+
+    def parse(self, text):
+        declarations = _parse(text)
+        if self.stand_ins:
+            for node in nodes(declarations):
+                for key, value in node.attrs.items():
+                    if isinstance(value, Ty):
+                        node.attrs[key] = self.replace_stand_ins(value)
+        return declarations
+
+    def replace_stand_ins(self, ty):
+        if not isinstance(ty, Ty):
+            return ty
+        if ty.name in self.stand_ins:
+            return self.stand_ins[ty.name]
+        return Ty(ty.name, self.replace_stand_ins(ty.elem), ty.size, tuple(self.replace_stand_ins(a) for a in ty.args))
 
     def enum_for(self, ty):
         if ty not in self.signatures:
@@ -588,13 +660,13 @@ class _Rewriter:
         self.decls.append(Node("fn", literal.token, body, literal.children,
                                {"params": params, "return": self.rename(literal.attrs["return"]),
                                 "using": None, "constraints": [], "closure": True}))
-        fields = "\n".join(f"    {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
-        self.decls.extend(_parse(f"type {env} {{\n{fields}\n}}\n"))
-        capture_params = "".join(f", {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
+        fields = "\n".join(f"    {name}: {self.spell(self.rename(cty))}" for name, _, cty in captures)
+        self.decls.extend(self.parse(f"type {env} {{\n{fields}\n}}\n"))
+        capture_params = "".join(f", {name}: {self.spell(self.rename(cty))}" for name, _, cty in captures)
         values = ", ".join(f"{name}: {'move ' if mode == 'move' else ''}{name}" for name, mode, _ in captures)
         if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
             self.two_word_creation(ty, enum, env, captures, number)
-        else: self.decls.extend(_parse(
+        else: self.decls.extend(self.parse(
             f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
             f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
             f"    try buffer_push(mut environment, {env}{{{values}}})\n"
@@ -618,18 +690,18 @@ class _Rewriter:
         the arena that charged them until arena_reset, which E230 orders after
         every call through the value.
         """
-        capture_params = "".join(f", {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
+        capture_params = "".join(f", {name}: {self.spell(self.rename(cty))}" for name, _, cty in captures)
         values = ", ".join(f"{name}: {name}" for name, _, _ in captures)
-        params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
+        params = "".join(f", a{i}: {self.spell(self.rename(p))}" for i, p in enumerate(ty.args))
         forwarded = [f"a{i}" for i in range(len(ty.args))]
-        result = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
+        result = "" if ty.elem == VOID else f" -> {self.spell(self.rename(ty.elem))}"
         pieces = [f"closure_env_read(env, {env}).{name}" for name, _, _ in captures] + forwarded
         call = f"closure_body_{number}({', '.join(pieces)})"
-        self.decls.extend(_parse(
+        self.decls.extend(self.parse(
             f"fn closure_entry_{number}(env: EnvPtr{params}){result} {{\n"
             f"    {'return ' if ty.elem != VOID else ''}{call}\n"
             f"}}\n"))
-        self.decls.extend(_parse(
+        self.decls.extend(self.parse(
             f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
             f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
             f"    try buffer_push(mut environment, {env}{{{values}}})\n"
@@ -663,17 +735,17 @@ class _Rewriter:
             variants = self.variants[enum]
             if not variants:
                 # A signature named but never created still needs a type; it has no values.
-                self.decls.extend(_parse(f"enum {enum} {{\n    Unreachable\n}}\n"))
+                self.decls.extend(self.parse(f"enum {enum} {{\n    Unreachable\n}}\n"))
                 continue
             if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
                 self.emit_two_word(ty, enum, variants)
                 continue
             listing = "\n".join(f"    {variant}(Buffer({env}))" for variant, env, _, _ in variants)
-            self.decls.extend(_parse(f"enum {enum} {{\n{listing}\n}}\n"))
+            self.decls.extend(self.parse(f"enum {enum} {{\n{listing}\n}}\n"))
             index = enum[len("ClosureFn_"):]
-            params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
+            params = "".join(f", a{i}: {self.spell(self.rename(p))}" for i, p in enumerate(ty.args))
             forwarded = ", ".join(f"a{i}" for i in range(len(ty.args)))
-            result = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
+            result = "" if ty.elem == VOID else f" -> {self.spell(self.rename(ty.elem))}"
             arms = []
             for variant, env, captures, number in variants:
                 pieces = [f"environment[0].{name}" for name, _, _ in captures]
@@ -682,7 +754,7 @@ class _Rewriter:
                 arms.append(f"        {enum}.{variant}(environment) {{ return {call} }}"
                             if ty.elem != VOID else
                             f"        {enum}.{variant}(environment) {{ {call} }}")
-            self.decls.extend(_parse(
+            self.decls.extend(self.parse(
                 f"fn closure_call_{index}(f: ref {enum}{params}){result} {{\n"
                 f"    match borrow f {{\n" + "\n".join(arms) + "\n    }\n}\n"))
             # Devirtualised dispatchers: arms for the literals the flow analysis
@@ -700,7 +772,7 @@ class _Rewriter:
                                         if ty.elem != VOID else
                                         f"        {enum}.{variant}(environment) {{ {fallback} }}")
                 name = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
-                self.decls.extend(_parse(
+                self.decls.extend(self.parse(
                     f"fn {name}(f: ref {enum}{params}){result} {{\n"
                     f"    match borrow f {{\n" + "\n".join(partial_arms) + "\n    }\n}\n"))
 
@@ -715,13 +787,13 @@ class _Rewriter:
         other code word falls back to the indirect call.
         """
         index = enum[len("ClosureFn_"):]
-        code_params = ", ".join(["EnvPtr"] + [_spell(self.rename(p)) for p in ty.args])
-        returns = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
-        self.decls.extend(_parse(f"type {enum} {{\n    code: fn({code_params}){returns}\n    env: EnvPtr\n}}\n"))
-        params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
+        code_params = ", ".join(["EnvPtr"] + [self.spell(self.rename(p)) for p in ty.args])
+        returns = "" if ty.elem == VOID else f" -> {self.spell(self.rename(ty.elem))}"
+        self.decls.extend(self.parse(f"type {enum} {{\n    code: fn({code_params}){returns}\n    env: EnvPtr\n}}\n"))
+        params = "".join(f", a{i}: {self.spell(self.rename(p))}" for i, p in enumerate(ty.args))
         forwarded = "".join(f", a{i}" for i in range(len(ty.args)))
         keyword = "return " if ty.elem != VOID else ""
-        self.decls.extend(_parse(
+        self.decls.extend(self.parse(
             f"fn closure_call_{index}(f: ref {enum}{params}){returns} {{\n"
             f"    let code = f.code\n"
             f"    {keyword}code(f.env{forwarded})\n"
@@ -733,7 +805,7 @@ class _Rewriter:
                 f"    if f.code == closure_entry_{number} {{\n        closure_entry_{number}(f.env{forwarded})\n        return\n    }}\n"
                 for number in literals)
             name = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
-            self.decls.extend(_parse(
+            self.decls.extend(self.parse(
                 f"fn {name}(f: ref {enum}{params}){returns} {{\n{tests}"
                 f"    {keyword}closure_call_{index}(f{forwarded})\n"
                 f"}}\n"))

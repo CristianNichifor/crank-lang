@@ -1,0 +1,12 @@
+// expect: E233
+type Box(comptime T: Type) { value: T }
+
+fn keep(comptime T: Type, space: mut Arena, held: Box(T)) -> !own fn() -> i32 {
+    return try closure_in(mut space, fn [copy held]() -> i32 { return 1 })
+}
+
+fn main() -> !void {
+    mut space = try arena(64)
+    let f = try keep(i32, mut space, Box(i32) { value: 4 })
+    print(f())
+}
