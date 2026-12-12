@@ -40,13 +40,27 @@ SOURCE = textwrap.dedent('''\
         return
     }
 ''')
+TYPED = textwrap.dedent('''\
+    error Low { Bad = "bad" }
+    error Other { Odd = "odd" }
+    error High { include Other, include Low }
+
+    fn low(value: i32) -> Low!void {
+        if value < 0 { return fail(Low.Bad) }
+    }
+    fn high(value: i32) -> High!i32 {
+        try low(value)
+        return value
+    }
+    fn main() { print(high(-1) catch 7) }
+''')
 
 
 @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
 class TryStatusAbiTests(unittest.TestCase):
-    def build(self, directory, *flags):
-        source = Path(directory) / 'try_status.crk'
-        source.write_text(SOURCE)
+    def build(self, directory, *flags, source=SOURCE):
+        text, source = source, Path(directory) / 'try_status.crk'
+        source.write_text(text)
         output = Path(directory) / 'out'
         subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '-o', str(output),
                         '--target', 'native', *flags], check=True, capture_output=True, text=True, timeout=120)
@@ -67,6 +81,12 @@ class TryStatusAbiTests(unittest.TestCase):
             run = subprocess.run([str(output / 'program')], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 1)
             self.assertEqual(run.stdout.splitlines(), ['caught 1', 'negative step'])
+
+    def test_mapped_error_code_is_known_to_fail(self):
+        # Without it Clang keeps an inlined success value merged with the failure path.
+        with tempfile.TemporaryDirectory() as directory:
+            c = (self.build(directory, source=TYPED) / 'module.c').read_text()
+            self.assertRegex(c, r'\.failed=u_v_\d+\.failed \+ 1u\};\n(?:#line.*\n)?\s*UNI_ASSUME\(u_v_\d+\.failed != 0\);')
 
 
 if __name__ == '__main__':

@@ -394,7 +394,10 @@ class TypedErrors(unittest.TestCase):
         self.assertEqual((same_wasm.count(offset_exit), later_wasm.count(offset_exit)), (0, 1))
         self.assertEqual(len(later_wasm), len(same_wasm) + 3)
         self.assertEqual(later_c.count('.failed + 1u'), 1)
-        self.assertEqual(later_c.replace('.failed + 1u', '.failed'), first_c)
+        # Beside the sum, Clang is told that it is a failure; that line emits no code.
+        known = '        UNI_ASSUME(u_v_3.failed != 0);\n'
+        self.assertEqual(later_c.count(known), 1)
+        self.assertEqual(later_c.replace('.failed + 1u', '.failed').replace(known, ''), first_c)
 
     def test_the_bridge_warns_once_per_try(self):
         ran = crank('check', ROOT / 'tests' / 'pass' / 'error-bridge.crk')

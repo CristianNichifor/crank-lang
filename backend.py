@@ -986,6 +986,9 @@ class CBackend(NativeBoundsFacts):
                     error = f".failed=1, .error={message}"
                 else: error = f".failed=1, .error={v}.error"
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
+                # Clang must see that a mapped code is still a failure: with a sum that could
+                # wrap to 0, an inlined caller keeps the success value merged with this path.
+                if " + " in error: self.line(f"UNI_ASSUME({ret}.failed != 0);")
                 self.cleanup(0)
                 self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
