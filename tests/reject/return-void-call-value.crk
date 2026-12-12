@@ -1,0 +1,4 @@
+// expect: E103
+fn note() { print("note") }
+fn value() -> i32 { return note() }
+fn main() { print(value()) }

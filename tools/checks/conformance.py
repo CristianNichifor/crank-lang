@@ -36,6 +36,7 @@ DIRECT_REQUIRED = {
     "tests/pass/bytebuf-errors.crk", "tests/pass/format-errors.crk",
     "tests/pass/open-constructors.crk",
     "tests/pass/catch-block.crk", "tests/trap/catch-block-overflow.crk",
+    "tests/pass/return-void-call.crk", "tests/trap/return-void-call-overflow.crk",
     "tests/pass/byte-escapes.crk", "tests/trap/byte-escape-overflow.crk",
     "tests/pass/byte-literals.crk", "tests/trap/byte-literal-underflow.crk",
     "tests/pass/string-literal-bytes.crk", "tests/trap/string-literal-bytes-bounds.crk",
