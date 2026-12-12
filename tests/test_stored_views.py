@@ -20,7 +20,9 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'stored-view-generic-field-assign', 'stored-view-generic-enum',
             'stored-view-destructure-write', 'stored-view-destructure-temporary',
             'stored-view-owned-field-return', 'stored-view-inline-field-return',
-            'stored-view-moved-write')
+            'stored-view-moved-write', 'stored-view-lent-inline-field', 'stored-view-lent-owned-field',
+            'stored-view-lent-write', 'stored-view-lent-number', 'stored-view-reference-static',
+            'stored-view-reference-parameter')
 
 # Every way a view inside E![]T, E!Record (slice 4) or an enum (slice 5) could outlive its storage.
 RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('view-result-*.crk', 'view-payload-*.crk')

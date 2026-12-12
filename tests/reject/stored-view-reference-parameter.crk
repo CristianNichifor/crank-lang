@@ -1,0 +1,6 @@
+// expect: E171
+type Entry { service: []u8, number: u64 }
+
+fn bad(found: Entry) -> ref u64 { return ref found.number }
+
+fn main() {}

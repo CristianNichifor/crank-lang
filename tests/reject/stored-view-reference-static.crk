@@ -1,0 +1,9 @@
+// expect: E171
+type Entry { service: []u8, number: u64, code: [2]u8 }
+
+fn bad() -> ref u64 {
+    let found = Entry { service: "x", number: 1, code: [2]u8 { 7, 8 } }
+    return ref found.number
+}
+
+fn main() {}

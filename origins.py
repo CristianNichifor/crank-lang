@@ -310,7 +310,13 @@ class Origins:
                 self.check_write(roots, held, exclusive, node.children[0])
                 # The views of a moved record still borrow what they borrowed.
                 return roots if self.view_value(node.children[0].attrs["resolved"]) else {TEMPORARY}
-            if node.value == "ref": return roots
+            if node.value == "ref":
+                # A reference into a view-carrying value points at the value, not at what it borrows.
+                place = node.children[0]
+                while place.kind in {"member", "index", "enum_borrow"}:
+                    place = place.children[0]
+                    if self.view_value(place.attrs.get("resolved")): return roots | {self.place_identity(place)} - {None}
+                return roots
             if node.value == "try":
                 self.check_defers(0)
                 return roots
@@ -361,6 +367,13 @@ class Origins:
         if kind == "record":
             return {TEMPORARY}
         return set()
+
+    def lends_itself(self, function, index):
+        # A view-carrying ref argument may lend a view of its own storage, not only
+        # the views it carries: an inline or owned field, or a reference to any field.
+        parameter = function.attrs["params"][index]
+        return (bool(parameter.attrs.get("readonly")) and self.view_value(parameter.attrs["type"])
+                and (borrowed_type(function.attrs["return"]) or not self.only_views(parameter.attrs["type"])))
 
     def stored_inside(self, node):
         # An owned or inline field of a view-carrying record lives in the record,
@@ -442,6 +455,7 @@ class Origins:
                     result.add(TEMPORARY)
                 else:
                     result.update(actual_origins[index])
+                    if self.lends_itself(function, index): result |= {self.place_identity(arguments[index])} - {None}
             return result
         return {TEMPORARY} if node.attrs["resolved"].name in {"array", "buffer"} else set()
 
@@ -469,7 +483,8 @@ class Origins:
             return self.mut_view_record(self.function.attrs["return"])
         return (info['kind'] == 'parameter' and not info['mutable']
                 and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters
-                     or info['type'].name in self.ir.records and self.only_views(info['type'])))
+                     or info['type'].name in self.ir.records and self.only_views(info['type'])
+                     and not borrowed_type(self.function.attrs["return"])))
 
     def validate_view(self, roots, node, returned=False):
         if not self.enforce:

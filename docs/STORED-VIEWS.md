@@ -60,7 +60,9 @@ pinned by `origins.py` (slice 2, below).
 - **Taking a record apart.** A view field bound by a destructuring `let` keeps
   the record's origins, and so does a moved record. An owned or inline field
   (`Buffer(T)`, `[N]T`, a record) lives in the record: a view of it has the
-  record as an origin too, so it is not returned with the borrowed views.
+  record as an origin too, so it is not returned with the borrowed views. The
+  same holds for `ref found.number`, and for what a call returns from a `ref`
+  argument that could lend such a field or a reference.
 - **Outliving.** A record is a local declared after its sources, so it cannot
   outlive them; rebinding it to other storage is already E245.
 - **Returning.** `fn skip(text: []u8, n: usize) -> Cursor` may return a
