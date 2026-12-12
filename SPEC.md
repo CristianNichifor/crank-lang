@@ -1356,7 +1356,8 @@ the `[collections]` table of `crank.toml`; an invalid table is E296. Enum
 variants, match arms, record literals and type operands are qualified the same
 way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
 `pub(package)` are accepted as synonyms of `export` and `export(core)`;
-`pub(package)` limits importers to the declaring file's directory. A selective
+`pub(package)` limits importers to the declaring file's directory, for a
+constant, type alias or trait too (E204). A selective
 import of a bundled `core.*` module is deprecated (warning E806, shown with
 `--deprecations`). See [collections](docs/COLLECTIONS.md) for the design,
 the migration from selective imports and the slices not yet implemented.

@@ -1,0 +1,5 @@
+// expect: E204
+// pub(package) keeps a constant inside its own directory.
+import inner.limits.{LIMIT}
+
+fn main() { print(LIMIT) }

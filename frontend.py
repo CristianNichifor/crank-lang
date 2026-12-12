@@ -960,6 +960,8 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
                    if node.attrs.get("export") and name in resolved_aliases}
         if constants: exports["exported_constants"] = constants
         if aliases: exports["exported_aliases"] = aliases
+        package_only = {n.value for n in nodes if n.kind in _MODULE_CONSTANT_KINDS and n.attrs.get("export_core")}
+        if package_only: exports["package_constants"] = package_only
     return kept
 
 
