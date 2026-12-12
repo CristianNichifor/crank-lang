@@ -6,7 +6,8 @@ only actual arena dependencies become lifetime edges in binding metadata.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from frontend import borrowed_type, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
+from frontend import borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
+from liveness import effective_live
 from ownership import owns
 
 SLAB = ('slab',)
@@ -53,6 +54,49 @@ def contains_arena(ty, records):
         declaration = records.get(item.name)
         if declaration: pending.extend(f.attrs['type'] for f in declaration.children)
     return False
+
+
+class ClosureTypes:
+    """Which types hold an own fn value, and which hold its environment pointer.
+
+    A lowered own fn is an enum of environment buffers or a record with an EnvPtr
+    (closures_escaping.py). The pointer owns nothing, so the owner rules pass it
+    by; it depends on its arena all the same."""
+    def __init__(self, records):
+        self.records, self.known = records, {}
+        # Without one no type can hold a closure, and every answer is no.
+        self.any = any(r.attrs.get('closure_value') for r in records.values())
+
+    def holds(self, ty):
+        """(a closure, an environment pointer) anywhere inside a value of this type."""
+        if not self.any: return False, False
+        if ty not in self.known:
+            closure = pointer = False
+            seen, pending = {ty}, [ty]
+            while pending:
+                item = pending.pop()
+                declaration = self.records.get(item.name)
+                pointer |= item.name == ENV_POINTER
+                closure |= declaration is not None and bool(declaration.attrs.get('closure_value'))
+                if item.name == 'fn': continue  # names the types it passes, holds none
+                fields = () if declaration is None else (f.attrs.get('type') for f in declaration.children)
+                parts = {part for part in (item.elem, *item.args, *fields) if isinstance(part, Ty)}
+                pending.extend(parts - seen); seen |= parts
+            self.known[ty] = closure, pointer
+        return self.known[ty]
+
+    def closure(self, ty): return self.holds(ty)[0]
+
+    def pointer(self, ty): return self.holds(ty)[1]
+
+    def fail(self, node, ty, message, closure, hint=''):
+        """E230 with the closure's message when the value of type ty holds one, else E172."""
+        if ty is not None and self.closure(ty): raise Fault('E230', closure, node.token, hint)
+        fail(node, message)
+
+
+def made_at(info):
+    return f"{info['name']} is made on line {info['token'].line} and ends with its block."
 
 
 @dataclass(frozen=True)
@@ -145,6 +189,7 @@ class ArenaProvenance:
         self.ir, self.info = ir, ir.binding_info
         self.summaries = {name: Summary() for name in ir.functions}
         self.shapes = {}
+        self.types = ClosureTypes(ir.records)
         self.enforce = False
         self.scope_of = {}
         self.nodes = {}
@@ -214,7 +259,7 @@ class ArenaProvenance:
                 pending.append((current, True))
                 pending.extend((child, False) for _, child in children if child not in self.shapes)
                 continue
-            result = [ARENA] if current.name in {'Arena', 'NativeAllocator'} else [SLAB] if current.name in {'buffer', 'ByteBuf'} else []
+            result = [ARENA] if current.name in {'Arena', 'NativeAllocator'} else [SLAB] if current.name in {'buffer', 'ByteBuf', ENV_POINTER} else []
             for part, child in children:
                 result.extend(part + path for path in self.shapes[child])
                 if len(result) > MAX_PATHS:
@@ -350,22 +395,31 @@ class ArenaProvenance:
         return {path: roots for path, atoms in pv.items()
                 if (roots := self.substitute_atoms(atoms, actuals))}
 
-    def check_store_order(self, location, atoms, node):
+    def rooted(self, ty):
+        """Whether a value of this type can depend on an arena: an owner, or a closure's environment pointer."""
+        return owns(ty, self.ir.records) or self.types.pointer(ty)
+
+    def check_store_order(self, location, atoms, node, ty=None):
         if not self.enforce: return
         for atom in atoms:
             if atom.kind != 'local': continue
             root, destination = atom.index, location.binding
             if self.info[destination]['kind'] == 'parameter':
-                fail(node, 'A local Arena cannot escape through a parameter store')
+                self.types.fail(node, ty, 'A local Arena cannot escape through a parameter store',
+                                f"A closure in arena {self.info[root]['name']} is stored in {self.info[destination]['name']}, which outlives the arena",
+                                made_at(self.info[root]))
             arena_scope, dest_scope = self.scope_of[root], self.scope_of[destination]
             if root >= destination or dest_scope[:len(arena_scope)] != arena_scope:
-                fail(node, 'Stored Arena dependencies must precede and outlive their destination owner')
+                space, target = self.info[root]['name'], self.info[destination]['name']
+                self.types.fail(node, ty, 'Stored Arena dependencies must precede and outlive their destination owner',
+                                f"A closure in arena {space} is stored in {target}, which outlives the arena",
+                                f"Make {space} before {target}." if arena_scope == dest_scope else made_at(self.info[root]))
 
-    def store(self, location, pv, node):
+    def store(self, location, pv, node, ty=None):
         if location is None:
             if self.enforce and all_atoms(pv): fail(node, 'Unknown owning store destination')
             return
-        self.check_store_order(location, all_atoms(pv), node)
+        self.check_store_order(location, all_atoms(pv), node, ty)
         current = self.values.get(location.binding, Value())
         merged = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
         if merged != current: self.changed(location.binding)
@@ -441,10 +495,10 @@ class ArenaProvenance:
         if kind == 'call': return self.observe(self.call(node, constructor))
         if kind == 'member':
             base = self.expr(node.children[0])
-            return self.observe(Value(project(base.pv, ('field', node.value)))) if owns(ty, self.ir.records) else Value()
+            return self.observe(Value(project(base.pv, ('field', node.value)))) if self.rooted(ty) else Value()
         if kind == 'index':
             base = self.expr(node.children[0]); self.expr(node.children[1])
-            return self.observe(Value(project(base.pv, ELEMENT))) if owns(ty, self.ir.records) else Value()
+            return self.observe(Value(project(base.pv, ELEMENT))) if self.rooted(ty) else Value()
         if kind in {'enum_take', 'enum_borrow'}:
             value = self.expr(node.children[0])
             if node.attrs['tag'] == 'value': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
@@ -552,7 +606,7 @@ class ArenaProvenance:
                 incoming = operands[0] if name == 'buffer_push' else operands[1]
                 offered = args[1] if name == 'buffer_push' else args[2]
                 incoming = self.adapt(incoming, offered.attrs['resolved'], target.attrs['resolved'].elem)
-                self.store(Place(location.binding, location.path + ELEMENT, location.backing) if location else None, incoming.pv, node)
+                self.store(Place(location.binding, location.path + ELEMENT, location.backing) if location else None, incoming.pv, node, offered.attrs['resolved'])
             if name == 'buffer_pop': return Value(prefix(old, SUCCESS))
             if name in {'buffer_replace', 'buffer_swap_remove'}: return Value(old)
             return Value()
@@ -595,7 +649,7 @@ class ArenaProvenance:
             for (index, path), pv in summary.stores.items():
                 target = places[index]
                 substituted = self.substitute_pv(pv, actuals)
-                self.store(Place(target.binding, target.path + path, target.backing) if target else None, substituted, node)
+                self.store(Place(target.binding, target.path + path, target.backing) if target else None, substituted, node, fn.attrs['params'][index].attrs['type'])
             for index, atoms in summary.borrow_stores.items():
                 roots = self.substitute_atoms(atoms, actuals)
                 if self.enforce and any(a.kind in {'local', 'arena'} for a in roots):
@@ -709,7 +763,9 @@ class ArenaProvenance:
                     value = Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(node.children[0]))
                 value = self.adapt(value, source, self.function_node.attrs['return'])
                 if self.enforce and any(a.kind == 'local' for a in value.atoms()):
-                    fail(node, 'Returned storage cannot outlive its local Arena')
+                    space = self.info[min(a.index for a in value.atoms() if a.kind == 'local')]
+                    self.types.fail(node, source, 'Returned storage cannot outlive its local Arena',
+                                    f"A closure in arena {space['name']} is returned, but the arena ends with this function", made_at(space))
                 self.found.returned = joined(self.found.returned, value.pv)
                 self.found.return_backing |= value.backing
             elif node.kind == 'assign':
@@ -723,7 +779,7 @@ class ArenaProvenance:
                     if location and location.binding in self.parameter_index:
                         index = self.parameter_index[location.binding]
                         self.found.borrow_stores[index] = self.found.borrow_stores.get(index, frozenset()) | roots
-                elif value.pv: self.store(self.place(left), value.pv, node)
+                elif value.pv: self.store(self.place(left), value.pv, node, right.attrs['resolved'])
             elif node.kind == 'defer':
                 old = self.defer_mode; self.defer_mode = True
                 self.expr(node.children[0]); self.defer_mode = old
@@ -1040,12 +1096,41 @@ class ArenaCleanupVerifier:
     def __init__(self, ir):
         self.ir, self.info = ir, ir.binding_info
         self.temporary_roots = {}
+        self.types = ClosureTypes(ir.records)
+        self.function = self.statement = None  # being replayed
 
     def invalidate(self, identity, active, node):
         for owner in active - {identity}:
             roots = self.temporary_roots[owner] if owner < 0 else self.info[owner].get('arena_roots', ())
             if identity in roots:
                 fail(node, 'Arena invalidation precedes cleanup of dependent storage')
+
+    def stale(self, identity, arena, node):
+        """E230 at the reset, with the read that comes after it as the note."""
+        name, space = self.info[identity]['name'], self.info[arena]['name']
+        attrs = self.statement.attrs
+        read = {n for n in {*attrs['live_after'], *attrs['deferred_live']} if identity in effective_live(self.ir, [n])}
+        if not read:
+            raise Fault('E230', f"Closure {name} is destroyed after its arena {space} was reset", node.token,
+                        f"End the block that holds {name} before the reset.")
+        reads = [(n.token.line, n.token.col) for n in walk(self.function) if n.kind == 'name' and n.attrs.get('binding') in read]
+        here = (node.token.line, node.token.col)
+        later = [at for at in reads if at > here] or reads  # else a loop comes back to it
+        raise Fault('E230', f"Closure {name} is used after its arena {space} was reset", node.token,
+                    f"{name} is used after the reset on line {min(later)[0]}." if later else '')
+
+    def reset(self, arena, active, node):
+        """E230 for a closure that outlives this reset of its arena. An environment
+        pointer owns nothing, so liveness decides for it; pending cleanup does for owners."""
+        if not self.types.any: return
+        attrs = self.statement.attrs
+        for identity in sorted({*attrs['live_after'], *attrs['deferred_live']} - {arena}):
+            if any(root >= 0 and arena in self.info[root].get('arena_roots', ()) and self.types.pointer(self.info[root]['type'])
+                   for root in effective_live(self.ir, [identity])):
+                self.stale(identity, arena, node)
+        for owner in sorted(owner for owner in active if owner >= 0):
+            if arena in self.info[owner].get('arena_roots', ()) and self.types.closure(self.info[owner]['type']):
+                self.stale(owner, arena, node)
 
     def release(self, identity, active, node):
         if identity >= 0 and identity in active and self.info[identity]['type'].name in {'Arena', 'NativeAllocator'}:
@@ -1066,7 +1151,9 @@ class ArenaCleanupVerifier:
         if node.kind == 'call' and node.attrs.get('replaced_arena_roots'):
             self.replace(node, active)
         if node.kind == 'call' and node.children[0].value == 'arena_reset':
-            self.invalidate(node.children[1].children[0].attrs['binding'], active, node)
+            arena = node.children[1].children[0].attrs['binding']
+            self.reset(arena, active, node)
+            self.invalidate(arena, active, node)
         roots = node.attrs.get('arena_value_roots')
         if roots:
             identity = -id(node)
@@ -1092,6 +1179,7 @@ class ArenaCleanupVerifier:
             if node.kind == 'drop':
                 self.release(node.attrs['binding'], active, node)
                 continue
+            self.statement = node
             for child in node.children: self.expression(child, active)
             if node.kind == 'assign' and node.attrs.get('replaces_owner'):
                 self.replace(node, active)
@@ -1135,6 +1223,7 @@ class ArenaCleanupVerifier:
 
     def run(self):
         for fn in self.ir.functions.values():
+            self.function = fn
             params = {p.attrs['binding'] for p in fn.attrs['params'] if not p.attrs['mutable'] and not p.attrs.get('readonly') and owns(p.attrs['type'], self.ir.records)}
             self.block(fn.children, params.copy(), params)
 

@@ -2175,17 +2175,22 @@ are checked once and compile unchanged.
   or an argument. A function type is not a generic argument, a field of generic
   data or the element type of `buffer_reserve` (E130); a record with an `own fn`
   field is.
-- Origin: a local's origin is every arena named in its initialiser (the
-  `closure_in` arena, or an `Arena` argument of the call that returned it) and
-  the origins of the locals named there, so it follows a closure into a record,
-  a payload or an element and out again; an assignment or a `mut` argument adds
-  to it. A call through it after `arena_reset` of an origin, or passing it to a
-  function then, in source order within the function, is E230.
-
-Not yet enforced: E230 across branches and loops is approximated by source
-order, and an arena moved or destroyed (rather than reset) is not tracked;
-the environment is an arena-rooted buffer, so arena provenance (reset and
-destruction with live dependent owners) still rejects a dangling environment.
+- Origin: a closure depends on the arena of its `closure_in`. Arena provenance
+  follows it like any storage in an arena: through calls, records, payloads,
+  arrays, buffers, `try` and `catch`, patterns, `mut` parameters and the
+  captures of another closure. The arena is destroyed after the last use of
+  every closure that depends on it, not at its own last use.
+- E230: an `arena_reset` while a closure in the arena is still used on some path
+  after it; returning a closure in an arena of the function, also inside another
+  value; and storing one in a place that outlives the arena. The diagnostic is at
+  the reset, the return or the store, and after a reset its help names the line
+  of the later use. A reset with no later use is valid, so an arena can be filled
+  again, also in a loop.
+- A closure that owns a capture or has a non-scalar parameter or result has an
+  environment to destroy, so its own cleanup counts as a use: resetting the arena
+  on a path that leaves the function before the closure is called is E230 for it.
+- What a place held stays counted: after `h.f = g`, `h` depends on the arenas of
+  both the old and the new closure.
 
 ## Concrete generic data
 

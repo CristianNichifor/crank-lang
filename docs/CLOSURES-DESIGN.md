@@ -173,6 +173,9 @@ is lowered to the record
 - The environment buffer is dropped when `closure_make_n` returns; its bytes
   stay in the arena until `arena_reset`, which E230 orders after every call.
   Nothing needs dropping because no capture owns anything.
+- `arena_provenance.py` gives an `EnvPtr` the same storage leaf as a buffer, so
+  it follows the arena through calls and containers and keeps the arena alive to
+  the last use; as the pointer owns nothing, liveness decides at a reset.
 
 Signatures with a non-scalar parameter, result or capture keep the enum of
 environment buffers above: an owning capture needs a drop the code word cannot
