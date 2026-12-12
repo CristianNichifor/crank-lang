@@ -94,6 +94,7 @@ See the [quickstart](docs/MVP-QUICKSTART.md) and
 - [Emitted-C reuse and its limits](docs/EMITTED-C-REUSE.md)
 - [Function effect reports](docs/function-effects.md)
 - [Graph analyzer application](applications/graph_analyzer/README.md)
+- [Log summary application](applications/log_summary/README.md)
 - [Self-hosted lexer slice](docs/SELFHOST-LEXER.md)
 - [Bounded self-hosted parser](docs/SELFHOST-PARSER.md)
 - [Contributing](CONTRIBUTING.md)

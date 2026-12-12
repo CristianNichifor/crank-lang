@@ -1,0 +1,90 @@
+module applications.log_summary.lines
+
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+
+const NEWLINE: u8 = 10
+
+pub error Error {
+    include fs.Error,
+    include io.Error,
+    OutOfMemory = "out of memory",
+}
+
+pub trait Source {
+    // Reads at most into.len bytes; 0 means the end.
+    fn fill(self: mut Self, into: mut []u8) -> Error!usize
+}
+
+impl Source for core_host.Stream {
+    fn fill(self: mut core_host.Stream, into: mut []u8) -> Error!usize { return try io.read(self, mut into) }
+}
+
+impl Source for core_host.File {
+    fn fill(self: mut core_host.File, into: mut []u8) -> Error!usize { return try fs.read(mut self, mut into) }
+}
+
+// Lines of a source, held one chunk at a time. A line that does not fit the
+// chunk with its newline is skipped.
+pub type Reader {
+    chunk: Buffer(u8),
+    start: usize,
+    end: usize,
+    skipping: bool,
+    ended: bool,
+}
+
+// A line is a range of reader.chunk, valid until the next call.
+pub enum Next {
+    Line { start: usize, end: usize },
+    TooLong,
+    End,
+}
+
+pub fn reader(capacity: usize) -> Error!Reader {
+    let chunk = buffer_fill(capacity, 0 as u8) catch |_e| { return fail(Error.OutOfMemory()) }
+    return Reader { chunk: move chunk, start: 0, end: 0, skipping: false, ended: false }
+}
+
+fn keep_unread(r: mut Reader) {
+    mut to: usize = 0
+    mut from = r.start
+    while from < r.end {
+        r.chunk[to] = r.chunk[from]
+        to += 1
+        from += 1
+    }
+    r.start = 0
+    r.end = to
+}
+
+fn take_line(r: mut Reader, end: usize, rest: usize) -> Next {
+    let start = r.start
+    let skipped = r.skipping
+    r.start = rest
+    r.skipping = false
+    if skipped { return Next.TooLong() }
+    return Next.Line { start: start, end: end }
+}
+
+pub fn next_line(comptime S: Type, r: mut Reader, source: mut S) -> Error!Next where S: Source {
+    mut at = r.start
+    while !r.ended {
+        while at < r.end and r.chunk[at] != NEWLINE { at += 1 }
+        if at < r.end { return take_line(mut r, at, at + 1) }
+        if r.end - r.start == r.chunk.len {
+            r.skipping = true
+            r.start = r.end
+        }
+        keep_unread(mut r)
+        at = r.end
+        let got = try Source.fill(mut source, mut r.chunk[r.end..r.chunk.len])
+        r.end += got
+        r.ended = got == 0
+    }
+    // What is left has no newline.
+    let end = r.end
+    if r.start == end and !r.skipping { return Next.End() }
+    return take_line(mut r, end, end)
+}
