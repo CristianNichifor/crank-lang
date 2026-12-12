@@ -2852,10 +2852,11 @@ class Checker:
         place = n
         while place.kind in {"index", "slice", "member"}:
             base = place.children[0]
-            if (place.kind in {"index", "slice"} and base.kind == "member"
-                    and self.view_record(base.children[0].attrs.get("resolved"))):
-                field = next(f for f in self.records[base.children[0].attrs["resolved"].name].children if f.value == base.value)
-                if not field.attrs["mutable"]: self.fail("E245", f"View field {base.value} is read-only; declare it mut []T", n)
+            if place.kind == "member" and self.view_record(base.attrs.get("resolved")):
+                # Also the field as a whole: f(mut r.data) and for mut x in r.data write through it.
+                field = next(f for f in self.records[base.attrs["resolved"].name].children if f.value == place.value)
+                if field.attrs["type"].name == "slice" and not field.attrs["mutable"]:
+                    self.fail("E245", f"View field {place.value} is read-only; declare it mut []T", n)
             place = base
         root = self.root(n)
         self.unfrozen(root, n, "changed")
@@ -3003,11 +3004,11 @@ class Checker:
             # is replaced with its old owner destroyed first (see below).
             field = left.kind == "member" and (self.plain_value(ty) or owns(ty, self.records))
             self.check_projection(left, ty, owning_ok=field)
+            if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
+                self.fail("E245", f"View field {left.value} is fixed at construction", left)
             self.mutable(left, owning_ok=field)
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
-            if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
-                self.fail("E245", f"View field {left.value} is fixed at construction", left)
             if left.kind == "name" and self.view_record(ty):
                 binding = self.lookup(left.value, left)
                 if not self.view_sources(right) <= binding.view_sources:
