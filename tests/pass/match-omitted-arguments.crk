@@ -1,0 +1,75 @@
+// Arms of a generic enum take their type arguments from the matched value.
+enum Maybe(comptime T: Type) { None, Some(T) }
+enum Either(comptime A: Type, comptime B: Type) { Left(A), Right(B) }
+enum Op { Neg, Not }
+
+fn plain(value: Maybe(i32)) -> i32 {
+    match value {
+        Maybe.None { return -1 }
+        Maybe.Some(v) { return v }
+    }
+}
+// The explicit form stays valid and mixes with the short one.
+fn mixed(value: Maybe(i32)) -> i32 {
+    match value {
+        Maybe(i32).Some(v) { return v + 1 }
+        Maybe.None { return 0 }
+    }
+}
+fn both(value: Either(i32, bool)) -> i32 {
+    match value {
+        Either.Left(v) { return v }
+        Either.Right(flag) { if flag { return 1 } return 0 }
+    }
+}
+fn nested(value: Maybe(Maybe(i32))) -> i32 {
+    match value {
+        Maybe.Some(Maybe.Some(v)) { return v }
+        Maybe.Some(Maybe.None) { return -2 }
+        Maybe.None { return -3 }
+    }
+}
+fn operator(value: Either(Op, i32)) -> i32 {
+    match value {
+        Either.Left(Op.Neg) { return 5 }
+        _ { return 6 }
+    }
+}
+fn length(value: ref Maybe(Buffer(i32))) -> usize {
+    match borrow value {
+        Maybe.None { return 0 }
+        Maybe.Some(items) { return items.len }
+    }
+}
+// Inside a generic function the arguments stay symbolic.
+fn pick(comptime T: Type, value: Maybe(T), fallback: T) -> T {
+    match move value {
+        Maybe.None { return move fallback }
+        Maybe.Some(inner) { return move inner }
+    }
+}
+fn zeros(count: usize) -> !Buffer(i32) { return buffer(i32, count) }
+fn owned() -> !usize {
+    let some = Maybe(Buffer(i32)).Some(try zeros(3))
+    let none = Maybe(Buffer(i32)).None()
+    let seen = length(some) + length(none)
+    let first = pick(Buffer(i32), move some, try zeros(5))
+    let second = pick(Buffer(i32), move none, try zeros(7))
+    return seen * 100 + first.len * 10 + second.len
+}
+fn probe() -> i32 {
+    assert_eq(plain(Maybe(i32).Some(4)), 4)
+    assert_eq(plain(Maybe(i32).None()), -1)
+    assert_eq(mixed(Maybe(i32).Some(4)), 5)
+    assert_eq(both(Either(i32, bool).Left(9)) + both(Either(i32, bool).Right(true)), 10)
+    assert_eq(nested(Maybe(Maybe(i32)).Some(Maybe(i32).Some(8))), 8)
+    assert_eq(nested(Maybe(Maybe(i32)).Some(Maybe(i32).None())), -2)
+    assert_eq(nested(Maybe(Maybe(i32)).None()), -3)
+    assert_eq(operator(Either(Op, i32).Left(Op.Neg())) * 10 + operator(Either(Op, i32).Left(Op.Not())), 56)
+    assert_eq(pick(i32, Maybe(i32).None(), 12), 12)
+    let total = owned() catch 0
+    assert_eq(live_allocations(), 0)
+    return total as i32
+}
+fn main() { print(probe()) }
+test "omitted type arguments follow the scrutinee" { assert_eq(probe(), 337) }

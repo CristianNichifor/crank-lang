@@ -2909,8 +2909,17 @@ class Checker:
             variants = {v.value:(i+1,v.attrs["type"]) for i,v in enumerate(declaration.children)}
             seen = set()
             for arm in n.attrs["arms"]:
+                if "enum_type" not in arm.attrs and arm.attrs["enum"] in self.data.templates:
+                    # Omitted type arguments: the arm takes the scrutinee's type.
+                    template = self.data.templates[arm.attrs["enum"]]
+                    if not self.data.is_application_of(ty, template.value):
+                        owner = re.sub(r"\bm\d+__", "", self.data.source_name(template))
+                        self.fail("E190", f"Match arm names {owner}, but the matched value has type {self.type_display(ty)}", arm)
+                    arm.attrs["enum"] = ty.name
+                    if ty.args: arm.attrs["enum_type"] = ty
                 arm_type = self.resolve_data_type(arm.attrs.get("enum_type", Ty(arm.attrs["enum"])), arm)
-                if arm_type != ty or arm.value not in variants: self.fail("E190", f"Unknown variant {arm.attrs['enum']}.{arm.value} for {ty}",arm)
+                if arm_type != ty or arm.value not in variants:
+                    self.fail("E190", f"Unknown variant {self.type_display(arm_type)}.{arm.value} for {self.type_display(ty)}",arm)
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]

@@ -442,7 +442,7 @@ Wasm. A program without a `distinct` declaration is unchanged.
 
 An enum declares one or more distinct variants, each with no payload or one typed
 payload. Use a record payload to group fields; use another enum payload and a nested
-match for further variant selection. Enum declarations have no generic parameters.
+match for further variant selection. Generic enums are described under generic data.
 Payloads must have runtime value types: slices, `void`, and `Type` cannot be stored.
 Value-recursive layouts, including cycles through records and arrays, are rejected.
 
@@ -1708,7 +1708,7 @@ destruction with live dependent owners) still rejects a dangling environment.
 
 ## Concrete generic data
 
-Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the concrete enum. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
+Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
 Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. Arrays and error unions may appear in fields, but raw arrays, errors, slices, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
 Generic functions may use their Type parameters in data applications in signatures,
@@ -1794,6 +1794,14 @@ Exclusive destination/source overlap is rejected even for empty append. Clear
 retains capacity. Consuming finish is non-fallible: transfer nonempty backing into
 prefix-limited Buffer(u8), or release reserved-empty backing and return canonical
 empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.
+
+## Optional values
+
+`core:option` exports `enum Option(comptime T: Type) { None, Some(T) }`, the one
+optional value shared by libraries. `is_some(T, ref value)` tests it without
+consuming it. `unwrap_or(T, value, fallback)` returns the payload or `fallback`
+and drops the other once. `T` follows the generic data rules, so a reference or
+slice payload is rejected. `core.map.find` returns `Option(V)` for copyable `V`.
 
 ## UTF-8 library boundary
 
