@@ -98,10 +98,10 @@ def explicit_division(helper, op, type_name):
     ty = numeric_type(type_name)
     w = helper.params[0]
     code = _trap(local_get(1) + _op(f"{w}.eqz"))
-    if ty.signed and op == "/":
+    if ty.signed and op == "/" and ty.bits >= 32:  # a narrow division checks its own result
         code += _trap(_compare_const(w, "eq", 0, ty.bounds.lower)
                       + _compare_const(w, "eq", 1, -1) + _op("i32.and"))
-    return Helper(helper.params, helper.result, (), code + helper.code)
+    return Helper(helper.params, helper.result, helper.locals, code + helper.code)
 
 
 def _op(name):
@@ -143,13 +143,22 @@ def _compare_const(ty, op, index, value):
     return local_get(index) + _c(value, ty) + _op(f"{ty}.{op}")
 
 
+def outside(ty, index):
+    """Whether an exact i32 result in a local lies outside a type narrower than 32 bits.
+
+    An unsigned difference below zero, and a u16 product above 2**31, compare as large unsigned values."""
+    if ty.signed:
+        return local_get(index) + _op(f"i32.extend{ty.bits}_s") + local_get(index) + _op("i32.ne")
+    return _compare_const("i32", "gt_u", index, ty.bounds.upper - 1)
+
+
 def _checked_left_shift(ty, count, lhs, result):
     """Consume the left operand on the stack and leave the checked result."""
     w = _type(ty)
     code = count + _op(f"{w}.shl") + local_set(result)
-    if ty.bits == 8:
-        # A u8 shift fits the i32 representation, but can exceed the u8 range.
-        bad = _compare_const(w, "gt_u", result, ty.bounds.upper - 1)
+    if ty.bits < 32:
+        # A narrow shift fits the i32 representation, but can leave the type's range.
+        bad = outside(ty, result)
     else:
         # Reversing with the matching signedness detects lost value or sign bits.
         suffix = "s" if ty.signed else "u"
@@ -170,7 +179,7 @@ def literal_shift(op, type_name, count, new_local):
     if count == 0:
         return b""
     result = new_local()
-    if ty.bits == 8:
+    if ty.bits < 32:
         return _checked_left_shift(ty, immediate, None, result)
     lhs = new_local()
     return local_tee(lhs) + _checked_left_shift(ty, immediate, lhs, result)
@@ -244,11 +253,10 @@ def arithmetic(op: str, type_name: str) -> Helper:
         bounds = checks[C.OVERFLOW].bounds
         if ty.bits == 64 or (ty.bits == 32 and op != "*"):
             return _wide_arithmetic(op, ty)
-        if ty.bits == 8 and not ty.signed:
-            # Operands are at most 255, so i32 holds the exact result and a
-            # negative difference wraps far above the bound.
-            bad = (_binary(w, instruction) + local_tee(2)
-                   + _c(bounds.upper - 1, w) + _op("i32.gt_u"))
+        if ty.bits < 32:
+            # Operands of at most 16 bits leave the exact result in 32 bits.
+            bad = _binary(w, instruction) + local_set(2) + outside(ty, 2)
+            bad = bad.replace(local_set(2) + local_get(2), local_tee(2), 1)
             return Helper((w, w), w, (w,), _trap(bad) + local_get(2))
         extend = _op(f"i64.extend_i32_{suffix}")
         code = (local_get(0) + extend + local_get(1) + extend
@@ -265,6 +273,10 @@ def arithmetic(op: str, type_name: str) -> Helper:
         # requires. div_s also traps on MIN/-1 (DIVISION_MIN_NEG_ONE); rem_s
         # returns zero there, the plan's min_neg_one_result.
         instruction = ("div" if op == "/" else "rem") + "_" + suffix
+        if C.DIVISION_MIN_NEG_ONE in checks and ty.bits < 32:
+            # -128 / -1 is 128, which the i32 division returns without a trap.
+            bad = _binary(w, instruction) + local_tee(2) + _c(ty.bounds.upper, w) + _op("i32.eq")
+            return Helper((w, w), w, (w,), _trap(bad) + local_get(2))
     else:
         instruction = {"&": "and", "|": "or", "^": "xor"}[op]
     return _plain((w, w), w, _op(f"{w}.{instruction}"))

@@ -682,6 +682,7 @@ class _Rewriter:
             value = Node("name", token, name)
             arguments.append(Node("prefix", token, "move", [value]) if mode == "move" else value)
         node.children = [Node("name", node.children[0].token, f"closure_make_{number}"), *arguments]
+        node.attrs["names_function"] = f"closure_body_{number}"
         node.attrs.pop("escaping_id", None)
 
     def two_word_creation(self, ty, enum, env, captures, number):
@@ -731,6 +732,7 @@ class _Rewriter:
                 target = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
         node.children = [Node("name", head.token, target),
                          Node("name", head.token, head.value), *node.children[1:]]
+        node.attrs["supplied"] = "value"
         node.attrs.pop("escaping_id", None)
 
     def emit_enums(self):

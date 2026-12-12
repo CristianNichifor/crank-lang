@@ -1,0 +1,3 @@
+// expect: R002
+fn narrow(value: i32) -> i16 { return value as i16 }
+fn main() { print(narrow(32768)) }

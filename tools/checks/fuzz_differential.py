@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
-RECORD = 'type Rec { x: i32, y: i64, z: u8 }'
+RECORD = 'type Rec { x: i32, y: i64, z: u8, a: i8, b: i16, c: u16 }'
 ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
 # A fallible helper (fail/try) and its caller, called from main through catch.
 FALLIBLE = '''fn check(value: i32, limit: i32) -> !i32 {
@@ -37,13 +37,14 @@ fn checked_pair(a: i32, b: i32) -> !i64 {
     let second = try check(b, first)
     return (first as i64) + (second as i64)
 }'''
-FIELDS = {'x': 'i32', 'y': 'i64', 'z': 'u8'}
+FIELDS = {'x': 'i32', 'y': 'i64', 'z': 'u8', 'a': 'i8', 'b': 'i16', 'c': 'u16'}
 ARRAY_LEN = 4
 # The types programs compute in, with operand masks that keep checked arithmetic
 # in range: sums and differences under the first mask, and products under the
 # second, cannot overflow, so most programs run to the end. The order is part of
 # what a seed means.
-MASKS = {'i32': (0xFFFF, 0x7FFF), 'i64': (0xFFFFFFF, 0x7FFFFFFF), 'u8': (63, 15), 'u64': (0xFFFFFFF, 0x7FFFFFFF)}
+MASKS = {'i32': (0xFFFF, 0x7FFF), 'i64': (0xFFFFFFF, 0x7FFFFFFF), 'u8': (63, 15), 'u64': (0xFFFFFFF, 0x7FFFFFFF),
+         'i8': (63, 7), 'i16': (0x3FFF, 127), 'u16': (0x7FFF, 255)}
 INTS = tuple(MASKS)
 SAFE = 0.96  # chance that an arithmetic, cast, shift or index site is bounded
 
@@ -144,7 +145,7 @@ class Gen:
             call = (f'check({self.expr(env, "i32", depth - 1)}, {self.expr(env, "i32", depth - 1)})' if ty == 'i32'
                     else f'checked_pair({self.expr(env, "i32", depth - 1)}, {self.expr(env, "i32", depth - 1)})')
             return f'({call} catch {self.literal(ty)})'
-        if kind == 'neg' and ty in ('i32', 'i64'):
+        if kind == 'neg' and INTEGER_TYPES[ty].signed:
             return f'-({self.operand(env, ty, depth - 1)})'
         return self.expr(env, ty, 0)
 
@@ -203,7 +204,7 @@ class Gen:
 
     def block(self, env, mutable, budget, depth, indent):
         """Return statement lines; env/mutable are copied so scopes stay lexical."""
-        env, mutable = dict(env), set(mutable)
+        env, mutable = dict(env), dict(mutable)
         lines = []
         pad = '    ' * indent
         r = self.rng
@@ -217,7 +218,7 @@ class Gen:
                 lines.append(f'{pad}{keyword} {name}: {ty} = {self.expr(env, ty, 3)}')
                 env[name] = ty
                 if keyword == 'mut':
-                    mutable.add(name)
+                    mutable[name] = None
             elif kind == 'assign':
                 targets = [n for n in mutable if env[n] in INTS + ('bool',)]
                 if not targets:
@@ -256,7 +257,7 @@ class Gen:
                 lines.append(f'{pad}for {"mut " if mutating else ""}{item} in {source} {{')
                 inner = {k: v for k, v in env.items() if not (mutating and k == source)}
                 inner[item] = 'i32'
-                inner_mut = (mutable - {source}) | ({item} if mutating else set())
+                inner_mut = {n: None for n in mutable if n != source} | ({item: None} if mutating else {})
                 lines += self.block(inner, inner_mut, 2, depth - 1, indent + 1)
                 lines.append(f'{pad}}}')
             elif kind == 'field':
@@ -315,10 +316,10 @@ class Gen:
         name = f'h{index}'
         lines = [f'fn {name}({signature}) -> {ret} {{']
         body_env = dict(env)
-        mutable = set()
+        mutable = {}  # ordered: r.choice must not depend on the hash seed
         if r.random() < 0.5:
             body_env['acc'] = ret
-            mutable.add('acc')
+            mutable['acc'] = None
             lines.append(f'    mut acc: {ret} = {self.expr(env, ret, 1)}')
         lines += self.block(body_env, mutable, 5, 2, 1)
         lines.append(f'    return {self.expr(body_env | self._visible(lines, body_env), ret, 2)}')
@@ -351,13 +352,13 @@ class Gen:
         out = [RECORD, ENUM, FALLIBLE]
         for index in range(r.randint(1, 4)):
             out += self.helper(index)
-        env, mutable = {}, set()
+        env, mutable = {}, {}
         main = ['fn main() {']
         main.append(f'    mut rec = {self.record(env, 1)}')
         main.append(f'    mut arr = {self.array(env, 1)}')
         main.append(f'    let fixed = {self.array(env, 1)}')
         env.update(rec='Rec', arr='arr', fixed='arr')
-        mutable.update(('rec', 'arr'))
+        mutable.update(rec=None, arr=None)
         for _ in range(r.randint(3, 7)):
             body = self.block(env, mutable, 3, 2, 1)
             main += body
@@ -370,13 +371,13 @@ class Gen:
                     else:
                         env[name] = parts[2]
                         if parts[0] == 'mut':
-                            mutable.add(name)
+                            mutable[name] = None
             ty = r.choice(INTS + ('bool',))
             main.append(f'    print({self.operand(env, ty, 3) if ty != "bool" else self.expr(env, ty, 3)})')
         traits, calls = self.trait_pair()
         out += traits
         main += calls
-        main.append('    print(rec.x) print(rec.y) print(rec.z)')
+        main.append('    print(rec.x) print(rec.y) print(rec.z) print(rec.a) print(rec.b) print(rec.c)')
         main.append('    for item in arr { print(item) }')
         main.append('}')
         return '\n'.join(out + main) + '\n'

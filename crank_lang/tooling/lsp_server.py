@@ -489,7 +489,10 @@ class Server:
         try:
             program = loader.discover(path)
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
-            _, found = loader.check(program, index_sink=index)
+            checker, found = loader.check(program, index_sink=index)
+            if loader.permissions is not None and not found:
+                from crank_lang.ir.ir import lower
+                lower(checker)  # The permission check runs on the lowered program.
         except Fault as fault:
             found = [fault.diagnostic]
         except RecursionError:
@@ -1197,6 +1200,12 @@ class Server:
                                "params": {"uri": uri_from_path(target), "diagnostics": []}})
                 return None
             self.publish(path)
+        elif method == "workspace/didChangeWatchedFiles":
+            # An edited crank.toml changes what every open file may import and use.
+            if any(path_from_uri(change["uri"]).lower().endswith("crank.toml") for change in params["changes"]):
+                self.analyses.clear()
+                self.scanned.clear()
+                for path in list(self.documents): self.publish(path)
         return None
 
 

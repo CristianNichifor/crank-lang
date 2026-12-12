@@ -1,0 +1,122 @@
+"""The [permissions] table of crank.toml: what each library of a program may touch.
+
+Rules 2 and 3 of docs/design/enforced-effects-design.md. The table is read from
+the nearest crank.toml at or above the entry file, the one that names the
+collections. The check runs once, on the lowered program, so every backend
+reports the same error, and it fails closed: whatever the analysis has no entry
+for is refused.
+"""
+from dataclasses import dataclass
+import difflib
+import re
+
+from crank_lang.frontend.frontend import Fault, Token
+
+SECTION = "permissions"
+# Every table that the compiler reads from crank.toml.
+TABLES = ("collections", SECTION)
+
+
+@dataclass(frozen=True)
+class Permissions:
+    """One table together with the directories that decide which library owns a file."""
+    config: str
+    limits: tuple[tuple[str, tuple[str, ...]], ...]
+    roots: tuple[tuple[str, str], ...]
+
+    @property
+    def identity(self):
+        """Everything a cached result of the check depends on."""
+        return repr((self.config, self.limits, self.roots))
+
+
+def _place(config, lines, at):
+    """The token of a line number, or of the first line that names at as a table or, below [permissions], as a key."""
+    if at is None: return None
+    if not isinstance(at, int):
+        name = re.escape(at)
+        head = next((i for i, line in enumerate(lines) if re.match(r"\s*\[+\s*permissions\b", line)), 0)
+        keys = [i for i in range(head, len(lines)) if re.match(rf"""\s*["']?{name}["']?\s*=""", lines[i])]
+        tables = [i for i, line in enumerate(lines) if re.match(rf"""\s*\[+\s*["']?{name}\b""", line)]
+        at = (keys + tables if at not in TABLES else tables + keys or [0])[:1]
+        at = at[0] + 1 if at else 1
+    line = lines[at - 1] if 0 < at <= len(lines) else ""
+    column = len(line) - len(line.lstrip())
+    return Token("id", line.strip(), 0, 0, at, column + 1, file=str(config))
+
+
+def read_config(config, raw=None):
+    """(lines, document) of a crank.toml, or ConfigError. raw replaces the bytes on disk."""
+    import tomllib
+    from crank_lang.frontend.modules import ConfigError
+    try: text = (config.read_bytes() if raw is None else raw).decode("utf-8")
+    except OSError as error:
+        raise ConfigError(f"{config} cannot be read: {error.strerror}", "Make it readable, or remove it.") from None
+    except UnicodeDecodeError as error: raise ConfigError(f"{config}: {error}", "Fix crank.toml.") from None
+    lines = text.split("\n")
+    try: return lines, tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        found = re.search(r"at line (\d+)", str(error))
+        raise ConfigError(f"{config}: {error}", "Fix crank.toml.",
+                          _place(config, lines, int(found[1]) if found else len(lines))) from None
+
+
+def parse_permissions(entry, config, raw=None, token=None):
+    """The table of config, the crank.toml that governs entry, or None without one; raw replaces the bytes on disk.
+    E414 for a bad table and for a table that nothing reads, because a misspelled [permissions] would limit nothing."""
+    from crank_lang.frontend.modules import COLLECTION_ROOTS, ConfigError, named_collections
+    from crank_lang.semantics.host_uses import NAMES
+
+    def bad(message, hint="Write one line per library, for example codec = [\"files\"].", at=None):
+        raise Fault("E414", f"{config}: {message}", _place(config, lines, at) or token, hint)
+
+    try: lines, document = read_config(config, raw)
+    except ConfigError as error: raise error.fault(token) from None
+    for name in document:
+        if name not in TABLES:
+            near = difflib.get_close_matches(name.lower(), TABLES, 1, 0.75)
+            bad(f"unknown table {name}", f"Write [{near[0]}]." if near else "The tables are " + " and ".join(f"[{t}]" for t in TABLES) + ".", name)
+    if SECTION not in document: return None
+    table = document[SECTION]
+    if not isinstance(table, dict): bad("[permissions] must map library names to lists", at=SECTION)
+    try: roots = named_collections(entry)
+    except ValueError as error: bad(str(error), "Fix the [collections] section of crank.toml or the --collection flags.", "collections")
+    limits = []
+    for library, allowed in table.items():
+        if library in COLLECTION_ROOTS:
+            bad(f"{library}: takes no permissions", "What base: and core: do counts for the code that calls them.", library)
+        if library not in roots:
+            bad(f"unknown library {library} in [permissions]", "Known libraries: " + ", ".join(sorted(roots)) + ".", library)
+        if not isinstance(allowed, list) or not all(type(name) is str for name in allowed):
+            bad(f"permissions of {library} must be a list of names", at=library)
+        for index, name in enumerate(allowed):
+            if name not in NAMES: bad(f"unknown permission {name!r} for {library}", "Known permissions: " + ", ".join(NAMES) + ".", library)
+            if name in allowed[:index]: bad(f"permission {name} is listed twice for {library}", at=library)
+        limits.append((library, tuple(sorted(allowed))))
+    return Permissions(str(config), tuple(sorted(limits)), tuple((name, str(root)) for name, root in roots.items()))
+
+
+def enforce(ir, permissions, libraries, *, testing=False):
+    """E410 when the code of a library reaches what its line does not allow."""
+    for _, _, fault in refusals(ir, permissions, libraries, testing=testing): raise fault
+
+
+def refusals(ir, permissions, libraries, *, testing=False):
+    """(library, use, E410) for every use that the table does not allow."""
+    from crank_lang.frontend.modules import PROJECT_COLLECTION
+    from crank_lang.semantics.host_uses import UNKNOWN, compute_library_uses, display_chain
+    limits = dict(permissions.limits)
+    for library, uses in compute_library_uses(ir, libraries).items():
+        if testing and library == PROJECT_COLLECTION: continue
+        allowed = limits.get(library)
+        for use, (chain, node) in uses.items():
+            if use in (allowed or ()): continue
+            path = " -> ".join(display_chain(ir, libraries, chain))
+            if use == UNKNOWN:
+                yield library, use, Fault("E410", f"{library} reaches {chain[-1]}, which the permission check does not know; call chain: {path}",
+                                          node.token, "No list can allow it. Remove the use, or the [permissions] table.")
+                continue
+            listed = ", ".join('"' + name + '"' for name in allowed or ())
+            line = f"{library} has no line" if allowed is None else f"{library} = [{listed}] is set"
+            yield library, use, Fault("E410", f"{library} uses {use}, which its permissions do not allow; call chain: {path}", node.token,
+                                      f'{line} in [permissions] of {permissions.config}. Add "{use}" there, or remove the call.')

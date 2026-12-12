@@ -1,0 +1,3 @@
+// expect: R002
+fn less(n: u8) { return print(n - 1) }
+fn main() { return less(0) }

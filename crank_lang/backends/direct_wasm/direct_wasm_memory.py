@@ -261,7 +261,8 @@ def call_cycle_functions(ir):
                 if id(item) in seen:
                     continue
                 seen.add(id(item))
-                if item.kind == "call" and item.children and item.children[0].value in ir.functions:
+                if (item.kind == "call" and "indirect" not in item.attrs and item.children
+                        and item.children[0].value in ir.functions):
                     targets.add(item.children[0].value)
                 pending.extend(item.children)
                 pending.extend(item.attrs.values())
@@ -2394,6 +2395,24 @@ class MemoryEmitter(FunctionEmitter):
         code += data + to + OP["i32.wrap_i64"] + OP["i32.add"] + data + start + OP["i32.wrap_i64"] + OP["i32.add"]
         return code + count + OP["i32.wrap_i64"] + memory_copy()
 
+    def store_word(self, n, view, position, value):
+        bytes_type, element = Ty("slice", Ty("u8")), value.attrs["resolved"]
+        row = INTEGER_TYPES[element.name]
+        width = const(row.bits // 8, "i64")
+        code, into = self.capture(self.borrow(view), bytes_type)
+        part, at = self.capture(self.expr(position), Ty("usize"))
+        code += part
+        part, word = self.capture(self.expr(value), element)
+        code += part
+        part, length = self.capture(self.length(local_get(into), bytes_type), Ty("usize"))
+        code += part
+        # A length never reaches 2**63, so length - width wraps only below width.
+        outside = local_get(length) + width + OP["i64.lt_u"]
+        outside += local_get(at) + local_get(length) + width + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
+        code += trap_if(outside, self.backend.trap(n, "R004", f"{row.bits // 8}-byte word is outside its bytes"))
+        code += self.data(local_get(into), bytes_type) + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"]
+        return code + local_get(word) + memory_op(row.wasm_store)
+
     def grow_buffer(self, n, destination, count):
         ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
         code, address = self.reuse(self.place(destination), Ty("u32"))
@@ -2732,6 +2751,8 @@ class MemoryEmitter(FunctionEmitter):
             return self.swap_buffer_slots(n, args[0].children[0], args[1], args[2])
         if name == "bytes_move":
             return self.move_bytes(n, args[0].children[0], args[1:])
+        if name == "store_le":
+            return self.store_word(n, args[0].children[0], *args[2:])
         if name == "buffer_grow":
             return self.grow_buffer(n, args[0].children[0], args[1])
         if name == "buffer_append":

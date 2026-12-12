@@ -99,10 +99,14 @@ only in a mutable call argument; `move` only in ownership-transfer positions.
 
 Signatures and fields are typed; locals infer. Numeric literal types follow their
 expected concrete type; without one a byte literal is a `u8`, also beside a plain
-number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit. Fields/bindings
+number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit (Integer types). Fields/bindings
 cannot have `void` or runtime `Type` values. Value-recursive record and enum layouts are
 rejected. All non-void functions require a syntactically provable return; loops are
-handled conservatively. `!void` functions may return without a payload.
+handled conservatively. `!void` functions may return without a payload. `return f()` with a void `f()` is
+`f()` and then a bare `return`, in a function or closure whose result is `void`,
+`!void` or `E!void`; elsewhere it is E103. `f` is called before deferred calls run
+and owners are released. A fallible `f()` needs `try` or `catch` when the result is
+`void` (E103).
 
 `comptime T: Type` and bounded `comptime N: usize` arguments are checked
 symbolically, then specialized into concrete functions in typed IR and checked
@@ -112,6 +116,53 @@ even in unused definitions. Genuinely type-dependent operations, buffer eligibil
 and ownership/origins are checked after substitution, before backend emission. Compile-time parameters precede runtime parameters, are immutable, and
 cannot be shadowed. Integer parameters may also be read as runtime `usize` values;
 concrete IR replaces those reads with constants. They are erased from the call ABI.
+
+### Integer types
+
+`i8`, `i16`, `i32` and `i64` are signed, `u8`, `u16`, `u32`, `u64` and `usize`
+unsigned; `usize` has 64 bits on every target. All follow the same rules:
+
+- Arithmetic has the width of its operands. Nothing is promoted: both operands
+  have one type (E103 otherwise), also across widths and signs, and a result
+  outside that type traps R002, as 100 + 100 does in `i8` and `-128 / -1`.
+- A literal takes the type it meets, and one outside its range is E103.
+- `x as T` keeps the value or traps R002.
+- A shift count has the type of the value and must be below its width (R005).
+  `<<` traps R002 when the result does not fit; `>>` keeps the sign of a signed value.
+- Constants compute in the same width (E706), `match` is complete when its arms
+  cover the range of the type, and any integer type may index (a negative index
+  traps R004) or count a range loop.
+- A value is stored in its width, aligned to its width, in records, arrays,
+  buffers and enum payloads: `{ i8, i16, u8, u16, i32 }` takes 12 bytes.
+
+Not yet for `i8`, `i16`, `u16`: parameters and results of C functions (E210;
+fields of an `extern "C" type` work), and `core:parse` and `core:sort`.
+
+### Integer functions
+
+The `int.*` functions need no import and take every integer type. `T` is the type
+of the operands, which must agree (E103), and N its width in bits.
+
+| Function | Result | Trap |
+| --- | --- | --- |
+| `int.wrapping_add`, `_sub`, `_mul(a, b)` | the low N bits of the exact result | never |
+| `int.wrapping_shift_left(a, count)` | `a << count`, dropping the bits shifted out | R005 unless `0 <= count < N` |
+| `int.saturating_add`, `_sub`, `_mul(a, b)` | the exact result, clamped to the range of `T` | never |
+| `try int.checked_add`, `_sub`, `_mul(a, b)` | `!T`, failing with `integer overflow` | never |
+| `int.floor_div`, `int.floor_rem(a, b)` | rounds down; the remainder has the sign of `b` | R005 for `b == 0`; R002 for the lowest value `floor_div` -1 |
+| `int.rotate_left`, `int.rotate_right(a, count)` | rotation of the N bits | R005 unless `0 <= count < N` |
+| `int.count_ones`, `int.leading_zeros`, `int.trailing_zeros(a)` | a count as a `T`; N zeros for `a == 0` | never |
+| `int.byte_swap(a)` | the bytes reversed; E380 for `i8` and `u8` | never |
+| `int.truncate(To, a)` | the low bits of `a` as a `To` | never |
+| `int.min_value(T)`, `int.max_value(T)` | constants | never |
+| `int.add_carry(a, b, carry)` | `{ value: T, carry: bool }`; `u32` and `u64` only | never |
+| `int.mul_wide(a, b)` | `{ low: T, high: T }`; `u32` and `u64` only | never |
+
+Counts are at the width of the type: `int.leading_zeros` of a `u16` 1 is 15. A
+literal count or divisor that always traps is E382. `int.truncate` is the only
+conversion that drops bits: `int.truncate(u8, word)` of 0x1234 is 0x34, and an
+`i16` -1 truncated to `u16` is 65535. `To` must not be wider than the type of `a`
+(E380), since `as` already widens. Another type is E380.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
@@ -333,14 +384,14 @@ read-only `str` parameter.
 
 ### Hash primitives
 
-Four intrinsics exist for hashing and are the only integer operations that
-do not trap on overflow. `wrapping_add(a: u64, b: u64) -> u64` and
-`wrapping_mul(a: u64, b: u64) -> u64` compute modulo 2^64.
+Four intrinsics exist for hashing. `wrapping_add(a: T, b: T) -> T` takes any
+integer type and keeps the low bits of the sum at its width;
+`wrapping_mul(a: u64, b: u64) -> u64` computes modulo 2^64.
 `load_u64_le(bytes: []u8, at: usize) -> u64` reads eight bytes at any
 alignment as a little-endian word and traps unless `at + 8 <= bytes.len`.
 `load_u32_le(bytes: []u8, at: usize) -> u32` reads four bytes the same way
 and traps unless `at + 4 <= bytes.len`.
-The operands are exactly `u64`, `[]u8` and `usize`; all four backends
+The other operands are exactly `u64`, `[]u8` and `usize`; all four backends
 agree on every result and trap.
 
 ### Byte search and moves
@@ -361,6 +412,13 @@ agree on every result and trap.
   unless `start <= end <= data.len` and `to + (end - start) <= data.len`, and
   then no byte has changed. It is the intrinsic `bytes_move`: `memmove` natively
   and one `memory.copy` on both Wasm backends.
+- `read_le(T, data, at)` and `read_be(T, data, at)` give the integer `T` of 16,
+  32 or 64 bits whose first byte is `data[at]`, least or most significant byte
+  first; `write_le(T, mut data, at, value)` and `write_be` store it. `at` may
+  have any alignment. Each has one bounds check and traps (R004) unless all its
+  bytes are inside `data`, and then no byte has changed. `i8` and `u8` are
+  E380: one byte is `data[at]`. They are the intrinsics `load_le(data, T, at)`
+  and `store_le(mut data, T, at, value)`, with `int.byte_swap` for `be`.
 
 ### Views (`core:views`)
 
@@ -1125,7 +1183,8 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
 
 - Operand type ranges (`value_range`, `exact`): a value lies inside its type,
   a completed checked cast or operation inside its result type, and a literal
-  is its own range. `+`, `-` and `*` whose mathematical range fits the result
+  is its own range. `a & b` lies between 0 and the highest value of a side that
+  is never negative, such as a literal mask. `+`, `-` and `*` whose mathematical range fits the result
   type run without overflow checks; a cast whose source range fits the target
   runs without a check.
 - Immutable locals keep the range of their initializer. A mutable local
@@ -1665,7 +1724,8 @@ once they take an allocator parameter. Both import forms may appear in one file 
 Malformed imports are E290, unknown collections E291, non-base modules E292,
 namespace conflicts and shadowing E293, and a namespace used as a value or an
 unbound namespace E294. Further roots are named with `--collection name=dir` or
-the `[collections]` table of `crank.toml`; an invalid table is E296. Enum
+the `[collections]` table of `crank.toml`; an invalid table is E296 (the
+`[permissions]` table beside it is in "Permissions per library"). Enum
 variants, match arms, record literals and type operands are qualified the same
 way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
 `pub(package)` are accepted as synonyms of `export` and `export(core)`;
@@ -1842,6 +1902,82 @@ Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
 `tests/pass/test-leaks.crk`, `tests/reject/test-try-*.crk`,
 `tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`, `tests/test_imported_tests.py`.
 
+## Permissions per library
+
+The nearest `crank.toml` at or above the entry file may limit what each library
+of a program touches:
+
+```toml
+[permissions]
+project = ["files", "output", "extern", "unsafe"]
+codec = []
+```
+
+| Name | Covers |
+| --- | --- |
+| `files` | `core:fs`, `core:dir` |
+| `input` | standard input |
+| `output` | standard output and error, `print` included |
+| `args`, `env` | `os.args`, `os.env` |
+| `clock` | reading the clock, also by `time.cancel_after` |
+| `extern` | any call into C and any native allocator |
+| `unsafe` | any `unsafe` block |
+
+- A library is a name of `[collections]`. The import decides what it owns:
+  `"codec:bits"` belongs to `codec`, also through a symbolic link, and a module
+  found beside its importer belongs to the library of the importer. `project` owns
+  the entry file and what it imports that way or with `project:`. `base:` and
+  `core:` take no line: what they do counts for the code that calls them.
+- A module without a certain owner is E414: one that two libraries import as
+  theirs, or a file below the directory of one library that is imported as part of
+  another or of `project`.
+- **With the table, every library is limited, `project` included.** A missing line
+  is an empty list. Without the table nothing is limited.
+- A library uses everything its reachable code can reach through the functions it
+  names: a call, a spawned task, a function value, a C callback or a closure it
+  writes, and the `Drop` body of a value it may destroy. More than its list allows
+  is **E410**, with the call chain.
+- A call that a library makes through a parameter (a `ref fn`, `fn` or `own fn`
+  value, or a trait method or `Drop` body of a type parameter) counts for the code
+  that supplied the closure, the function or the type, not for the library.
+- Reachable means from `main`, an export, a C callback or a test. A branch that
+  never runs counts. Code that only tests reach does not count for `project`, and
+  `crank test` does not limit `project` at all; libraries stay limited.
+- A bad table is **E414**: an unknown permission or library, a line for `base` or
+  `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
+  readable file or is spelled in another case (`Crank.toml`). So is a
+  table other than `[collections]` and `[permissions]`, because a misspelled
+  `[permission]` would limit nothing. `process`, `network` and `random` do not
+  exist yet, so they are unknown permissions.
+- The check runs once, on the lowered program: the four backends report the same
+  error, and an accepted program has the same output bytes as without the table.
+  An edited table is a new input of the incremental sessions and of the language
+  server.
+- `crank fix permissions ENTRY...` writes the table that the programs need today
+  into their `crank.toml`, next to the entry file when there is none, with a line
+  for every library. It never changes an existing table and takes `--check` and
+  `--diff`.
+
+**The check fails closed.** What it cannot follow is refused, never allowed: a
+builtin or a syntax form it has no entry for is E410 under every list. Where it
+cannot tell whether a library or its caller made a choice, both answer for it, so
+it may refuse a library that only forwards: a generic library function that passes
+`Box(T)`, or `T` beside another type, to a second generic function answers for what
+the methods of `T` do, and so does a generic function with a `ref fn` parameter
+that passes `T` on.
+
+**What it cannot promise.**
+
+- `extern`: C can do anything, even at load time without a call. The list says
+  that C is used, never what it does.
+- `unsafe`: a wrong pointer can break any rule, this one included. The strong
+  promise holds only when no list contains `extern` or `unsafe`.
+- Hard links: two names of one file are two modules, each with the owner that its
+  import gives it.
+- Which file: `files` is yes or no. The token a library receives limits where.
+- Resources and secrets: a library with `[]` can still loop forever, trap, use
+  memory or return a secret. A bug in the compiler or in `core:` stays a bug.
+
 ## Experimental direct-Wasm stages 1–5
 
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
@@ -1929,8 +2065,9 @@ its ordinary parameters. Context frames use the same wasm32 storage layouts.
 scoped storage. Calls select the nearest matching context; deferred calls preserve
 the context bindings at their declaration. Context pointers cannot escape through
 public exports or borrowed returns.
-Storage follows the shared wasm32 layout plans; bool/u8 occupy one byte and usize
-occupies eight bytes. This is not a public aggregate interoperability contract.
+Storage follows the shared wasm32 layout plans; bool/i8/u8 occupy one byte, i16/u16
+two and usize eight. On the stack and in locals a type below 32 bits is an i32
+holding the sign- or zero-extended value. This is not a public aggregate interoperability contract.
 Slice descriptors copy their data pointer and 64-bit length while sharing backing
 storage. Rebinding a mutable slice parameter changes only its local descriptor;
 element writes affect the borrowed storage. Array-to-slice assignment and return
@@ -1947,7 +2084,7 @@ before invoking the host, so callbacks cannot invalidate its pending message.
 
 Public scalar exports and test/main manifest entries match the Clang backend.
 Raw foreign callers must supply valid
-language-typed arguments, including u8 and bool ranges. Main accepts no arguments
+language-typed arguments, including the ranges of bool and of integers below 32 bits. Main accepts no arguments
 and returns void, i32, !void or !i32. The generated uni_run wrapper returns an i32
 exit status. An unhandled language error writes its exact message and a newline,
 then returns 1; success returns 0 or the i32 payload.
@@ -2363,8 +2500,8 @@ module emits no code from it.
 ## Text parsing library
 
 `core:parse` turns text into a value without allocation:
-`parse.value(T, text: []u8) -> parse.Error!T` for `u8`, `u32`, `u64`, `usize`,
-`i32`, `i64`, `f32`, `f64` and `bool`. Another type is E223, unless the program
+`parse.value(T, text: []u8) -> parse.Error!T` for every integer
+type, `f32`, `f64` and `bool`. Another type is E223, unless the program
 implements the trait `Parse { fn from_text(text: []u8) -> Error!Self }` for it.
 
 - The whole text is the value. White space, `_`, and the prefixes `0x` and `0b`

@@ -456,7 +456,7 @@ class Origins:
                 continue
             parameter = function.attrs["params"][index] if function else None
             mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in", "bytes_move"} and index == 0
+                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in", "bytes_move", "store_le"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
             span = argument.attrs.get("subslice_span")
@@ -880,7 +880,7 @@ class Origins:
         callers = defaultdict(set)
 
         def find_calls(node, caller):
-            if node.kind == "call" and node.children[0].value in self.summaries:
+            if node.kind == "call" and "indirect" not in node.attrs and node.children[0].value in self.summaries:
                 callers[node.children[0].value].add(caller)
             for child in expression_children(node):
                 find_calls(child, caller)

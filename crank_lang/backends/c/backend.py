@@ -60,6 +60,22 @@ __int128 __multi3(__int128 a, __int128 b) {
     return (__int128)(((unsigned __int128)hi << 64) | lo);
 }
 #endif"""
+def _clang_builtin(name, builtin, fallback):
+    """A name that is the Clang builtin where the compiler has it and the fallback elsewhere, as in GCC."""
+    return (f"#if defined(__has_builtin)\n#if __has_builtin({builtin})\n#define {name} {builtin}\n#endif\n#endif\n"
+            f"#ifndef {name}\n{fallback}\n#endif")
+def _rotate(direction, bits):
+    """C for one rotate. The count is below the width; the mask keeps a count of 0 from shifting by the width."""
+    name, unsigned, wide = f"uni_rotate_{direction}{bits}", f"uni_u{bits}", "uni_u64" if bits == 64 else "uni_u32"
+    there, back = ("<<", ">>") if direction == "left" else (">>", "<<")
+    return _clang_builtin(name, f"__builtin_rotate{direction}{bits}",
+                          f"static __attribute__((unused)) {unsigned} {name}({unsigned} x, uni_u32 n) {{ "
+                          f"return ({unsigned})((({wide})x {there} n) | (({wide})x {back} (({bits}u - n) & {bits - 1}u))); }}")
+# Names for the builtins that only Clang has. Like WIDE_MULTIPLY, the keys live in the helper set.
+CLANG_BUILTINS = {("rotate", f"{direction}{bits}"): _rotate(direction, bits) for direction in ("left", "right") for bits in (8, 16, 32, 64)} | {
+    # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
+    ("sqrt", name): _clang_builtin(f"uni_sqrt_{name}", "__builtin_elementwise_sqrt", f"#define uni_sqrt_{name} {builtin}")
+    for name, builtin in (("f32", "__builtin_sqrtf"), ("f64", "__builtin_sqrt"))}
 # Largest single-call function (IR nodes, arena_provenance.walk) marked
 # UNI_SINGLE_CALL; see CBackend.single_call_functions.
 SINGLE_CALL_INLINE_NODES = 120
@@ -74,6 +90,13 @@ FOREIGN_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in C_CALL_INT
     "f32": "float", "f64": "double", "void": "void"}
 PYCTYPES = {name: getattr(ctypes, "c_" + INTEGER_TYPES[name].public_c_name.removesuffix("_t")) for name in LANGUAGE_INTEGERS} | {
     "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
+# Integers narrower than 32 bits other than u8, which every program has: a program
+# that names none keeps the C text, and so the debug lines, it had without them.
+_SMALL_INTEGERS = {name: row.c_name for name, row in INTEGER_TYPES.items() if row.bits < 32 and name != "u8"}
+def small_integer_typedefs(names):
+    """C definitions of the given small types, which c_runtime.h leaves out, all but uni_i8."""
+    return "".join(f"typedef {'' if INTEGER_TYPES[name].signed else 'unsigned '}short {c_name};\n"
+                   for name, c_name in _SMALL_INTEGERS.items() if name in names and INTEGER_TYPES[name].bits == 16)
 # Integer and bool payloads that make an error result small enough to return by value.
 _INTEGER_RESULTS = frozenset(INTEGER_TYPES) | {"bool"}
 
@@ -290,8 +313,9 @@ class CBackend(NativeBoundsFacts):
             fields = " ".join(self.declaration(f.representation, f.name) + ";" for f in rep.fields)
             return f"{kind} {{ {fields} }} {name}"
         raise ValueError(f"Unsupported representation: {rep}")
+    small_integers = frozenset()  # the types of _SMALL_INTEGERS the emitted text names, set by generate()
     def layout_types(self):
-        return [*(Ty(name) for name in CTYPES if name != "void" and (name != "Arena" or self.arena_enabled) and (name != "NativeAllocator" or self.provider_enabled) and (name not in {"Allocator", "SystemAllocator"} or self.authority_enabled)), *self.types]
+        return [*(Ty(name) for name in CTYPES if name != "void" and (name not in _SMALL_INTEGERS or name in self.small_integers) and (name != "Arena" or self.arena_enabled) and (name != "NativeAllocator" or self.provider_enabled) and (name not in {"Allocator", "SystemAllocator"} or self.authority_enabled)), *self.types]
     def describe_layout(self, rep, layout):
         result = dict(kind=layout.kind, size=layout.size, alignment=layout.alignment)
         if isinstance(rep, Reference):
@@ -464,9 +488,15 @@ class CBackend(NativeBoundsFacts):
         # and must not cost it the UNI_SINGLE_CALL mark here.
         if "_single_call" not in self.__dict__:
             from crank_lang.semantics.arena_provenance import walk
-            functions = self.ir.functions
-            calls, referenced_values = {}, set()
+            from crank_lang.semantics.drop_calls import DropCalls
+            functions, drops = self.ir.functions, DropCalls(self.ir)
+            calls, referenced_values, destroying = {}, set(), set()
             for caller in functions.values():
+                # Destroying a value runs its Drop body, so what that body calls is reachable.
+                # One function may destroy at many places, so a Drop body never counts as called once.
+                bodies = drops.of_function(caller)
+                destroying.update(bodies)
+                calls.setdefault(caller.value, []).extend(bodies)
                 for node in walk(caller):
                     if node.kind == "call":
                         callee = self.ir.call_parts(node)[0]
@@ -493,7 +523,7 @@ class CBackend(NativeBoundsFacts):
             # core.text validate (129 IR nodes) cost 1.6M instructions when
             # marked, while fmt-ints' decimal_u64 (84 nodes) saved 3.4M.
             self._single_call = {name for name, count in counts.items()
-                                 if count == 1 and name not in recursive
+                                 if count == 1 and name not in recursive and name not in destroying
                                  and not self.grows_storage(functions[name])
                                  and sum(1 for _ in walk(functions[name])) <= SINGLE_CALL_INLINE_NODES}
         return self._single_call
@@ -1269,11 +1299,21 @@ class CBackend(NativeBoundsFacts):
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
+    def word_bounds(self, data, at, width):
+        # Subtracting first cannot wrap, unlike at + width.
+        self.line(f"if (({data}).len < {width} || {at} > (uni_u64)({data}).len - {width}) {self.trap('R004', f'{width}-byte word is outside its bytes')};")
+    def little_endian(self, word, ty):
+        """Swap a local between the order of the machine and little-endian."""
+        row = INTEGER_TYPES[ty.name]
+        swap = f"__builtin_bswap{row.bits}({word})"
+        self.line("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__")
+        self.line(f"{word} = {f'({self.ctype(ty)}){swap}' if row.signed else swap};")
+        self.line("#endif")
     def numeric_intrinsic(self, name, values, ty, args=()):
-        """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
+        """base:int and base:float operations as compiler builtins, so release builds emit no calls."""
         if name == "float.sqrt":
-            # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
-            return self.temporary(ty, f"__builtin_elementwise_sqrt({values[0]})")
+            self.helpers.add(("sqrt", ty.name))
+            return self.temporary(ty, f"uni_sqrt_{ty.name}({values[0]})")
         if name == "int.add_carry":
             # Two overflow flags fold to one carry: an add and adc, no call.
             element = CTYPES[self.ir.records[ty.name].children[0].attrs["type"].name]
@@ -1305,7 +1345,9 @@ class CBackend(NativeBoundsFacts):
         if name in {"int.leading_zeros", "int.trailing_zeros"}:
             builtin = "__builtin_clz" if name == "int.leading_zeros" else "__builtin_ctz"
             word = self.temporary(Ty(f"u{bits}"), a)
-            return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}) : {bits})")
+            # The builtin counts in 32 bits.
+            padding = f" - {32 - bits}" if bits < 32 and name == "int.leading_zeros" else ""
+            return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}){padding} : {bits})")
         if name == "int.byte_swap": return self.temporary(ty, f"({ctype})__builtin_bswap{bits}({a})")
         maximum = f"({ctype})(({unsigned})~({unsigned})0{' >> 1' if ty.name.startswith('i') else ''})"
         if name.startswith("int.saturating_"):
@@ -1341,7 +1383,8 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
             direction = "left" if name == "int.rotate_left" else "right"
-            return self.temporary(ty, f"({ctype})__builtin_rotate{direction}{bits}({a}, {count})")
+            self.helpers.add(("rotate", f"{direction}{bits}"))
+            return self.temporary(ty, f"({ctype})uni_rotate_{direction}{bits}({a}, {count})")
         op = {"int.wrapping_add": "+", "int.wrapping_sub": "-", "int.wrapping_mul": "*"}[name]
         # Promote through uni_u64 so a 32-bit product never becomes signed int arithmetic.
         return self.temporary(ty, f"({ctype})({unsigned})((uni_u64){a} {op} (uni_u64){b})")
@@ -1545,6 +1588,16 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if ({end} > {into}.len || {start} > {end} || {to} > {into}.len - ({end} - {start})) {self.trap('R004', 'Range is outside its backing storage')};")
             self.line(f"uni_move({into}.data + {to}, {into}.data + {start}, {end} - {start});")
             return "0"
+        if name == "store_le":
+            into = self.temporary(Ty("slice", Ty("u8")), self.borrow(args[0].children[0]))
+            element = self.ty(args[3])
+            at, value = self.eager(args[2:])
+            at, word = self.temporary(Ty("u64"), f"(uni_u64)({at})"), self.temporary(element, value)
+            width = INTEGER_TYPES[element.name].bits // 8
+            self.word_bounds(into, at, width)
+            self.little_endian(word, element)
+            self.line(f"__builtin_memcpy({into}.data + {at}, &{word}, {width});")
+            return "0"
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_append":
@@ -1571,6 +1624,8 @@ class CBackend(NativeBoundsFacts):
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name == "int.truncate":
+            return self.temporary(ty, f"({self.ctype(ty)})(uni_u{INTEGER_TYPES[ty.name].bits})({self.expr(args[1])})")
         if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
@@ -1582,17 +1637,23 @@ class CBackend(NativeBoundsFacts):
             word = self.temporary(ty, "0")
             self.line(f"{{ {source} uni_bits_source = {value}; __builtin_memcpy(&{word}, &uni_bits_source, sizeof(uni_bits_source)); }}")
             return word
+        if name == "load_le":
+            width = INTEGER_TYPES[ty.name].bits // 8
+            source, at = self.eager([args[0], args[2]])
+            source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
+            self.word_bounds(source, at, width)
+            word = self.temporary(ty, "0")
+            self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
+            self.little_endian(word, ty)
+            return word
         if name in {"load_u64_le", "load_u32_le"}:
             width = 8 if name == "load_u64_le" else 4
             source, at = self.eager(args)
             source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
-            # Subtracting first cannot wrap, unlike at + width.
-            self.line(f"if (({source}).len < {width} || {at} > (uni_u64)({source}).len - {width}) {self.trap('R004', f'{width}-byte word is outside its bytes')};")
+            self.word_bounds(source, at, width)
             word = self.temporary(ty, "0")
             self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
-            self.line("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__")
-            self.line(f"{word} = __builtin_bswap{width * 8}({word});")
-            self.line("#endif")
+            self.little_endian(word, ty)
             return word
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = self.eager(args)
@@ -2280,7 +2341,8 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def helper_source(self):
         lines = []
-        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY)
+        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY and helper not in CLANG_BUILTINS)
+        lines.extend(text for helper, text in CLANG_BUILTINS.items() if helper in self.helpers)
         if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
             lines.append(WASM_MULTI3)
         for ty, operator in arithmetic:
@@ -2557,6 +2619,10 @@ class CBackend(NativeBoundsFacts):
             header = "#define _DEFAULT_SOURCE 1\n" + header + "\n" + (Path(__file__).parents[3] / "runtime/c/c_dir_runtime.h").read_text()
         if uses_os_host(bodies):
             header += OS_HOST_C
+        structs = ""
+        if self.c_records:
+            from crank_lang.frontend.c_interop import c_struct_definitions
+            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
@@ -2572,14 +2638,18 @@ class CBackend(NativeBoundsFacts):
                 parameter_text = ", ".join(parameters) or "void"
                 from crank_lang.frontend.c_interop import foreign_c_type
                 prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});"
-            if self.c_records:
-                from crank_lang.frontend.c_interop import c_struct_definitions
-                header += "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
-            header += "\n".join(prototypes.values()) + "\n"
+            header += structs + "\n".join(prototypes.values()) + "\n"
+        elif structs:
+            header += "\n#include <stdint.h>\n" + structs
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         tables = self.static_table_definitions()
-        support="\n".join(v[1] for v in self.types.values())+"\n"+tables+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        declared = "\n".join(v[1] for v in self.types.values())+"\n"+tables
+        helpers = self.access_helpers()+"\n"+self.helper_source()+"\n"
+        emitted = [declared, helpers, *signatures, *bodies]
+        self.small_integers = frozenset(name for name, c_name in _SMALL_INTEGERS.items()
+                                        if any(c_name in text for text in emitted))
+        support=small_integer_typedefs(self.small_integers)+declared+self.layout_assertions()+"\n"+helpers
         prints_floats = "uni_float(" in support or any("uni_float(" in body for body in bodies)
         # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
         # multiply, which on wasm32 calls __multi3.

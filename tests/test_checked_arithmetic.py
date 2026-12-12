@@ -9,7 +9,7 @@ from crank_lang.backends.c.backend import build
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
-from test_numeric_intrinsics import INTEGERS, CTYPE, bounds
+from test_numeric_intrinsics import BITS, INTEGERS, CTYPE, bounds
 
 OPS = ('checked_add', 'checked_sub', 'checked_mul')
 SOURCE = ''
@@ -26,7 +26,7 @@ CASES = [(f'{op}_{ty}{suffix}', (a, b)) for ty in INTEGERS for op in OPS for suf
 def reference(name, args):
     failed = name.endswith('_failed')
     op, ty = name.removesuffix('_failed').rsplit('_', 1)
-    bits = int(ty[1:])
+    bits = BITS[ty]
     low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if ty.startswith('i') else (0, (1 << bits) - 1)
     a, b = args
     exact = {'checked_add': a + b, 'checked_sub': a - b, 'checked_mul': a * b}[op]

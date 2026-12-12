@@ -1,0 +1,3 @@
+// expect: R005
+fn turn(value: u16, count: u16) -> u16 { return int.rotate_left(value, count) }
+fn main() { print(turn(1, 16)) }

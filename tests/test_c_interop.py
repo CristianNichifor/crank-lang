@@ -101,6 +101,12 @@ class NativeCallbackTest(unittest.TestCase):
                        check=True, capture_output=True, text=True)
         return root / 'out'
 
+    def test_a_record_needs_no_imported_function(self):
+        out = self.build('', 'extern "C" type Point { x: i32, y: i32 }\nfn main() {\n'
+                             '    let p = Point { x: 3, y: -4 }\n    print(p.x + p.y)\n}\n')
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout), (0, '-1\n'), result.stderr)
+
     def test_callback_struct_and_null_cross_the_boundary(self):
         out = self.build(C_SOURCE)
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)

@@ -1,8 +1,7 @@
 # Enforced permissions (design)
 
 Status: accepted 2026-12-12 (section 10), for checklist item F9 (docs/status/completeness.md:38).
-Slice 1 is built, and of slice 2 the names and chains per function. Grouping by
-library, marking calls made through a parameter, and slices 3 to 5 are not.
+Slices 1 to 4 are built (SPEC.md, "Permissions per library"); slice 5 is not.
 Section 1 describes the state before slice 1: line numbers are for commit
 99758001, and "probe" means a small program run on that commit.
 

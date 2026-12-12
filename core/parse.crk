@@ -23,6 +23,10 @@ impl Parse for u8 {
     fn from_text(text: []u8) -> Error!u8 { return (try unsigned(text, 255)) as u8 }
 }
 
+impl Parse for u16 {
+    fn from_text(text: []u8) -> Error!u16 { return (try unsigned(text, 65535)) as u16 }
+}
+
 impl Parse for u32 {
     fn from_text(text: []u8) -> Error!u32 { return (try unsigned(text, 4294967295)) as u32 }
 }
@@ -33,6 +37,14 @@ impl Parse for u64 {
 
 impl Parse for usize {
     fn from_text(text: []u8) -> Error!usize { return (try unsigned(text, 18446744073709551615)) as usize }
+}
+
+impl Parse for i8 {
+    fn from_text(text: []u8) -> Error!i8 { return (try signed(text, 127)) as i8 }
+}
+
+impl Parse for i16 {
+    fn from_text(text: []u8) -> Error!i16 { return (try signed(text, 32767)) as i16 }
 }
 
 impl Parse for i32 {

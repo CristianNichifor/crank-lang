@@ -1,0 +1,3 @@
+// expect: R002
+fn square(value: u16) -> u16 { return value * value }
+fn main() { print(square(65535)) }

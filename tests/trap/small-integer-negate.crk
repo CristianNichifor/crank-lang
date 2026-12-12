@@ -1,0 +1,3 @@
+// expect: R002
+fn negate(value: i16) -> i16 { return -value }
+fn main() { print(negate(-32768)) }

@@ -15,7 +15,7 @@ from time import time_ns
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import _lower_owned_fresh, lower
-from crank_lang.frontend.modules import ModuleLoader, PROJECT_COLLECTION, named_collections, resolve_import
+from crank_lang.frontend.modules import ModuleLoader, PROJECT_COLLECTION, load_permissions, named_collections, resolve_import
 
 FORMAT = "unified.semantic-dependencies.v2"
 ROOT = Path(__file__).resolve().parents[2]
@@ -150,6 +150,8 @@ class DependencyManifest:
     # Named collection roots the program consulted, as (name, resolved
     # directory) in name order; () when no import names one.
     collections: tuple[tuple[str, str], ...] = ()
+    # Identity of the [permissions] table that limits the program, "" without one.
+    permissions: str = ""
 
     def to_dict(self):
         """Return a detached serialization, never a shared mutable snapshot."""
@@ -164,6 +166,7 @@ class DependencyManifest:
         A manifest that consulted no collection table hashes as it always did.
         """
         data = self.to_dict()
+        if not self.permissions: del data["permissions"]
         roots = _named_roots(self.collections)
         if roots:
             def place(path):
@@ -310,6 +313,8 @@ def manifest_still_holds(manifest, resolved_entry):
                 return False
         if manifest.collections and _collection_table(manifest.entry_path) != manifest.collections:
             return False
+        if _permissions_identity(manifest.resolved_entry) != manifest.permissions:
+            return False
         for edge in manifest.imports:
             if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
                 return False
@@ -320,9 +325,14 @@ def manifest_still_holds(manifest, resolved_entry):
             with TextIOWrapper(BytesIO(raw)) as stream:
                 if _digest(stream.read().encode("utf-8")) != source.text_sha256:
                     return False
-    except (OSError, ValueError):
+    except (OSError, ValueError, Fault):
         return False
     return True
+
+
+def _permissions_identity(entry):
+    table = load_permissions(entry)
+    return "" if table is None else table.identity
 
 
 def _collection_table(entry):
@@ -376,6 +386,9 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     collections = loader.collection_table()
     if collections and _collection_table(entry_path) != collections:
         raise DependencyChanged("Collection roots changed during checking")
+    permissions = "" if loader.permissions is None else loader.permissions.identity
+    if _permissions_identity(resolved_entry) != permissions:
+        raise DependencyChanged("The permissions table changed during checking")
     return DependencyManifest(entry_path, resolved_entry, tuple(identities),
                               tuple(loader.import_edges), tuple(loader.resolution_probes), compiler,
-                              collections=collections)
+                              collections=collections, permissions=permissions)

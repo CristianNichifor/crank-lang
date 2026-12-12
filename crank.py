@@ -52,6 +52,8 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
     if not diagnostics:
         checker.program_only = action in PROGRAM_ACTIONS
         checker.include_tests = action in {"check", "test"}
+        permissions = getattr(checker, "permissions", None)
+        if action == "effects": checker.permissions = None  # the report marks what the table refuses
         try: typed, native_evidence = lower_with_native_evidence(checker)
         except Fault as e: diagnostics = [e.diagnostic]
     output = []
@@ -88,6 +90,18 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     "functions": {name: {**summary, "uses": uses[name]}
                                   for name, summary in compute_function_effects(typed).items()},
                 }
+                if Path(name).is_file():
+                    from crank_lang.frontend.modules import source_libraries
+                    from crank_lang.semantics.host_uses import compute_library_uses, display_chain
+                    libraries = source_libraries(checker)
+                    report["libraries"] = {
+                        library: {use: display_chain(typed, libraries, chain) for use, (chain, _) in found.items()}
+                        for library, found in compute_library_uses(typed, libraries).items()}
+                    if permissions is not None:
+                        from crank_lang.frontend.permissions import refusals
+                        refused = report["refused"] = {library: {} for library in report["libraries"]}
+                        for library, use, fault in refusals(typed, permissions, libraries):
+                            refused[library][use] = fault.diagnostic.hint
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:
                 vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
@@ -412,6 +426,9 @@ def main():
             from crank_lang.tooling.source_fixes import fix, list_rules
             if args.list: return list_rules()
             if args.rule is None: p.error("fix needs a rule; crank fix --list shows them")
+            if args.rule == "permissions":
+                from crank_lang.tooling.fix_permissions import fix_permissions
+                return fix_permissions(args.paths, check=args.check, diff=args.diff)
             if args.rule in {"imports", "method-calls"}:
                 if args.diff: p.error(f"the {args.rule} rule has no --diff; use --check")
                 from crank_lang.tooling.fix_imports import fix_imports
@@ -512,6 +529,7 @@ def main():
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)
+        checker.testing = args.command == "test"  # crank test does not limit the project itself
         selected=getattr(args,"backend","interpreter")
         if selected!="interpreter" and args.command in {"run","test"}:
             if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
