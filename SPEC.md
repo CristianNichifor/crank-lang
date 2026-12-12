@@ -358,7 +358,8 @@ agree on every result and trap.
   `usize` is valid. `size` 0 traps (R010) at the call, whatever the length.
   Nothing is allocated or copied. The pieces are views of `values`, so they
   cannot be returned from the function that owns the data (E171) and the data
-  cannot be written while the value is live (E715).
+  cannot be written while the value is live (E715). Elements that own storage
+  are not accepted: a view of them cannot be stored in the record (E120).
 
 ## Ownership
 

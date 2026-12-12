@@ -102,3 +102,5 @@ test "pieces of bytes" {
     for part in pieces { count += part.len as i32 }
     assert(count == 5)
 }
+
+fn main() {}
