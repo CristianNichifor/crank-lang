@@ -1219,58 +1219,46 @@ class Interpreter:
             # The interpreter has no memory at a raw address.
             return Result(error="allocation failed")
         if name == "host_file_open":
-            import os
-            path = bytes(self.expr(args[0])); write = self.expr(args[1])
-            if 0 in path: return Result(error="file open failed")
-            # os.open, like open(2) and Node openSync, opens a directory; the read
-            # then fails, so every backend reports the same error text.
-            flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC) if write else os.O_RDONLY
-            try: handle = os.open(path, flags | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0), 0o666)
-            except OSError: return Result(error="file open failed")
-            if handle > 0x7fffffff:
-                os.close(handle)
-                return Result(error="file open failed")
-            return Result(handle)
+            import os_dirs
+            return os_dirs.open_file(bytes(self.expr(args[0])), self.expr(args[1]))
         if name == "host_file_read":
             import os
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
             try: raw = os.read(handle, len(into)) if len(into) else b""
-            except OSError: return Result(error="input read failed")
+            except OSError: return -1
             for index, byte in enumerate(raw): into[index] = byte
-            return Result(len(raw))
+            return len(raw)
         if name in {"host_dir_open", "host_dir_open_file"}:
             import os_dirs
-            directory = name == "host_dir_open"
-            handle = os_dirs.open_beneath(self.expr(args[0]), bytes(self.expr(args[1])), directory)
-            if handle >= 0: return Result(handle)
-            return Result(error=os_dirs.OPEN_ERRORS.get(handle) or ("directory open failed" if directory else "file open failed"))
+            return os_dirs.open_beneath(self.expr(args[0]), bytes(self.expr(args[1])), name == "host_dir_open")
         if name == "host_dir_list":
             import os_dirs
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
             try: raw = os_dirs.listing(handle)
-            except OSError: return Result(error="directory read failed")
+            except OSError: return -1
             for index in range(min(len(raw), len(into))): into[index] = raw[index]
-            return Result(len(raw))
+            return len(raw)
         if name == "host_stdin_read":
             into = self.expr(args[0].children[0])
-            if self.input_reader is None: return Result(error="input read failed")
+            if self.input_reader is None: return -1
             try: raw = self.input_reader(min(len(into), 1 << 30)) if len(into) else b""
-            except OSError: return Result(error="input read failed")
+            except OSError: return -1
             for index, byte in enumerate(raw): into[index] = byte
-            return Result(len(raw))
+            return len(raw)
         if name == "host_file_write":
             import os
             handle = self.expr(args[0]); data = memoryview(bytes(self.expr(args[1])))
             try:
                 while data: data = data[os.write(handle, data):]
-            except OSError: return Result(error="file write failed")
-            return Result()
+            except OSError: return -1
+            return 0
         if name == "host_file_close":
             import os
             try: os.close(self.expr(args[0]))
-            except OSError: return Result(error="file close failed")
-            return Result()
+            except OSError: return -1
+            return 0
         if name == "allocator_read_file":
+
             import os
             handle = self.expr(args[1]); chunks = []; total = 0
             try:

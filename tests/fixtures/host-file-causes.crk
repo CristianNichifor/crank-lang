@@ -1,0 +1,183 @@
+import "core:host" as core_host
+import "core:dir"
+import "core:fs"
+import "core:io"
+import "core:parse"
+import "core:path"
+
+// Each cause a core:fs, core:dir or core:io call can name, printed by name;
+// tests/test_file_errors.py builds the tree and compares four backends. One
+// enum includes the errors of all three and of core:parse.
+error Failure {
+    include fs.Error,
+    include io.Error,
+    include parse.Error,
+    BadPath = "bad path",
+}
+
+fn opened(files: ref core_host.Files, at: []u8) -> Failure!void {
+    let file = try fs.open_read(files, at)
+    try fs.close(move file)
+    return
+}
+
+// A name of 300 bytes, more than any host takes.
+fn opened_long(files: ref core_host.Files) -> Failure!void {
+    mut name = buffer(u8, 300) catch |_e| { return fail(Failure.BadPath()) }
+    while name.len < 300 { buffer_push(mut name, 97) catch |_e| { return fail(Failure.BadPath()) } }
+    return opened(files, name)
+}
+
+fn created(files: ref core_host.Files, at: []u8) -> Failure!void {
+    let file = try fs.create(files, at)
+    try fs.close(move file)
+    return
+}
+
+fn created_new(files: ref core_host.Files, at: []u8) -> Failure!void {
+    let file = try fs.create_new(files, at)
+    try fs.close(move file)
+    return
+}
+
+fn opened_beneath(root: ref core_host.DirCap, name: []u8) -> Failure!void {
+    mut space = system_allocator()
+    let at = path.parse(mut space, name) catch |_e| { return fail(Failure.BadPath()) }
+    let file = try dir.open_read(root, at)
+    try fs.close(move file)
+    return
+}
+
+fn opened_dir(root: ref core_host.DirCap, name: []u8) -> Failure!void {
+    mut space = system_allocator()
+    let at = path.parse(mut space, name) catch |_e| { return fail(Failure.BadPath()) }
+    let child = try dir.open_dir(root, at)
+    try dir.close(move child)
+    return
+}
+
+// Reading back through a File that was opened for writing only.
+fn read_written(files: ref core_host.Files, at: []u8) -> Failure!usize {
+    mut file = try fs.create(files, at)
+    defer fs.discard(move file)
+    mut chunk = [1]u8 { 0 }
+    return try fs.read(mut file, mut chunk)
+}
+
+fn write_opened(files: ref core_host.Files, at: []u8) -> Failure!void {
+    mut file = try fs.open_read(files, at)
+    defer fs.discard(move file)
+    try fs.write(mut file, view("x"))
+    return
+}
+
+fn read_some(files: ref core_host.Files, at: []u8) -> Failure!usize {
+    mut file = try fs.open_read(files, at)
+    defer fs.discard(move file)
+    mut chunk = [4]u8 { 0, 0, 0, 0 }
+    return try fs.read(mut file, mut chunk)
+}
+
+fn loaded(files: ref core_host.Files, at: []u8) -> Failure!usize {
+    mut space = system_allocator()
+    let bytes = try fs.read_file(files, mut space, at)
+    return bytes.len
+}
+
+fn loaded_small(files: ref core_host.Files, small: mut Allocator, at: []u8) -> Failure!usize {
+    let bytes = try fs.read_file(files, mut small, at)
+    return bytes.len
+}
+
+fn listed_small(root: ref core_host.DirCap, small: mut Allocator) -> Failure!usize {
+    let list = try dir.entries(root, mut small)
+    return dir.count(list)
+}
+
+// core:io and core:parse failures reach the same enum.
+fn number(input: ref core_host.Stream, small: mut Allocator) -> Failure!i32 {
+    let text = try io.read_stream(input, mut small)
+    return try parse.value(i32, text)
+}
+
+fn show(what: str, outcome: Failure!void) {
+    outcome catch |e| {
+        print(what, error_name(e), error_message(e))
+        return
+    }
+    print(what, "ok")
+}
+
+fn show_count(what: str, outcome: Failure!usize) {
+    let count = outcome catch |e| {
+        print(what, error_name(e), error_message(e))
+        return
+    }
+    print(what, count)
+}
+
+// A string main, because try arena(...) fails with a string.
+fn main(host: core_host.Host) -> !void {
+    mut small = try arena(64)
+    let files = ref host.files
+    show("open plain", opened(files, view("plain.txt")))
+    show("open missing", opened(files, view("missing")))
+    show("open denied", opened(files, view("denied")))
+    show("open directory", opened(files, view("sub")))
+    show("open below file", opened(files, view("plain.txt/x")))
+    show("open link loop", opened(files, view("loop")))
+    show("open nul", opened(files, [3]u8 { 97, 0, 98 }))
+    show("open long", opened_long(files))
+    show("create directory", created(files, view("sub")))
+    show("create in missing", created(files, view("missing/new")))
+    show("create in denied", created(files, view("closed/new")))
+    show("create new", created_new(files, view("new")))
+    show("create new again", created_new(files, view("new")))
+    show("create new over link", created_new(files, view("loop")))
+    show_count("read written", read_written(files, view("new")))
+    show("write opened", write_opened(files, view("new")))
+    show_count("read failure", read_some(files, view("/proc/self/mem")))
+    show_count("load failure", loaded(files, view("/proc/self/mem")))
+    show("write failure", fill(files))
+    show_count("load too large", loaded_small(files, mut small, view("large")))
+
+    let root = dir.open_working(files) catch |e| { return fail(error_message(e)) }
+    defer dir.discard(move root)
+    show("beneath missing", opened_beneath(root, view("missing")))
+    show("beneath denied", opened_beneath(root, view("denied")))
+    show("beneath directory", opened_beneath(root, view("sub")))
+    show("beneath file", opened_beneath(root, view("plain.txt/x")))
+    show("beneath fifo", opened_beneath(root, view("pipe")))
+    show("beneath socket", opened_beneath(root, view("socket")))
+    show("beneath link", opened_beneath(root, view("link/x")))
+    show("directory missing", opened_dir(root, view("missing")))
+    show("directory denied", opened_dir(root, view("closed")))
+    show("directory file", opened_dir(root, view("plain.txt")))
+    show("directory link", opened_dir(root, view("link")))
+    show_count("list too large", listed_small(root, mut small))
+
+    mut chunk = [1]u8 { 0 }
+    show_count("read stdout", wrong_stream(host.stdout, mut chunk))
+    show("write stdin", wrong_output(host.stdin))
+    let parsed = number(host.stdin, mut small) catch |e| {
+        // A caller can tell the causes apart.
+        match e {
+            Failure.InputTooLarge { print("number: too long") }
+            Failure.BadCharacter { print("number: not a number") }
+            _ { print("number:", error_name(e)) }
+        }
+        return
+    }
+    print("number:", parsed)
+    return
+}
+
+fn fill(files: ref core_host.Files) -> Failure!void {
+    mut file = try fs.create(files, view("/dev/full"))
+    defer fs.discard(move file)
+    try fs.write(mut file, view("x"))
+    return
+}
+
+fn wrong_stream(input: ref core_host.Stream, into: mut []u8) -> Failure!usize { return try io.read(input, mut into) }
+fn wrong_output(output: ref core_host.Stream) -> Failure!void { return try io.write_stream(output, view("x")) }

@@ -2,7 +2,7 @@ import "core:host" as core_host
 import "core:io"
 
 // Copy stdin to stdout in 3-byte chunks and count them; stdout cannot be read.
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> io.Error!void {
     mut chunk = [3]u8 { 0, 0, 0 }
     mut pieces: usize = 0
     while true {

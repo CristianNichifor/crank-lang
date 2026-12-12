@@ -8,15 +8,15 @@ fn main(host: core_host.Host) -> !void {
     mut space = try arena(4096)
     mut small = try arena(64)
     let before = arena_remaining(mut space)
-    let path = try io.read_stream(host.stdin, mut space)
+    let path = io.read_stream(host.stdin, mut space) catch |e| { return fail(error_message(e)) }
     print(before - arena_remaining(mut space), path.len, live_allocations())
     let room = arena_remaining(mut space)
-    let bytes = try fs.read_file(host.files, mut space, path)
+    let bytes = fs.read_file(host.files, mut space, path) catch |e| { return fail(error_message(e)) }
     print(room - arena_remaining(mut space), bytes.len)
-    try io.write_stream(host.stdout, bytes)
+    io.write_stream(host.stdout, bytes) catch |e| { return fail(error_message(e)) }
     let small_room = arena_remaining(mut small)
     let missed = fs.read_file(host.files, mut small, path) catch try buffer(u8, 0)
     print(missed.len, small_room - arena_remaining(mut small), live_allocations())
-    let exact = try fs.read_file(host.files, mut small, path)
+    let exact = fs.read_file(host.files, mut small, path) catch |e| { return fail(error_message(e)) }
     return
 }

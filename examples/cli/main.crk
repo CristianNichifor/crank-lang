@@ -3,7 +3,7 @@ import "core:bytes"
 import "core:io"
 import "core:host" as core_host
 
-fn report() -> !void using IO {
+fn report() -> io.Error!void using IO {
     let data = try io.read_all()
     let stats = bytes.inspect(data)
     print("bytes:", stats.bytes)
@@ -13,7 +13,7 @@ fn report() -> !void using IO {
     return
 }
 
-fn main(host: core_host.Host) -> !i32 {
+fn main(host: core_host.Host) -> io.Error!i32 {
     with IO = core_host.stdio(host) {
         try report()
     }

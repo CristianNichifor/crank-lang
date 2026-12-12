@@ -2,12 +2,29 @@ module core.io
 
 import core.host.{Stream, can_read, can_write, stream_handle}
 
-export fn read_all() -> !Buffer(u8) using IO {
-    return try read_stdin()
+// The names are kept apart from fs.Error and parse.Error, so one error enum
+// can include all three.
+export error Error {
+    // The token lacks the right, or names the wrong stream.
+    NoInputRight = "stream is not readable",
+    NoOutputRight = "stream is not writable",
+    // The input does not fit the allocator it is read into.
+    InputTooLarge = "allocation failed",
+    InputFailed = "input read failed",
+    OutputFailed = "output write failed",
 }
 
-export fn write_all(data: []u8) -> !void using IO {
-    try write_stdout(data)
+fn input_error(cause: str) -> Error {
+    if cause == "input read failed" { return Error.InputFailed() }
+    return Error.InputTooLarge()
+}
+
+export fn read_all() -> Error!Buffer(u8) using IO {
+    return read_stdin() catch |cause| { return fail(input_error(cause)) }
+}
+
+export fn write_all(data: []u8) -> Error!void using IO {
+    write_stdout(data) catch |_e| { return fail(Error.OutputFailed()) }
     return
 }
 
@@ -15,29 +32,29 @@ export fn write_all(data: []u8) -> !void using IO {
 // Each call checks the right it uses before touching the host.
 // The caller chooses where the result lives: read_stream reads straight into
 // space, with no temporary copy (SPEC.md, "Reading into an allocator").
-export fn read_stream(input: ref Stream, space: mut Allocator) -> !Buffer(u8) {
-    if !can_read(input) { return fail("stream is not readable") }
-    if stream_handle(input) != 0 { return fail("stream cannot be read") }
-    return allocator_read_stdin(mut space)
+export fn read_stream(input: ref Stream, space: mut Allocator) -> Error!Buffer(u8) {
+    if !can_read(input) or stream_handle(input) != 0 { return fail(Error.NoInputRight()) }
+    return allocator_read_stdin(mut space) catch |cause| { return fail(input_error(cause)) }
 }
 
 // One read of at most into.len bytes from the stream; 0 means end of input.
-export fn read(input: ref Stream, into: mut []u8) -> !usize {
-    if !can_read(input) { return fail("stream is not readable") }
-    if stream_handle(input) != 0 { return fail("stream cannot be read") }
-    return host_stdin_read(mut into)
+export fn read(input: ref Stream, into: mut []u8) -> Error!usize {
+    if !can_read(input) or stream_handle(input) != 0 { return fail(Error.NoInputRight()) }
+    let count = host_stdin_read(mut into)
+    if count < 0 { return fail(Error.InputFailed()) }
+    return count as usize
 }
 
-export fn write_stream(output: ref Stream, data: []u8) -> !void {
-    if !can_write(output) { return fail("stream is not writable") }
+export fn write_stream(output: ref Stream, data: []u8) -> Error!void {
+    if !can_write(output) { return fail(Error.NoOutputRight()) }
     let handle = stream_handle(output)
     if handle == 1 {
-        try write_stdout(data)
+        write_stdout(data) catch |_e| { return fail(Error.OutputFailed()) }
         return
     }
     if handle == 2 {
-        try write_stderr(data)
+        write_stderr(data) catch |_e| { return fail(Error.OutputFailed()) }
         return
     }
-    return fail("stream cannot be written")
+    return fail(Error.NoOutputRight())
 }

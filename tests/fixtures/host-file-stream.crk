@@ -2,14 +2,19 @@ import "core:host" as core_host
 import "core:fs"
 import "core:io"
 
+error Failure {
+    include fs.Error,
+    include io.Error,
+}
+
 // stdin holds a path: write it in two pieces through a File, read it back in
 // 4-byte chunks, then read from a File opened only for writing.
-fn fill(out: mut core_host.File) -> !void {
+fn fill(out: mut core_host.File) -> fs.Error!void {
     try fs.write(mut out, view("hello "))
     return fs.write(mut out, view("world\n"))
 }
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
     let path = try io.read_stream(host.stdin, mut space)
     mut out = try fs.create(host.files, path)

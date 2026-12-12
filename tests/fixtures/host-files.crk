@@ -2,8 +2,13 @@ import "core:host" as core_host
 import "core:fs"
 import "core:io"
 
+error Failure {
+    include fs.Error,
+    include io.Error,
+}
+
 // stdin holds a path: write it, read it back, then fail on a missing file.
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
     let path = try io.read_stream(host.stdin, mut space)
     try fs.write_file(host.files, path, [6]u8 { 104, 101, 108, 108, 111, 10 })

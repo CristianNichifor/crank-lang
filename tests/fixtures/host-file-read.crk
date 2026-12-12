@@ -2,9 +2,14 @@ import "core:host" as core_host
 import "core:fs"
 import "core:io"
 
-// stdin holds a path: copy that file to stdout. A directory opens but cannot
-// be read, so every backend reports the same read error.
-fn main(host: core_host.Host) -> !void {
+error Failure {
+    include fs.Error,
+    include io.Error,
+}
+
+// stdin holds a path: copy that file to stdout. A directory is refused when it
+// is opened, so every backend reports the same cause.
+fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
     let path = try io.read_stream(host.stdin, mut space)
     let bytes = try fs.read_file(host.files, mut space, path)

@@ -38,6 +38,8 @@ REJECTED = {
     'host-file-not-closed': 'E331',
     'host-file-try-leaks': 'E331',
     'host-file-fail-leaks': 'E331',
+    'host-file-typed-catch-leaks': 'E331',
+    'host-errors-diamond': 'E310',
     'host-file-operand-leaks': 'E331',
     'host-file-match-unbound': 'E331',
     'host-file-deferred-in-branch': 'E331',
@@ -105,7 +107,7 @@ class HostCapabilityTests(unittest.TestCase):
                 run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILES],
                                      input=str(target).encode(), capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, b'hello\nfile open failed\n')
+                self.assertEqual(run.stdout, b'hello\nno such file or directory\n')
                 self.assertEqual(target.read_bytes(), b'hello\n')
 
     def test_file_handles_stream_in_chunks_on_all_backends(self):
@@ -121,13 +123,13 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(target.read_bytes(), b'')
 
     def test_file_read_error_matches_on_all_backends(self):
-        # A directory opens on every host but its read fails with EISDIR.
+        # POSIX opens a directory for reading; core.fs refuses it on every host.
         for backend in FILE_BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
                 run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILE_READ],
                                      input=folder.encode(), capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, b'input read failed\n')
+                self.assertEqual(run.stdout, b'path is a directory\n')
 
     def test_reads_land_in_the_arena_without_waste(self):
         # Each read charges 16 header bytes plus the length rounded up to 16,
@@ -176,7 +178,7 @@ class HostCapabilityTests(unittest.TestCase):
                 run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILES_DENIED],
                                      capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, b'files are not writable\n')
+                self.assertEqual(run.stdout, b'file is not writable\n')
 
     def test_test_blocks_receive_a_host_on_all_backends(self):
         for backend in BACKENDS:

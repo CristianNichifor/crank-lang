@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 FIXTURE = ROOT / 'tests/fixtures/host-dir.crk'
 REJECTED = {'host-dir-forged': 'E141', 'host-dir-open-direct': 'E204', 'host-dir-raw-path': 'E400',
-            'host-dir-closed-twice': 'E160', 'host-dir-not-closed': 'E331', 'path-forged': 'E401'}
+            'host-dir-closed-twice': 'E160', 'host-dir-not-closed': 'E331',
+            'host-dir-typed-try-leaks': 'E331', 'path-forged': 'E401'}
 
 
 TIMEOUT = 60
@@ -90,7 +91,7 @@ class DirCapabilityTests(unittest.TestCase):
             root = os.open(build_tree(folder), os.O_RDONLY)
             self.addCleanup(os.close, root)
             for path in (b'..', b'sub/../plain.txt', b'/etc/passwd', b'', b'./plain.txt', b'plain.txt\0'):
-                self.assertEqual(os_dirs.open_beneath(root, path, False), -1, path)
+                self.assertEqual(os_dirs.open_beneath(root, path, False), os_dirs.INVALID_PATH, path)
             script = ("const {nodeFiles} = await import(process.argv[1]);"
                       "const root = nodeFiles.openBeneath(-1, new Uint8Array(), true);"
                       "console.log(['..', 'sub/../plain.txt', '/etc/passwd', '', './plain.txt', 'plain.txt\\0', 'plain.txt']"
@@ -104,14 +105,14 @@ class DirCapabilityTests(unittest.TestCase):
 import "core:dir"
 fn main(host: core_host.Host) -> !void {
     mut space = try arena(4096)
-    let root = try dir.open_working(host.files)
+    let root = dir.open_working(host.files) catch |e| { return fail(error_message(e)) }
     defer dir.discard(move root)
     let before = arena_remaining(mut space)
-    let list = try dir.entries(root, mut space)
+    let list = dir.entries(root, mut space) catch |e| { return fail(error_message(e)) }
     print(dir.count(list), before > arena_remaining(mut space))
     mut small = try arena(32)
     let missed = dir.entries(root, mut small)
-    let none = try move missed
+    let none = move missed catch |e| { return fail(error_message(e)) }
     return
 }
 '''
@@ -137,7 +138,7 @@ fn main(host: core_host.Host) -> !void {
                 run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, b'directories are not available\n')
+                self.assertEqual(run.stdout, b'files are not available\n')
 
     def test_forging_and_raw_paths_are_rejected(self):
         for name, code in REJECTED.items():

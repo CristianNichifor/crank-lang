@@ -4357,7 +4357,9 @@ class Checker:
         return self.substitute(fn.attrs["return"], mapping)
     def host_file_call(self, name, args, n):
         """File handle primitives behind core.fs: the handle is a host descriptor
-        that only core.host can wrap in a File token, so these are core-only."""
+        that only core.host can wrap in a File token, so these are core-only.
+        Each returns the host's i32 status (HOST-ABI.md); core.fs, core.dir and
+        core.io turn it into their error enums."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
             self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs or core.io with a host capability.")
         arity = 1 if name in {"host_file_close", "host_stdin_read"} else 2
@@ -4365,24 +4367,20 @@ class Checker:
         if name == "host_stdin_read": return self.read_into_view(name, args[0])
         if name == "host_file_open":
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])
-            self.expect_type(Ty("bool"), self.expr(args[1]), args[1])
-            return Ty("error", Ty("i32"))
+            self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
+            return Ty("i32")
         self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
-        if name == "host_file_close": return Ty("error", VOID)
-        if name in {"host_dir_open", "host_dir_open_file"}:
+        if name in {"host_dir_open", "host_dir_open_file", "host_file_write"}:
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
-            return Ty("error", Ty("i32"))
-        if name == "host_file_write":
-            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
-            return Ty("error", VOID)
-        return self.read_into_view(name, args[1])
+        elif name != "host_file_close": return self.read_into_view(name, args[1])
+        return Ty("i32")
     def read_into_view(self, name, target):
         if target.kind != "prefix" or target.value != "mut":
             self.fail("E111", f"{name} requires an explicit mut []u8 argument", target)
         place = target.children[0]
         self.expect_type(Ty("slice", Ty("u8")), self.expr(place), place)
         self.mutable(place)
-        return Ty("error", Ty("usize"))
+        return Ty("i32")
     def function_display(self, name):
         return re.sub(r"\bm\d+__", "", name)
     def type_display(self, ty):
