@@ -1,0 +1,16 @@
+// expect: E160
+import "core:host" as core_host
+import "core:fs"
+enum Slot { Empty, Full(core_host.File) }
+fn end(file: core_host.File) {
+    let slot = Slot.Full(move file)
+    match slot {
+        Slot.Empty { print(0) }
+        Slot.Full(taken) { fs.close(move taken) catch assert(false) }
+    }
+    match slot {
+        Slot.Empty { print(0) }
+        Slot.Full(taken) { fs.close(move taken) catch assert(false) }
+    }
+}
+fn main() {}

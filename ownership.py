@@ -16,13 +16,13 @@ def owns(ty, records):
 
 def affine(ty, records):
     """owns, plus host capability tokens: move-only values with no storage to free."""
-    if ty.name in {"ref", "slice"}: return False
+    if ty.name in {"ref", "slice"} or ty.size == "id": return False
     if owns(ty, records): return True
     if ty.elem: return affine(ty.elem, records)
     declaration = records.get(ty.name)
     if declaration is None: return False
     if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children): return True
-    return declaration.kind == "type" and any(affine(f.attrs["type"], records) for f in declaration.children)
+    return declaration.kind in {"type", "enum"} and any(affine(f.attrs["type"], records) for f in declaration.children)
 
 def cleanup_trait(checker, name):
     """A trait of base/drop.crk, found by the module that declares it and never by spelling alone."""
