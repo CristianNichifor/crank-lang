@@ -1906,7 +1906,10 @@ class MemoryEmitter(FunctionEmitter):
                 return code + destination
             code, slots = b"", []
             for operand in operands:
-                moved = self.moved_place(operand)
+                # A moved Drop value is a pending operand from here on: a later
+                # operand that fails destroys it before the remaining locals.
+                pending = operand is not operands[-1] and self.backend.destruction.calls_drop(operand.attrs["resolved"])
+                moved = None if pending else self.moved_place(operand)
                 if moved is not None:
                     # The moved binding holds the value until its field is
                     # written below, which clears it: no snapshot between.
