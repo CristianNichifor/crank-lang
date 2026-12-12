@@ -101,9 +101,9 @@ class SlabPlaceTests(unittest.TestCase):
         trap_if = memory.trap_if
         def traps(known=MemoryEmitter.tag_known):
             emitted = []
-            def counted(condition):
+            def counted(condition, *report):
                 emitted.append(condition)
-                return trap_if(condition)
+                return trap_if(condition, *report)
             with tempfile.TemporaryDirectory() as temporary, patch.object(memory, 'trap_if', counted), \
                     patch.object(MemoryEmitter, 'tag_known', known):
                 build_direct(ir, temporary)

@@ -1,0 +1,5 @@
+// expect: R005
+fn main() {
+    let zero = 0
+    print(int.floor_div(7, zero))
+}

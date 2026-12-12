@@ -307,7 +307,7 @@ def main():
     s.add_argument("--wasi", action="store_true",
                    help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
-                   help="Experimental direct emitter requires --target wasm and no --release")
+                   help="Experimental direct emitter requires --target wasm; --release leaves out trap reports")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
     s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests", formatter_class=DeferredColorHelpFormatter)
@@ -417,8 +417,8 @@ def main():
             if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
-                if args.target != "wasm" or args.release:
-                    raise ValueError("Direct Wasm requires --target wasm and does not support --release")
+                if args.target != "wasm":
+                    raise ValueError("Direct Wasm requires --target wasm")
                 if args.native_artifact is not None:
                     raise ValueError("--native-artifact requires --target native or both")
                 if args.native_lto not in {"auto", "none"}:
@@ -439,7 +439,8 @@ def main():
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
-                                     _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile)
+                                     _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
+                                     trap_reports=not args.release)
             else:
                 import backend
                 from backend import build
@@ -468,7 +469,7 @@ def main():
             if selected == "direct-wasm":
                 from direct_wasm import build as build_direct
                 folder = folder / "direct-wasm"
-                _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit)
+                _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit,trap_reports=True)
             else:
                 _,manifest=build(checker,folder,target="both" if selected=="all" else selected,
                                  memory_limit=getattr(args, "memory_limit", None))
