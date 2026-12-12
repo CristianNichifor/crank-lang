@@ -20,7 +20,7 @@ read (no such file, a directory, more than one argument, more than 4 MiB).
 
 ## Schema
 
-It is written in `main.crk` (`field_at`):
+It is written in `main.crk` (`ROOT` and `LIMITS`):
 
 ```text
 {

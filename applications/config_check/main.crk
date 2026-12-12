@@ -44,25 +44,6 @@ error Failure {
     TooLarge = "input is larger than 4 MiB",
 }
 
-// The names a field can have.
-enum Label { Document, Tag, Name, Port, Workers, Debug, Tags, Limits, Memory, Timeout }
-
-fn label_text(label: Label) -> str {
-    match label {
-        Label.Document { return "document" }
-        Label.Tag { return "tag" }
-        Label.Name { return "name" }
-        Label.Port { return "port" }
-        Label.Workers { return "workers" }
-        Label.Debug { return "debug" }
-        Label.Tags { return "tags" }
-        Label.Limits { return "limits" }
-        Label.Memory { return "memory" }
-        Label.Timeout { return "timeout" }
-    }
-    return ""
-}
-
 enum Kind { Text, Whole, Flag, Names, Object }
 
 // Which fields an object may have.
@@ -70,7 +51,7 @@ enum Shape { Root, Limits, Any }
 
 type Field {
     index: usize,
-    name: Label,
+    name: str,
     kind: Kind,
     low: i64,
     high: i64,
@@ -78,51 +59,37 @@ type Field {
     shape: Shape,
 }
 
-fn scalar(index: usize, name: Label, kind: Kind, low: i64, high: i64, required: bool) -> option.Option(Field) {
-    return option.Option.Some(Field { index, name, kind, low, high, required, shape: Shape.Any })
+const ROOT: [6]Field = [6]Field {
+    Field { index: 0, name: "name", kind: Kind.Text, low: 1, high: 64, required: true, shape: Shape.Any },
+    Field { index: 1, name: "port", kind: Kind.Whole, low: 1, high: 65535, required: true, shape: Shape.Any },
+    Field { index: 2, name: "workers", kind: Kind.Whole, low: 1, high: 256, required: false, shape: Shape.Any },
+    Field { index: 3, name: "debug", kind: Kind.Flag, low: 0, high: 0, required: false, shape: Shape.Any },
+    Field { index: 4, name: "tags", kind: Kind.Names, low: 0, high: 8, required: false, shape: Shape.Any },
+    Field { index: 5, name: "limits", kind: Kind.Object, low: 0, high: 0, required: true, shape: Shape.Limits },
 }
 
-fn object_field(index: usize, name: Label, shape: Shape) -> option.Option(Field) {
-    return option.Option.Some(Field { index, name, kind: Kind.Object, low: 0, high: 0, required: true, shape })
-}
-
-fn field_at(shape: Shape, index: usize) -> option.Option(Field) {
-    match shape {
-        Shape.Root {
-            if index == 0 { return scalar(0, Label.Name, Kind.Text, 1, 64, true) }
-            if index == 1 { return scalar(1, Label.Port, Kind.Whole, 1, 65535, true) }
-            if index == 2 { return scalar(2, Label.Workers, Kind.Whole, 1, 256, false) }
-            if index == 3 { return scalar(3, Label.Debug, Kind.Flag, 0, 0, false) }
-            if index == 4 { return scalar(4, Label.Tags, Kind.Names, 0, 8, false) }
-            if index == 5 { return object_field(5, Label.Limits, Shape.Limits) }
-        }
-        Shape.Limits {
-            if index == 0 { return scalar(0, Label.Memory, Kind.Whole, 1, 1048576, true) }
-            if index == 1 { return scalar(1, Label.Timeout, Kind.Whole, 0, 3600, false) }
-        }
-        Shape.Any {}
-    }
-    return option.Option.None
-}
-
-fn find_field(shape: Shape, key: []u8) -> option.Option(Field) {
-    mut index: usize = 0
-    while true {
-        match field_at(shape, index) {
-            option.Option.Some(field) {
-                if view(label_text(field.name)) == key { return option.Option.Some(field) }
-            }
-            option.Option.None { return option.Option.None }
-        }
-        index += 1
-    }
-    return option.Option.None
+const LIMITS: [2]Field = [2]Field {
+    Field { index: 0, name: "memory", kind: Kind.Whole, low: 1, high: 1048576, required: true, shape: Shape.Any },
+    Field { index: 1, name: "timeout", kind: Kind.Whole, low: 0, high: 3600, required: false, shape: Shape.Any },
 }
 
 // The document and each element of tags.
-fn document() -> Field { return Field { index: 0, name: Label.Document, kind: Kind.Object, low: 0, high: 0, required: true, shape: Shape.Root } }
+const DOCUMENT: Field = Field { index: 0, name: "document", kind: Kind.Object, low: 0, high: 0, required: true, shape: Shape.Root }
 
-fn tag() -> Field { return Field { index: 0, name: Label.Tag, kind: Kind.Text, low: 1, high: 32, required: true, shape: Shape.Any } }
+const TAG: Field = Field { index: 0, name: "tag", kind: Kind.Text, low: 1, high: 32, required: true, shape: Shape.Any }
+
+fn fields(shape: Shape) -> []Field {
+    match shape {
+        Shape.Root { return ROOT[0..] }
+        Shape.Limits { return LIMITS[0..] }
+        Shape.Any { return LIMITS[0..0] }
+    }
+}
+
+fn find_field(shape: Shape, key: []u8) -> option.Option(Field) {
+    for field in fields(shape) { if view(field.name) == key { return option.Option.Some(field) } }
+    return option.Option.None
+}
 
 // Spans are the quoted keys in the source.
 enum Problem {
@@ -219,7 +186,7 @@ fn array(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
         option.Option.Some(field) {
             match field.kind {
                 Kind.Names {
-                    item = option.Option.Some(tag())
+                    item = option.Option.Some(TAG)
                     limit = field.high as usize
                 }
                 _ { try wrong(mut c, mut found, at, field) }
@@ -322,17 +289,10 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
             fail syntax.Error.ExpectedCommaOrBrace
         }
     }
-    mut index: usize = 0
-    while true {
-        match field_at(shape, index) {
-            option.Option.Some(field) {
-                if field.required and (present & (1 as u32) << (index as u32)) == 0 {
-                    try record(mut c, mut found, c.pos, Problem.Missing { field })
-                }
-            }
-            option.Option.None { break }
+    for field in fields(shape) {
+        if field.required and (present & (1 as u32) << (field.index as u32)) == 0 {
+            try record(mut c, mut found, c.pos, Problem.Missing { field })
         }
-        index += 1
     }
     c.pos += 1
 }
@@ -384,7 +344,7 @@ fn value(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
 }
 
 fn whole_document(c: mut syntax.Cursor, found: mut Buffer(Report)) -> syntax.Error!void {
-    try value(mut c, mut found, option.Option.Some(document()), 0)
+    try value(mut c, mut found, option.Option.Some(DOCUMENT), 0)
     syntax.skip_space(mut c)
     if c.pos < c.data.len {
         c.fault = c.pos
@@ -419,7 +379,7 @@ fn kind_text(kind: Kind) -> str {
 }
 
 fn put_field(out: mut format.Writer, field: Field) -> format.Error!void {
-    try format.text(mut out, label_text(field.name))
+    try format.text(mut out, field.name)
 }
 
 fn plain(text: []u8) -> bool {
