@@ -1765,9 +1765,14 @@ class CBackend(NativeBoundsFacts):
         if not niche: return f"({value}).tag == {tag}"
         return f"({value}).payload.v_{niche} {'!=' if tag == niche else '=='} {NICHE_EMPTY}u"
     def clear(self, value, ty):
+        """Zero a moved-from owner and stop tracking it."""
         if self.destruction.plan(ty).owns:
-            self.line(f"{value} = ({self.ctype(ty)}){{0}};")
+            self.zero(value, ty)
             if self.destruction.calls_drop(ty): self.scopes.forget(value)
+    def zero(self, value, ty):
+        # A destroyed owner is zeroed but stays tracked: one early exit destroys
+        # it on that path only, and every later exit must still do so.
+        self.line(f"{value} = ({self.ctype(ty)}){{0}};")
     def destroy(self, value, ty):
         self.emit_destruction(value, self.destruction.plan(ty))
     def emit_destruction(self, value, plan):
@@ -1779,10 +1784,10 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"uni_provider_close(&uni_native_provider_runtime, &{closing});")
             elif isinstance(action, ReleaseArena):
                 self.line(f"uni_arena_destroy({value});")
-                self.clear(value, plan.ty)
+                self.zero(value, plan.ty)
             elif isinstance(action, ReleaseBuffer):
                 self.line(f"uni_release(({value}).data);")
-                self.clear(value, plan.ty)
+                self.zero(value, plan.ty)
             elif isinstance(action, OnSuccess):
                 self.line(f"if (!({value}).failed) {{"); self.indent += 1
                 self.emit_destruction(f"({value}).value", action.payload)
