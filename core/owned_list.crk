@@ -1,16 +1,18 @@
 module core.owned_list
 
+import "base:mem"
+
 // The list specializes for any storable element: scalars, bool, fixed arrays,
 // ordinary records, enums and Buffer of storable elements, nested at most 64 levels.
 export type List(comptime T: Type) {
     storage: Buffer(T)
 }
 
-export fn new(comptime T: Type) -> !List(T) {
+export fn new(comptime T: Type) -> mem.Error!List(T) {
     return with_capacity(T, 0)
 }
 
-export fn with_capacity(comptime T: Type, capacity: usize) -> !List(T) {
+export fn with_capacity(comptime T: Type, capacity: usize) -> mem.Error!List(T) {
     let storage = try buffer_reserve(T, capacity)
     return List(T) { storage: move storage }
 }
@@ -19,10 +21,10 @@ export fn with_capacity(comptime T: Type, capacity: usize) -> !List(T) {
 // minimum once. Repeated exact fallback can relocate a quadratic number of
 // elements. Use with_capacity when the expected count is known.
 // Failed growth preserves the list. This call drops item during unwinding.
-export fn push(comptime T: Type, list: mut List(T), item: T) -> !void {
+export fn push(comptime T: Type, list: mut List(T), item: T) -> mem.Error!void {
     let length = list.storage.len
     let capacity = buffer_capacity(list.storage)
-    if length == 18446744073709551615 { return fail("allocation failed") }
+    if length == 18446744073709551615 { return fail(mem.Error.OutOfMemory) }
     let needed = length + 1
     if needed > capacity {
         if capacity >= 2 and capacity <= 9223372036854775807 {
@@ -31,7 +33,7 @@ export fn push(comptime T: Type, list: mut List(T), item: T) -> !void {
             try buffer_grow(mut list.storage, needed)
         }
     }
-    return buffer_push(mut list.storage, move item)
+    try buffer_push(mut list.storage, move item)
 }
 
 export fn pop(comptime T: Type, list: mut List(T)) -> !T {
@@ -58,11 +60,11 @@ export fn len_readonly(comptime T: Type, list: ref List(T)) -> usize {
 
 // Arena-backed slab; element owners retain their own allocation domains.
 // Even zero capacity consumes a header and may fail. Slab growth stays in a.
-export fn new_in(comptime T: Type, a: mut Allocator) -> !List(T) {
+export fn new_in(comptime T: Type, a: mut Allocator) -> mem.Error!List(T) {
     return with_capacity_in(T, mut a, 0)
 }
 
-export fn with_capacity_in(comptime T: Type, a: mut Allocator, capacity: usize) -> !List(T) {
+export fn with_capacity_in(comptime T: Type, a: mut Allocator, capacity: usize) -> mem.Error!List(T) {
     let storage = try allocator_reserve(mut a, T, capacity)
     return List(T) { storage: move storage }
 }

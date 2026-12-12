@@ -48,7 +48,8 @@ class StorageSliceTests(unittest.TestCase):
         # so both the doubled and the exact retry fail. The prefix survives, values stay intact, and repeated calls on
         # the same instance return to zero live allocations.
         ir = self.module("""
-            fn oom()->!void {return fail("allocation failed")}
+            import "base:mem"
+            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
             fn fill()->!i32 {
                 mut list=try owned_list.with_capacity(i64,4100)
                 mut i:i64=0

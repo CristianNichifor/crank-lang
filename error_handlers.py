@@ -389,7 +389,9 @@ def convert_try(checker, node, ty):
             checker.functions[name] = function
         caught = Node("literal", node.token, 0, attrs={"resolved": ty.size})
         node.children[1:] = [Node("call", node.token, None, [Node("name", node.token, name), caught], {"resolved": STRING})]
-        checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
+        # Who builds the program cannot move a bundled module to typed errors.
+        if not _bundled_module(node.token):
+            checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
                                            f"Return {ty.size}!T, or write catch |e| {{ return fail(error_message(e)) }}."))
         return
     elif (variant := _memory_failure(node.children[0])) is not None:
