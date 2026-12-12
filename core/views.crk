@@ -26,7 +26,8 @@ export fn trim_ascii(values: []u8) -> []u8 {
 // not divide the length, and an empty slice has none. The pieces are views of
 // values, so values cannot change or end while they are in use. Traps (R010) at
 // the call when size is 0.
-//     for part in views.chunks(data, 4096) { ... }
+//     let pieces = views.chunks(data, 4096)
+//     for piece in pieces { ... }
 export type Chunks(comptime T: Type) { items: []T, size: usize }
 
 export fn chunks(comptime T: Type, values: []T, size: usize) -> Chunks(T) {
