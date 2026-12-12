@@ -610,6 +610,55 @@ class Origins:
         return {key: (roots if roots <= active else (roots & active) | {EXPIRED}, writable)
                 for key, (roots, writable) in self.redirects.items()}
 
+    def task_uses(self, call):
+        # The storage a spawned call's arguments read and take over (mut, move), as (root, field path) pairs.
+        reads, takes, pending = set(), set(), [(call, False)]
+        while pending:
+            node, taken = pending.pop()
+            if node.kind == "prefix" and node.value in {"mut", "move"}:
+                pending.append((node.children[0], node.value))
+                continue
+            place = self.access_path(node) if node.kind != "prefix" else None
+            if place is None:
+                pending.extend((child, False) for child in expression_children(node))
+                continue
+            _, identity, path = place
+            own = {(identity, path)}
+            viewed = self.redirects[identity][0] if identity in self.redirects else self.views.get(identity, ())
+            behind = {(root, ()) for root in viewed if root >= 0 and root != identity}
+            reads |= own | behind
+            if taken:
+                takes |= own
+                ty = self.info[identity]["type"]
+                # A moved or lent read-only view leaves its storage as it is.
+                if not (self.view_value(ty) and not self.mut_view_record(ty)) and (taken == "mut" or self.mut_view_record(ty)): takes |= behind
+            while node.kind != "name":  # index and range operands
+                pending.extend((child, False) for child in node.children[1:])
+                node = node.children[0]
+        return reads, takes
+
+    @staticmethod
+    def task_conflict(first, second):
+        return any(a == b and all(x == y for x, y in zip(p, q))
+                   for takes, uses in ((first[1], second[0]), (second[1], first[0])) for a, p in takes for b, q in uses)
+
+    def end_task_batch(self, node, pending):
+        """Pooled spawns of one batch run together, and after every spawn the caller runs itself.
+        task_forms ends a batch where two spawns share a name; here a spawn that shares storage
+        with a pending one through a view ends it too."""
+        waited = node.attrs.get("task_wait")
+        if waited:
+            left = [handle for handle, _ in pending if handle in waited]
+            if left: node.attrs["task_wait"] = left
+            else: del node.attrs["task_wait"]
+            pending = []
+        if node.kind != "bind": return pending
+        uses = self.task_uses(node.children[0])
+        if any(self.task_conflict(uses, other) for _, other in pending):
+            node.attrs["task_wait"] = [handle for handle, _ in pending]
+            pending = []
+        return [*pending, (node.value, uses)] if node.attrs.get("task_parallel") else pending
+
     def check_defers(self, start, live=()):
         # live: what the code this exit reaches still uses, beside later defers.
         saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned
@@ -691,9 +740,10 @@ class Origins:
         self.forced_loans = outer_loans.copy()
         deferred = []
         self.scopes.append([self.active, self.forced_loans, self.iterations, deferred])
-        falls_through = True
+        falls_through, tasks = True, None
         for node in body:
             self.live = set(node.attrs.get("live_before", ()))
+            if self.enforce and (tasks is not None or "task_parallel" in node.attrs): tasks = self.end_task_batch(node, tasks or [])
             if node.kind == "bind" and node.attrs.get("alias_mutable"):
                 self.bind_mutable_alias(node)
                 self.active.add(node.attrs["binding"])

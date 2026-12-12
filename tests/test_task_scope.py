@@ -1,5 +1,6 @@
 """Slice C1 of docs/CONCURRENCY-DESIGN.md on the four backends."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ LIVE_DEADLINE = ROOT / "tests" / "pass" / "task-deadline-live.crk"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.crk"
 PARALLEL = ROOT / "tests" / "pass" / "task-parallel.crk"
 ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.crk"
+VIEWS = ROOT / "tests" / "pass" / "task-view-batch.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":10:40:"), "spawn-argument-count.crk": ("E108", ":10:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -136,6 +138,17 @@ fn main() {
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertEqual(text.count("uni_task_group(u_task_group"), 3, "owned results, moved arguments and closures")
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+
+    def test_a_spawn_that_changes_viewed_storage_ends_the_batch(self):
+        expected = [line for line in uni("run", VIEWS).stdout.splitlines() if "interpreter steps" not in line]
+        self.agree(VIEWS, expected)
+        with tempfile.TemporaryDirectory() as folder:
+            native = build(VIEWS, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            groups = sorted(int(size) for size in re.findall(r"uni_task_group\(u_task_group\w*, (\d+)\)", text))
+            # through_values(0) and together share no storage between their pooled spawns.
+            self.assertEqual(groups, [1] * 8 + [2, 3, 4])
 
     def test_observable_effects_and_mut_captures_stay_on_the_caller(self):
         source = """fn noisy(x: i64) -> i64 {

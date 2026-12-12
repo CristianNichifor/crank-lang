@@ -2385,6 +2385,10 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   only use of a scope name (E303). At the closing brace the tasks not
   joined explicitly are joined in spawn order and the first error is the
   scope's result; an error leaving the body propagates at its own `try`.
+- A native build with `--threads N` may run consecutive spawns together. A
+  spawn that writes, moves or is lent `mut` storage that a pending one uses,
+  by name or through a view, a view-carrying record or an enum, first waits
+  for the pending ones, so the result is the sequential one.
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
