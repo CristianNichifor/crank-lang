@@ -1117,24 +1117,31 @@ class MemoryEmitter(FunctionEmitter):
         return held
 
     def clear(self, address, ty, source=None):
-        """Zero a moved-from owner; source is the IR node whose value moved.
-
-        A Drop owner is forgotten by identity: a named one by its binding's
-        address, a temporary by the node that produced it."""
+        """Zero a moved-from owner; source is the IR node whose value moved."""
         if not self.owns(ty):
             return b""
-        if self.backend.destruction.calls_drop(ty):
-            if source is not None and source.kind == "prefix" and source.value == "move":
-                self.cleanup.forget(identity=source)
-                source = source.children[0]
-            if source is not None and source.kind == "name" and source.value in self.env:
-                self.cleanup.forget(self.env[source.value])
-            self.cleanup.forget(address, identity=source)
+        self.forget_moved(address, ty, source)
         # A moved-from place is not read again before it is rewritten whole,
         # except by its scope's destroy: clear only the words that destroy
         # reads when they are known without a tag.
         disarmed = self.disarm_stores(address, ty) if zero_stores(address, 0) is not None else None
         return self.zero(address, ty) if disarmed is None else disarmed
+
+    def forget_moved(self, address, ty, source=None):
+        """Stop tracking a moved-from Drop owner: zeroing its bytes, which
+        disarms every other owner, would still run its Drop body.
+
+        It is forgotten by identity: a named owner by its binding's address, a
+        temporary by the node that produced it. Every move out of an owner
+        must come through here, whichever way it clears the bytes."""
+        if not self.backend.destruction.calls_drop(ty):
+            return
+        if source is not None and source.kind == "prefix" and source.value == "move":
+            self.cleanup.forget(identity=source)
+            source = source.children[0]
+        if source is not None and source.kind == "name" and source.value in self.env:
+            self.cleanup.forget(self.env[source.value])
+        self.cleanup.forget(address, identity=source)
 
     def disarm_stores(self, address, ty):
         """Stores clearing the owned pointers and lengths destroy reads, or None."""
@@ -1472,7 +1479,11 @@ class MemoryEmitter(FunctionEmitter):
             saved = self.proven
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
                                    if not fact_written(fact, right, may_write)}
-            code += self.expr(right) + OP["else"] + const(0, "i32")
+            # Its temporaries exist only when the left was true, so they end here.
+            self.cleanup.push()
+            code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
+            self.cleanup.pop()
+            code += OP["else"] + const(0, "i32")
             self.proven = saved
             self.labels.pop()
             return code + OP["end"]
@@ -1664,6 +1675,7 @@ class MemoryEmitter(FunctionEmitter):
                 # Nothing runs between reading the binding and clearing it.
                 code, original = self.capture(moved, Ty("u32"))
                 code += clear + self.write(value, local_get(original), ty.elem)
+                self.forget_moved(local_get(original), ty.elem, node)
                 return code + self.zero(local_get(original), ty.elem, stores=True)
             if not self.owns(ty.elem):
                 return clear + self.write_into(value, node, ty.elem)
@@ -1800,7 +1812,7 @@ class MemoryEmitter(FunctionEmitter):
                     code += self.write(local_get(0), self.code_value(target, error), target)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
                 return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
-                        + self.clear(local_get(original), source_type))
+                        + self.clear(local_get(original), source_type, source))
             message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
             if self.ires:
                 part, publish = self.ires_message(message)
@@ -1894,7 +1906,10 @@ class MemoryEmitter(FunctionEmitter):
                 return code + destination
             code, slots = b"", []
             for operand in operands:
-                moved = self.moved_place(operand)
+                # A moved Drop value is a pending operand from here on: a later
+                # operand that fails destroys it before the remaining locals.
+                pending = operand is not operands[-1] and self.backend.destruction.calls_drop(operand.attrs["resolved"])
+                moved = None if pending else self.moved_place(operand)
                 if moved is not None:
                     # The moved binding holds the value until its field is
                     # written below, which clears it: no snapshot between.
@@ -2190,7 +2205,7 @@ class MemoryEmitter(FunctionEmitter):
         code += part
         if item is not None:
             value = local_get(offered)
-            code += self.write(slot, value, ty) + self.clear(value, ty)
+            code += self.write(slot, value, ty) + self.clear(value, ty, item)
         else:
             part, last = self.capture(length + const(1, "i64") + OP["i64.sub"], Ty("usize"))
             code += part

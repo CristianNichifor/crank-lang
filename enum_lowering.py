@@ -57,11 +57,9 @@ def lower_matches(ir, drop_impls=False):
                 def reference(): return Node("name",node.token,name,attrs={"resolved":ty})
                 binding = Node("bind",node.token,name,[value],{"resolved":ty,"type":ty,"mutable":False})
                 if borrowed: binding.attrs["borrow_alias"] = True
-                else:
-                    # The ownership pass refuses to take a Drop enum apart, and names E712 for field patterns.
-                    if any("bindings" in arm.attrs for arm in node.attrs["arms"]): binding.attrs["field_pattern"] = True
-                    if any(arm.attrs["payload_name"] not in {None, "_"} or any(b.value != "_" for b in arm.attrs.get("bindings", ()))
-                           for arm in node.attrs["arms"]): binding.attrs["payload_taken"] = True
+                elif any("bindings" in arm.attrs for arm in node.attrs["arms"]):
+                    # The ownership pass reports a borrowed owner here as a pattern error.
+                    binding.attrs["field_pattern"] = True
                 branches = []
                 if node.attrs.get("wildcard"):
                     # The wildcard arm is the rest branch; every variant arm keeps its test.

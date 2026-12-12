@@ -668,7 +668,8 @@ each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
 four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
-   full statement.
+   full statement. Those of an operand that may not run (the right side of
+   `and`, `or` and `catch`) end with that operand.
 2. Locals dying at the same statement: reverse declaration order.
 3. Scope exit (fall-through, `return`, `break`, `continue`, `try` propagation),
    per scope from inner to outer: deferred calls last in, first out, then the
@@ -710,10 +711,11 @@ enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Drop.drop` from source is E333. A value
 whose type has a `Drop` impl, or that contains one, moved on only some paths
 to a join is E332, as is destructuring a value whose own type has a `Drop`
-impl, or binding the payload of such an enum in a consuming match (it is
-destroyed whole; `match borrow` reads it). So at every scope exit each such
-local is statically either live or moved, and no backend keeps a drop flag. A
-type with a `Drop` impl owns, even with no owning field.
+impl, or binding its payload in a consuming match (it is destroyed whole, so
+use `match borrow`). So at every scope exit each such local is
+statically either live or moved, and no backend keeps a drop flag. A type with
+a `Drop` impl owns, even with no owning field, so `buffer_fill`,
+`buffer_append` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves

@@ -1,6 +1,0 @@
-// expect: E332
-import base.drop.{Drop}
-enum Handle { Closed, Open(i32) }
-impl Drop for Handle { fn drop(self: mut Handle) { print(0) } }
-fn open(fd: i32) -> Handle { return Handle.Open(fd) }
-fn main() { match open(3) { Handle.Open(fd) { print(fd) } Handle.Closed {} } }

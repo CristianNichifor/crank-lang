@@ -128,6 +128,7 @@ def names_used(node):
         if n.kind=="name": found.add(n.value)
         stack.extend(n.children)
         stack.extend(v for v in n.attrs.values() if isinstance(v,(list,Node)))
+        if isinstance(n.attrs.get("fields"),dict): stack.extend(n.attrs["fields"].values())
     return found
 
 class Ownership:
@@ -198,6 +199,8 @@ class Ownership:
         if k == "deref":
             if consume and self.owned(n): self.fail(n, "Cannot consume a borrowed owner")
             self.expr(n.children[0]); return
+        if k=="enum_take" and self.has_drop is not None and self.has_drop.direct(n.children[0].attrs["resolved"]):
+            raise Fault("E332","A payload cannot be moved out of an enum whose type has a Drop impl; it is destroyed whole, so match borrow it",n.token)
         if k in {"member","index"}:
             if consume and self.owned(n): self.fail(n,"Partial moves of fields/elements are not supported; move the whole owner")
             for c in expression_children(n): self.expr(c)
@@ -271,9 +274,6 @@ class Ownership:
                     self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Drop impl and is never used after its initialiser, "
                         "so it is destroyed at once", n.token,
                         "to keep it until the end of the block, end it with a defer that uses it"))
-                if n.attrs.get("payload_taken") and self.has_drop is not None and self.has_drop.direct(n.attrs["resolved"]):
-                    raise Fault("E332","A payload cannot be moved out of an enum whose type has a Drop impl; it is destroyed whole",n.token,
-                                "Read it with match borrow.")
                 if n.attrs.get("field_pattern"): self.borrowed_take(n.children[0])
                 self.expr(n.children[0], not borrowed and affine(n.attrs["resolved"],self.ir.records))
                 if n.value in self.env and affine(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
@@ -321,6 +321,9 @@ class Ownership:
                 if old!=self.env: self.fail(n,"Deferred calls may borrow owners but cannot move them")
                 self.deferred |= self.roots(n.children[0])
             elif n.kind=="if":
+                if n.attrs.get("match_scope"):
+                    # A lowered match always enters its scope: nothing to join.
+                    self.block(n.attrs["body"]); continue
                 self.expr(n.children[0]); branch_initial=dict(self.env)
                 self.block(n.attrs["body"]); yes=dict(self.env)
                 self.env=dict(branch_initial); self.block(n.attrs["else"]); no=dict(self.env)
