@@ -1,0 +1,25 @@
+// A Drop value inside an enum payload or an error union is dropped once when its holder ends.
+import base.drop.{Drop}
+
+type File { fd: i32 }
+impl Drop for File { fn drop(self: mut File) { print(self.fd) } }
+type Pair { a: File, b: File }
+enum Slot { Empty, One(File), Two(Pair) }
+
+fn open(fd: i32) -> !File {
+    if fd == 0 { return fail("closed") }
+    return File { fd: fd }
+}
+
+fn main() {
+    let two = Slot.Two(Pair { a: File { fd: 3 }, b: File { fd: 4 } })
+    match borrow two { Slot.Two(p) { print(p.a.fd + p.b.fd) } _ {} }
+    let one = Slot.One(File { fd: 5 })
+    match borrow one { Slot.One(f) { print(f.fd * 10) } _ {} }
+    let none = Slot.Empty()
+    match borrow none { Slot.Empty { print(0) } _ {} }
+    let opened = open(8)
+    print(1)
+    let failed = open(0)
+    print(2)
+}

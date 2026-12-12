@@ -529,8 +529,10 @@ class Interpreter:
                 value.data.clear()
         elif isinstance(value, EnumValue):
             self.call_drop(value, ty)
-            self.release(value.value)
-        elif isinstance(value, Result): self.release(value.value)
+            # A taken payload leaves tag zero; its Drop runs where it was moved to.
+            payload = self.checker.records[ty.name].children[value.tag - 1].attrs["type"] if ty is not None and value.tag else None
+            self.release(value.value, payload)
+        elif isinstance(value, Result): self.release(value.value, ty.elem if ty is not None else None)
         elif isinstance(value, dict):
             self.call_drop(value, ty)
             if ty is None:
