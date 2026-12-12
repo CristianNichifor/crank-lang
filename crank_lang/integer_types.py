@@ -41,6 +41,3 @@ INTEGER_RANGES = {row.name: (row.low, row.high) for row in INTEGER_TYPES.values(
 UNSIGNED_INTEGERS = frozenset(row.name for row in INTEGER_TYPES.values() if not row.signed)
 # The types whose name states the width, the same on every machine.
 FIXED_WIDTH_INTEGERS = frozenset(INTEGER_TYPES) - {"usize"}
-# Scalars that cross a C call. Narrow integers stay out because their C argument
-# promotion is not part of the contract (SPEC.md "Native scalar C imports").
-C_CALL_INTEGERS = frozenset(name for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits >= 32)

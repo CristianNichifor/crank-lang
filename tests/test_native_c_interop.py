@@ -85,12 +85,11 @@ class ScalarCContractTests(ScalarCTestCase):
                 self.reject(DECL + body, '[Uu]nsafe')
         self.compile(DECL + 'fn main()->i32 {unsafe {unsafe {return foreign_value(1)}}}')
 
-    def test_only_fixed_width_numeric_values_cross_the_boundary(self):
-        for ty in ('void', 'bool', 'u8', 'u16', 'i8', 'i16', 'usize', 'str',
-                   'Buffer(u8)', '[]u16', 'ref i32', 'mut i32', '!i32'):
+    def test_only_c_values_cross_the_boundary(self):
+        for ty in ('void', 'str', 'Buffer(u8)', '[]bool', '[]str', '[2]u8', 'ref i32', 'mut i32', '!i32'):
             with self.subTest(parameter=ty):
                 self.reject(f'extern "C" fn bad(x:{ty})->void;\nfn main() {{}}', code='E210')
-        for ty in ('bool', 'u8', 'usize', 'str', 'Buffer(u8)', '[]u8', '!i32'):
+        for ty in ('[2]u8', 'str', 'Buffer(u8)', '[]u8', '!i32'):
             with self.subTest(result=ty):
                 self.reject(f'extern "C" fn bad()->{ty};\nfn main() {{}}', code='E210')
         for declaration in (

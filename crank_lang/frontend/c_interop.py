@@ -6,7 +6,7 @@ nullable forms are NullablePtr/NullableMutPtr and a C function pointer is
 CFn(fn(A..) -> R). Everything here is native-only (E212 elsewhere).
 """
 from crank_lang.frontend.frontend import Fault, Node, Ty, VOID, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
-from crank_lang.integer_types import C_CALL_INTEGERS, FIXED_WIDTH_INTEGERS, INTEGER_TYPES
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 
 NON_NULL_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
 NULLABLE_POINTER_TYPES = frozenset(("NullablePtr", "NullableMutPtr"))
@@ -21,9 +21,16 @@ C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "point
 # Operations folded into a cast node that the backend lowers to one C expression.
 C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")
 _UNSAFE_OPERATIONS = ("pointer_of", "cast", "read", "write", "offset", "slice_from", "mut_slice_from")
-_C_SCALAR_NAMES = {name: INTEGER_TYPES[name].public_c_name for name in FIXED_WIDTH_INTEGERS} | {
-    "f32": "float", "f64": "double", "bool": "_Bool"}
-_C_FIELD_SCALARS = frozenset(_C_SCALAR_NAMES)
+# The scalars of the C boundary and their C spelling: parameters, results, record
+# fields and pointees, in imports and callbacks alike.
+C_SCALAR_TYPES = {name: INTEGER_TYPES[name].public_c_name for name in FIXED_WIDTH_INTEGERS} | {
+    "usize": "size_t", "f32": "float", "f64": "double", "bool": "_Bool"}
+# Types that only a pointer can address, and their C spelling. C's char is a type
+# of its own, neither int8_t nor uint8_t, so text pointers need its name.
+C_CHAR = C_INTRINSIC_PREFIX + "Char"
+C_POINTEE_TYPES = {"Opaque": "void", C_CHAR: "char"}
+# Type names that the c namespace binds beside its operations.
+C_MODULE_TYPES = {"Opaque": "Opaque", "Char": C_CHAR}
 
 
 def nullable_form(name):
@@ -69,7 +76,7 @@ def foreign_value_type(ty, c_records, *, allow_void=False):
     """Whether ty may cross the C boundary by value (parameter, result, field)."""
     if ty == VOID: return allow_void
     if not isinstance(ty, Ty): return False
-    if ty.name in _C_FIELD_SCALARS and not ty.args and ty.elem is None: return True
+    if ty.name in C_SCALAR_TYPES and not ty.args and ty.elem is None: return True
     if is_c_pointer(ty): return c_pointee(ty.args[0], c_records)
     if is_c_function(ty): return valid_c_function_type(ty, c_records)
     if ty.name == "array" and isinstance(ty.size, int) and ty.size > 0:
@@ -78,36 +85,26 @@ def foreign_value_type(ty, c_records, *, allow_void=False):
     return record is not None and not ty.args and not record.attrs.get("c_opaque")
 
 
-# Scalars that cross a call: narrow integers and bool stay excluded because
-# their C argument promotion is not part of the scalar contract (SPEC "Native
-# scalar C imports"); they are admitted as record fields only.
-_C_CALL_SCALARS = C_CALL_INTEGERS | {"f32", "f64"}
-
-
 def foreign_call_type(ty, c_records, *, allow_void=False):
     """Whether ty may be a foreign parameter or result (call boundary)."""
-    if ty == VOID: return allow_void
-    if not isinstance(ty, Ty): return False
-    if ty.name in _C_FIELD_SCALARS and not ty.args and ty.elem is None:
-        return ty.name in _C_CALL_SCALARS
-    if ty.name == "array": return False  # C passes arrays as pointers; use a record
-    return foreign_value_type(ty, c_records)
+    if isinstance(ty, Ty) and ty.name == "array": return False  # C passes arrays as pointers; use a record
+    return foreign_value_type(ty, c_records, allow_void=allow_void)
 
 
 def foreign_slice(ty, c_records):
-    """[]T / mut []T crossing as pointer plus size_t count (A.1): u8, call
-    scalars and C-layout records."""
+    """[]T / mut []T crossing as pointer plus size_t count (A.1): numbers
+    and C-layout records. Not bool: C may store only 0 and 1 in one."""
     if not isinstance(ty, Ty) or ty.name != "slice" or ty.elem is None: return False
     elem = ty.elem
-    if elem == Ty("u8") or (elem.name in _C_CALL_SCALARS and not elem.args and elem.elem is None): return True
+    if elem.name in C_SCALAR_TYPES and elem.name != "bool" and not elem.args and elem.elem is None: return True
     record = c_records.get(elem.name)
     return record is not None and not elem.args and not record.attrs.get("c_opaque")
 
 
 def c_pointee(ty, c_records):
-    """Opaque, an opaque handle, a C-layout record, or plain data."""
+    """Opaque, C's char, an opaque handle, a C-layout record, or plain data."""
     if not isinstance(ty, Ty): return False
-    if ty.name == "Opaque" and not ty.args: return True
+    if ty.name in C_POINTEE_TYPES and not ty.args: return True
     record = c_records.get(ty.name)
     if record is not None and not ty.args: return True
     return foreign_value_type(ty, c_records)
@@ -128,7 +125,7 @@ def c_function_type(fn):
 
 def c_field_layout(ty, c_records, visiting=()):
     """(size, alignment) under the C rules of a 64-bit native target, or None."""
-    if ty.name in _C_FIELD_SCALARS and not ty.args and ty.elem is None:
+    if ty.name in C_SCALAR_TYPES and not ty.args and ty.elem is None:
         size = _SCALAR_LAYOUT[ty.name]
         return size, size
     if is_c_pointer(ty) or is_c_function(ty): return POINTER_LAYOUT
@@ -219,11 +216,11 @@ def parse_extern_type(parser, t):
 def c_type_name(ty, c_records):
     """The C spelling of a foreign type (used by prototypes and struct bodies)."""
     if ty == VOID: return "void"
-    if ty.name in _C_SCALAR_NAMES: return _C_SCALAR_NAMES[ty.name]
+    if ty.name in C_SCALAR_TYPES: return C_SCALAR_TYPES[ty.name]
     if is_c_pointer(ty):
         pointee = ty.args[0]
         const = "" if ty.name in WRITABLE_POINTER_TYPES else "const "
-        inner = "void" if pointee.name == "Opaque" else c_type_name(pointee, c_records)
+        inner = C_POINTEE_TYPES.get(pointee.name) or c_type_name(pointee, c_records)
         return f"{const}{inner} *"
     if is_c_function(ty):
         signature = ty.args[0]
@@ -233,9 +230,34 @@ def c_type_name(ty, c_records):
     raise Fault("E213", f"{ty} has no C spelling", None)
 
 
-def foreign_c_type(ty, scalar_types):
-    """C spelling of a foreign parameter or result outside the scalar table."""
-    return scalar_types.get(str(ty)) or c_type_name(ty, None)
+def foreign_prototype(fn, name):
+    """The C prototype of an import or callback, under name; a slice is a pointer and a size_t count."""
+    parameters = []
+    for parameter in fn.attrs["params"]:
+        ty = parameter.attrs["type"]
+        if ty.name == "slice":
+            element = c_type_name(ty.elem, None)
+            parameters += [f"{element} *" if parameter.attrs["mutable"] else f"const {element} *", "size_t"]
+        else: parameters.append(c_type_name(ty, None))
+    return f"{c_type_name(fn.attrs['return'], None)} {name}({', '.join(parameters) or 'void'})"
+
+
+def import_name(fn):
+    """The name that generated C calls an import by; an asm label ties it to the C symbol.
+
+    The runtime in the same unit includes libc headers, which declare strlen or
+    qsort themselves, perhaps with a compatible type that is spelled in another
+    way. Under its own name an import cannot disagree with them; only
+    --foreign-header compares the two. A callback is defined here, as itself.
+    """
+    symbol = fn.attrs["c_symbol"]
+    return symbol if fn.attrs.get("callback") else "uni_import_" + symbol
+
+
+def import_declaration(fn):
+    symbol, name = fn.attrs["c_symbol"], import_name(fn)
+    label = "" if name == symbol else f' __asm__("{symbol}")'
+    return f"extern {foreign_prototype(fn, name)}{label};"
 
 
 def callback_wrapper(fn, inner_symbol):
@@ -413,8 +435,9 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
         n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
         n.attrs = {"type": pointer, "c_offset": True}
         return pointer
-    if pointee.name == "Opaque" or (c_records.get(pointee.name) and c_records[pointee.name].attrs.get("c_opaque")):
-        checker.fail("E370", f"c.{operation} cannot load {pointee}: it has no size", args[0])
+    if pointee.name in C_POINTEE_TYPES or (c_records.get(pointee.name) and c_records[pointee.name].attrs.get("c_opaque")):
+        checker.fail("E370", f"c.{operation} cannot load {pointee}: it has no size", args[0],
+                     "Cast the pointer first: c.cast(p, u8) reads a char as its byte." if pointee.name == C_CHAR else "")
     if operation in ("slice_from", "mut_slice_from"):
         return check_c_slice_from(checker, n, operation, args, pointer)
     if operation == "write":

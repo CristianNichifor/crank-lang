@@ -26,9 +26,10 @@ function     = "fn" identifier "(" [parameters] ")"
 foreign-function = "extern" '"C"' "fn" identifier "(" [foreign-parameters] ")"
                    ["->" foreign-result] ";" ;
 foreign-parameters = foreign-parameter {"," foreign-parameter} ;
-foreign-parameter = identifier ":" (foreign-scalar | ["mut"] "[]u8") ;
-foreign-scalar = "i32" | "u32" | "i64" | "u64" | "f32" | "f64" ;
-foreign-result = foreign-scalar | "void" ;
+foreign-parameter = identifier ":" (foreign-scalar | ["mut"] "[]" type | type) ;
+foreign-scalar = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize"
+               | "f32" | "f64" | "bool" ;
+foreign-result = foreign-scalar | type | "void" ;
 parameter    = ["comptime"] identifier ":" ["mut"] type ;
 test         = "test" string ["(" parameters ")"] ["traps" trap-code] block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
@@ -134,9 +135,6 @@ unsigned; `usize` has 64 bits on every target. All follow the same rules:
   traps R004) or count a range loop.
 - A value is stored in its width, aligned to its width, in records, arrays,
   buffers and enum payloads: `{ i8, i16, u8, u16, i32 }` takes 12 bytes.
-
-Not yet for `i8`, `i16`, `u16`: parameters and results of C functions (E210;
-fields of an `extern "C" type` work), and `core:parse` and `core:sort`.
 
 ### Integer functions
 
@@ -2098,17 +2096,26 @@ available. A larger fuzz corpus and Wasmtime/WASI integration remain future work
 ## Native scalar C imports
 
 `extern "C" fn name(args) -> result;` declares a native C import. Parameters
-admit i32/u32/i64/u64/f32/f64 and byte-slice parameters (`[]u8` or `mut []u8`).
-Results admit only those scalar types and void (the default), never slices.
-Each byte-slice parameter expands to a pointer followed by `size_t` length:
+are scalars and slices (`[]T` or `mut []T`) of numbers; `base:c` below adds
+pointers, records and callbacks. Results are scalars and void (the default),
+never slices. The scalars and their C types, in both directions, are the integers
+as `int8_t` to `uint64_t`, `usize` as `size_t`, `f32` as `float`, `f64` as
+`double` and `bool` as `_Bool`. A slice of `bool` is E210: C could store another
+value than 0 and 1 in it.
+Each slice parameter expands to a pointer followed by `size_t` length:
 `const uint8_t *` for `[]u8`, `uint8_t *` for `mut []u8`. The descriptor is
 captured once in left-to-right operand order. No allocation, byte copy or
 null terminator is added. An empty slice may have a null pointer; C must honor
 its length and must not retain or use the pointer after returning. Mutable
 arguments require writable backing and remain subject to ordinary loan checks.
-The terminating semicolon is required. Owners, raw pointers, references, bool,
-narrow scalar integers, usize, error unions, callbacks, variadics, generics,
-other parameter modifiers and using capabilities are excluded.
+The terminating semicolon is required. Owners, references, arrays by value, error
+unions, variadics, generics, other parameter modifiers and using capabilities
+are excluded.
+
+An import may have the name of a libc function, such as `strlen` or `qsort`.
+Generated C calls it as `uni_import_NAME`, tied to the symbol by an asm label, so
+the declarations of the libc headers that the runtime includes never meet it.
+Nothing compares the two unless `--foreign-header` names the real header.
 
 Every direct imported call requires a lexical `unsafe { ... }` scope in its own
 function. Unsafe is an unconditional local scope with ordinary ownership, origin,
@@ -2142,8 +2149,8 @@ implementations remain future work.
 like every C form; the types keep the bare spellings already in the tree.
 
 - `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
-  declaration order, C padding, never reordered. Fields are C scalars (not
-  `usize`), fixed arrays, other C-layout records, pointers and `CFn`.
+  declaration order, C padding, never reordered. Fields are C scalars,
+  fixed arrays, other C-layout records, pointers and `CFn`.
   `module.imports.h` carries the `struct` with `_Static_assert` on size,
   alignment and every offset. Fields have their declared names, so C code
   reads `p.x`; each shares an anonymous union with the backend spelling
@@ -2164,6 +2171,11 @@ like every C form; the types keep the bare spellings already in the tree.
   comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
   traps unless the calling thread is inside a foreign call: each foreign
   call raises a per-thread depth, and the callback saves it, clears it for
+- `c.Opaque` (also `Opaque`) and `c.Char` exist only behind a pointer: `void *`
+  and `char *`. C's `char` is neither `int8_t` nor `uint8_t`, so
+  `Ptr(u8)` for a `char *` fails `--foreign-header` (E213). Neither has a size, so
+  `c.read` of one is E370; `c.cast(p, u8)` reads the bytes. Text from C has no
+  length here: call `strlen`, then `c.slice_from(c.cast(p, u8), n)`.
   its body and restores it. A call from another thread, or after the
   runtime returned to its host, traps; a retained callback called during a
   later foreign call on the same thread runs. `c.function_of(name)`
@@ -2195,10 +2207,9 @@ like every C form; the types keep the bare spellings already in the tree.
   in the statement right after the foreign call it reports on, or the first
   statement of that statement's branch (**E219**), so no other call can
   overwrite it first.
-- Foreign parameters also take `[]T` / `mut []T` of `i32`/`u32`/`i64`/`u64`/
-  `f32`/`f64` or an `extern "C" type`, as a pointer and `size_t` count; C-layout
-  records cross by value as parameters and results. Narrow scalars and `bool`
-  stay record-field-only.
+- Foreign parameters also take `[]T` / `mut []T` of an `extern "C" type`, as a
+  pointer and `size_t` count; C-layout records cross by value as parameters and
+  results.
 - Casting between a pointer and a function or `CFn` is **E377**.
 - `core:` modules declare no `extern "C"` item (**E374**).
 

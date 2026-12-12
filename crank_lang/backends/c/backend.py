@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import diverges
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
-from crank_lang.integer_types import C_CALL_INTEGERS, INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
+from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
 from crank_lang.ir.call_count_sums import call_count_additions
@@ -69,9 +69,6 @@ NATIVE_HEADER_INLINE_LINES = 200
 # C spelling of the types an export may use, in module.h.
 PUBLIC_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in LANGUAGE_INTEGERS} | {
     "bool": "uint8_t", "f32": "float", "f64": "double", "void": "void"}
-# C spelling of the scalars an extern "C" function may use.
-FOREIGN_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in C_CALL_INTEGERS} | {
-    "f32": "float", "f64": "double", "void": "void"}
 PYCTYPES = {name: getattr(ctypes, "c_" + INTEGER_TYPES[name].public_c_name.removesuffix("_t")) for name in LANGUAGE_INTEGERS} | {
     "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 # Integers narrower than 32 bits other than u8, which every program has: a program
@@ -1692,7 +1689,8 @@ class CBackend(NativeBoundsFacts):
                     else:
                         arguments.append(value)
                 self.line("uni_foreign_depth++;")
-                result = self.temporary(ty, f"{fn.attrs['c_symbol']}({', '.join(arguments)})")
+                from crank_lang.frontend.c_interop import import_name
+                result = self.temporary(ty, f"{import_name(fn)}({', '.join(arguments)})")
                 self.line("uni_foreign_depth--;")
                 return result
             cap = fn.attrs.get("using")
@@ -2388,39 +2386,20 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""
-        declarations = []
-        has_slices = False
-        for fn in self.foreign_functions.values():
-            parameters = []
-            for p in fn.attrs["params"]:
-                expanded, is_slice = self.foreign_parameter_types(p, FOREIGN_CTYPES)
-                parameters.extend(expanded)
-                has_slices |= is_slice
-            parameter_text = ", ".join(parameters) or "void"
-            from crank_lang.frontend.c_interop import foreign_c_type
-            declarations.append(f"{foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});")
+        from crank_lang.frontend.c_interop import foreign_prototype
+        declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in self.foreign_functions.values()]
+        has_sizes = any("size_t" in line for line in declarations)
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
                               for n in self.native_providers.values())]
-        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices or self.c_records else "")
+        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_sizes or self.c_records else "")
         if self.c_records:
             # Trusted C sources include this header, so the asserts pin both views.
             from crank_lang.frontend.c_interop import c_struct_definitions
             declarations = [*c_struct_definitions(self.c_records), *declarations]
         return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
-
-    @staticmethod
-    def foreign_parameter_types(parameter, scalar_types):
-        ty = parameter.attrs["type"]
-        if ty.name == "slice":
-            from crank_lang.frontend.c_interop import c_type_name
-            element = c_type_name(ty.elem, None)
-            return ((f"{element} *" if parameter.attrs["mutable"] else f"const {element} *",
-                     "size_t"), True)
-        from crank_lang.frontend.c_interop import foreign_c_type
-        return ((foreign_c_type(ty, scalar_types),), False)
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -2608,18 +2587,9 @@ class CBackend(NativeBoundsFacts):
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
-            if any(p.attrs["type"].name == "slice"
-                   for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
-                header += "#include <stddef.h>\n"
-            prototypes = {}
-            for fn in self.foreign_functions.values():
-                parameters = []
-                for p in fn.attrs["params"]:
-                    expanded, _ = self.foreign_parameter_types(p, FOREIGN_CTYPES)
-                    parameters.extend(expanded)
-                parameter_text = ", ".join(parameters) or "void"
-                from crank_lang.frontend.c_interop import foreign_c_type
-                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});"
+            from crank_lang.frontend.c_interop import import_declaration, import_name
+            prototypes = {import_name(fn): import_declaration(fn) for fn in self.foreign_functions.values()}
+            if any("size_t" in line for line in prototypes.values()): header += "#include <stddef.h>\n"
             header += structs + "\n".join(prototypes.values()) + "\n"
         elif structs:
             header += "\n#include <stdint.h>\n" + structs
