@@ -370,16 +370,16 @@ Order is build order. "Before" means before the rest of the completeness list, "
 | Lanes D2 and D3 (json, sort, group-by) | keep, and re-measure after item 4 before more program-specific work |
 | docs/reference/c-interop.md | out of date: it says pointers and callbacks are unavailable, while SPEC.md "base:c types, pointers and callbacks" and the probes show they work. SPEC.md "Native scalar C imports" has the same problem |
 
-## 8. Questions for the owner
+## 8. Decisions (2026-12-12)
 
-| # | Question | Recommended answer | Trade-off |
+| # | Question | Decision | Trade-off |
 | --- | --- | --- | --- |
-| Q1 | Add "another language can call a Crank library with slices, records and errors" to the completeness list, ahead of components? | Yes, as F21 | delays the component; self-hosting waits for one more item |
-| Q2 | Should `export extern "C" fn` be the C export and `export fn` only "visible to importers"? | Yes, with a warning period | existing embedders rename `uni_x`; one more word at the border |
-| Q3 | Is the emitted C a supported product that others may commit and compile? | Yes: C11, GCC and Clang, no promise about its inner names | GCC joins CI, and emitter changes need care |
-| Q4 | May a leading `assert` count as a precondition that callers prove under `--no-trap`? | Yes. No new keyword | a message may point at the caller and not at the assert |
-| Q5 | When a trap happens inside a host, only report and end the process? | Yes. Recovery means a separate process or a Wasm instance | hosts that want to survive pay for isolation |
-| Q6 | Work on compiled interfaces now, in the Python compiler? | Yes, after items 1 to 4 | some work is repeated at self-hosting; the file format and the rules carry over |
+| Q1 | Add "another language can call a Crank library with slices, records and errors" to the completeness list, ahead of components? | **Decided: yes**, as F21 | delays the component; self-hosting waits for one more item |
+| Q2 | Should `export extern "C" fn` be the C export and `export fn` only "visible to importers"? | **Decided: yes**, with a warning period | existing embedders rename `uni_x`; one more word at the border |
+| Q3 | Is the emitted C a supported product that others may commit and compile? | **Decided: yes**: C11, GCC and Clang, no promise about its inner names | GCC joins CI, and emitter changes need care |
+| Q4 | May a leading `assert` count as a precondition that callers prove under `--no-trap`? | **Open.** Recommended: yes, no new keyword | a message may point at the caller and not at the assert |
+| Q5 | When a trap happens inside a host, only report and end the process? | **Decided: yes**. Recovery means a separate process or a Wasm instance | hosts that want to survive pay for isolation |
+| Q6 | Work on compiled interfaces now, in the Python compiler? | **Open.** The order is accepted: after items 1 to 4 | some work is repeated at self-hosting; the file format and the rules carry over |
 
 ## 9. Sources and limits
 
