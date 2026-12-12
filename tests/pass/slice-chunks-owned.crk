@@ -1,0 +1,30 @@
+import "core:views"
+
+// The pieces are read straight out of a Buffer's storage.
+test "pieces of a buffer are views of its storage" {
+    mut data = try buffer(i32, 7)
+    for i in 0..7 { data[i] = (i + 1) as i32 }
+    mut total: i32 = 0
+    mut count = 0
+    let pieces = views.chunks(data[0..], 3)
+    for part in pieces {
+        count += 1
+        for x in part { total += x }
+    }
+    assert(count == 3)
+    assert(total == 28)
+}
+
+// A size computed at run time reaches the same checks as a literal.
+fn size_from(values: []i32, extra: usize) -> usize { return values.len - 4 + extra }
+
+test "a computed size walks the pieces" {
+    let a = [6]i32 { 1, 2, 3, 4, 5, 6 }
+    let size = size_from(a[0..], 1)
+    mut count = 0
+    let pieces = views.chunks(a[0..], size)
+    for part in pieces { count += 1 }
+    assert(count == 2)
+}
+
+fn main() {}

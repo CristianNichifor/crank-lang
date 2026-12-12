@@ -1,0 +1,9 @@
+// expect: E120
+import "core:views"
+type Row { id: i32, data: Buffer(u8) }
+fn main() -> !void {
+    mut rows = try buffer_reserve(Row, 2)
+    try buffer_push(mut rows, Row { id: 1, data: try buffer(u8, 2) })
+    let pieces = views.chunks(rows[0..], 1)
+    for part in pieces { print(part.len) }
+}

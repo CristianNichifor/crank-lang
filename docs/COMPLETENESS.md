@@ -245,3 +245,7 @@ errors can be bound or bridged would break every `!T` caller with E311.
   signature, so after W7.
 - The register ABI for `E!T` (T2): performance, after the foundation waves.
 - Release-build trap locations, `Buffer(str)` and a sort comparator.
+
+### Wave 3
+
+- slice.chunks (`views.chunks(values, size)` in `core/views.crk`): read-only pieces of a slice, last one shorter, size 0 traps R010; on four backends; native +3.8% instructions against an index loop, Direct Wasm +2.5%, Clang Wasm -10%. Branch feat/slice-chunks.

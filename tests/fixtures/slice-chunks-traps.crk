@@ -1,0 +1,21 @@
+import "core:views"
+
+// The corpus runs every test of tests/pass to its end, so these are apart.
+
+test "size zero traps at the call" traps R010 {
+    let a = [4]i32 { 1, 2, 3, 4 }
+    let pieces = views.chunks(a[0..], 0)
+}
+
+test "size zero traps on an empty slice too" traps R010 {
+    let a = [4]i32 { 1, 2, 3, 4 }
+    let pieces = views.chunks(a[0..0], 0)
+}
+
+fn size_from(values: []i32, extra: usize) -> usize { return values.len - 4 + extra }
+
+test "a size computed as zero traps at the call" traps R010 {
+    let a = [4]i32 { 1, 2, 3, 4 }
+    let size = size_from(a[0..], 0)
+    let pieces = views.chunks(a[0..], size)
+}

@@ -1,5 +1,7 @@
 module core.views
 
+import base.iter.{Iter}
+
 export fn take(comptime T: Type, values: []T, count: usize) -> []T {
     return values[0..count]
 }
@@ -18,4 +20,30 @@ export fn trim_ascii(values: []u8) -> []u8 {
         else { break }
     }
     return values[start..end]
+}
+
+// The pieces of values, size elements each; the last is shorter when size does
+// not divide the length, and an empty slice has none. The pieces are views of
+// values, so values cannot change or end while they are in use. Traps (R010) at
+// the call when size is 0.
+//     for part in views.chunks(data, 4096) { ... }
+export type Chunks(comptime T: Type) { items: []T, size: usize }
+
+export fn chunks(comptime T: Type, values: []T, size: usize) -> Chunks(T) {
+    assert(size > 0)
+    return Chunks(T) { items: values, size: size }
+}
+
+impl(comptime T: Type) Iter for Chunks(T) {
+    fn start(self: ref Chunks(T)) -> usize { return 0 }
+    fn has_item(self: ref Chunks(T), cursor: usize) -> bool { return cursor < self.items.len }
+    fn item(self: ref Chunks(T), cursor: usize) -> []T {
+        // The remainder is compared, so cursor + size never overflows.
+        if self.items.len - cursor <= self.size { return self.items[cursor..self.items.len] }
+        return self.items[cursor..cursor + self.size]
+    }
+    fn advance(self: ref Chunks(T), cursor: usize) -> usize {
+        if self.items.len - cursor <= self.size { return self.items.len }
+        return cursor + self.size
+    }
 }
