@@ -69,10 +69,14 @@ def hide_binding(fallback, name, hidden):
         if node.kind == "name" and node.value == name: node.value = hidden
 
 
-def misplaced(node):
+def misplaced(node, statement=None):
     name, handler = node.attrs["caught_name"], node.attrs.get("handler")
     form = f"|{name.text}|" if name is not None else handler[-1].token.text
-    return Fault("E314", f"catch {form} must be the first thing its statement evaluates", node.token, "Bind it with let on a line of its own, then use the result.")
+    if statement is not None and statement.kind == "for" and len(statement.children) == 2 and node in nodes_of(statement.children[1:]):
+        return Fault("E314", f"catch {form} in the end of a range loop needs a literal start", node.token,
+                     f"Bind the end on the line before: let end = ... catch {form} ..., then for {statement.value} in start..end.".replace(" ... ...", " ..."))
+    return Fault("E314", f"catch {form} must be the first thing its statement evaluates", node.token,
+                 "Bind it with let on a line of its own, then use the result.")
 
 
 def place_root(node):
@@ -161,7 +165,7 @@ def place_handlers(statement, pending):
     elif statement.kind == "for" and len(statement.children) == 2 and statement.children[0].kind == "literal": roots = statement.children[1:]
     else: roots = statement.children[:1]
     for root in roots: lift(root)
-    if waiting: raise misplaced(next(n for n in pending if id(n) in waiting))
+    if waiting: raise misplaced(next(n for n in pending if id(n) in waiting), statement)
     statement.attrs["catch_follow"] = result[-1].attrs["catch_follow"]
     return result
 

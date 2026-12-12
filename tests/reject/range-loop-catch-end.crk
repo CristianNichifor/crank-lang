@@ -1,0 +1,9 @@
+// expect: E314
+fn limit(ok: bool) -> !usize {
+    if ok { return 3 }
+    fail "no limit"
+}
+fn rounds(start: usize) {
+    for i in start..limit(true) catch return { print(i) }
+}
+fn main() { rounds(1) }

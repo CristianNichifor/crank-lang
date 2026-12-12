@@ -1422,7 +1422,8 @@ let file = open(path) catch |e| {
   E109 for a jump without its loop.
 - A catch that binds the error or leaves must be the first thing its statement evaluates: the value of a
   `let`, `return`, assignment or expression statement, an `if` condition, a
-  `match` scrutinee or `for` sequence, or an operand with only literals and
+  `match` scrutinee or `for` sequence, the end of a range whose start is a
+  literal, or an operand with only literals and
   variables the caught expression cannot write before it. Anywhere else,
   including a `while` condition and `defer`, is E314; bind the result with
   `let` first.
