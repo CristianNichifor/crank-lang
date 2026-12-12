@@ -1302,6 +1302,29 @@ become exit status; returned errors print a message and exit 1. Wasm exposes an
 adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
+### Trap reports
+
+A hosted native build without `--release` writes one line to stderr before a
+failed check aborts the process: `file:line:col: error[CODE]: message`. The
+code and position are the interpreter's for the same fault; the message may
+leave out the offending value. Standard output printed before the trap is
+flushed first. The process still ends by the trap signal. Release, freestanding
+and `--no-trap` builds contain no report and no source path. Wasm traps carry no
+code yet, nor do checks inside the runtime itself (a C callback entered outside
+a foreign call, a corrupted block). Native builds from a `CEmissionSession`
+also carry none: a reused function body may have moved to other lines.
+
+### Call depth
+
+The interpreter traps with R011 when a call would be the 1001st one active, counting
+`main`. Compiled backends have no counter: they reach that depth on functions
+with small frames, and how far they go beyond it depends on frame size and on
+the host's stack. In a hosted Linux debug executable, running out of stack on
+the main thread writes `error[R011]: Stack overflow`, without a position, and
+aborts like any other trap. A program with C imports, a release build and a pool
+worker thread still end with the plain segmentation fault. A program that recurses deeper than 1000 calls is therefore
+not portable across backends.
+
 
 ## Experimental direct-Wasm stages 1–5
 
