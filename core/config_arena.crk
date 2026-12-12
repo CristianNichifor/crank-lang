@@ -177,7 +177,7 @@ fn index_buckets(pairs: usize) -> usize {
     return needed
 }
 
-fn invalid_utf8() -> !void { return fail("invalid UTF-8") }
+fn invalid_utf8() -> utf8.Error!void { return fail(utf8.Error.InvalidUtf8) }
 fn duplicate_key() -> !void { return fail("duplicate key") }
 
 // section + NUL + key. Names never contain NUL, so the pair is injective, and the

@@ -2,11 +2,9 @@
 // exactly once on failure, accessors never expose the private bytes.
 import "core:text"
 
-fn invalid() -> !void { return fail("invalid UTF-8") }
-fn status(r: !text.Text) -> !void {
-    let t = try move r
-    return
-}
+fn invalid() -> text.Error!void { return fail(text.Error.InvalidUtf8) }
+fn status(r: text.Error!text.Text) -> text.Error!void { let t = try move r }
+fn adopt(source: Buffer(u8)) -> text.Error!text.Text { return try text.from_bytes(move source) }
 fn owned(a: u8, b: u8, c: u8) -> !Buffer(u8) {
     mut out = try buffer_reserve(u8, 3)
     try buffer_push(mut out, a)
@@ -41,7 +39,7 @@ fn main() -> !void {
     let before = live_allocations()
     assert(status(text.from_slice(bad)) == invalid())
     assert_eq(live_allocations(), before)
-    assert(status(text.from_bytes(try owned(65, 237, 160))) == invalid())
+    assert(status(adopt(try owned(65, 237, 160))) == invalid())
     assert_eq(live_allocations(), before)
     // A consumed valid buffer becomes the text, then comes back out unchanged.
     mut t = try text.from_bytes(try owned(226, 130, 172))

@@ -1,0 +1,61 @@
+import "base:mem"
+import "core:arena_text"
+import "core:text"
+import "core:utf8"
+
+// utf8.Error and mem.Error arrive with text.Error, and once.
+error Failure { include utf8.Error, include text.Error, Empty }
+
+fn first(source: []u8) -> Failure!u8 {
+    if source.len == 0 { return fail(Failure.Empty) }
+    try utf8.validate(source)
+    mut name = try text.from_slice(source)
+    if source.len == 1 { return try text.byte_at(mut name, 1) }
+    mut copy = try buffer_reserve(u8, source.len)
+    try buffer_append(mut copy, text.as_bytes(name))
+    mut again = try text.from_bytes(move copy)
+    return try text.byte_at(mut again, 0)
+}
+
+fn kept(space: mut Arena, source: []u8) -> text.Error!usize {
+    let name = try arena_text.from_slice(mut space, source)
+    return text.as_bytes(name).len
+}
+
+fn code(e: Failure) -> i32 {
+    match e {
+        Failure.InvalidUtf8 { return 1 }
+        Failure.OutOfMemory { return 2 }
+        Failure.BufferFull { return 3 }
+        Failure.IndexOutOfRange { return 4 }
+        Failure.Empty { return 5 }
+    }
+}
+
+fn show(source: []u8) {
+    let byte = first(source) catch |e| {
+        print(code(e), error_name(e), error_message(e))
+        return
+    }
+    print(byte)
+}
+
+fn code_of(e: text.Error) -> usize {
+    if e == text.Error.OutOfMemory { return 2 }
+    return 0
+}
+
+fn run() -> !void {
+    mut space = try arena(64)
+    print(try kept(mut space, "ab"))
+    print(kept(mut space, "0123456789012345678901234567890123456789") catch |e| code_of(e))
+}
+
+fn main() {
+    show("")
+    show("a")
+    show("ab")
+    show([2]u8 { 65, 255 })
+    run() catch |e| print(e)
+    assert_eq(live_allocations(), 0)
+}

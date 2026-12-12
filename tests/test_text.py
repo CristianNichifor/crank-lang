@@ -67,9 +67,10 @@ fn main() {}
 # UTF-8 without trying to allocate. The source survives intact either way, and
 # repeated calls on one instance recover to zero live owners.
 BUDGET = IMPORT + """
-fn invalid() -> !void { return fail("invalid UTF-8") }
-fn oom() -> !void { return fail("allocation failed") }
-fn status(r: !text.Text) -> !void {
+fn invalid() -> text.Error!void { return fail(text.Error.InvalidUtf8()) }
+fn oom() -> text.Error!void { return fail(text.Error.OutOfMemory()) }
+fn adopt(source: Buffer(u8)) -> text.Error!text.Text { return try text.from_bytes(move source) }
+fn status(r: text.Error!text.Text) -> text.Error!void {
     let t = try move r
     return
 }
@@ -82,7 +83,7 @@ fn run(bad: bool) -> !i32 {
     if !bad and result != oom() { return -3 }
     if big.len != 90000 or big[0] != 65 { return -8 }
     if bad {
-        if status(text.from_bytes(move big)) != invalid() { return -4 }
+        if status(adopt(move big)) != invalid() { return -4 }
     } else {
         mut t = try text.from_bytes(move big)
         if text.len(mut t) != 90000 { return -6 }
