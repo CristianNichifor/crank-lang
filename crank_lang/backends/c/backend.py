@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import diverges
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
+from crank_lang.integer_types import C_CALL_INTEGERS, INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
 from crank_lang.ir.call_count_sums import call_count_additions
@@ -65,7 +66,16 @@ SINGLE_CALL_INLINE_NODES = 120
 # Largest leaf body, in emitted C lines, copied into the shared native header so
 # callers in other units can inline it.
 NATIVE_HEADER_INLINE_LINES = 200
-PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
+# C spelling of the types an export may use, in module.h.
+PUBLIC_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in LANGUAGE_INTEGERS} | {
+    "bool": "uint8_t", "f32": "float", "f64": "double", "void": "void"}
+# C spelling of the scalars an extern "C" function may use.
+FOREIGN_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in C_CALL_INTEGERS} | {
+    "f32": "float", "f64": "double", "void": "void"}
+PYCTYPES = {name: getattr(ctypes, "c_" + INTEGER_TYPES[name].public_c_name.removesuffix("_t")) for name in LANGUAGE_INTEGERS} | {
+    "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
+# Integer and bool payloads that make an error result small enough to return by value.
+_INTEGER_RESULTS = frozenset(INTEGER_TYPES) | {"bool"}
 
 _ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
 # base:atomic Order members by name; the variant tags are never assumed.
@@ -76,7 +86,6 @@ _C_MEMORY_ORDERS = {"relaxed": "__ATOMIC_RELAXED", "acquire": "__ATOMIC_ACQUIRE"
 # one still arrives, seq_cst is valid everywhere and at least as strong.
 _C_INVALID_ORDERS = {"load": frozenset({"release", "acq_rel"}), "store": frozenset({"acquire", "acq_rel"}),
                      "failure": frozenset({"release", "acq_rel"})}
-_WRAP_UNSIGNED = {"i32": "uni_u32", "u32": "uni_u32", "u8": "uni_u8", "i64": "uni_u64", "u64": "uni_u64", "usize": "uni_u64"}
 
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
@@ -169,12 +178,11 @@ class CBackend(NativeBoundsFacts):
             for name, fn in self.ir.functions.items()}
         if len(set(self.function_symbols.values())) != len(self.function_symbols):
             raise ValueError("Two functions map to one C symbol")
-        integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
         self.internal_results = {
             name for name, fn in self.ir.functions.items()
             if name not in external and not fn.attrs.get("c_symbol")
             and fn.attrs["return"].name == "error" and fn.attrs["return"].size is None
-            and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in integers)}
+            and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in _INTEGER_RESULTS)}
         # An E!void result is its code alone. A typed scalar stays a struct: packing the code
         # beside the value cost more at an inlined call than the memory return (word-count).
         self.typed_void_results = {
@@ -1137,7 +1145,7 @@ class CBackend(NativeBoundsFacts):
     unchecked_sums = frozenset()
     repeated_indexes = frozenset()
     wrapping_add = 0
-    SUM_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
+    SUM_BITS = {row.name: row.bits for row in INTEGER_TYPES.values() if not row.signed}
     def bounded_accumulators(self, loop, value):
         """Sums in a slice loop that one entry test can prove overflow-free.
 
@@ -1284,12 +1292,12 @@ class CBackend(NativeBoundsFacts):
         if name.startswith("int.checked_"):
             # The overflow flag feeds the error result directly: one jo/jc branch, no call.
             operation = name.removeprefix("int.checked_")
-            if operation == "mul" and ty.elem.name in {"i64", "u64"}: self.helpers.add(WIDE_MULTIPLY)
+            if operation == "mul" and INTEGER_TYPES[ty.elem.name].bits == 64: self.helpers.add(WIDE_MULTIPLY)
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"if (__builtin_{operation}_overflow({values[0]}, {values[1]}, &{result}.value)) "
                       f"{{ {result}.failed=1; {result}.error={self.text('integer overflow')}; }}")
             return result
-        bits = int(ty.name[1:])
+        bits = INTEGER_TYPES[ty.name].bits
         ctype, unsigned = self.ctype(ty), f"uni_u{bits}"
         a = f"({unsigned})({values[0]})"
         suffix = "ll" if bits == 64 else ""
@@ -1566,7 +1574,7 @@ class CBackend(NativeBoundsFacts):
         if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
-            unsigned = _WRAP_UNSIGNED.get(ty.name, "uni_u64") if name == "wrapping_add" else "uni_u64"
+            unsigned = f"uni_u{INTEGER_TYPES[ty.name].bits}"
             return self.temporary(ty, f"({self.ctype(ty)})(({unsigned})({a}) {'+' if name == 'wrapping_add' else '*'} ({unsigned})({b}))")
         if name in {"f64_to_bits", "f32_to_bits"}:
             (value,) = self.eager(args)
@@ -2336,19 +2344,17 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""
-        types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t", "u64": "uint64_t",
-                 "f32": "float", "f64": "double", "void": "void"}
         declarations = []
         has_slices = False
         for fn in self.foreign_functions.values():
             parameters = []
             for p in fn.attrs["params"]:
-                expanded, is_slice = self.foreign_parameter_types(p, types)
+                expanded, is_slice = self.foreign_parameter_types(p, FOREIGN_CTYPES)
                 parameters.extend(expanded)
                 has_slices |= is_slice
             parameter_text = ", ".join(parameters) or "void"
             from crank_lang.frontend.c_interop import foreign_c_type
-            declarations.append(f"{foreign_c_type(fn.attrs['return'], types)} {fn.attrs['c_symbol']}({parameter_text});")
+            declarations.append(f"{foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});")
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
@@ -2557,17 +2563,15 @@ class CBackend(NativeBoundsFacts):
             if any(p.attrs["type"].name == "slice"
                    for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
                 header += "#include <stddef.h>\n"
-            foreign_types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t",
-                             "u64": "uint64_t", "f32": "float", "f64": "double", "void": "void"}
             prototypes = {}
             for fn in self.foreign_functions.values():
                 parameters = []
                 for p in fn.attrs["params"]:
-                    expanded, _ = self.foreign_parameter_types(p, foreign_types)
+                    expanded, _ = self.foreign_parameter_types(p, FOREIGN_CTYPES)
                     parameters.extend(expanded)
                 parameter_text = ", ".join(parameters) or "void"
                 from crank_lang.frontend.c_interop import foreign_c_type
-                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], foreign_types)} {fn.attrs['c_symbol']}({parameter_text});"
+                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});"
             if self.c_records:
                 from crank_lang.frontend.c_interop import c_struct_definitions
                 header += "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
@@ -3157,12 +3161,11 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
-    public_types={"i32":"int32_t","u32":"uint32_t","i64":"int64_t","u64":"uint64_t","usize":"uint64_t","u8":"uint8_t","bool":"uint8_t","f32":"float","f64":"double","void":"void"}
     declarations=[]
     for name,spec in manifest.items():
         if name.startswith("__"): continue
-        parameters=", ".join(public_types[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
-        declarations.append(f"{public_types[spec['return']]} {spec['symbol']}({parameters});")
+        parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
+        declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     if emitter.foreign_functions or emitter.provider_enabled:
         (output / "module.imports.h").write_text(emitter.foreign_header())
@@ -3264,10 +3267,7 @@ def native_call(directory,name,args):
             number=int(value)
             if not isinstance(value, (str, bytes)) and value != number:
                 raise ValueError(f"{value!r} is not an exact {t} integer")
-            bits=8 if t in {"bool","u8"} else 64 if t=="usize" else int(t[1:])
-            low=-(1 << (bits-1)) if t.startswith("i") else 0
-            high=(1 << (bits-(1 if t.startswith("i") else 0)))-1
-            if t == "bool": high = 1
+            low, high = (0, 1) if t == "bool" else INTEGER_RANGES[t]
             if not low<=number<=high: raise ValueError(f"{value} is outside {t} range")
             values.append(number)
     library=ctypes.CDLL(str(directory/"module.so")); fn=getattr(library,spec["symbol"])

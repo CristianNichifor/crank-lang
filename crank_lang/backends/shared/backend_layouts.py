@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TypeAlias
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans
 from crank_lang.frontend.frontend import Ty, VOID, niche_tag, NICHE_EMPTY
+from crank_lang.integer_types import INTEGER_TYPES
 
 
 @dataclass(frozen=True)
@@ -119,8 +120,7 @@ class Layout:
 
 
 SCALARS = {name: Scalar(name, ctype, size, size or 1) for name, ctype, size in (
-    ('i32', 'uni_i32', 4), ('u32', 'uni_u32', 4), ('i64', 'uni_i64', 8),
-    ('u64', 'uni_u64', 8), ('usize', 'uni_u64', 8), ('u8', 'uni_u8', 1),
+    *((row.name, row.c_name, row.bits // 8) for row in INTEGER_TYPES.values() if row.in_language),
     ('bool', 'uni_u8', 1), ('f32', 'float', 4), ('f64', 'double', 8),
     ('void', 'void', 0), ('Arena', 'uni_u64', 8), ('NativeAllocator', 'uni_u64', 8), ('Allocator', 'uni_u64', 8), ('SystemAllocator', 'uni_u64', 8),
 )}

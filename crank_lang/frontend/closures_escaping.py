@@ -42,6 +42,7 @@ compile to byte-identical output.
 from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.closures import bound_names, capture_hint, complete
 from crank_lang.frontend.frontend import Node, Parser, Ty, VOID, clone_ast
+from crank_lang.integer_types import LANGUAGE_INTEGERS
 
 INTRINSIC = "closure_in"
 # A site reached by at most this many literals gets a dispatcher that calls
@@ -52,7 +53,7 @@ DIRECT_LITERALS = 4
 # Scalars a two-word own fn may pass and capture. The code word is a function
 # value, which takes only scalars and EnvPtr (E711); the environment is left
 # in the arena with nothing to drop, so captures must not own anything.
-_TWO_WORD_SCALARS = frozenset({"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64", "bool"})
+_TWO_WORD_SCALARS = LANGUAGE_INTEGERS | {"f32", "f64", "bool"}
 
 
 def _scalar(ty):

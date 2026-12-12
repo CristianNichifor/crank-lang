@@ -17,6 +17,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, 
 from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_TOP, MEMORY_PAGES
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
@@ -777,7 +778,6 @@ class FunctionEmitter:
 
     EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}
     PROVEN_OPS = {">>": "shr", "/": "div", "%": "rem"}
-    INTEGERS = frozenset({"i32", "i64", "u8", "u32", "u64", "usize"})
 
     def value_range(self, n):
         """Inclusive (low, high) of an integer expression, or None.
@@ -786,7 +786,7 @@ class FunctionEmitter:
         operation that completes lies inside its result type, and an immutable
         local keeps the range of its initializer."""
         ty = n.attrs.get("resolved")
-        if ty is None or ty.name not in self.INTEGERS: return None
+        if ty is None or ty.name not in LANGUAGE_INTEGERS: return None
         bounds = wasm_numeric.numeric_type(ty.name).bounds
         low, high = bounds.lower, bounds.upper - 1
         found = None
@@ -818,7 +818,7 @@ class FunctionEmitter:
     def exact(self, n):
         """True when a checked +, - or * provably stays inside its result type."""
         ty = n.attrs["resolved"]
-        if ty.name not in self.INTEGERS or ty.name == "u8": return False
+        if ty.name not in LANGUAGE_INTEGERS or INTEGER_TYPES[ty.name].bits < 32: return False
         result = self.exact_range(n)
         if result is None: return False
         bounds = wasm_numeric.numeric_type(ty.name).bounds
@@ -827,8 +827,8 @@ class FunctionEmitter:
     def checked_arithmetic(self, name, args, ty):
         """The wrapped result in a local and an i32 overflow flag, for int.checked_*."""
         signed = ty.name.startswith("i")
-        bits = 64 if ty.name in {"i64", "u64"} else 32
-        carrier = f"i{bits}"
+        carrier = INTEGER_TYPES[ty.name].wasm_value
+        bits = 64 if carrier == "i64" else 32
         op = lambda suffix: OP[f"{carrier}.{suffix}"]
         c = lambda value: const(value, carrier)
         operation = name.removeprefix("int.checked_")
@@ -868,7 +868,7 @@ class FunctionEmitter:
         from crank_lang.backends.direct_wasm.direct_wasm_memory import add_offset
         fields = self.backend.ir.records[ty.name].children
         element = fields[0].attrs["type"]
-        carrier = "i64" if element.name == "u64" else "i32"
+        carrier = INTEGER_TYPES[element.name].wasm_value
         op = lambda suffix: OP[f"{carrier}.{suffix}"]
         code, slots = self.eager_slots(args)
         a, b = slots[0], slots[1]
@@ -913,7 +913,7 @@ class FunctionEmitter:
         if name in INT_WIDE_INTRINSICS: return self.wide_arithmetic(name, args, ty)
         if name in INT_CHECKED_INTRINSICS:
             self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
-        carrier = "i64" if ty.name in {"i64", "u64"} else "i32"
+        carrier = INTEGER_TYPES[ty.name].wasm_value
         unary = {"int.count_ones": "popcnt", "int.leading_zeros": "clz", "int.trailing_zeros": "ctz"}
         if name in unary: return self.eager(args) + OP[f"{carrier}.{unary[name]}"]
         bits = 64 if carrier == "i64" else 32
@@ -1043,7 +1043,7 @@ class FunctionEmitter:
                 # wasm32: a pointer is one 4-byte word.
                 return self.literal(4 * n.attrs["target_pointer_words"], ty, n)
             source = n.children[0]
-            fits = self.value_range(source) if ty.name in self.INTEGERS else None
+            fits = self.value_range(source) if ty.name in LANGUAGE_INTEGERS else None
             if fits is not None:
                 bounds = wasm_numeric.numeric_type(ty.name).bounds
                 if bounds.lower <= fits[0] and fits[1] < bounds.upper:
@@ -1111,8 +1111,10 @@ class FunctionEmitter:
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load" if width == 8 else "i32.load")
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
-            if name == "wrapping_add" and ty.name in {"i32", "u32", "u8"}:
-                return code + OP["i32.add"] + (const(255, "i32") + OP["i32.and"] if ty.name == "u8" else b"")
+            if name == "wrapping_add" and INTEGER_TYPES[ty.name].wasm_value == "i32":
+                row = INTEGER_TYPES[ty.name]
+                # Keeping the low bits is enough for an unsigned type; a signed one would also need its sign extended.
+                return code + OP["i32.add"] + (const(row.high, "i32") + OP["i32.and"] if row.bits < 32 else b"")
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
@@ -1183,7 +1185,7 @@ class FunctionEmitter:
         if known is None:
             # Only an immutable scalar parameter is as stable as an immutable local.
             if not any(p.value == name.value and not p.attrs["mutable"] and not p.attrs.get("readonly")
-                       and self.env.get(p.value) == slot and p.attrs["type"].name in self.INTEGERS
+                       and self.env.get(p.value) == slot and p.attrs["type"].name in LANGUAGE_INTEGERS
                        for p in self.params):
                 return
             bounds = wasm_numeric.numeric_type(name.attrs["resolved"].name).bounds
@@ -1210,7 +1212,7 @@ class FunctionEmitter:
         if known is None:
             # Only an immutable scalar parameter is as stable as an immutable local.
             if not any(p.value == name.value and not p.attrs["mutable"] and not p.attrs.get("readonly")
-                       and self.env.get(p.value) == slot and p.attrs["type"].name in self.INTEGERS
+                       and self.env.get(p.value) == slot and p.attrs["type"].name in LANGUAGE_INTEGERS
                        for p in self.params):
                 return None
             bounds = wasm_numeric.numeric_type(name.attrs["resolved"].name).bounds

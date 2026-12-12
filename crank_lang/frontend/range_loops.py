@@ -17,9 +17,9 @@ cannot overflow, even when b is the largest value of the type.
 """
 from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import BOOL, Node, Ty, constant_integer
+from crank_lang.integer_types import INTEGER_TYPES
 
 USIZE, BYTE = Ty("usize"), Ty("u8")
-INTEGERS = frozenset({"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize"})
 
 
 def lower_range(checker, n):
@@ -44,7 +44,7 @@ def lower_range(checker, n):
         checker.stmt(bind)
         statements.append(bind)
         found = bind.attrs["resolved"]
-        if found.name not in INTEGERS or found.elem is not None:
+        if found.name not in INTEGER_TYPES or found.elem is not None:
             checker.fail("E103", f"A range loop counts integers, not {checker.type_name(found)}", value,
                          "Both ends need one integer type.")
         return found
@@ -60,7 +60,7 @@ def lower_range(checker, n):
                 declare(held, start, None, hidden=True)
                 start = Node("name", token, held)
             limit = None
-        elif bound_type is not None and bound_type.name not in INTEGERS:
+        elif bound_type is not None and bound_type.name not in INTEGER_TYPES:
             checker.fail("E103", f"A range loop counts integers, not {checker.type_name(bound_type)}", end,
                          "Both ends need one integer type.")
         held = f"{index}__end_{token.line}_{token.col}"
@@ -112,7 +112,7 @@ def stable_type(checker, end, index, body):
     if binding is None: return USIZE if not length and place.value in checker.integer_params else None
     if binding.mutable and may_change(body, place.value): return None
     if length: return USIZE if binding.ty.name in {"array", "slice", "buffer", "str"} else None
-    return binding.ty if binding.ty.name in INTEGERS else None
+    return binding.ty if binding.ty.name in INTEGER_TYPES else None
 
 
 def may_change(body, name):

@@ -9,7 +9,9 @@ return shape keeps every addition checked. The interpreter, native C, Clang
 Wasm and Direct Wasm all ask this one analysis, so they agree on which
 additions wrap instead of carrying an overflow check.
 """
-WIDE = frozenset({"i64", "u64", "usize"})
+from crank_lang.integer_types import INTEGER_TYPES
+
+WIDE = frozenset(row.name for row in INTEGER_TYPES.values() if row.in_language and row.bits == 64)
 NONE = frozenset()
 
 

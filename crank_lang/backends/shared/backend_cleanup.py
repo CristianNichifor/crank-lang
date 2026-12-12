@@ -11,6 +11,10 @@ from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
 from crank_lang.frontend.frontend import Ty, niche_tag
+from crank_lang.integer_types import LANGUAGE_INTEGERS
+
+# Types whose values own nothing.
+_WITHOUT_DESTRUCTION = LANGUAGE_INTEGERS | {'void', 'bool', 'str', 'f32', 'f64', 'Allocator', 'SystemAllocator'}
 
 
 @dataclass(frozen=True)
@@ -147,7 +151,7 @@ class DestructionPlans:
             if isinstance(drop, str):
                 actions, owns = (CallDrop(drop), *actions), True
             return DestructionPlan(ty, owns, actions)
-        if ty.name in {'void', 'bool', 'str', 'i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'f32', 'f64', 'Allocator', 'SystemAllocator'}:
+        if ty.name in _WITHOUT_DESTRUCTION:
             return DestructionPlan(ty, False)
         if ty.name == 'fn' and ty.size is None:
             return DestructionPlan(ty, False)
