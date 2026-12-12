@@ -37,6 +37,7 @@ fn kind_name(kind: dir.Kind) -> str {
 fn main(host: core_host.Host) -> !void {
     mut space = system_allocator()
     let root = try dir.open_working(host.files)
+    defer dir.discard(move root)
     let list = try dir.entries(root, mut space)
     mut i: usize = 0
     while i < dir.count(list) {
@@ -50,13 +51,15 @@ fn main(host: core_host.Host) -> !void {
     assert(view(deep) == view("deep\n"))
     let sub_path = try path.parse(mut space, view("sub"))
     let sub = try dir.open_dir(root, sub_path)
+    defer dir.discard(move sub)
     assert(open_file(sub, view("inner/deep.txt")) == open_file(root, view("plain.txt")))
     try open_dir(sub, view("inner"))
     let empty_path = try path.parse(mut space, view("empty"))
     let empty = try dir.open_dir(root, empty_path)
-    let nothing = try dir.entries(empty, mut space)
-    assert_eq(dir.count(nothing), 0)
+    let listed = dir.entries(empty, mut space)
     try dir.close(move empty)
+    let nothing = try move listed
+    assert_eq(dir.count(nothing), 0)
 
     // The path cannot spell an escape.
     assert(open_file(sub, view("../plain.txt")) == escapes())
@@ -78,8 +81,6 @@ fn main(host: core_host.Host) -> !void {
     assert(open_dir(root, view("zpipe")) == no_directory())
     assert(open_dir(root, view("plain.txt")) == no_directory())
     assert(open_file(root, view("plain.txt/x")) == no_file())
-    try dir.close(move sub)
-    try dir.close(move root)
     print("done")
     return
 }

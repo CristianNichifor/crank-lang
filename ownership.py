@@ -102,18 +102,29 @@ def must_consume_predicate(checker, records):
     traits = {fn.attrs["trait_impl"][0] for fn in markers}
     for fn in markers:
         head = impl_self_type(fn)
-        if not fn.attrs.get("trait_generic") and head.name in records and not owns(head, records):
+        if not fn.attrs.get("trait_generic") and head.name in records and not affine(head, records):
             raise Fault("E334", f"MustConsume type {show(checker, head)} holds no owner, so its values are copied, not moved; "
                         "give it an owning field or drop the marker", fn.token)
     known = {}
     def must_consume(ty):
         if ty not in known:
             known[ty] = False  # a recursive type is decided by its other fields
-            known[ty] = (ty.name not in {"ref", "slice"} and (
+            known[ty] = (ty.name not in {"ref", "slice"} and ty.size != "id" and (
                 any(implements(checker, trait, ty) for trait in traits)
                 or (ty.elem is not None and must_consume(ty.elem))
                 or (ty.name in records and any(must_consume(f.attrs["type"]) for f in records[ty.name].children))))
         return known[ty]
+    leaks = {}
+    def leaks_on_try(ty):
+        """Whether abandoning ty releases nothing: it is, or holds, a marked host token, which has no destruction plan."""
+        if ty not in leaks:
+            leaks[ty] = False
+            leaks[ty] = must_consume(ty) and (
+                (not owns(ty, records) and any(implements(checker, trait, ty) for trait in traits))
+                or (ty.elem is not None and leaks_on_try(ty.elem))
+                or (ty.name in records and any(leaks_on_try(f.attrs["type"]) for f in records[ty.name].children)))
+        return leaks[ty]
+    must_consume.leaks_on_try = leaks_on_try
     return must_consume
 
 def names_used(node):
@@ -142,6 +153,8 @@ class Ownership:
         self.loops=[]
         self.labels=[]
         self.deferred=set()
+        self.discharged=set()
+        self.pending=[]
         self.protected=set()
     def roots(self,n):
         roots={n.value} if n.kind=="name" and n.value in self.env and affine(self.env[n.value][0],self.ir.records) else set()
@@ -156,18 +169,36 @@ class Ownership:
         return n.kind=="name" and n.value in self.env and self.env[n.value][1]
     def implicit(self,n,names,where):
         """E331: a MustConsume value may only end by being moved, except on a try propagation path."""
-        for name in sorted(names):
+        for name in sorted(names-self.discharged):
             ty,live,borrowed=self.env[name]
             if live and not borrowed and self.must_consume(ty):
                 raise Fault("E331",f"{name!r} must be consumed, but it is destroyed implicitly at {where}; "
                             "move it into its consuming function, to the caller or into a container",
                             self.declared.get(name,n).token)
+    def abandoned(self,n,where):
+        """E331 on an error path too, for a host token: no destruction plan would release it."""
+        leaks=self.must_consume.leaks_on_try
+        for name in sorted(set(self.env)-self.discharged):
+            ty,live,borrowed=self.env[name]
+            if live and not borrowed and leaks(ty):
+                raise Fault("E331",f"{name!r} must be consumed, but {where} leaves it open",n.token,
+                            f"Register its release right after it is opened, as in defer fs.discard(move {name}) for a File, or end it before this line.")
+        if self.pending:
+            raise Fault("E331",f"A value that must be consumed is already an operand here, and {where} leaves it open",n.token,
+                        "Evaluate the fallible operand first, on a line of its own.")
+    def operand(self,n,consume):
+        """One of several operands; a later one that propagates would abandon a host token moved here."""
+        self.expr(n,consume)
+        if consume and self.must_consume is not None and self.must_consume.leaks_on_try(n.attrs.get("resolved",Ty("void"))):
+            self.pending.append(n)
     def unconsumed(self,n,where):
         if self.must_consume is not None and self.must_consume(n.attrs.get("resolved",Ty("void"))):
             raise Fault("E331",f"A value that must be consumed is destroyed implicitly by {where}",n.token)
     def owned(self,n): return affine(n.attrs.get("resolved",Ty("void")),self.ir.records)
     def expr(self,n,consume=False):
         k=n.kind
+        if not consume and (k in {"call","record","array","variant"} or k=="prefix" and n.value=="try" or k=="binary" and n.value=="catch"):
+            self.unconsumed(n,"the expression that reads it")
         if k=="name":
             if n.value in self.env:
                 ty,live,borrowed=self.env[n.value]
@@ -207,7 +238,7 @@ class Ownership:
         if k=="call":
             name,args=self.ir.call_parts(n)
             fn=self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
-            previous=set(self.protected)
+            previous=set(self.protected); pending=len(self.pending)
             if fn:
                 for p,a in zip(fn.attrs["params"],args):
                     if p.attrs.get("readonly"):
@@ -215,7 +246,7 @@ class Ownership:
                             self.fail(a, "An owning ref argument requires stable storage, not a move or temporary")
                         self.expr(a, False)
                     elif p.attrs["mutable"]: self.expr(a.children[0])
-                    else: self.expr(a,affine(p.attrs["type"],self.ir.records))
+                    else: self.operand(a,affine(p.attrs["type"],self.ir.records))
                     self.protected |= self.roots(a)
             elif name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS:
                 place = args[0].children[0]
@@ -229,13 +260,24 @@ class Ownership:
                 for a in expression_children(n):
                     self.expr(a)
                     self.protected |= self.roots(a)
-            self.protected=previous
+                if name=="host_file_close":
+                    # Reserved to core.*: closing the descriptor is what ends the token it was read from.
+                    for root in self.roots(n):
+                        ty,_,borrowed=self.env[root]
+                        if borrowed: self.fail(n,f"Cannot close the borrowed handle {root!r}")
+                        if root in self.deferred or any(root in roots for roots in self.loops): self.fail(n,f"Cannot close {root!r} here")
+                        self.env[root]=(ty,False,borrowed)
+            self.protected=previous; del self.pending[pending:]
             return
         if k in {"record","array","variant"}:
-            for c in expression_children(n): self.expr(c,self.owned(c))
+            pending=len(self.pending)
+            for c in expression_children(n): self.operand(c,self.owned(c))
+            del self.pending[pending:]
             return
         if k=="prefix" and n.value=="try":
-            self.expr(n.children[0],self.owned(n.children[0])); return
+            self.expr(n.children[0],self.owned(n.children[0]))
+            if self.must_consume is not None: self.abandoned(n,"a failure of this try")
+            return
         if k=="binary" and n.value=="catch":
             self.expr(n.children[0],self.owned(n.children[0]))
             before=dict(self.env)
@@ -263,7 +305,7 @@ class Ownership:
                                 self.declared.get(name,next(iter(self.declared.values()))).token)
         self.env={name:(ty,live and b.get(name,(ty,False,borrowed))[1],borrowed) for name,(ty,live,borrowed) in a.items()}
     def block(self,body):
-        initial=dict(self.env); before=set(self.env); old_deferred=set(self.deferred)
+        initial=dict(self.env); before=set(self.env); old_deferred=set(self.deferred); old_discharged=set(self.discharged)
         shadowed=set()
         for index,n in enumerate(body):
             if n.kind=="bind":
@@ -278,6 +320,12 @@ class Ownership:
                 if n.value in self.env: shadowed.add(n.value)
                 self.env[n.value]=(n.attrs["resolved"],True,borrowed)
                 self.declared[n.value]=n
+                if self.must_consume is not None and not borrowed and isinstance(n.value,str) and n.value.startswith("@match_"):
+                    # A consuming match takes the value apart: what is left to consume is the payload an arm binds.
+                    if any(self.must_consume(ty) for ty in n.attrs.get("unbound_payloads",())):
+                        raise Fault("E331","This match ends a value that must be consumed, but an arm does not bind its payload",n.token,
+                                    "Bind the payload in that arm and consume it, or use match borrow.")
+                    self.discharged.add(n.value)
             elif n.kind=="destructure":
                 # The whole owner is consumed once; its fields become independent bindings.
                 if self.has_drop is not None and self.has_drop.direct(n.children[0].attrs.get("resolved",Ty("void"))):
@@ -285,7 +333,8 @@ class Ownership:
                 # A record that owns only through a Drop field is known to own only now.
                 if not n.attrs["owning"] and self.has_drop is not None and self.has_drop(n.attrs["resolved"]):
                     n.attrs["owning"] = True
-                self.expr(n.children[0], n.attrs["owning"])
+                # A host token owns no storage, so it is copied out, but it still ends here.
+                self.expr(n.children[0], n.attrs["owning"] or self.owned(n.children[0]))
                 for binding in n.attrs["bindings"]:
                     if binding.value in self.env and affine(self.env[binding.value][0],self.ir.records): self.fail(binding,"Shadowing an owning binding is not supported")
                     if binding.value in self.env: shadowed.add(binding.value)
@@ -307,7 +356,9 @@ class Ownership:
                 for c in n.children: self.expr(c,self.owned(c))
                 # return fail(...) is an error path, like a try that propagates: owners are abandoned by their plans.
                 failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
-                if self.must_consume is not None and not failing: self.implicit(n,self.env,"this return")
+                if self.must_consume is not None:
+                    if failing: self.abandoned(n,"this failing return")
+                    else: self.implicit(n,set(self.env),"this return")
             elif n.kind in {"break","continue"}:
                 if self.must_consume is not None and self.loops:
                     outer=self.loops[self.labels.index(n.value) if n.value is not None else -1]
@@ -317,7 +368,12 @@ class Ownership:
                 self.expr(n.children[0],self.owned(n.children[0]))
             elif n.kind=="defer":
                 old=dict(self.env); self.expr(n.children[0])
-                if old!=self.env: self.fail(n,"Deferred calls may borrow owners but cannot move them")
+                # A host token has no storage for the exit to free after the defers, so a deferred
+                # call may consume it: it stays usable, but not movable, until this block ends.
+                taken={name for name in old if old[name]!=self.env[name]}
+                if any(owns(old[name][0],self.ir.records) for name in taken): self.fail(n,"Deferred calls may borrow owners but cannot move them")
+                self.env=old
+                self.discharged |= taken
                 self.deferred |= self.roots(n.children[0])
             elif n.kind=="if":
                 if n.attrs.get("match_scope"):
@@ -359,7 +415,9 @@ class Ownership:
             self.implicit(body[-1] if body else None,set(self.env)-before,"the end of its scope")
         for name in set(self.env)-before: self.env.pop(name)
         for name in shadowed: self.env[name]=initial[name]
-        self.deferred=old_deferred
+        for name in (self.discharged-old_discharged)&before:
+            ty,_,borrowed=self.env[name]; self.env[name]=(ty,False,borrowed)
+        self.deferred=old_deferred; self.discharged=old_discharged
     def check(self):
         self.warnings=[]
         for fn in self.ir.functions.values():
@@ -369,11 +427,11 @@ class Ownership:
             if self.analysis_reuse is not None:
                 self.analysis_reuse.ownership_checks += 1
             self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
-            self.loops=[]; self.labels=[]; self.deferred=set(); self.protected=set()
+            self.loops=[]; self.labels=[]; self.deferred=set(); self.discharged=set(); self.pending=[]; self.protected=set()
             self.declared={p.value:p for p in fn.attrs["params"]}
             self.block(fn.children)
             if self.must_consume is not None and not (fn.children and fn.children[-1].kind=="return"):
-                self.implicit(fn,self.env,"the end of the function")
+                self.implicit(fn,set(self.env),"the end of the function")
 
 def check_ownership(ir, *, _analysis_reuse=None, must_consume=None, has_drop=None):
     if _analysis_reuse is not None:

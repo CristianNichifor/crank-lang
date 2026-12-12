@@ -1,0 +1,8 @@
+// expect: E160
+import "core:host" as core_host
+import "core:fs"
+fn end(file: core_host.File) {
+    mut i = 0
+    while i < 2 { defer fs.discard(move file) i += 1 }
+}
+fn main() {}

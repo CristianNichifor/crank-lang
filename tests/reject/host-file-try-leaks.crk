@@ -1,0 +1,11 @@
+// expect: E331
+import "core:host" as core_host
+import "core:fs"
+fn main(host: core_host.Host) -> !void {
+    mut file = try fs.open_read(host.files, view("x"))
+    mut chunk = [1]u8 { 0 }
+    let n = try fs.read(mut file, mut chunk)
+    try fs.close(move file)
+    print(n)
+    return
+}

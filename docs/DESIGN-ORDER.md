@@ -249,6 +249,8 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E248 | `id_index` applied to a value that is not an `Id` |
 | E249 | `Id` used as a number |
 | E309 | task-scope or `time` form outside the slice implemented so far |
+| E331 | `MustConsume` value destroyed implicitly on a normal exit, or a host token (`File`, `DirCap`) left open on any exit, error paths included |
+| E334 | `MustConsume` marker on a type that is neither an owner nor a host token |
 | E390 | `for` over an `Iter` type that iterates a named place |
 | E391 | `for mut` without `IterMut` in scope, or over a type parameter |
 | E392 | type has no such associated type |

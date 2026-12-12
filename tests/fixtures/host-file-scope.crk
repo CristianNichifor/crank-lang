@@ -1,0 +1,105 @@
+import "core:host" as core_host
+import "core:dir"
+import "core:fs"
+import "core:io"
+import "core:path"
+
+// Every way a File or DirCap may end. tests/test_must_consume.py repeats main's
+// loop under a small descriptor limit, so a path that leaks a handle fails.
+type Session { file: core_host.File, reads: i32 }
+enum Slot { Empty, Full(core_host.File) }
+
+fn refuse(stop: bool) -> !void {
+    if stop { return fail("stopped") }
+    return
+}
+
+// A deferred discard covers the try lines after it, and the file stays usable.
+fn deferred(files: ref core_host.Files, at: []u8, stop: bool) -> !usize {
+    mut file = try fs.open_read(files, at)
+    defer fs.discard(move file)
+    mut chunk = [2]u8 { 0, 0 }
+    let got = try fs.read(mut file, mut chunk)
+    try refuse(stop)
+    return got
+}
+
+// A writer wants the status of close, so it handles each failure itself.
+fn written(files: ref core_host.Files, at: []u8, stop: bool) -> !void {
+    mut file = try fs.create(files, at)
+    let wrote = fs.write(mut file, view("data"))
+    refuse(stop) catch |cause| {
+        fs.discard(move file)
+        return fail(cause)
+    }
+    try fs.close(move file)
+    try wrote
+    return
+}
+
+fn opened(files: ref core_host.Files, at: []u8) -> !core_host.File { return try fs.open_read(files, at) }
+
+fn finish(session: Session) -> !i32 {
+    let Session { file: file, reads: reads } = move session
+    try fs.close(move file)
+    return reads
+}
+
+fn held(files: ref core_host.Files, at: []u8) -> !i32 {
+    let file = try opened(files, at)
+    let session = Session { file: move file, reads: 3 }
+    return try finish(move session)
+}
+
+fn kept(files: ref core_host.Files, at: []u8, stop: bool) -> !i32 {
+    let session = Session { file: try opened(files, at), reads: 4 }
+    defer drop_session(move session)
+    try refuse(stop)
+    return session.reads
+}
+fn drop_session(session: Session) {
+    let Session { file: file, reads: reads } = move session
+    fs.discard(move file)
+}
+
+fn slotted(files: ref core_host.Files, at: []u8, full: bool) -> !i32 {
+    if !full { return empty(Slot.Empty()) }
+    let slot = Slot.Full(try opened(files, at))
+    return empty(move slot)
+}
+fn empty(slot: Slot) -> i32 {
+    match move slot {
+        Slot.Empty { return 0 }
+        Slot.Full(file) {
+            fs.discard(move file)
+            return 1
+        }
+    }
+}
+
+fn beneath(files: ref core_host.Files, stop: bool) -> !void {
+    let root = try dir.open_working(files)
+    defer dir.discard(move root)
+    try refuse(stop)
+    return
+}
+
+fn main(host: core_host.Host) -> !void {
+    mut space = system_allocator()
+    let at = try io.read_stream(host.stdin, mut space)
+    mut sum: usize = 0
+    mut round = 0
+    while round < 200 {
+        let stop = round % 2 == 1
+        written(host.files, at, stop) catch assert(stop)
+        sum += deferred(host.files, at, stop) catch 100
+        let a = try held(host.files, at)
+        let b = kept(host.files, at, stop) catch 5
+        let c = try slotted(host.files, at, stop)
+        sum += (a + b + c) as usize
+        beneath(host.files, stop) catch assert(stop)
+        round += 1
+    }
+    print(sum)
+    return
+}

@@ -631,7 +631,8 @@ up instead of leaking.
 
 Deferred calls run in reverse order before destruction of owners retained to that exit. Names bind at
 declaration; values are evaluated at scope exit. Deferred calls must return void,
-cannot use `try`, and cannot transfer an existing owner. Runtime traps and process termination bypass guest owner cleanup and defers.
+cannot use `try`, and cannot transfer an existing owner (a host token is the
+exception, see "Values that must be consumed"). Runtime traps and process termination bypass guest owner cleanup and defers.
 A trap during a defer stops the remaining cleanup. Use a fresh instance when complete reclamation after a trap is required;
 stack reset on reentry does not reclaim abandoned owners.
 
@@ -671,9 +672,26 @@ is E331: reaching the end of its scope or function, `return`, `break`,
 path to a join. The value must be moved: into its consuming function, to the
 caller or into a container. On a `try` propagation path, and on `return
 fail(...)`, it is destroyed by its ordinary plan and no second error is
-produced. The check is static and emits no code. A marker on a type with no
-owning field is E334, because such a value is copied and the move analysis does
-not track it.
+produced. The check is static and emits no code. A marker on a type that is
+neither an owner nor a host token is E334, because such a value is copied and
+the move analysis does not track it.
+
+A marked host token (`core.host.File`, `core.host.DirCap`), and any value that
+holds one, has no destruction plan that would release its handle, so the rule
+covers the error path too: a `try` that may propagate, or a `return fail(...)`,
+while one is live and unconsumed is E331. So is a `try` in a later operand of a
+call or constructor that already took one. The obligation moves with the value:
+into a record or enum payload, a callee, a task or the caller. A consuming
+`match` ends the enum and passes the obligation to the payload each arm binds;
+leaving such a payload unbound (`_`, or a wildcard arm that covers it) is E331.
+An enum with a token payload is move-only, like a record with a token field.
+
+A deferred call may consume a host token: `defer fs.discard(move file)`. This
+discharges the obligation for every exit of the block, the error path included.
+Until the block ends the token stays usable but cannot be moved again (E160);
+after it the token is gone. A `defer` in a loop body cannot consume a token
+declared outside the loop (E160), and one in a branch consumes it on that path
+only. Any value that owns storage still cannot be moved by a `defer`.
 
 ### Infallible destruction
 
@@ -964,8 +982,15 @@ token and streams through it:
   writes, or fails with `file is not writable` or `file write failed`.
 - `close(File) -> !void` consumes the token and fails with `file close
   failed` when the host reports an error. A `File` is affine like every
-  token: a use after `close(move f)` is E160. Until `Drop` lands, a File
-  that is never closed keeps its handle open until the process exits.
+  token: a use after `close(move f)` is E160.
+- `discard(File)` consumes the token and ignores the host's status, so a
+  `defer` can call it.
+
+A `File` is `MustConsume`: one that can reach an exit still open, an error path
+included, is E331 ("Values that must be consumed"). A reader registers
+`defer fs.discard(move file)` right after opening. A writer needs the status of
+`close`, so it keeps the result of its writes, closes, then reports both, or
+calls `discard` in a `catch` handler before it returns.
 
 `read_file` and `write_file` are written over these: open, `read_all` or
 `write`, close. `read_file` returns the read's result and discards the
@@ -977,7 +1002,8 @@ interpreter uses `os.open`. The `host_file_open`, `host_file_read`,
 `host_file_write`, `host_file_close` and `allocator_read_file` intrinsics and
 `core.host.file_from_handle` and `file_handle` are reserved to `core.*`
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
-Fixtures: `tests/fixtures/host-file-stream.crk`, `tests/reject/host-file-*.crk`.
+Fixtures: `tests/fixtures/host-file-stream.crk`,
+`tests/fixtures/host-file-scope.crk`, `tests/reject/host-file-*.crk`.
 
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
 only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
@@ -1010,8 +1036,8 @@ E141 to construct). Nothing it offers reaches outside that directory:
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
   `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
   `path.parse` refuses.
-- `close(DirCap) -> !void` consumes the token. An unclosed one stays open
-  until the process exits.
+- `close(DirCap) -> !void` consumes the token; `discard(DirCap)` does too and
+  ignores the host's status. An unclosed one is E331, as for a `File`.
 
 The path is opened one name at a time, each relative to the directory before
 it, and no symbolic link is followed, not even one that stays inside: it fails
