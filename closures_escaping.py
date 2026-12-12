@@ -40,7 +40,7 @@ ownership rules. Programs without `closure_in` take the single-pass path and
 compile to byte-identical output.
 """
 from affine import Affine
-from closures import capture_hint, complete
+from closures import bound_names, capture_hint, complete
 from frontend import Node, Parser, Ty, VOID, clone_ast
 
 INTRINSIC = "closure_in"
@@ -279,7 +279,7 @@ def check_creation(checker, n):
     for p in params:
         if p.value in seen:
             checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)
-    declared |= {m.value for m in nodes(literal.children) if m.kind in {"bind", "for"} and isinstance(m.value, str)}
+    declared |= bound_names(literal.children)
     for m in nodes(literal.children):
         if m.kind == "name" and m.value not in declared and any(m.value in scope for scope in checker.scopes):
             checker.fail("E229", f"Closure uses {m.value} without capturing it", m, capture_hint(literal, m.value))

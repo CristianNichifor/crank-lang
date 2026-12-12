@@ -84,6 +84,17 @@ def _nodes(roots):
             elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
 
 
+def bound_names(body):
+    """Every name a literal's body binds: locals, loop variables, pattern fields and match payloads."""
+    names = set()
+    for node in _nodes(body):
+        if node.kind in {"bind", "for"} and isinstance(node.value, str): names.add(node.value)
+        pattern = node.attrs.get("pattern") if node.kind in {"destructure", "arm"} else None
+        if isinstance(pattern, dict): names |= {field.value for field in pattern.values()}
+        if node.kind == "arm" and node.attrs.get("payload_name"): names.add(node.attrs["payload_name"])
+    return names
+
+
 def _free_names(roots):
     """Names a body reads; a nested literal contributes only its captures,
     since its own parameters and locals are checked when it is lifted."""
@@ -158,7 +169,7 @@ def _lift(checker, literal, want, number):
             checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)
     declared = seen | {p.value for p in params}
     body = literal.children
-    declared |= {n.value for n in _nodes(body) if n.kind in {"bind", "for"} and isinstance(n.value, str)}
+    declared |= bound_names(body)
     for n in _free_names(body):
         if n.value not in declared and _in_scope(checker, n.value):
             checker.fail("E229", f"Closure uses {n.value} without capturing it", n, capture_hint(literal, n.value))
