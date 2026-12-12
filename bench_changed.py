@@ -50,6 +50,12 @@ instructions:u when perf is installed, else from perf_event_open IP sampling
 up to 50 times for about 1000 samples); the "native share" row states the
 binomial standard error, about 1.5 percentage points at 1000 samples.
 
+The compiler-throughput suite (only with --suites) counts user-space instructions of the
+Python compiler per source line for check and for emitting C and Direct Wasm, base and
+candidate on this machine; --max-compiler-increase gates it, a line added to
+benchmarks/compiler-throughput/accepted.txt accepts a justified rise, --spread N shows the
+repeatability. See docs/CI.md.
+
 Base trees are exported once per commit and base deterministic results are
 cached per commit under outputs/bench-changed/. --cached-base reuses the last
 timed base samples instead of re-running base (faster, but unpaired). This is a
@@ -59,12 +65,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 from dataclasses import dataclass
 import fnmatch
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import statistics
 import subprocess
@@ -535,12 +543,126 @@ def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES)
     return {}, static
 
 
+# Compiler throughput: user-space instructions of the Python compiler itself, per
+# line of source it loads, for crank check and for emitting C and Direct Wasm.
+# One process per count; the compiler never calls Clang here (C is emitted in
+# process), so only Python runs under the counter. PYTHONHASHSEED is fixed;
+# byte-code is cached under a per-tree prefix and warmed by one uncounted run of
+# the same command, so a cold cache cannot charge compilation of the compiler's
+# own modules to one side. No compiler cache is read: check and emission build
+# from a fresh parse every time.
+THROUGHPUT_SOURCES = (('small', 'examples/numeric.crk'),
+                      ('application', 'applications/graph_analyzer/main.crk'),
+                      ('imports', 'tests/pass/collection-imports.crk'))
+THROUGHPUT_MODES = ('check', 'emit-c', 'emit-wasm')
+THROUGHPUT_ENV = {'PYTHONHASHSEED': '0', 'PYTHONDONTWRITEBYTECODE': None, 'PYTHONUNBUFFERED': None,
+                  'PYTHONOPTIMIZE': None, 'PYTHONMALLOC': None, 'PYTHONDEVMODE': None,
+                  'PYTHONPROFILEIMPORTTIME': None, 'UNI_COMPILER_PROFILE': None}
+THROUGHPUT_HELPER = r'''
+import inspect, sys
+from pathlib import Path
+tree, mode, source, scratch = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
+sys.path.insert(0, str(tree))
+from modules import _compile_path_owned
+checker, diagnostics, sources = _compile_path_owned(source)
+assert not diagnostics, diagnostics[0].render(Path(source).read_text(), source)
+checker.include_tests = False
+if mode == 'lines':
+    print(sum(1 for text in sources.values() for line in text.splitlines() if line.strip()))
+elif mode == 'emit-c':
+    from backend import CBackend, emitted_profile
+    emitter = CBackend(checker, profile=emitted_profile('hosted'), _owned_lowering=True)
+    if hasattr(emitter, 'report_traps'):   # trees from before debug trap reports have none
+        emitter.report_traps()
+    text, manifest = emitter.generate()
+    print(len(text))
+elif mode == 'emit-wasm':
+    from direct_wasm import build
+    def recompile(implicit):
+        return _compile_path_owned(source, implicit)[0]
+    reports = {'trap_reports': True} if 'trap_reports' in inspect.signature(build).parameters else {}
+    artifacts, _ = build(checker, scratch, _owned_lowering=True, recompile=recompile, **reports)
+    print(sum(Path(path).stat().st_size for path in artifacts))
+else:
+    raise SystemExit('unknown mode ' + mode)
+'''
+
+
+def _throughput_run(profile, tree, work, mode, source, counted):
+    """One compiler process under the fixed environment: its stdout, or its counted instructions."""
+    saved = {name: os.environ.get(name) for name in (*THROUGHPUT_ENV, 'PYTHONPYCACHEPREFIX')}
+    for name, value in {**THROUGHPUT_ENV, 'PYTHONPYCACHEPREFIX': str(work / 'pyc')}.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    try:
+        if mode == 'check':
+            command = [_cli(tree), 'check', _source(tree, source)]
+        else:
+            command = [work / 'throughput_helper.py', tree, mode, _source(tree, source), work / 'throughput-out']
+        command = [str(part) for part in command]
+        if not counted:
+            return _run([sys.executable, *command], tree).stdout
+        # Address-space randomization changes which object hashes collide, which
+        # moves the count by up to 0.5%; without it the count repeats to 1e-6.
+        setarch = shutil.which('setarch')
+        if setarch and subprocess.run([setarch, platform.machine(), '-R', 'true']).returncode == 0:
+            found = profile.count(setarch, args=[platform.machine(), '-R', sys.executable, *command], cwd=tree)
+        else:
+            found = profile.count(sys.executable, args=command, cwd=tree)
+        if found['status']:
+            raise RuntimeError(f'{mode} {source} failed ({found["status"]}) in {tree}')
+        return found['instructions']
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def probe_compiler_throughput(tree, work, sources=THROUGHPUT_SOURCES, modes=THROUGHPUT_MODES):
+    """Instructions per source line of the Python compiler; an unavailable counter skips the suite."""
+    ok, reason = native_availability()
+    if not ok:
+        print(f'compiler counts unavailable: {reason}', flush=True)
+        return {}, {'compiler counts': f'unavailable: {reason}'}
+    sys.path.insert(0, str(ROOT))
+    try:
+        import native_instruction_profile as profile
+    finally:
+        sys.path.pop(0)
+    # Both arms run from one path: the count moves by up to 0.5% with the length
+    # and spelling of the directory (string hashes decide dict and set layouts).
+    probe = CACHE / 'compiler-probe'
+    shutil.rmtree(probe, ignore_errors=True)
+    probe.mkdir(parents=True)
+    shutil.copytree(tree, probe / 'tree', symlinks=True, ignore=shutil.ignore_patterns(
+        '.git', '.worktrees', 'outputs', '__pycache__', 'node_modules', '.pytest_cache', 'docs', 'selfhost'))
+    tree, work = probe / 'tree', probe
+    (work / 'throughput_helper.py').write_text(THROUGHPUT_HELPER)
+    found = {}
+    for label, source in sources:
+        if not (Path(tree) / _source(tree, source)).exists():
+            continue
+        lines = int(_throughput_run(profile, tree, work, 'lines', source, False))
+        found[f'{label} source lines'] = lines
+        for mode in modes:
+            _throughput_run(profile, tree, work, mode, source, False)   # warm the byte-code cache
+            instructions = _throughput_run(profile, tree, work, mode, source, True)
+            found[f'{label} {mode} compiler instructions'] = instructions
+            found[f'{label} {mode} compiler instructions/line'] = round(instructions / lines, 1)
+    return {}, found
+
+
 @dataclass(frozen=True)
 class Suite:
     paths: tuple
     probe: object = None
     about: str = ''
     timed: bool = True
+    on_request: bool = False   # never selected by path, only by --suites
 
 
 SUITES = {
@@ -557,6 +679,9 @@ SUITES = {
     'programs': Suite(PROGRAMS, probe_programs,
                       'program benchmarks, small and medium: Direct and Clang Wasm executed instructions',
                       timed=False),
+    'compiler-throughput': Suite(FRONTEND + SESSION + C_BACKEND + DIRECT + CORE, probe_compiler_throughput,
+                                 'Python compiler instructions per source line: check, emit C, emit Direct Wasm',
+                                 timed=False, on_request=True),
     'config-arena': Suite(CORE + CONFIG + DIRECT + C_BACKEND, None,
                           'benchmark_config_arena_ab.py run (its own oracle preflight and ABBA pairs)'),
 }
@@ -564,7 +689,7 @@ SUITES = {
 
 def select(changed, wanted=None):
     names = [name for name, suite in SUITES.items()
-             if any(fnmatch.fnmatchcase(path, pattern) for path in changed for pattern in suite.paths)]
+             if not suite.on_request and any(fnmatch.fnmatchcase(path, pattern) for path in changed for pattern in suite.paths)]
     if wanted:
         unknown = set(wanted) - set(SUITES)
         if unknown:
@@ -728,6 +853,11 @@ def main(argv=None):
     parser.add_argument('--markdown', type=Path, help='also write the report as Markdown to this path')
     parser.add_argument('--max-count-increase', type=float, metavar='PCT',
                         help='fail when an executed-instruction count rises by more than PCT percent')
+    parser.add_argument('--max-compiler-increase', type=float, metavar='PCT',
+                        help='fail when compiler instructions per source line rise by more than PCT percent '
+                             f'(plus the percent the change adds to {ACCEPTED})')
+    parser.add_argument('--spread', type=int, metavar='N',
+                        help='run the compiler-throughput probe N times on the candidate tree, print the spread and exit')
     parser.add_argument('--cached-base', action='store_true',
                         help='reuse cached base timings for this base commit (unpaired)')
     args = parser.parse_args(argv)
@@ -752,6 +882,8 @@ def main(argv=None):
         return 0
     base_tree = export(base_commit)
     cand_tree = export(candidate_commit) if candidate_commit else candidate_dir
+    if args.spread:
+        return print_spread(cand_tree, args.spread)
     tools = tool_identity()
     work = CACHE / 'work'
     load = os.getloadavg()
@@ -766,7 +898,8 @@ def main(argv=None):
                                                    args.cached_base, work, tools)
         rows += suite_rows
         evidence += suite_evidence
-    report = {'format': FORMAT, 'base': base_commit, 'candidate': candidate_commit or str(candidate_dir),
+    allowance, accepted = accepted_increase(base_commit, cand_tree) if 'compiler-throughput' in names else (0.0, [])
+    report = {'format': FORMAT, 'base': base_commit, 'compiler_accepted': accepted, 'candidate': candidate_commit or str(candidate_dir),
               'changed': changed, 'suites': names, 'samples': args.samples, 'cached_base': args.cached_base,
               'loadavg_before': load, 'loadavg_after': os.getloadavg(), 'tools': tools,
               'elapsed_seconds': round(time.monotonic() - started, 1), 'rows': rows, 'evidence': evidence}
@@ -776,13 +909,78 @@ def main(argv=None):
     print(f"\nload average {load[0]:.1f} -> {report['loadavg_after'][0]:.1f}; "
           f"{report['elapsed_seconds']}s; {(CACHE / 'last.json').relative_to(ROOT)}")
     regressions = count_regressions(evidence, args.max_count_increase)
+    regressions += compiler_regressions(evidence, args.max_compiler_increase, allowance)
     if args.markdown:
         args.markdown.write_text(render_markdown(report, regressions))
     for item in regressions:
-        print(f"count regression: {item['suite']} {item['key']} {item['base']} -> {item['candidate']}")
+        rise = f" (+{(item['candidate'] / item['base'] - 1) * 100:.2f}%)" if item['key'].endswith(COMPILER_KEY) else ''
+        print(f"count regression: {item['suite']} {item['key']} {item['base']} -> {item['candidate']}{rise}")
+    if any(item['key'].endswith(COMPILER_KEY) for item in regressions):
+        print(f'A justified rise is accepted by adding a line "PERCENT% reason" to {ACCEPTED} in the same pull request.')
     # A workload new in the candidate has no base result to differ from.
     wrong = any(not item['same'] for item in evidence if 'result' in item['key'] and item['base'] is not None)
     return 1 if wrong or regressions else 0
+
+
+ACCEPTED = 'benchmarks/compiler-throughput/accepted.txt'
+COMPILER_KEY = ' compiler instructions/line'
+
+
+def accepted_increase(base_commit, cand_tree):
+    """(percent, lines) a change accepts by adding lines "PERCENT% reason" to ACCEPTED.
+
+    Only lines the candidate adds to the base's file count, so each rise is
+    argued once, in the diff of the pull request that causes it.
+    """
+    path = Path(cand_tree) / ACCEPTED
+    now = path.read_text().splitlines() if path.exists() else []
+    try:
+        before = collections.Counter(_git('show', f'{base_commit}:{ACCEPTED}').splitlines())
+    except subprocess.CalledProcessError:
+        before = collections.Counter()
+    total, added = 0.0, []
+    for line in now:
+        if before[line] > 0:
+            before[line] -= 1
+            continue
+        if not line.strip() or line.startswith('#'):
+            continue
+        percent, _, reason = line.partition('%')
+        try:
+            value = float(percent)
+        except ValueError:
+            value = 0.0
+        if value <= 0 or not reason.strip():
+            raise SystemExit(f'{ACCEPTED}: expected "PERCENT% reason" with a positive percent, got: {line!r}')
+        total += value
+        added.append(line)
+    return total, added
+
+
+def compiler_regressions(evidence, limit, allowance=0.0):
+    """Compiler instructions per source line that rose by more than LIMIT plus the accepted percent."""
+    if limit is None:
+        return []
+    return [item for item in evidence if item['key'].endswith(COMPILER_KEY)
+            and _number(item['base']) and _number(item['candidate'])
+            and item['candidate'] > item['base'] * (1 + (limit + allowance) / 100)]
+
+
+def print_spread(tree, runs):
+    """Run the compiler-throughput probe RUNS times on one tree; fixed inputs should differ by almost nothing."""
+    samples = []
+    for index in range(runs):
+        work = CACHE / 'work' / 'spread'
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        samples.append(probe_compiler_throughput(tree, work)[1])
+        print(f'run {index + 1}/{runs} done', flush=True)
+    print(f"{'metric':<52} {'min':>12} {'max':>12} {'spread %':>9}")
+    for key in samples[0]:
+        values = [sample[key] for sample in samples if _number(sample.get(key))]
+        if values and key.endswith(COMPILER_KEY):
+            print(f'{key:<52} {min(values):>12.1f} {max(values):>12.1f} {(max(values) - min(values)) / min(values) * 100:>9.4f}')
+    return 0
 
 
 def _number(value):
@@ -833,6 +1031,8 @@ def render_markdown(report, regressions):
         mark = 'REGRESSED' if (item['suite'], item['key']) in flagged else ('same' if item['same'] else 'changed')
         lines.append(f"| {item['suite']} | {item['key']} | {_cell(item['base'])[:18]} | "
                      f"{_cell(item['candidate'])[:18]} | {mark} |")
+    if report.get('compiler_accepted'):
+        lines += ['', f'Compiler throughput rise accepted by this change ({ACCEPTED}):', ''] + [f'- {line}' for line in report['compiler_accepted']]
     lines += ['', '### Paired timing (informational: hosted runners are noisy, trust only ratios far from 1)', '',
               '| suite | metric | base | candidate | cand/base | pairs |',
               '| --- | --- | ---: | ---: | ---: | ---: |']

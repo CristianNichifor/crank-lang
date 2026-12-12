@@ -168,5 +168,78 @@ class CountGateTests(unittest.TestCase):
         self.assertIn('0.500', text)
 
 
+class CompilerThroughputTests(unittest.TestCase):
+    def test_suite_is_selected_only_on_request(self):
+        self.assertNotIn('compiler-throughput', bench_changed.select(['frontend.py', 'backend.py', 'core/map.crk']))
+        self.assertEqual(bench_changed.select(['docs/CI.md'], ['compiler-throughput']), ['compiler-throughput'])
+
+    def test_rise_past_the_limit_fails_unless_the_change_accepts_it(self):
+        key = 'application emit-c compiler instructions/line'
+        evidence = [{'suite': 'compiler-throughput', 'key': key, 'base': 1000.0, 'candidate': 1030.0, 'same': False},
+                    {'suite': 'compiler-throughput', 'key': 'application source lines', 'base': 5, 'candidate': 9,
+                     'same': False}]
+        self.assertEqual(bench_changed.compiler_regressions(evidence, 2.0), evidence[:1])
+        self.assertEqual(bench_changed.compiler_regressions(evidence, 2.0, 1.0), [])
+        self.assertEqual(bench_changed.compiler_regressions(evidence, None), [])
+        evidence[0]['candidate'] = 900.0
+        self.assertEqual(bench_changed.compiler_regressions(evidence, 0.0), [])
+
+    def test_only_lines_added_to_the_accepted_file_count(self):
+        old = '2% first feature\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / bench_changed.ACCEPTED
+            path.parent.mkdir(parents=True)
+            with mock.patch.object(bench_changed, '_git', lambda *args: old):
+                path.write_text(old)
+                self.assertEqual(bench_changed.accepted_increase('base', directory), (0.0, []))
+                path.write_text('# comment\n' + old + '1.5% option(T) matching\n2% first feature\n')
+                self.assertEqual(bench_changed.accepted_increase('base', directory),
+                                 (3.5, ['1.5% option(T) matching', '2% first feature']))
+                for bad in ('3%\n', 'x% reason\n', '-1% reason\n', 'no percent\n'):
+                    path.write_text(old + bad)
+                    with self.assertRaises(SystemExit):
+                        bench_changed.accepted_increase('base', directory)
+
+    def test_missing_accepted_file_in_the_base_accepts_every_line(self):
+        def no_file(*args):
+            raise bench_changed.subprocess.CalledProcessError(128, 'git')
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / bench_changed.ACCEPTED
+            path.parent.mkdir(parents=True)
+            path.write_text('1% a reason\n')
+            with mock.patch.object(bench_changed, '_git', no_file):
+                self.assertEqual(bench_changed.accepted_increase('base', directory), (1.0, ['1% a reason']))
+
+    def test_probe_counts_each_mode_per_source_line(self):
+        class Profile:
+            @staticmethod
+            def count(program, args=(), cwd=None, **_):
+                return {'status': 0, 'instructions': 1000}
+
+        def run(profile, tree, work, mode, source, counted):
+            return 1000 if counted else '4'
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(bench_changed, 'native_availability', lambda: (True, '')), \
+                mock.patch.dict(sys.modules, {'native_instruction_profile': Profile}), \
+                mock.patch.object(bench_changed, '_throughput_run', run):
+            tree = Path(directory) / 'tree'
+            tree.mkdir()
+            (tree / 'one.crk').write_text('x')
+            with mock.patch.object(bench_changed, 'CACHE', Path(directory) / 'cache'):
+                _, found = bench_changed.probe_compiler_throughput(
+                    tree, tree, (('one', 'one.crk'), ('gone', 'gone.crk')), ('check', 'emit-c'))
+        self.assertEqual(found, {'one source lines': 4, 'one check compiler instructions': 1000,
+                                 'one check compiler instructions/line': 250.0,
+                                 'one emit-c compiler instructions': 1000,
+                                 'one emit-c compiler instructions/line': 250.0})
+
+    def test_unavailable_counter_skips_the_suite(self):
+        with mock.patch.object(bench_changed, 'native_availability', lambda: (False, 'perf refused')):
+            self.assertEqual(bench_changed.probe_compiler_throughput(Path('.'), Path('.'))[1],
+                             {'compiler counts': 'unavailable: perf refused'})
+
+
 if __name__ == '__main__':
     unittest.main()
