@@ -158,6 +158,118 @@ class PermissionsTests(unittest.TestCase):
         self.limit(project=[])
         self.assertEqual(self.fault().code, 'E410')
 
+    def own(self, main, **files):
+        """Write app/main.crk and the named files, and compile: the E410 or E414 found, or None."""
+        for name, text in files.items():
+            path = self.root / (name.replace('__', '/') + '.crk')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.entry.write_text(main)
+        try: lower(self.checker())
+        except Fault as fault: return fault.diagnostic
+        return None
+
+    def collections(self, *roots, **lists):
+        """crank.toml with the collections of (name, directory) and one line per library."""
+        (self.root / 'app/crank.toml').write_text('[collections]\n' + ''.join(f'{name} = "{folder}"\n' for name, folder in roots) +
+                                                  '[permissions]\n' + ''.join(f'{name} = {json.dumps(items)}\n' for name, items in lists.items()))
+
+    def test_the_import_decides_who_owns_a_module(self):
+        loud = 'pub fn act() { print(1) }\n'
+        # In every case lib holds the print; the same table with "output" for lib is accepted.
+        for case, folder, main, files, link in (
+                ('linked module', '../lib', 'import "lib:far"\nfn main() { far.act() }\n', {'impl__far': loud}, ('lib/far.crk', '../impl/far.crk')),
+                ('linked folder', '../lib', 'import "lib:sub/far"\nfn main() { far.act() }\n', {'impl__far': loud}, ('lib/sub', '../impl')),
+                ('linked root', '../again', 'import "lib:far"\nfn main() { far.act() }\n', {'impl__far': loud}, ('again', 'impl')),
+                ('beside a linked module', '../lib', 'import "lib:far"\nfn main() { far.go() }\n',
+                 {'impl__far': 'import near.{act}\npub fn go() { act() }\n', 'impl__near': loud}, ('lib/far.crk', '../impl/far.crk')),
+                ('root is the project', '.', 'import "lib:far"\nfn main() { far.act() }\n', {'app__far': loud}, None),
+                ('root holds the project', '..', 'import "lib:other/far"\nfn main() { far.act() }\n', {'other__far': loud}, None),
+                ('root holds the project, file of the project', '..', 'import "lib:app/far"\nfn main() { far.act() }\n', {'app__far': loud}, None),
+                ('root in the project', 'deps', 'import "lib:far"\nfn main() { far.act() }\n', {'app__deps__far': loud}, None)):
+            with self.subTest(case=case):
+                for path in ('impl', 'other', 'app/deps'): (self.root / path).mkdir(exist_ok=True)
+                for path in ('lib/far.crk', 'lib/sub', 'again'): (self.root / path).unlink(missing_ok=True)
+                if link: (self.root / link[0]).symlink_to(link[1])
+                self.collections(('lib', folder), project=['output'], lib=[])
+                found = self.own(main, **files)
+                self.assertEqual(found.code, 'E410')
+                self.assertIn('lib uses output', found.message)
+                self.collections(('lib', folder), project=['output'], lib=['output'])
+                self.assertIsNone(self.own(main, **files))
+
+    def test_a_module_without_a_certain_owner_is_refused(self):
+        loud = 'pub fn act() { print(1) }\n'
+        both = 'fn main() { far.act() }\n'
+        for name in ('aaa', 'zed'):
+            for case, roots, main, files in (
+                    ('two names', [(name, '.')], 'import "project:far"\nimport "{0}:far" as again\n' + both, {'app__far': loud}),
+                    ('two names, other order', [(name, '.')], 'import "{0}:far" as again\nimport "project:far"\n' + both, {'app__far': loud}),
+                    ('library file as project', [(name, 'deps')], 'import "project:deps/far"\n' + both, {'app__deps__far': loud}),
+                    ('library file beside', [(name, 'deps')], 'import deps.far.{act}\nfn main() { act() }\n', {'app__deps__far': loud}),
+                    ('library in a library', [(name, '../out'), ('mid', '../out/in')], 'import "{0}:in/far"\n' + both, {'out__in__far': loud}),
+                    ('through another library', [(name, 'deps')], 'import "{0}:near"\nfn main() { near.go() }\n',
+                     {'app__deps__near': 'import "project:deps/far"\npub fn go() { far.act() }\n', 'app__deps__far': loud})):
+                with self.subTest(name=name, case=case):
+                    for path in ('app/deps', 'out/in'): (self.root / path).mkdir(parents=True, exist_ok=True)
+                    self.collections(*roots, **{'project': ['output'], **{root: ['output'] for root, _ in roots}})
+                    self.entry.write_text(main.replace('{0}', name))
+                    found = self.own(self.entry.read_text(), **files)
+                    self.assertEqual(found.code, 'E414')
+                    self.assertIn('No library owns this module for certain', found.message)
+                    (self.root / 'app/crank.toml').write_text('[collections]\n' + ''.join(f'{root} = "{folder}"\n' for root, folder in roots))
+                    self.assertIsNone(self.own(self.entry.read_text(), **files))
+
+    def test_an_entry_file_of_a_library_is_the_library(self):
+        self.collections(('lib', 'deps'), project=['output'], lib=[])
+        (self.root / 'app/deps').mkdir()
+        self.entry = self.root / 'app/deps/main.crk'
+        self.assertIn('lib uses output', self.own('fn main() { print(1) }\n').message)
+
+    def test_a_clock_read_inside_a_library(self):
+        # A library cannot spell time.now; it reads the clock where it asks a token with a deadline.
+        self.program('pub fn act(cancel: task.Cancel) -> !void { try task.check(cancel) }\n',
+                     'fn main(host: Host) -> !void {\nlet clock = time.monotonic(host)\n'
+                     'try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
+                     'time.cancel_after(tasks, clock, 1000000000)\nlet cancel = task.cancel_token(tasks)\n'
+                     'let a = try spawn tasks, lib.act(cancel)\n}\n}\n')
+        self.limit(project=['clock'], lib=[])
+        self.assertIn('lib uses clock', self.fault().message)
+        self.limit(project=['clock'], lib=['clock'])
+        lower(self.checker())
+
+    def test_names_read_like_the_source(self):
+        found = host_uses.readable('Source__core_host.File__fill')
+        self.assertEqual(found, 'Source.fill of core_host.File')
+        self.assertEqual(host_uses.readable('m3__Source__m2__File__fill'), 'Source.fill of File')
+
+    @unittest.skipUnless(shutil.which('clang'), 'clang required')
+    def test_pooled_tasks_are_checked(self):
+        lib, main, *_ = ROWS['task']
+        self.program(lib, main)
+        def build():
+            return subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native', '--threads', '4', '-o', self.root / 'out', self.entry],
+                                  capture_output=True, text=True, timeout=120)
+        self.limit(project=['output'], lib=[])
+        done = build()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('lib uses output', done.stdout + done.stderr)
+        self.limit(project=['output'], lib=['output'])
+        done = build()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_unknown_tables(self):
+        self.program('pub fn act() {}\n', CALL)
+        for text, part in (('[permission]\nlib = []\n', 'Write [permissions].'), ('[Permissions]\nlib = []\n', 'Write [permissions].'),
+                           ('[permisions]\n', 'Write [permissions].'), ('[Collection]\n', 'Write [collections].'),
+                           ('[package]\nname = "x"\n', 'The tables are [collections] and [permissions].')):
+            with self.subTest(text=text):
+                self.table('\n' + text)
+                with self.assertRaises(Fault) as caught: compile_path(self.entry)
+                found = caught.exception.diagnostic
+                self.assertEqual((found.code, found.hint), ('E414', part))
+                self.assertEqual((found.token.file, found.token.line), (str(self.root / 'app/crank.toml'), 4))
+
     def test_bad_tables(self):
         self.program('pub fn act() {}\n', CALL)
         escaped = chr(92) + 'u0073'
@@ -177,6 +289,8 @@ class PermissionsTests(unittest.TestCase):
                 with self.assertRaises(Fault) as caught: compile_path(self.entry)
                 self.assertEqual(caught.exception.diagnostic.code, 'E414')
                 self.assertIn(part, caught.exception.diagnostic.message)
+                self.assertEqual(caught.exception.diagnostic.token.file, str(self.root / 'app/crank.toml'))
+                self.assertIn('E414', caught.exception.diagnostic.render('', 'x'))
 
     def test_the_output_bytes_do_not_depend_on_the_table(self):
         self.program(EACH, 'fn main() { assert(lib.each(1, fn []' + LOUD + ') == 1) }')

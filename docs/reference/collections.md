@@ -115,7 +115,7 @@ shared = "../shared"
   import that names a root outside `base:` and `core:`. The `[collections]`
   table is read only then. Every build looks for `crank.toml`, because its
   `[permissions]` table may limit a program without named roots (SPEC.md,
-  "Permissions per library"; E410 and E414).
+  "Permissions per library"; E410 and E414). Any other table is E414.
 
 ## Module identity and cache impact
 

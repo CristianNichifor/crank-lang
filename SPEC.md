@@ -1871,8 +1871,10 @@ codec = []
   never runs counts. Code that only tests reach does not count for `project`, and
   `crank test` does not limit `project` at all; libraries stay limited.
 - A bad table is **E414**: an unknown permission or library, a line for `base` or
-  `core`, a duplicate, a wrong type, or a `crank.toml` with the table that does not
-  parse. `process`, `network` and `random` do not exist yet, so they are unknown.
+  `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse. So is a
+  table other than `[collections]` and `[permissions]`, because a misspelled
+  `[permission]` would limit nothing. `process`, `network` and `random` do not
+  exist yet, so they are unknown permissions.
 - The check runs once, on the lowered program: the four backends report the same
   error, and an accepted program has the same output bytes as without the table.
   An edited table is a new input of the incremental sessions and of the language

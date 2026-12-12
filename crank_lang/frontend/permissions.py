@@ -7,11 +7,14 @@ reports the same error, and it fails closed: whatever the analysis has no entry
 for is refused.
 """
 from dataclasses import dataclass
-from pathlib import Path
+import difflib
+import re
 
-from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.frontend import Fault, Token
 
 SECTION = "permissions"
+# Every table that the compiler reads from crank.toml.
+TABLES = ("collections", SECTION)
 
 
 @dataclass(frozen=True)
@@ -27,33 +30,60 @@ class Permissions:
         return repr((self.config, self.limits, self.roots))
 
 
+def _place(config, lines, at):
+    """The token of a line number, or of the first line that names at as a table or, below [permissions], as a key."""
+    if at is None: return None
+    if not isinstance(at, int):
+        name = re.escape(at)
+        head = next((i for i, line in enumerate(lines) if re.match(r"\s*\[+\s*permissions\b", line)), 0)
+        keys = [i for i in range(head, len(lines)) if re.match(rf"""\s*["']?{name}["']?\s*=""", lines[i])]
+        tables = [i for i, line in enumerate(lines) if re.match(rf"""\s*\[+\s*["']?{name}\b""", line)]
+        at = (keys + tables if at not in TABLES else tables + keys or [0])[:1]
+        at = at[0] + 1 if at else 1
+    line = lines[at - 1] if 0 < at <= len(lines) else ""
+    column = len(line) - len(line.lstrip())
+    return Token("id", line.strip(), 0, 0, at, column + 1, file=str(config))
+
+
 def parse_permissions(entry, config, raw, token=None):
-    """The table in raw, the bytes of the crank.toml that governs entry, or None without one. A bad table is E414."""
+    """The table in raw, the bytes of the crank.toml that governs entry, or None without one. E414 for a bad table
+    and for a table that nothing reads, because a misspelled [permissions] would limit nothing."""
     import tomllib
     from crank_lang.frontend.modules import COLLECTION_ROOTS, named_collections
     from crank_lang.semantics.host_uses import NAMES
 
-    def bad(message, hint="Write one line per library, for example codec = [\"files\"]."):
-        raise Fault("E414", f"{config}: {message}", token, hint)
+    def bad(message, hint="Write one line per library, for example codec = [\"files\"].", at=None):
+        raise Fault("E414", f"{config}: {message}", _place(config, lines, at) or token, hint)
 
-    try: document = tomllib.loads(raw.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error: bad(str(error), "Fix crank.toml.")
+    lines = []
+    try:
+        text = raw.decode("utf-8")
+        lines = text.split("\n")
+        document = tomllib.loads(text)
+    except UnicodeDecodeError as error: bad(str(error), "Fix crank.toml.")
+    except tomllib.TOMLDecodeError as error:
+        found = re.search(r"at line (\d+)", str(error))
+        bad(str(error), "Fix crank.toml.", int(found[1]) if found else len(lines))
+    for name in document:
+        if name not in TABLES:
+            near = difflib.get_close_matches(name.lower(), TABLES, 1, 0.75)
+            bad(f"unknown table {name}", f"Write [{near[0]}]." if near else "The tables are " + " and ".join(f"[{t}]" for t in TABLES) + ".", name)
     if SECTION not in document: return None
     table = document[SECTION]
-    if not isinstance(table, dict): bad("[permissions] must map library names to lists")
+    if not isinstance(table, dict): bad("[permissions] must map library names to lists", at=SECTION)
     try: roots = named_collections(entry)
-    except ValueError as error: bad(str(error), "Fix the [collections] section of crank.toml or the --collection flags.")
+    except ValueError as error: bad(str(error), "Fix the [collections] section of crank.toml or the --collection flags.", "collections")
     limits = []
     for library, allowed in table.items():
         if library in COLLECTION_ROOTS:
-            bad(f"{library}: takes no permissions", "What base: and core: do counts for the code that calls them.")
+            bad(f"{library}: takes no permissions", "What base: and core: do counts for the code that calls them.", library)
         if library not in roots:
-            bad(f"unknown library {library} in [permissions]", "Known libraries: " + ", ".join(sorted(roots)) + ".")
+            bad(f"unknown library {library} in [permissions]", "Known libraries: " + ", ".join(sorted(roots)) + ".", library)
         if not isinstance(allowed, list) or not all(type(name) is str for name in allowed):
-            bad(f"permissions of {library} must be a list of names")
+            bad(f"permissions of {library} must be a list of names", at=library)
         for index, name in enumerate(allowed):
-            if name not in NAMES: bad(f"unknown permission {name!r} for {library}", "Known permissions: " + ", ".join(NAMES) + ".")
-            if name in allowed[:index]: bad(f"permission {name} is listed twice for {library}")
+            if name not in NAMES: bad(f"unknown permission {name!r} for {library}", "Known permissions: " + ", ".join(NAMES) + ".", library)
+            if name in allowed[:index]: bad(f"permission {name} is listed twice for {library}", at=library)
         limits.append((library, tuple(sorted(allowed))))
     return Permissions(str(config), tuple(sorted(limits)), tuple((name, str(root)) for name, root in roots.items()))
 
