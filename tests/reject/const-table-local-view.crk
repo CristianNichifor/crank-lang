@@ -1,0 +1,12 @@
+// expect: E245
+// A value read from a constant borrows only static bytes.
+type Field { name: []u8, code: u8 }
+
+const FIELDS: [1]Field = [1]Field { Field { name: "ab", code: 1 } }
+
+fn main() {
+    mut field = FIELDS[0]
+    let local = [1]u8 { 1 }
+    field = Field { name: local[0..], code: 2 }
+    print(field.name[0])
+}

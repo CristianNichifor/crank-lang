@@ -334,6 +334,7 @@ class Origins:
 
     def origins_of(self, node, borrowed, exclusive):
         kind = node.kind
+        if kind == "static_table" and node.attrs["static_table"].key is not None: return {STATIC}
         if kind == "name":
             identity = node.attrs.get("binding")
             if identity is None:
@@ -353,7 +354,7 @@ class Origins:
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
-            if self.stored_inside(node):
+            if self.stored_inside(node) and not self.in_static_table(node):
                 roots = roots | {self.storage_of(node)}
             return roots
         if kind == "prefix":
@@ -372,7 +373,8 @@ class Origins:
                 place = node.children[0]
                 while place.kind in {"member", "index", "enum_borrow"}:
                     place = place.children[0]
-                    if self.view_value(place.attrs.get("resolved")): return roots | {self.storage_of(place)}
+                    if self.view_value(place.attrs.get("resolved")):
+                        return roots if self.in_static_table(place) else roots | {self.storage_of(place)}
                 return roots
             if node.value == "try":
                 self.check_defers(0)
@@ -437,6 +439,11 @@ class Origins:
         parameter = function.attrs["params"][index]
         return (bool(parameter.attrs.get("readonly")) and self.view_value(parameter.attrs["type"])
                 and (borrowed_type(function.attrs["return"]) or not self.only_views(parameter.attrs["type"])))
+
+    @staticmethod
+    def in_static_table(node):
+        while node.kind in {"member", "index", "slice", "enum_borrow"}: node = node.children[0]
+        return node.kind == "static_table"
 
     def stored_inside(self, node):
         # An owned or inline field of a view-carrying record lives in the record,
@@ -718,6 +725,9 @@ class Origins:
                     self.iteration_paths[identity] = place[1:]
                 parent = self.place_identity(source)
                 self.parents[identity] = parent if parent in outer_iterations else None
+            elif source.kind == "static_table" and roots == {STATIC}:
+                self.views[identity] = roots
+                self.info[identity]["origins"] = set(roots)
             elif source.attrs["resolved"].name in {"slice", "buffer"}:
                 if field_place and roots == {place[1]}:
                     self.loan_paths = {**self.loan_paths, place[1]: self.loan_paths.get(place[1], ()) + (place[2],)}

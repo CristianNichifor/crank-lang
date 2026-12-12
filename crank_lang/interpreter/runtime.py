@@ -372,7 +372,7 @@ class Interpreter:
         if n.kind == "index":
             base = n.children[0]
             # A static table is one shared tuple: indexing reads it in place.
-            items = base.attrs["static_table"].values if base.kind == "static_table" else self.expr(base)
+            items = self.static_values(base) if base.kind == "static_table" else self.expr(base)
             i = self.expr(n.children[1])
             if not 0 <= i < len(items): raise Fault("R004", f"Index {i} is outside 0..{len(items) - 1}", n.token)
             return Ref(items, i)
@@ -381,6 +381,22 @@ class Interpreter:
             if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
             return EnumPayloadRef(source)
         raise Fault("R003", "Expression is not assignable", n.token)
+    def static_values(self, n):
+        """The one shared value of a constant; a reader that keeps a part copies it."""
+        table = n.attrs["static_table"]
+        if table.key is None: return table.values
+        def build(value, ty):
+            if ty.name == "array": return [build(item, ty.elem) for item in value]
+            if ty.name == "slice": return view_of(value)
+            if ty.name not in self.checker.records: return value
+            fields = self.checker.records[ty.name].children
+            if self.checker.records[ty.name].kind == "type":
+                return {field.value: build(item, field.attrs["type"]) for field, item in zip(fields, value)}
+            tag, payload = value
+            return EnumValue(tag, None if payload is None else build(payload, fields[tag - 1].attrs["type"]))
+        built = self.__dict__.setdefault("_static_values", {})
+        if table.symbol not in built: built[table.symbol] = build(table.values, table.ty)
+        return built[table.symbol]
     def place(self, n):
         """The destination of an assignment, as the address the compiled backends take: the value
         computed next may replace the record or array around it."""
@@ -691,7 +707,7 @@ class Interpreter:
             aliases = n.attrs["mutable"] or n.attrs.get("borrow_alias")
             if source.kind == "static_table" and not aliases:
                 # Scalar elements of the shared tuple need no copy.
-                items = source.attrs["static_table"].values
+                items = self.static_values(source)
             else:
                 items = self.expr(source)
                 if not aliases and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
@@ -742,7 +758,9 @@ class Interpreter:
             return ReadonlyReference(self.ref(n.children[0]))
         if k == "literal": return n.value
         if k == "function_ref": return FunctionValue(n.value)
-        if k == "static_table": return list(n.attrs["static_table"].values)
+        if k == "static_table":
+            values = self.static_values(n)
+            return list(values) if n.attrs["static_table"].key is None else copy.deepcopy(values)
         if k == "name":
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()

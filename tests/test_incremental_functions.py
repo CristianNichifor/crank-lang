@@ -64,6 +64,40 @@ class IncrementalFunctionTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_an_edited_constant_reaches_its_unchanged_readers(self):
+        for session in ('FunctionReuseSession', 'SemanticSession'):
+            with self.subTest(session): self.check_edited_constant(session)
+
+    def check_edited_constant(self, session):
+        self.client('''
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.incremental.semantic_session import SemanticSession
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.interpreter.runtime import Interpreter
+            from crank_lang.ir.ir import lower
+            table, entry = root / 'table.crk', root / 'main.crk'
+            entry.write_text('import table.{ROWS, Row}\\nconst OWN: [1]Row = [1]Row { Row { name: "own", n: 5 } }\\n'
+                             'fn read(i: usize) -> u64 { return ROWS[i].n }\\nfn name() -> str { return OWN[0].name }\\n'
+                             'fn main() { print(read(1), name()) }\\n')
+            def write(n):
+                table.write_text('export type Row { name: str, n: u64 }\\n'
+                                 'const LAST: Row = Row { name: "b", n: %d }\\n'
+                                 'export const ROWS: [2]Row = [2]Row { Row { name: "a", n: 1 }, LAST }\\n' % n)
+            session = SESSION()
+            for n in (2, 3, 3, 2):
+                write(n)
+                fresh = lower(ModuleLoader().load(entry)[1])
+                wanted = CBackend(fresh).generate()[0], DirectWasmBackend(fresh).generate()[0]
+                ir = session.compile(entry)
+                ir = getattr(ir, 'ir', ir)
+                assert (CBackend(ir).generate()[0], DirectWasmBackend(ir).generate()[0]) == wanted, n
+                lines = []
+                Interpreter(ir, lines.append).run()
+                assert lines == [f'{n} own'], lines
+        '''.replace('SESSION', session))
+
     def test_leaf_edit_reuses_unrelated_snapshot_and_skips_lowering(self):
         self.client('''
             from crank_lang.incremental.incremental_functions import FunctionReuseSession

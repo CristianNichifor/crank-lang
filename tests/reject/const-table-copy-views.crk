@@ -1,0 +1,9 @@
+// expect: E713
+// An array of views has no tracked origins outside the constant.
+type Field { name: []u8, code: u8 }
+
+const FIELDS: [1]Field = [1]Field { Field { name: "ab", code: 1 } }
+
+fn main() {
+    let copy = FIELDS
+}

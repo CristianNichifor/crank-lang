@@ -523,7 +523,7 @@ cleanup. See [operational contract](docs/reference/operational-contract.md).
 ## Constants and type aliases
 
 `const NAME: T = expression` declares an immutable module constant. `T` is an
-integer type or `bool`; the initialiser uses literals, other constants and
+integer type or `bool` (text, records and arrays follow below); the initialiser uses literals, other constants and
 arithmetic, folded by the compiler with checked semantics, so a constant never
 fails at run time and emits no initialiser code. A reference reads as a literal
 of that value with the declared type `T` (so `let x = BIG` has type `T`, and
@@ -557,6 +557,22 @@ it traps when `i` is out of range and needs no check when the index is proven
 in range. A table can be copied into a local, passed as a read-only `[]T` view
 and exported; writing through it is E110, and using it where an integer
 constant is required (an array length, another constant's initialiser) is E705.
+
+A constant may be a `str` or a `[]u8` written as a string literal, and reads as
+that literal: `const TITLE: str = "limits"`.
+
+A constant may also be a record, an enum value, or a fixed-length array of these,
+of text or of arrays: `const FIELDS: [2]Field = [2]Field { Field { name: "port",
+low: 1, high: 65535 }, HOST }`. The initialiser has the types and errors of the same
+expression in a function (E102, E103); each leaf is an integer, `bool` or string
+literal, constant arithmetic or another constant, else E705. It is read-only static
+data as above: `FIELDS[i].low` is a load, and no code builds a row. `FIELDS[i]`, a
+`for` element and a whole constant copied into a local are ordinary values. The bytes
+of a `[]u8` in it are static, so a view of them may be returned; an array whose
+elements hold views is read only through `FIELDS[i]`, `FIELDS.len` or a `for` loop
+(E713). No `mut` access reaches a constant (E110, E122, E245). A type that owns
+storage, implements `Drop`, or is a context or capability is E708 at any depth:
+every read would make another owner.
 
 `type Name = Existing` is a transparent alias: it introduces no new type
 identity and is substituted wherever it is named. A cyclic alias is E709.

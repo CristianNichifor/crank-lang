@@ -1,0 +1,7 @@
+// expect: E708
+// Every read would make another owner.
+type Field { bytes: Buffer(u8) }
+
+const FIELD: Field = Field { bytes: 1 }
+
+fn main() {}

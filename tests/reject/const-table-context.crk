@@ -1,0 +1,7 @@
+// expect: E708
+// A context is authority, not data.
+context App { n: u8 }
+
+const APP: App = App { n: 1 }
+
+fn main() {}
