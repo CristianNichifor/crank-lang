@@ -136,10 +136,26 @@ def _creation_literal(expression):
 
 def complete_creations(program):
     """Write the types a `closure_in` literal leaves out where the own fn type is
-    written: a let with a type, the function's result, or a parameter it is passed to.
+    written: a let with a type, the function's result, a parameter it is passed to,
+    a record field, a variant's payload or an array element.
 
     It runs before the probe, so both checks and the lowering see the long form."""
     functions = {n.value: n for n in program.children if n.kind == "fn" and not any(p.attrs["comptime"] for p in n.attrs["params"])}
+
+    declarations = {n.value: n for n in program.children if n.kind in {"type", "enum"}}
+
+    def give_fields(record, name):
+        types = {f.value: f.attrs["type"] for f in declarations[name].children} if name in declarations else {}
+        for field, expression in record.attrs["fields"].items(): give(expression, types.get(field))
+
+    def give_payload(node):
+        """Enum.Variant(value), or Enum.Variant { field: value }, which is a call with the fields as a record."""
+        owner, variant = node.children[0].children[0], node.children[0].value
+        enum = declarations.get(owner.value) if owner.kind == "name" else None
+        payload = next((v.attrs["type"] for v in enum.children if v.value == variant), None) if enum is not None and enum.kind == "enum" else None
+        if payload is None or len(node.children) != 2: return
+        if node.children[1].attrs.get("variant_payload"): give_fields(node.children[1], payload.name)
+        else: give(node.children[1], payload)
 
     def give(expression, want):
         literal = _creation_literal(expression)
@@ -152,6 +168,10 @@ def complete_creations(program):
         if node.kind == "closure": result = node.attrs["return"]
         elif node.kind == "bind" and node.children: give(node.children[0], node.attrs.get("type"))
         elif node.kind == "return" and node.children: give(node.children[0], result)
+        elif node.kind == "record" and not node.attrs.get("variant_payload"): give_fields(node, node.value)
+        elif node.kind == "array":
+            for element in node.children: give(element, node.attrs["type"].elem)
+        elif node.kind == "call" and node.children[0].kind == "member": give_payload(node)
         elif node.kind == "call" and node.children[0].kind == "name":
             callee = functions.get(node.children[0].value)
             if callee is not None and len(callee.attrs["params"]) == len(node.children) - 1:

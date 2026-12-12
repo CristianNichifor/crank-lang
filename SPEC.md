@@ -2123,8 +2123,9 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
 - A closure literal is `fn [captures](params) -> R { body }`; every
   enclosing local the body reads is listed (E229).
 - It may leave out its types where the `own fn` type is written: a `let` with
-  a type, the result of the enclosing function, or the parameter of a function
-  without comptime parameters. Elsewhere the parameter types are needed (E234)
+  a type, the result of the enclosing function, the parameter of a function
+  without comptime parameters, a field of a record or payload that is not
+  generic, or an array element. Elsewhere the parameter types are needed (E234)
   and a missing result type is void.
 - Escaping captures are `copy x` (a copy of a non-owner) or `move x` (the
   environment takes the owner and the source binding is consumed). `ref` and
