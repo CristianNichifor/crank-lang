@@ -200,6 +200,14 @@ starts with no labels in scope, so a jump never leaves a function. Errors:
 - E114: a label precedes a statement other than `while` or `for`.
 - E307: the jump would leave a `task_scope` block.
 
+### Endless loops
+
+`while true`, with the literal as its whole condition, ends only by a jump or a
+`return`. Without a reachable `break` that names it, control never passes the loop:
+a function may end in one without a `return` (E105), a `catch |e| { ... }` block may
+end in one (E314), and a `MustConsume` value declared before it does not reach the
+end of its scope (E331). Any other condition may be false, so it may fall through.
+
 A labelled jump runs the same cleanup as an unlabelled one, for every scope it
 leaves: deferred calls in reverse order, then owners, innermost scope first.
 Emitted C uses `break`/`continue` for the innermost loop and a `goto` to a label
@@ -1325,7 +1333,7 @@ let file = open(path) catch |e| {
 - `catch |e| fallback` evaluates the fallback only on failure, like
   `catch fallback`. The fallback extends as far as it would there.
 - `catch |e| { ... }` runs the block on failure. Every path through it must end
-  in `return`, `break` or `continue`; a block that can fall through is E314. It
+  in `return`, `break`, `continue` or an endless loop; a block that can fall through is E314. It
   therefore may move an owner of the enclosing scope that later code also uses,
   unless the owner's type has a `Drop` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls

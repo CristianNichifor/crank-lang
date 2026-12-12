@@ -2706,14 +2706,8 @@ class Checker:
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         finally: self.scopes.pop()
     def returns(self, body):
-        for n in body:
-            if n.kind == "return": return True
-            if n.kind == "if" and self.returns(n.attrs["body"]) and self.returns(n.attrs["else"]): return True
-            if n.kind in {"with", "unsafe"} and self.returns(n.attrs["body"]): return True
-            if n.kind == "if" and n.attrs.get("literal_match") and self.returns(n.attrs["body"]): return True
-            if n.kind == "match" and (n.attrs["arms"] or n.attrs.get("wildcard")) and all(self.returns(a.children) for a in n.attrs["arms"]) \
-                    and (not n.attrs.get("wildcard") or self.returns(n.attrs["else"])): return True
-        return False
+        from error_handlers import diverges
+        return diverges(body)
     def block(self, body, iteration_root=None):
         """Check a block. In a lowered Iter loop the statements after the item
         fetch and the cursor step may not name the collection being walked."""

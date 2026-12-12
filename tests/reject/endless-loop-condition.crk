@@ -1,0 +1,9 @@
+// expect: E105
+fn first(limit: u32, go: bool) -> u32 {
+    mut i: u32 = 0
+    while go {
+        if i > limit { return i }
+        i += 1
+    }
+}
+fn main() { print(first(3, true)) }
