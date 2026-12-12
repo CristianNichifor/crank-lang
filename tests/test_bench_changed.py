@@ -21,6 +21,7 @@ class SelectionTests(unittest.TestCase):
             ('examples/utf8-echo.crk',): {'direct-wasm', 'clang-wasm', 'programs'},
             ('benchmarks/programs/nbody/main.crk',): {'programs'},
             ('applications/log_summary/entry.crk',): {'programs'},
+            ('applications/config_check/syntax.crk',): {'programs'},
             ('crank_lang/frontend/frontend.py',): {'compile', 'edit-reuse', 'direct-wasm', 'clang-wasm'},
             ('docs/guides/ci.md', 'tests/test_map.py'): set(),
         }
