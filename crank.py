@@ -35,6 +35,10 @@ def memory_limit_argument(text):
     except ValueError as error: raise argparse.ArgumentTypeError(str(error))
 
 
+# Commands that enter only main and the tests; crank build gives the root module's exports a symbol.
+PROGRAM_ACTIONS = {"check", "test", "run"}
+
+
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
              memory_limit=None, test_filter=None):
     # The interpreter is only needed to run code; builds skip its import.
@@ -46,6 +50,8 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
         parser = None
     typed = native_evidence = None
     if not diagnostics:
+        checker.program_only = action in PROGRAM_ACTIONS
+        checker.include_tests = action in {"check", "test"}
         try: typed, native_evidence = lower_with_native_evidence(checker)
         except Fault as e: diagnostics = [e.diagnostic]
     output = []
@@ -93,13 +99,14 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     result["exit_code"]=value
                     result["ok"]=value==0
             elif action == "test":
-                from run_tests import Outcome, cases, failure, failure_line, select, summary
+                from run_tests import Outcome, cases, failure, failure_line, select, settle, summary
                 selected, selection = select(cases(typed.tests, name), test_filter, name)
                 if selection: output.append(selection)
                 failed = result["failed"] = []
                 for case in selected:
                     # Independent runtime state, output and step budget for each test.
                     output_bytes = 0
+                    printed, written = len(output), len(chunks)
                     vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
                     outcome, rendered = Outcome(), None
                     try: vm.test(typed.tests[case.index])
@@ -109,6 +116,13 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     except (ValueError, RecursionError, OverflowError) as e:
                         rendered = str(e)
                         outcome = Outcome(rendered)
+                    heard = b"".join(chunks[written:]).decode("utf-8", errors="replace")
+                    settled = settle(case, Outcome(outcome.ended, outcome.code, heard))
+                    if settled.output != heard:
+                        # A failed try: its record is the reason, not output.
+                        outcome, rendered = settled, settled.ended
+                        output[printed:] = settled.output.splitlines()
+                        chunks[written:] = [settled.output.encode()]
                     reason = failure(case, outcome)
                     output.append(f"{'PASS' if reason is None else 'FAIL'} {case.name}")
                     if reason is not None:
@@ -424,6 +438,7 @@ def main():
             # The build never reads the AST and lowers the checker once.
             from modules import _compile_path_owned
             checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            checker.include_tests = False
             report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
@@ -487,6 +502,8 @@ def main():
                                            args.filter, args.file)
             from backend import build
             from conformance import no_core_dump
+            checker.program_only = True
+            checker.include_tests = args.command == "test"
             folder=ROOT/"outputs"/"local"/Path(args.file).stem
             if selected == "direct-wasm":
                 from direct_wasm import build as build_direct

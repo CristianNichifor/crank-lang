@@ -50,7 +50,8 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
-match-literal = ["-"] integer | "true" | "false" ;
+match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
+byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'") "'" ;
 variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
@@ -69,7 +70,11 @@ and `repeat(` calls a function. Records use `Name { field: value }`, where `fiel
 alone is short for `field: field`, also in a variant with named fields. An owning
 field keeps the long form `field: move field` (E160). Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON
-escapes. A bare return ends at a newline. Imports occupy a source line and use
+escapes. A byte literal `'a'` is another spelling of the number 97: one printable
+ASCII character other than `'` and `\`, or one of `\n \r \t \0 \\ \'`. It stands
+wherever a number may, match ranges (`'a'..='z'`) included, and prints as a number.
+Anything else between single quotes is E001; text is a string in double quotes.
+A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
 
 Precedence, low to high: `catch`; `or`; `and`; `|`; `^`; `&`; `== !=`;
@@ -81,7 +86,8 @@ only in a mutable call argument; `move` only in ownership-transfer positions.
 ## Static rules
 
 Signatures and fields are typed; locals infer. Numeric literal types follow their
-expected concrete type. Other numeric conversion is explicit. Fields/bindings
+expected concrete type; without one a byte literal is a `u8`, also beside a plain
+number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit. Fields/bindings
 cannot have `void` or runtime `Type` values. Value-recursive record and enum layouts are
 rejected. All non-void functions require a syntactically provable return; loops are
 handled conservatively. `!void` functions may return without a payload.
@@ -211,6 +217,14 @@ starts with no labels in scope, so a jump never leaves a function. Errors:
 - E114: a label precedes a statement other than `while` or `for`.
 - E307: the jump would leave a `task_scope` block.
 
+### Endless loops
+
+`while true`, with the literal as its whole condition, ends only by a jump or a
+`return`. Without a reachable `break` that names it, control never passes the loop:
+a function may end in one without a `return` (E105), a `catch |e| { ... }` block may
+end in one (E314), and a `MustConsume` value declared before it does not reach the
+end of its scope (E331). Any other condition may be false, so it may fall through.
+
 A labelled jump runs the same cleanup as an unlabelled one, for every scope it
 leaves: deferred calls in reverse order, then owners, innermost scope first.
 Emitted C uses `break`/`continue` for the innermost loop and a `goto` to a label
@@ -226,6 +240,17 @@ view it is read-only: a `let` binding cannot be written, `mut` bindings and
 argument (E103), and the source binding cannot be reassigned while the view is
 live (E172). Indexing traps out of bounds as for any slice. A view of a string
 temporary must be passed directly; binding one needs a named `str` (E171).
+
+A string literal where a `[]u8` is expected is `view("...")` and compiles to the
+same code: an argument, a returned value, a `let line: []u8 = "..."`, a `[]u8`
+record field as in `Line { text: "..." }` (E714 for a `mut []u8` field), and either
+side of `==` or `!=` against a `[]u8`, `[N]u8` or `Buffer(u8)`. This is a rule for
+the literal only: a `str` variable there is E103 and needs `view(name)`. The bytes
+of a literal live for the whole program, so a view of one may be bound, kept and
+returned freely. It is still read-only, and a `mut []u8` parameter cannot be
+pointed at it (E171), and no field, subslice or `for mut` reaches it for writing
+(E110, E245, E714). A literal given to a `[]T` parameter binds no comptime
+parameter, like a number (E360).
 
 `str` bytes are immutable on every backend. A `str` comes only from a literal
 or a runtime failure message that is itself a literal; no operation builds a
@@ -511,7 +536,7 @@ and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
 covers the variants not named (E700 when it is repeated or not last); a match
 without it stays exhaustive, so adding a variant is still an error there. A
 match on an integer or `bool` scrutinee takes literal arms and inclusive
-integer ranges (`48..=57`), tested in source order. Arms must have the
+integer ranges (`48..=57`, or `'0'..='9'`), tested in source order. Arms must have the
 scrutinee type, be non-empty, lie inside its range and not overlap (E701), and
 must cover the type unless `_` is present (E702). Other scrutinee types,
 including `str`, are rejected (E704). A payload pattern may itself be one
@@ -1344,7 +1369,7 @@ let file = open(path) catch |e| {
 - `catch |e| fallback` evaluates the fallback only on failure, like
   `catch fallback`. The fallback extends as far as it would there.
 - `catch |e| { ... }` runs the block on failure. Every path through it must end
-  in `return`, `break` or `continue`; a block that can fall through is E314. It
+  in `return`, `break`, `continue` or an endless loop; a block that can fall through is E314. It
   therefore may move an owner of the enclosing scope that later code also uses,
   unless the owner's type has a `Drop` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
@@ -1372,8 +1397,11 @@ static message and a newline and exits 1, as `!T` does. The messages of an
 error enum are emitted only when `main` returns it in the hosted profile, the
 program passes it to `error_message` or a `try` bridges it to a string; no
 other program contains any message bytes. Errors do not cross the public C and
-Wasm ABI: an `export fn` of the root module returning `E!T` is E317 on every
-backend.
+Wasm ABI: `crank build` of a root module that exports a function returning `E!T`
+is E317 on every backend, unless a comptime parameter keeps the function out of
+the ABI. `crank check`, `crank test` and `crank run` enter only `main` and the
+tests, so there an exported function that no C or Wasm caller could use (E317,
+E172, B001) is an ordinary internal function.
 
 ## Modules and target contract
 
@@ -1529,6 +1557,14 @@ the rest are interpreter limits and interpreter-only checks. `traps` follows the
 overflow has no code in a native program with C imports (Call depth), so
 `traps R011` fails there.
 
+A test may use `try` on any error union, whatever its error type and without
+W311. The first error ends the test: owners are released and `defer` calls run as
+on any error return, then the test fails with the position of the `try` and the
+`Enum.Variant` name of the error, or the message of a string error
+(`main.crk:12:17: error: LineError.BadLevel`). It is an error, not a trap, so it
+fails a `traps` test too. `try` inside a closure belongs to the closure, and
+`fail` in a test stays E151: use `assert`. A test without `try` compiles as before.
+
 `--filter TEXT` runs only the tests whose name contains TEXT and says how many it
 selected; no match is an error with a nonzero status. `--backend` selects the
 interpreter (the default), `native`, `wasm`, `direct-wasm` or `all` four. Under
@@ -1542,8 +1578,17 @@ test has 15 seconds. Standard input is empty on compiled backends. The run ends
 with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
 
+Only the root file's tests exist in a program. A `test` block of an imported
+module is parsed, so a syntax error in it is reported when the module is imported,
+but it is not checked, lowered or compiled: it adds no function, specialisation or
+byte to any backend, and a type error in it is reported only when that module is
+the root of `crank check` or `crank test`. The root file's own tests are
+compiled only by `crank test`; `crank build` and `crank run` leave them out on
+every backend. A program without tests is unchanged.
+
 Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
-`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`.
+`tests/fixtures/test-try-failures.crk`, `tests/pass/test-try.crk`, `tests/reject/test-try-*.crk`,
+`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`, `tests/test_imported_tests.py`.
 
 ## Experimental direct-Wasm stages 1–5
 

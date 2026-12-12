@@ -1,0 +1,11 @@
+// expect: E105
+fn first(limit: u32) -> u32 {
+    mut i: u32 = 0
+    outer: while true {
+        while true {
+            if i > limit { break outer }
+            i += 1
+        }
+    }
+}
+fn main() { print(first(3)) }

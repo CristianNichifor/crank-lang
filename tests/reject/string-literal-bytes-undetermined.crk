@@ -1,0 +1,3 @@
+// expect: E360
+fn count(comptime T: Type, data: []T) -> usize { return data.len }
+fn main() { print(count("abc")) }

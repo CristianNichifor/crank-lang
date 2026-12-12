@@ -1,0 +1,7 @@
+// expect: E103
+type Reader { data: []u8 }
+fn main() {
+    let text = "abc"
+    let reader = Reader { data: text }
+    print(reader.data.len)
+}

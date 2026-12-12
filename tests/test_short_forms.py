@@ -198,6 +198,16 @@ export fn total(seed: i32, at: usize) -> i32 {
 }
 """
 
+    def test_a_test_with_try_ends_in_success_at_its_brace(self):
+        owner = ("import base.drop.{MustConsume}\ntype File { data: ByteBuf }\nimpl MustConsume for File {}\n"
+                 "fn open(size: usize) -> !File { return File { data: try bytebuf_with_capacity(size) } }\nfn main() {}\n")
+        path = self.root / "main.crk"
+        path.write_text(owner + 'test "leaks" {\n    let f = try open(3)\n    print(1)\n}\n')
+        with self.assertRaises(Fault) as raised: checked(path)
+        fault = raised.exception.diagnostic
+        self.assertEqual(fault.code, "E331")
+        self.assertIn("the end of the function", fault.message)
+
     @unittest.skipUnless(shutil.which("clang"), "needs clang")
     def test_repeat_emits_the_written_elements(self):
         short = long = self.ARRAYS

@@ -1,0 +1,7 @@
+// expect: E103
+fn checked() -> !void { return }
+test "a test returns nothing" {
+    try checked()
+    return checked()
+}
+fn main() {}

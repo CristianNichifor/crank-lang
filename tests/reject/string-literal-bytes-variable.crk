@@ -1,0 +1,6 @@
+// expect: E103
+fn count(data: []u8) -> usize { return data.len }
+fn main() {
+    let text = "abc"
+    print(count(text))
+}

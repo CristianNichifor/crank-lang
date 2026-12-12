@@ -21,7 +21,7 @@ def legacy_lex(source):
     for m in frontend._PATTERN.finditer(source):
         t = Token(m.lastgroup, m.group(), m.start(), m.end(), line, col)
         tokens.append(t)
-        if t.kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
+        if t.kind == "bad": diagnostics.append(frontend._unexpected(t))
         if t.kind == "nl": line, col = line + 1, 1
         else: col += len(t.text)
     tokens.append(Token("eof", "<eof>", len(source), len(source), line, col))

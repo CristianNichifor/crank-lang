@@ -5,8 +5,9 @@ import "core:text" as texts
 import "project:entry"
 import "project:lines"
 
-// Tests of entry.crk and lines.crk. They are apart because crank test refuses
-// a root file with an exported function that returns a typed error (E317).
+// Tests of entry.crk and lines.crk. They are apart because the tests of an
+// imported module are compiled into the program: there they would make main.crk
+// larger and change what the C compiler inlines.
 
 fn reason(line: []u8) -> str {
     entry.parse_line(line) catch |why| { return error_name(why) }

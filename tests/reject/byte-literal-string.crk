@@ -1,0 +1,2 @@
+// expect: E103
+fn main() { let text: str = 'a' }
