@@ -73,6 +73,14 @@ class Ref:
     def set(self, value): self.container[self.key] = value
 
 @dataclass
+class InlineRef:
+    """A field or element stored inside another place: replacing that whole place keeps this one valid."""
+    parent: object
+    key: object
+    def get(self): return self.parent.get()[self.key]
+    def set(self, value): self.parent.get()[self.key] = value
+
+@dataclass
 class Result:
     value: object = None
     error: str | None = None
@@ -372,6 +380,18 @@ class Interpreter:
             if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
             return EnumPayloadRef(source)
         raise Fault("R003", "Expression is not assignable", n.token)
+    def place(self, n):
+        """The destination of an assignment, as the address the compiled backends take: the value
+        computed next may replace the record or array around it."""
+        base = n.children[0] if n.kind in {"member", "index"} else None
+        if (base is None or base.kind not in {"name", "member", "index"} or base.kind == "name" and base.value == "context"
+                or base.attrs["resolved"].name in {"buffer", "slice", "ref"}):
+            return self.ref(n)
+        parent = self.place(base)
+        if n.kind == "member": return InlineRef(parent, n.value)
+        i, length = self.expr(n.children[1]), len(parent.get())
+        if not 0 <= i < length: raise Fault("R004", f"Index {i} is outside 0..{length - 1}", n.token)
+        return InlineRef(parent, i)
     def adopt(self, buffer, element):
         """Give a densely constructed buffer the prefix/capacity model (capacity == length)."""
         if buffer.element_type is None:
@@ -625,8 +645,8 @@ class Interpreter:
             if cell.get() is not None: self.release(cell.get(), n.attrs["type"] if self.calls_drop(n.attrs["type"]) else None)
             cell.set(None)
         elif n.kind == "assign" and n.attrs.get("replaces_owner"):
-            dest = self.ref(n.children[0])
             incoming = self.snapshot(n.children[1])
+            dest = self.ref(n.children[0])
             self.consume(incoming)
             old = dest.get()
             # The new owner joins the scope that owned the old one: it dies with the record.
@@ -636,7 +656,7 @@ class Interpreter:
             self.mark_bound(incoming, True)
             self.transfer(incoming, owner)
         elif n.kind == "assign":
-            dest = self.ref(n.children[0]); before = copy.deepcopy(dest.get())
+            dest = self.place(n.children[0]); before = copy.deepcopy(dest.get())
             value = self.expr(n.children[1])
             if n.value != "=": value = self.binary(n.value[0], before, value, n)
             dest.set(copy.deepcopy(self.adapt(value, n.children[1].attrs["resolved"], n.children[0].attrs["resolved"], n)))
