@@ -13,6 +13,7 @@ error_handlers.py	crank_lang/frontend/error_handlers.py
 generic_data.py	crank_lang/frontend/generic_data.py
 key_policies.py	crank_lang/frontend/key_policies.py
 mut_returns.py	crank_lang/frontend/mut_returns.py
+range_loops.py	crank_lang/frontend/range_loops.py
 task_forms.py	crank_lang/frontend/task_forms.py
 traits.py	crank_lang/frontend/traits.py
 
@@ -91,12 +92,14 @@ benchmark_rss.py	crank_lang/tooling/benchmark_rss.py
 compiler_phase_report.py	crank_lang/tooling/compiler_phase_report.py
 compiler_profile.py	crank_lang/tooling/compiler_profile.py
 fix_imports.py	crank_lang/tooling/fix_imports.py
+fix_rules.py	crank_lang/tooling/fix_rules.py
 function_profile.py	crank_lang/tooling/function_profile.py
 lsp_server.py	crank_lang/tooling/lsp_server.py
 native_instruction_profile.py	crank_lang/tooling/native_instruction_profile.py
 playground.html	crank_lang/tooling/playground.html
 playground.py	crank_lang/tooling/playground.py
 run_tests.py	crank_lang/tooling/run_tests.py
+source_fixes.py	crank_lang/tooling/source_fixes.py
 source_formatter.py	crank_lang/tooling/source_formatter.py
 
 # runtime/c
@@ -215,6 +218,9 @@ docs/CLOSURES-DESIGN.md	docs/design/closures-design.md
 docs/CONCURRENCY-DESIGN.md	docs/design/concurrency-design.md
 docs/CONCURRENCY-LESSONS.md	docs/design/concurrency-lessons.md
 docs/DESIGN-ORDER.md	docs/design/design-order.md
+docs/ENFORCED-EFFECTS-DESIGN.md	docs/design/enforced-effects-design.md
+docs/SMALL-INTEGERS-DESIGN.md	docs/design/small-integers-design.md
+docs/SYNTAX-ERGONOMICS.md	docs/design/syntax-ergonomics.md
 docs/DISTINCT-TYPES-DESIGN.md	docs/design/distinct-types-design.md
 docs/GENERICS-DESIGN.md	docs/design/generics-design.md
 docs/HANDLES-DESIGN.md	docs/design/handles-design.md

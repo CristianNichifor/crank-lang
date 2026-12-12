@@ -212,7 +212,7 @@ class Rewriter:
         tree = ast.parse(text)
         def project(node):
             names = [node.module or ''] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
-            return any(n.split('.')[0] in (PACKAGE, 'tools', 'scripts', 'tests') for n in names)
+            return any(n.split('.')[0] in (PACKAGE, 'tools', 'scripts', 'tests', 'applications') for n in names)
         nodes = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
         first = next((n for n in nodes if project(n)), None)
         nested = any(isinstance(n, (ast.Import, ast.ImportFrom)) and project(n) for n in ast.walk(tree))

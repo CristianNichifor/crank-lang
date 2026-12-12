@@ -5,12 +5,13 @@ is matched after the rules ran and must occur once, or as often as a fourth
 item says.
 """
 NEW_FILES = {
-    'tools/bench/tree_layout.py': '''"""Read a compiler tree from before or after the sources moved into packages.
+    'tools/bench/tree_layout.py': r'''"""Read a compiler tree from before or after the sources moved into packages.
 
 A/B tools build old base trees with today's scripts. Until the move every
 moved file lay in the repository root under its present name.
 """
 from pathlib import Path
+import re
 
 
 def in_tree(tree, path):
@@ -20,11 +21,11 @@ def in_tree(tree, path):
 
 
 def for_tree(source, tree):
-    """Helper source whose benchmark imports resolve in tree."""
+    """Helper source whose imports resolve in tree."""
     if (Path(tree) / 'tools' / 'bench').is_dir():
         return source
-    return (source.replace('from tools.bench import ', 'import ')
-            .replace('from tools.profiling import ', 'import '))
+    source = re.sub(r'\bfrom tools\.(?:bench|profiling) import ', 'import ', source)
+    return re.sub(r'\bfrom crank_lang(?:\.\w+)*\.(\w+) import ', r'from \1 import ', source)
 ''',
 }
 
@@ -131,7 +132,7 @@ _CREATED'''),
     ('tools/bench/config_arena_counters.py', 'import argparse\nimport json', 'import argparse\nimport importlib\nimport json'),
     # The change gate: path patterns, and base trees with the old layout.
     (_CHANGED, '''FRONTEND = ('frontend.py', 'modules.py', 'ir.py', 'ir_verify.py', 'ownership.py', 'liveness*.py',
-            'origins.py', 'affine.py', 'arena_provenance.py', 'enum_lowering.py', 'error_handlers.py', 'generic_*.py',
+            'origins.py', 'affine.py', 'arena_provenance.py', 'enum_lowering.py', 'error_handlers.py', 'range_loops.py', 'generic_*.py',
             'function_effects.py', 'allocator_effects.py', 'native_callback_effects.py',
             'key_policies.py', 'checked_dependencies.py', 'compiler_data.py', 'immutable_ir.py',
             'compiler_profile.py', 'crank.py', 'crank')
@@ -150,12 +151,12 @@ DIRECT = ('crank_lang/backends/direct_wasm/*', 'runtime/js/*', 'tools/profiling/
 '''),
     (_CHANGED, '''CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py',''',
      '''CONFIG = ('tools/bench/benchmark_config_arena*.py', 'tools/bench/config_arena_counters.py','''),
-    (_CHANGED, '''PROGRAMS = ('direct_wasm*.py', 'backend*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
+    (_CHANGED, '''PROGRAMS = ('direct_wasm*.py', 'backend*.py', 'core/*', 'examples/*', 'benchmarks/programs/*', 'applications/log_summary/*.crk',
             'benchmark_programs*.py', 'benchmark_programs_wasm.mjs', 'wasm_instruction_profile.py',
             'native_instruction_profile.py', 'tools/icount.c', 'tools/isample.c')
 ''', '''PROGRAMS = ('crank_lang/backends/direct_wasm/direct_wasm*.py', 'crank_lang/backends/c/backend.py',
             'crank_lang/backends/shared/backend_*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
-            'tools/bench/benchmark_programs*', 'tools/profiling/wasm_instruction_profile.py',
+            'applications/log_summary/*.crk', 'tools/bench/benchmark_programs*', 'tools/profiling/wasm_instruction_profile.py',
             'crank_lang/tooling/native_instruction_profile.py', 'tools/icount.c', 'tools/isample.c')
 '''),
     (_CHANGED, '''    _run([sys.executable, '-I', '-S', tree / 'semantic_session.py', tree / 'benchmark_semantic_session.py',
@@ -166,6 +167,8 @@ DIRECT = ('crank_lang/backends/direct_wasm/*', 'runtime/js/*', 'tools/profiling/
     (_CHANGED, '    helper.write_text(_helper(MAIN_HELPER))\n', '    helper.write_text(for_tree(_helper(MAIN_HELPER), tree))\n'),
     (_CHANGED, '    helper.write_text(NATIVE_HELPER)\n', '    helper.write_text(for_tree(NATIVE_HELPER, tree))\n'),
     (_CHANGED, '    helper.write_text(_helper(PROGRAM_HELPER))\n', '    helper.write_text(for_tree(_helper(PROGRAM_HELPER), tree))\n'),
+    (_CHANGED, "    (work / 'throughput_helper.py').write_text(THROUGHPUT_HELPER)\n",
+     "    (work / 'throughput_helper.py').write_text(for_tree(THROUGHPUT_HELPER, tree))\n"),
     (_CHANGED, "run = profile.run_main(binary, case.data, runtime=tree / 'wasm-runtime.mjs')", 'run = profile.run_main(binary, case.data, runtime=tree_runtime(tree))'),
     (_CHANGED, "                           runtime=tree / 'wasm-runtime.mjs')\n", '                           runtime=tree_runtime(tree))\n'),
     (_CHANGED, "MAIN_COUNTS = r'''\n", '''MAIN_COUNTS = r\'\'\'
@@ -240,6 +243,8 @@ def changed_sources(snapshots, trees=None, unreached=None):
     ('tests/test_bench_changed.py', "('semantic_session.py',)", "('crank_lang/incremental/semantic_session.py',)"),
     ('tests/test_bench_changed.py', "('direct_wasm_memory.py',)", "('crank_lang/backends/direct_wasm/direct_wasm_memory.py',)"),
     ('tests/test_bench_changed.py', "('backend_ops.py',)", "('crank_lang/backends/shared/backend_ops.py',)"),
+    ('tests/test_bench_changed.py', "['frontend.py', 'backend.py', 'core/map.crk']",
+     "['crank_lang/frontend/frontend.py', 'crank_lang/backends/c/backend.py', 'core/map.crk']"),
     ('tests/test_bench_changed.py', "('frontend.py',)", "('crank_lang/frontend/frontend.py',)"),
     ('tests/test_bench_changed.py', '''            # The profiler imports the measured tree's wasm_binary.
             (tree / 'wasm_binary.py').symlink_to(bench_changed.ROOT / 'crank_lang/backends/direct_wasm/wasm_binary.py')
