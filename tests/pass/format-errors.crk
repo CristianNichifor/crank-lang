@@ -1,0 +1,70 @@
+import "base:mem"
+import "core:bytebuf"
+import "core:format"
+import "core:fs"
+import "core:io"
+import "core:map"
+import "core:owned_list"
+import "core:parse"
+import "core:text"
+
+// Every bundled enum in one: mem.Error and utf8.Error are there once.
+error Failure {
+    include mem.Error,
+    include fs.Error,
+    include io.Error,
+    include parse.Error,
+    include map.Error,
+    include text.Error,
+    include format.Error,
+}
+
+fn left(width: usize, fill: u8) -> format.Padding { return format.Padding { width: width, align: format.Align.Left, fill: fill } }
+
+fn row(out: mut []u8, name: []u8, n: u64, fill: u8, last: u32) -> format.Error!usize {
+    mut w = format.Writer { out: out, used: 0 }
+    try format.padded_text(mut w, name, left(6, fill))
+    try format.decimal_u64(mut w, n)
+    try format.scalar(mut w, last)
+    return w.used
+}
+
+fn report(line: []u8, fill: u8, last: u32) -> Failure!usize {
+    let n = try parse.value(u64, line)
+    mut seen = try map.new(u64, 1)
+    try map.add(mut seen, line, n)
+    mut names = try owned_list.new(text.Text)
+    try owned_list.push(text.Text, mut names, try text.from_slice(line))
+    mut scratch = [12]u8 { repeat 0 }
+    let used = try row(mut scratch, text.as_bytes(names.storage[0]), n, fill, last)
+    mut out = try bytebuf.new()
+    try bytebuf.append_slice(mut out, scratch[0..used])
+    return bytebuf_len(out)
+}
+
+fn drain(scratch: mut []u8) -> mem.Error!usize {
+    mut out = try bytebuf.new()
+    mut w = format.Writer { out: scratch, used: 0 }
+    format.boolean(mut w, true) catch |_e| { return 0 }
+    try format.drain_to_bytebuf(mut w, mut out)
+    return bytebuf_len(out) + w.used
+}
+
+fn show(line: []u8, fill: u8, last: u32) {
+    let total = report(line, fill, last) catch |e| {
+        print(error_name(e), error_message(e))
+        return
+    }
+    print(total)
+}
+
+fn main() {
+    show("42", ' ', 33)
+    show("4x", ' ', 33)
+    show("1234567", ' ', 33)
+    show("42", 200, 33)
+    show("42", ' ', 55296)
+    mut scratch = [8]u8 { repeat 0 }
+    print(drain(mut scratch) catch 99)
+    assert_eq(live_allocations(), 0)
+}

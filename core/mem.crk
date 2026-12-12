@@ -1,0 +1,11 @@
+module core.mem
+
+// Running out of storage: the one error enum of every bundled module that
+// allocates. An error enum includes it once, however many of them it uses,
+// and a try of a builtin that allocates fails with it too.
+export error Error {
+    // The allocator, the arena or the memory limit has no room.
+    OutOfMemory = "allocation failed",
+    // A push into a buffer at its capacity; buffer_push never grows it.
+    BufferFull = "buffer full",
+}

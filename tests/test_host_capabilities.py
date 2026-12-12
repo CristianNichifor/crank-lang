@@ -39,7 +39,6 @@ REJECTED = {
     'host-file-try-leaks': 'E331',
     'host-file-fail-leaks': 'E331',
     'host-file-typed-catch-leaks': 'E331',
-    'host-errors-diamond': 'E310',
     'host-file-operand-leaks': 'E331',
     'host-file-match-unbound': 'E331',
     'host-file-deferred-in-branch': 'E331',

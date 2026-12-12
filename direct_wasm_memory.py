@@ -718,15 +718,29 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(node) + load(Ty("u32"))
 
     def included_code(self, node, code):
-        """The propagated code: the operand's, plus the offset of its block in an including enum."""
-        offset = node.attrs.get("error_offset")
-        return code + const(offset, "i32") + OP["i32.add"] if offset else code
+        """The propagated code: the operand's, plus the offset of its run in an including enum,
+        or the one code a builtin can fail with."""
+        if "error_code" in node.attrs: return const(node.attrs["error_code"], "i32")
+        runs = node.attrs.get("error_runs", ((1, 0),))
+        offset = const(runs[0][1], "i32")
+        if len(runs) == 1: return code + offset + OP["i32.add"] if runs[0][1] else code
+        part, tag = self.capture(code, Ty("u32"))
+        for first, added in runs[1:]:
+            offset = const(added, "i32") + offset + local_get(tag) + const(first, "i32") + OP["i32.ge_u"] + OP["select"]
+        return part + local_get(tag) + offset + OP["i32.add"]
 
     def propagate_message(self, node, code):
         """Return from a !T function with the message of a typed error's code (W311),
         or after the report of any error, then given as a str, in a test."""
-        from error_handlers import Node, bridge_call
-        caught = node.children[1].children[1]
+        from error_handlers import Node, bridge_call, text_function
+        called, caught = node.children[1].children[:2]
+        enum = self.backend.ir.records.get(caught.attrs["resolved"].name)
+        if enum is not None and len(enum.children) == 1 and called.value == text_function("error_message", enum.value):
+            # One variant has one message: no slot for the code, so no frame either.
+            text, target = enum.children[0].attrs["message"], self.fn.attrs["return"]
+            if self.ires: return self.ires_finish(self.ires_static(text, node), const(1, "i32"))
+            return (self.clear_returned_result(target) + self.write_static_failure(local_get(0), target, text, node)
+                    + self.emit_unwind(0) + self.epilogue() + OP["return"])
         slot = self.slot(caught.attrs["resolved"])
         if caught.attrs["resolved"].name == "str":
             part = self.write(slot, code, Ty("str"))
@@ -786,7 +800,7 @@ class MemoryEmitter(FunctionEmitter):
         path in between writes only the failed flag and error, which lie
         before the value field."""
         target = self.fn.attrs["return"]
-        if (self.ires or target.name != "error" or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
+        if (self.ires or target.name != "error" or target.size is not None or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
                 or getattr(self, "handed_over", None) is not None or n.attrs.get("arena_backing_storage")
                 or not any(statement is n for statement in self.fn.children)):
             return False
@@ -1803,7 +1817,8 @@ class MemoryEmitter(FunctionEmitter):
                     and self.fn.attrs["return"].name == "error"):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "buffer_push":
-                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True)
+                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True,
+                                            error_code=n.attrs.get("error_code"))
 
             held = source.children[0] if source.kind == "prefix" and source.value == "move" else source
             held = self.env.get(held.value) if held.kind == "name" else None
@@ -1901,20 +1916,17 @@ class MemoryEmitter(FunctionEmitter):
                 else:
                     code += self.write(local_get(0), self.code_value(target, error), target)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
-                return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
-                        + self.clear(local_get(original), source_type, source))
-            if len(n.children) > 1 and not reported:
+            elif len(n.children) > 1 and not reported:
                 code += self.propagate_message(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))) + OP["end"]
-                return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
-                        + self.clear(local_get(original), source_type, source))
-            message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
-            if reported: code += self.propagate_message(n, message) + OP["end"]
-            elif self.ires:
-                part, publish = self.ires_message(message)
-                code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
             else:
-                code += self.write_returned_error(target, message)
-                code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
+                message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
+                if reported: code += self.propagate_message(n, message) + OP["end"]
+                elif self.ires:
+                    part, publish = self.ires_message(message)
+                    code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
+                else:
+                    code += self.write_returned_error(target, message)
+                    code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
             payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
             if adopted and scope is self.cleanup.current and len(scope.owners) == mark + 1:
                 del scope.owners[mark]
@@ -2175,7 +2187,7 @@ class MemoryEmitter(FunctionEmitter):
         # The payload store that follows writes the id of the other variant.
         return b"" if tag == niche else destination + const(-1, "i32") + store(Ty("u32"))
 
-    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full"):
+    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full", error_code=None):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
@@ -2218,7 +2230,13 @@ class MemoryEmitter(FunctionEmitter):
             code += self.destroy(value, element) + self.clear(value, element, item)
         if propagate:
             target = self.fn.attrs["return"]
-            if self.ires:
+            if error_code is not None:
+                if self.ires:
+                    code += self.ires_finish(b"", const(error_code, "i32"))
+                else:
+                    code += self.write(local_get(0), self.code_value(target, const(error_code, "i32")), target)
+                    code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+            elif self.ires:
                 code += self.ires_finish(self.ires_static(full, n), const(1, "i32"))
             else:
                 code += self.clear_returned_result(target)

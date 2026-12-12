@@ -1191,14 +1191,11 @@ same cause gives the same variant on all four backends:
 `core:io` fails with `io.Error`: `NoInputRight`, `NoOutputRight`,
 `InputTooLarge`, `InputFailed` and `OutputFailed`. The variants of `fs.Error`,
 `io.Error` and `parse.Error` have different names, so one error enum may
-include all three. `core:dir` has no enum of its own: an enum that included
-both would receive each `fs.Error` variant twice (E310). For the same reason an
-enum includes `fs.Error` directly or through another enum, not both ways.
+include all three. `core:dir` has no enum of its own.
 
 A function that still returns `!T` writes
 `catch |e| { return fail(error_message(e)) }`; a bare `try` there is W311.
-Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`,
-`tests/reject/host-errors-diamond.crk`.
+Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`.
 
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
 only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
@@ -1420,29 +1417,66 @@ error LoadError {
 ```
 
 - `include X` copies the variants of error enum X, with their messages, under
-  the same names. Each included enum is one contiguous block; blocks are numbered
-  first, in order, and the enum's own variants after them, wherever the includes
-  stand. X may itself include others, and may come from another module.
+  the same names. Included blocks are numbered first, in order, and the enum's
+  own variants after them, wherever the includes stand. X may itself include
+  others, and may come from another module.
+- An enum that arrives more than once, directly or through other enums, is there
+  once, at its first place. So `include map.Error` and `include text.Error` bring
+  one `OutOfMemory`, and adding `include mem.Error` changes nothing.
 - `try` of an `X!U` is accepted in a function returning `LoadError!T`, also when
   X arrived through another include. The failure path adds the offset of X's
-  block to the code, and nothing when that offset is 0; the success path is that
-  of a same-type `try`.
+  block to the code, and nothing when that offset is 0; a block that a repeat
+  split takes one more comparison per part. The success path is that of a
+  same-type `try`.
 - `match` arms and constructors name included variants as `LoadError.NotFound`,
   and `error_name` returns that name. A variant without a message keeps the
   default of the enum that declares it.
 - Inclusion is one way: a `match` gets an `fs.Error` back.
-- An operand that is not an error enum, a cycle, and a variant name that arrives
-  twice are E310, as is a total above 65535. Messages are text, not identity: an
+- An operand that is not an error enum, a cycle, and a variant name that two
+  enums declare are E310, as is a total above 65535. Messages are text, not identity: an
   included message may equal any other, so rewording one breaks no including
   enum. Only two variants declared in the same enum may not share one.
 - `include` is a word only here, before an enum name on the same line; a variant
   may still be named `include`.
 
+Running out of storage is one error, `mem.Error` of `base:mem`:
+
+| Variant | Message | Fails with it |
+| --- | --- | --- |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `allocator_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
+| `BufferFull` | `buffer full` | `buffer_push` |
+
+These builtins still return `!T` with those strings, so a `!T` function and
+`catch |e|` see what they did before. A `try` written directly on such a call in
+a function whose enum is `mem.Error`, or includes it, returns the variant
+instead: the code is a constant on the failure path, no string is built for the
+caller, and the success path is that of the `!T` function. Without the include it is
+E311, and the help names it. The same `try` on a stored result, or on another
+builtin, stays E311. Only the bundled enum counts, not one with equal names.
+Fixtures: `tests/pass/error-memory.crk`, `tests/pass/error-include-diamond.crk`,
+`tests/reject/error-memory-*.crk`.
+
+The bundled modules that allocate or write into given space fail with few enums:
+
+| Enum | Variants | Fails with it |
+| --- | --- | --- |
+| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:arena_bytebuf`, `format.drain_to_bytebuf` |
+| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes` |
+| `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text`, `core:arena_text` |
+| `map.Error` | `mem.Error`, `utf8.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:map`, `core:set` |
+| `format.Error` | `NoRoom`, `InvalidScalar`, `FillNotAscii` | `core:format`; the first two are `format_digits.Error` |
+
+Their messages are the strings these modules failed with before, and no name is
+used by two enums, so one error enum may include all of them together with
+`fs.Error`, `io.Error` and `parse.Error`. `owned_list.pop` still fails with a
+string, `buffer empty`. Fixtures: `tests/pass/*-errors.crk`.
+
 Migration bridge: `try x` of an `E!U` in a `!T` function means
 `x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
 take, and is reported as warning W311. It is meant for code moving from string
-errors to error enums and will be removed. There is no conversion from a string
-to an error enum.
+errors to error enums and will be removed. A bridge inside a bundled module is
+not reported, since the program that uses the module cannot change it. There is
+no conversion from a string to an error enum.
 
 `catch` may bind the error it caught:
 
@@ -2145,8 +2179,8 @@ slice payload is rejected. `core.map.find` returns `Option(V)` for copyable `V`.
 
 ## UTF-8 library boundary
 
-`core.utf8.validate(bytes: []u8) -> !void` validates a read-only byte slice without
-allocation, I/O or mutation. It returns `invalid UTF-8` for malformed encoding,
+`core.utf8.validate(bytes: []u8) -> utf8.Error!void` validates a read-only byte slice without
+allocation, I/O or mutation. It fails with `InvalidUtf8` (`invalid UTF-8`) for malformed encoding,
 including truncation, overlong forms, surrogate encodings and values above U+10FFFF.
 Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validation
 performs no normalization or BOM removal and reports no byte offset. It does not
@@ -2163,16 +2197,16 @@ parameter, so it cannot outlive or be returned past that scratch. Writes are
 `scalar` (UTF-8 of one Unicode scalar value), `boolean`, `decimal_u64`,
 `decimal_i64`, `hex_lower_u64`, `hex_upper_u64`, `octal_u64` and
 `binary_u64` (bits, no sign or prefix), `padded_text`, `padded_u64`,
-`padded_i64` and `zero_padded_i64`. Every write is `!void`; one that does not
-fit fails with `format: buffer full` and leaves `used` and the accepted bytes
+`padded_i64` and `zero_padded_i64`. Every write is `format.Error!void`; one that does
+not fit fails with `NoRoom` (`format: buffer full`) and leaves `used` and the accepted bytes
 unchanged, and the writer keeps no error state. `scalar` fails with
-`format: invalid scalar value` for surrogates and values above U+10FFFF.
+`InvalidScalar` (`format: invalid scalar value`) for surrogates and values above U+10FFFF.
 `Padding {width, align, fill}` counts width in Unicode scalar values (bytes that
 are not `10xxxxxx`), aligns `Left`, `Right` or `Center` (extra fill on the
-right), writes wider values whole, and fails with `format: fill is not ASCII`
-for a fill byte of 128 or above. `drain_to_bytebuf` appends the accepted bytes
-to a `ByteBuf` and empties the scratch; growth fails with the `ByteBuf`'s
-error and leaves the scratch unchanged. A program that does not import the
+right), writes wider values whole, and fails with `FillNotAscii`
+(`format: fill is not ASCII`) for a fill byte of 128 or above. `drain_to_bytebuf` appends the accepted bytes
+to a `ByteBuf` and empties the scratch; growth fails with `mem.Error`
+and leaves the scratch unchanged. A program that does not import the
 module emits no code from it.
 
 ## Text parsing library

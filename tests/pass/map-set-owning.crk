@@ -29,7 +29,7 @@ fn drops() -> !void {
 // An invalid key returns an error and drops the offered value.
 fn invalid() -> !void {
     mut table = try map.new(Buffer(i32), 1)
-    return map.set(Buffer(i32), mut table, key(255), try filled(1, 1))
+    try map.set(Buffer(i32), mut table, key(255), try filled(1, 1))
 }
 fn buffers() -> !i32 {
     mut table = try map.new(Buffer(i32), 1)

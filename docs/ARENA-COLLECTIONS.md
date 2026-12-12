@@ -7,16 +7,16 @@ extraction, and checks reset and destruction after scheduled cleanup.
 
 | Module | API |
 | --- | --- |
-| `core.owned_list` | `new_in(T, mut a) -> !List(T)` |
-| `core.owned_list` | `with_capacity_in(T, mut a, capacity) -> !List(T)` |
-| `core.arena_text` | `from_slice(mut a, source: []u8) -> !Text` |
-| `core.arena_bytebuf` | `new(mut a) -> !ByteBuf` |
-| `core.arena_bytebuf` | `with_capacity(mut a, capacity) -> !ByteBuf` |
-| `core.map` | `new_in(V, mut a, buckets) -> !Map(V)` |
-| `core.map` | `add_in(V, mut a, mut map, key: []u8, value: V) -> !void` |
-| `core.map` | `set_in(V, mut a, mut map, key: []u8, value: V) -> !void` |
-| `core.set` | `create_in(mut a, buckets) -> !Set` |
-| `core.set` | `insert_in(mut a, mut set, key: []u8) -> !bool` |
+| `core.owned_list` | `new_in(T, mut a) -> mem.Error!List(T)` |
+| `core.owned_list` | `with_capacity_in(T, mut a, capacity) -> mem.Error!List(T)` |
+| `core.arena_text` | `from_slice(mut a, source: []u8) -> text.Error!Text` |
+| `core.arena_bytebuf` | `new(mut a) -> mem.Error!ByteBuf` |
+| `core.arena_bytebuf` | `with_capacity(mut a, capacity) -> mem.Error!ByteBuf` |
+| `core.map` | `new_in(V, mut a, buckets) -> map.Error!Map(V)` |
+| `core.map` | `add_in(V, mut a, mut map, key: []u8, value: V) -> map.Error!void` |
+| `core.map` | `set_in(V, mut a, mut map, key: []u8, value: V) -> map.Error!void` |
+| `core.set` | `create_in(mut a, buckets) -> map.Error!Set` |
+| `core.set` | `insert_in(mut a, mut set, key: []u8) -> map.Error!bool` |
 
 List constructors allocate their storage slab in `a`. Existing `push` grows that
 slab in its original domain. `pop`, `replace` and `swap_remove` transfer the

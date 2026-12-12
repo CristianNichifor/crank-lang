@@ -158,7 +158,7 @@ fn decode_value(input: []u8, length: usize) -> !Buffer(u8) {
     return bytebuf.into_bytes(move output)
 }
 
-fn invalid_utf8() -> !void { return fail("invalid UTF-8") }
+fn invalid_utf8() -> utf8.Error!void { return fail(utf8.Error.InvalidUtf8) }
 
 export fn parse(input: []u8) -> !ParseResult {
     if utf8.validate(input) == invalid_utf8() {

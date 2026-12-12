@@ -145,7 +145,7 @@ def bundled_core(path):
 # modules: those written for it live in base/, the others in core/ until they move.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 BASE_DIRECTORY_MODULES = frozenset({"atomic", "drop", "iter", "wrapping"})
-BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"}) | BASE_DIRECTORY_MODULES
+BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIRECTORY_MODULES
 
 
 def bundled_root(collection, module_path):

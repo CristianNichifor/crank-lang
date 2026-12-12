@@ -6,20 +6,20 @@ ordering guarantee.
 
 | Call | Contract |
 | --- | --- |
-| `new(V, n) -> !Map(V)` | `n == 0` gives one bucket; more than 1048576 fails with `map too large`; otherwise `n` rounds up to a power of two. |
-| `new_in(V, mut a, n) -> !Map(V)` | Same bucket bounds as `new`; allocates fresh outer and bucket slabs in `a`. |
-| `add_in(V, mut a, mut m, key, value) -> !void` | Same insert-only contract as `add`; fresh key copies, buckets and rehash scratch use `a`. |
-| `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> !void` | Same insert-only contract as `add_in`, but consumes `key` and stores that buffer as the key instead of copying it. Every error drops the key buffer and the value once. |
-| `set_in(V, mut a, mut m, key, value) -> !void` | Any `V`; same insert-or-overwrite contract as `set`, with fresh allocations in `a`. |
+| `new(V, n) -> map.Error!Map(V)` | `n == 0` gives one bucket; more than 1048576 fails with `map too large`; otherwise `n` rounds up to a power of two. |
+| `new_in(V, mut a, n) -> map.Error!Map(V)` | Same bucket bounds as `new`; allocates fresh outer and bucket slabs in `a`. |
+| `add_in(V, mut a, mut m, key, value) -> map.Error!void` | Same insert-only contract as `add`; fresh key copies, buckets and rehash scratch use `a`. |
+| `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> map.Error!void` | Same insert-only contract as `add_in`, but consumes `key` and stores that buffer as the key instead of copying it. Every error drops the key buffer and the value once. |
+| `set_in(V, mut a, mut m, key, value) -> map.Error!void` | Any `V`; same insert-or-overwrite contract as `set`, with fresh allocations in `a`. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
-| `get(V, mut m, key) -> !V` | Copyable `V` only. `key not found` when absent. |
+| `get(V, mut m, key) -> map.Error!V` | Copyable `V` only. `key not found` when absent. |
 | `find(V, m: ref Map(V), key) -> option.Option(V)` | Copyable `V` only. `Option.None` when absent, so a missing key needs no error path. |
-| `add(V, mut m, key, value) -> !void` | Any `V`. Validates the key first (`invalid UTF-8`); an existing key is `duplicate key`. The value is dropped once on every error. |
-| `set(V, mut m, key, value) -> !void` | Any `V`. Insert or overwrite. An overwritten value is dropped once, and every error drops the offered value once. |
-| `increment(V, mut m: Map(V), key, by: V) -> !V` | Counting maps with an integer value type. Adds `by` to the stored count, or inserts the key with `by`, and returns the new count. One hash and one lookup; a key that is already stored is neither validated nor copied, and allocates nothing. An absent invalid key is `invalid UTF-8`. Overflow traps like any checked `u32` addition. |
-| `update(V, mut m, key, value) -> !V` | Any `V`. Replaces only an existing value and returns the previous value. The key and count stay unchanged. Returns `invalid UTF-8` or `key not found` and drops the offered value on error. |
-| `take(V, mut m, key) -> !V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
+| `add(V, mut m, key, value) -> map.Error!void` | Any `V`. Validates the key first (`invalid UTF-8`); an existing key is `duplicate key`. The value is dropped once on every error. |
+| `set(V, mut m, key, value) -> map.Error!void` | Any `V`. Insert or overwrite. An overwritten value is dropped once, and every error drops the offered value once. |
+| `increment(V, mut m: Map(V), key, by: V) -> map.Error!V` | Counting maps with an integer value type. Adds `by` to the stored count, or inserts the key with `by`, and returns the new count. One hash and one lookup; a key that is already stored is neither validated nor copied, and allocates nothing. An absent invalid key is `invalid UTF-8`. Overflow traps like any checked `u32` addition. |
+| `update(V, mut m, key, value) -> map.Error!V` | Any `V`. Replaces only an existing value and returns the previous value. The key and count stay unchanged. Returns `invalid UTF-8` or `key not found` and drops the offered value on error. |
+| `take(V, mut m, key) -> map.Error!V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
 | `remove(V, mut m, key) -> bool` | Any `V`. Removes the entry and drops both its key and value. Returns `true` when removed or `false` when absent. |
 
 `add`, `set` and `update` reject an invalid key with `invalid UTF-8`; `add` and

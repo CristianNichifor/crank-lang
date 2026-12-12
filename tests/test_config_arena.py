@@ -133,8 +133,8 @@ class ArenaConfigTests(unittest.TestCase):
         # owned-key insert the index uses validates its moved buffer.
         source = '''import "core:config_arena"
 import "core:map"
-fn invalid_utf8()->!void {return fail("invalid UTF-8")}
-fn duplicate()->!void {return fail("duplicate key")}
+fn invalid_utf8()->map.Error!void {return fail(map.Error.InvalidUtf8())}
+fn duplicate()->map.Error!void {return fail(map.Error.DuplicateKey())}
 fn rejected(space:mut Arena,input:[]u8)->!usize {
     let parsed=try config_arena.parse(mut space,input)
     match move parsed {

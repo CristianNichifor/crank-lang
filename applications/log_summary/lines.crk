@@ -1,5 +1,6 @@
 module applications.log_summary.lines
 
+import "base:mem"
 import "core:bytes"
 import "core:fs"
 import "core:host" as core_host
@@ -11,7 +12,7 @@ const NEWLINE: u8 = 10
 pub error Error {
     include fs.Error,
     include io.Error,
-    OutOfMemory = "out of memory",
+    include mem.Error,
 }
 
 pub trait Source {
@@ -45,7 +46,7 @@ pub enum Next {
 }
 
 pub fn reader(capacity: usize) -> Error!Reader {
-    let chunk = buffer_fill(capacity, 0 as u8) catch |_e| { return fail(Error.OutOfMemory()) }
+    let chunk = try buffer_fill(capacity, 0 as u8)
     return Reader { chunk: move chunk, start: 0, end: 0, skipping: false, ended: false }
 }
 

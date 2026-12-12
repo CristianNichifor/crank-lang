@@ -151,7 +151,7 @@ shared = "../shared"
 ## Mapping of the current `core/` files
 
 Files do not move in slice 1. `core:<file>` resolves every row today;
-`base:<file>` resolves the three base rows. The target path is where the file
+`base:<file>` resolves the four base rows. The target path is where the file
 lands once the queued branches are merged. Modules written for `base:` already
 live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 `base:iter` and `base:wrapping`.
@@ -159,6 +159,7 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 | File | Collection | Target import | Reason |
 | --- | --- | --- | --- |
 | `pool.crk` | base | `base:pool` | generational pool over buffers, no OS |
+| `mem.crk` | base | `base:mem` | `mem.Error`, the failure of every allocation |
 | `views.crk` | base | `base:slice` | slice helpers |
 | `fixed_buffers.crk` | base | `base:fixed_buffer` | fixed-capacity storage |
 | `bytebuf.crk` | core | `core:bytes/buffer` | growable byte buffer |
