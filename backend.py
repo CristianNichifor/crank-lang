@@ -940,6 +940,12 @@ class CBackend(NativeBoundsFacts):
                 if self.return_type.size is not None:
                     offset = n.attrs.get("error_offset")
                     error = f".failed={v}.failed" + (f" + {offset}u" if offset else "")
+                elif len(n.children) > 1:
+                    from error_handlers import Node, bridge_call
+                    caught = n.children[1].children[1]
+                    self.env["@failure"] = f"({self.ctype(self.ty(caught))}){{.tag={v}.failed}}"
+                    message = self.expr(bridge_call(n, Node("name", n.token, "@failure", attrs=caught.attrs)))
+                    error = f".failed=1, .error={message}"
                 else: error = f".failed=1, .error={v}.error"
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
                 self.cleanup(0)

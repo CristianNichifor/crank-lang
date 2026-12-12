@@ -22,7 +22,9 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
                                  b'6 3 AppError.NotFound file not found\n7 2 AppError.InvalidSize MemError.InvalidSize\n'
                                  b'8 6 AppError.Corrupt LoadError.Corrupt\n9 33\n10 7 AppError.Usage bad usage\n'
                                  b'11 8 AppError.include include failed\n12 1 AppError.OutOfMemory allocation failed\n'
-                                 b'13 2 AppError.InvalidSize MemError.InvalidSize\nLoadError.OutOfMemory 1\n'}
+                                 b'13 2 AppError.InvalidSize MemError.InvalidSize\nLoadError.OutOfMemory 1\n',
+            'error-bridge.crk': b'1 stream closed\n2 other\n3 stream closed\n4 ReadError.Short\n5\n5 stream closed\n'
+                                b'6 ReadError.Short\n7 plain string\n8 37\nstream closed\n'}
 TWINS = ROOT / 'benchmarks' / 'programs' / 'typed-errors'
 TWIN_CASES = {'9\n': 0, '20000\n': 0, '+5': 1}
 TYPED_MAIN = '''
@@ -136,6 +138,7 @@ INCLUDING_MODULES = {
             if n == 5 { return fail(Error.First()) }
             return try io.read(n) + try mem.take(n - 5)
         }
+        fn untyped(n: i32) -> !i32 { return try run(n) }
         fn main() {
             mut n = 1
             while n < 9 {
@@ -147,7 +150,8 @@ INCLUDING_MODULES = {
                         Error.Closed { print(4) }
                         Error.First { print(5) }
                     }
-                    print(error_name(e), error_message(e))
+                    let size = untyped(n) catch |text| text.len as i32
+                    print(error_name(e), error_message(e), size)
                     n += 1
                     continue
                 }
@@ -157,9 +161,9 @@ INCLUDING_MODULES = {
         }
     ''',
 }
-INCLUDING_OUTPUT = (b'2\nError.OutOfMemory allocation failed\n3\nError.BadSize Error.BadSize\n1\nError.NotFound not found\n'
-                    b'4\nError.Closed Error.Closed\n5\nError.First Error.First\n'
-                    b'2\nError.OutOfMemory allocation failed\n3\nError.BadSize Error.BadSize\n19\n')
+INCLUDING_OUTPUT = (b'2\nError.OutOfMemory allocation failed 17\n3\nError.BadSize Error.BadSize 13\n1\nError.NotFound not found 9\n'
+                    b'4\nError.Closed Error.Closed 12\n5\nError.First Error.First 11\n'
+                    b'2\nError.OutOfMemory allocation failed 17\n3\nError.BadSize Error.BadSize 13\n19\n')
 # The caller returns Outer; ERROR is that enum or one it includes.
 PROPAGATION = '''
     ENUMS
@@ -341,6 +345,13 @@ class TypedErrors(unittest.TestCase):
         self.assertEqual(len(later_wasm), len(same_wasm) + 3)
         self.assertEqual(later_c.count('.failed + 1u'), 1)
         self.assertEqual(later_c.replace('.failed + 1u', '.failed'), first_c)
+
+    def test_the_bridge_warns_once_per_try(self):
+        ran = crank('check', ROOT / 'tests' / 'pass' / 'error-bridge.crk')
+        # One of the nine is in a generic function with two instances.
+        self.assertEqual((ran.stdout + ran.stderr).count(b'warning[W311]'), 9)
+        ran = crank('check', ROOT / 'tests' / 'pass' / 'error-include.crk')
+        self.assertNotIn(b'W311', ran.stdout + ran.stderr)
 
     def test_the_hint_of_a_mismatched_try_names_include_and_catch(self):
         for name in ('typed-error-try-mismatch', 'typed-error-try-string', 'error-include-one-way'):

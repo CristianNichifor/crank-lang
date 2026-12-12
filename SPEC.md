@@ -1126,8 +1126,9 @@ and E must be an error enum (E313). In a function returning `E!T`,
 `fail` takes a value of E, a variant constructor or any other expression of
 that type; a string there, or an error enum
 value in a `!T` function, is E312. `try` requires the operand's error type to
-be the enclosing function's error type, or one that type includes (below).
-Anything else is E311. `error` is a reserved word.
+be the enclosing function's error type, with two exceptions below: an enum the
+function's enum includes, and the migration bridge to `!T`. Anything else is
+E311. `error` is a reserved word.
 
 An error enum may include others:
 
@@ -1155,6 +1156,12 @@ error LoadError {
   that arrives twice are E310, as is a total above 65535.
 - `include` is a word only here, before an enum name on the same line; a variant
   may still be named `include`.
+
+Migration bridge: `try x` of an `E!U` in a `!T` function means
+`x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
+take, and is reported as warning W311. It is meant for code moving from string
+errors to error enums and will be removed. There is no conversion from a string
+to an error enum.
 
 `catch` may bind the error it caught:
 
@@ -1199,10 +1206,11 @@ bytes where `!i32` takes 32. No message is stored, copied or compared.
 
 `main` may return `E!void` or `E!i32`. An unhandled error writes the variant's
 static message and a newline and exits 1, as `!T` does. The messages of an
-error enum are emitted only when `main` returns it in the hosted profile or the
-program passes it to `error_message`; no other program contains any message
-bytes. Errors do not cross the public C and Wasm ABI: an `export fn` of the
-root module returning `E!T` is E317 on every backend.
+error enum are emitted only when `main` returns it in the hosted profile, the
+program passes it to `error_message` or a `try` bridges it to a string; no
+other program contains any message bytes. Errors do not cross the public C and
+Wasm ABI: an `export fn` of the root module returning `E!T` is E317 on every
+backend.
 
 ## Modules and target contract
 

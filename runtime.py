@@ -748,6 +748,10 @@ class Interpreter:
             if n.value == "try":
                 if v.error is not None:
                     if "error_offset" in n.attrs: v = Result(None, EnumValue(v.error.tag + n.attrs["error_offset"]))
+                    elif len(n.children) > 1:
+                        from error_handlers import Node, bridge_call
+                        caught = Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)
+                        v = Result(None, self.expr(bridge_call(n, caught)))
                     raise Propagate(v)
                 return v.value
             if n.value == "-": return -v

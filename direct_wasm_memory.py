@@ -721,6 +721,21 @@ class MemoryEmitter(FunctionEmitter):
         offset = node.attrs.get("error_offset")
         return code + const(offset, "i32") + OP["i32.add"] if offset else code
 
+    def propagate_message(self, node, code):
+        """Return from a !T function with the message of a typed error's code (W311)."""
+        from error_handlers import Node, bridge_call
+        caught = node.children[1].children[1]
+        part, tag = self.capture(code, Ty("u32"))
+        slot = self.slot(caught.attrs["resolved"])
+        part += slot + local_get(tag) + store(Ty("u32"))
+        self.env["@failure"] = slot
+        message = self.expr(bridge_call(node, Node("name", node.token, "@failure", attrs=caught.attrs)))
+        if self.ires:
+            text, publish = self.ires_message(message)
+            return part + text + self.ires_finish(publish, const(1, "i32"))
+        return (part + self.write_returned_error(self.fn.attrs["return"], message)
+                + self.emit_unwind(0) + self.epilogue() + OP["return"])
+
     def code_value(self, ty, code):
         result = self.slot(ty)
         return self.write_code(result, ty, code) + result
@@ -1756,6 +1771,10 @@ class MemoryEmitter(FunctionEmitter):
                         code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                     code += OP["end"]
                     return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
+                if len(n.children) > 1:
+                    code, flag = self.capture(code, Ty("u32"))
+                    code += local_get(flag) + OP["if"] + BLOCK_VOID + self.propagate_message(n, local_get(flag)) + OP["end"]
+                    return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
                 if internal:
                     code += OP["if"] + BLOCK_VOID
                 else:
@@ -1817,6 +1836,10 @@ class MemoryEmitter(FunctionEmitter):
                 else:
                     code += self.write(local_get(0), self.code_value(target, error), target)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
+                return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
+                        + self.clear(local_get(original), source_type))
+            if len(n.children) > 1:
+                code += self.propagate_message(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))) + OP["end"]
                 return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
                         + self.clear(local_get(original), source_type))
             message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
