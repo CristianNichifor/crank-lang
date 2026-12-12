@@ -289,7 +289,8 @@ ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_file"}
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
-HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read"})
+HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
+                                  "host_dir_open", "host_dir_open_file", "host_dir_list"})
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -4165,6 +4166,9 @@ class Checker:
             return Ty("error", Ty("i32"))
         self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
         if name == "host_file_close": return Ty("error", VOID)
+        if name in {"host_dir_open", "host_dir_open_file"}:
+            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
+            return Ty("error", Ty("i32"))
         if name == "host_file_write":
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
             return Ty("error", VOID)

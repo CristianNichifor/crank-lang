@@ -975,6 +975,58 @@ interpreter uses `os.open`. The `host_file_open`, `host_file_read`,
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`, `tests/reject/host-file-*.crk`.
 
+Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
+only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
+create (`Path.wrap` elsewhere is E401). A Path is one or more names joined by
+`/`; it has no parent, root, current-directory or empty segment, so it is
+always relative and cannot name anything above its starting directory. `parse`
+accepts one spelling and never rewrites it:
+
+- an absolute path or a `..` segment fails with `path escapes directory`;
+- an empty path, an empty segment (`a//b`, `a/`), `.`, a byte below 0x20
+  (NUL included), `\`, `:` and invalid UTF-8 fail with `invalid path segment`.
+
+`path.join(space, base, rest)` appends one Path to another, `path.as_bytes`
+borrows the joined bytes and `path.segments` iterates the names. The module is
+plain Crank and behaves the same on all four backends
+(`tests/pass/path.crk`, `tests/reject/path-forged.crk`).
+
+Directories. `core:dir` reads beneath a directory held as a
+`core.host.DirCap`, a token like `File` (private `handle: i32`, affine,
+E141 to construct). Nothing it offers reaches outside that directory:
+
+- `open_working(ref Files) -> !DirCap` opens the process's working directory,
+  the only root, and needs the read right of `Files`. `open_dir(ref DirCap,
+  ref path.Path) -> !DirCap` opens a directory beneath another.
+- `open_read(ref DirCap, ref path.Path) -> !File` opens an existing file with
+  only the read right, for use through `core:fs`. `read_file(ref DirCap,
+  space: mut Allocator, ref path.Path) -> !Buffer(u8)` reads it whole.
+- `entries(ref DirCap, space: mut Allocator) -> !Entries` lists the directory
+  without `.` and `..`, sorted by name bytes, with both of its blocks in
+  `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
+  `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
+  `path.parse` refuses.
+- `close(DirCap) -> !void` consumes the token. An unclosed one stays open
+  until the process exits.
+
+The path is opened one name at a time, each relative to the directory before
+it, and no symbolic link is followed, not even one that stays inside: it fails
+with `path crosses a symbolic link`. Every directory on the way must be
+readable. Other failures are `directory open failed` (missing, not a
+directory, denied), `file open failed` (missing, denied, or not a regular
+file) and `directory read failed`. Only regular files open: a directory, FIFO,
+socket or device fails at once, so an entry in the tree cannot stall a reader.
+
+Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
+The interpreter makes the same calls. Both Wasm backends import `env.dir_open`
+and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
+other host fails with `directories are not available`. A `--wasi` build of a
+program that uses `core:fs` or `core:dir` is refused with E215. The
+`host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
+`core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
+(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/reject/host-dir-*.crk`,
+`tests/test_dir_capabilities.py`.
+
 Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_stdin(mut space)` and `allocator_read_file(mut space,
 handle)`: the host writes straight into storage owned by `space`, with no

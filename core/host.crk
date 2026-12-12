@@ -57,6 +57,15 @@ export(core) fn file_handle(f: ref File) -> i32 { return f.handle }
 export fn file_can_read(f: ref File) -> bool { return (f.rights & 1) != 0 }
 export fn file_can_write(f: ref File) -> bool { return (f.rights & 2) != 0 }
 
+// An open directory: handle is the host descriptor. Only core.dir opens one
+// (from a Files token or another directory) and only core.dir closes it.
+export type DirCap {
+    private handle: i32
+}
+
+export(core) fn dir_from_handle(handle: i32) -> DirCap { return DirCap { handle: handle } }
+export(core) fn dir_handle(d: ref DirCap) -> i32 { return d.handle }
+
 export fn files_read_only(f: Files) -> Files { return Files { rights: f.rights & 1 } }
 export fn files_write_only(f: Files) -> Files { return Files { rights: f.rights & 2 } }
 export fn files_can_read(f: ref Files) -> bool { return (f.rights & 1) != 0 }
