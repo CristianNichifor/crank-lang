@@ -207,6 +207,185 @@ class CompiledRunnerTests(unittest.TestCase):
                 self.assertEqual("crank_watch_stack" in (folder / "module.c").read_text(), not optimize)
 
 
+LOST = '''
+type Lost { data: Buffer(u8) }
+type Kept { data: Buffer(u8) }
+fn lost() -> !Lost { return Lost { data: try buffer(u8, 40) } }
+fn refused() -> !void { return fail("refused") }
+test "kept" { let a = Kept { data: try buffer(u8, 8) } }
+test "lost" { let a = try lost() print("heard") }
+test "lost in a container" {
+    mut rows = try buffer_reserve(Lost, 2)
+    try buffer_push(mut rows, try lost())
+    try buffer_push(mut rows, try lost())
+}
+test "lost in an arena" {
+    mut space = try arena(256)
+    let carve = try arena_reserve(mut space, u8, 8)
+    let a = try lost()
+    assert_eq(carve.len, 0)
+}
+test "lost before an error" { let a = try lost() try refused() }
+test "lost before a trap" traps R010 { let a = try lost() assert(a.data.len == 0) }
+test "kept again" { let a = Kept { data: try buffer(u8, 8) } }
+fn main() {}
+'''
+
+
+@TOOLS
+class LeakTests(unittest.TestCase):
+    LEAKS = ROOT / "tests/fixtures/test-leaks.crk"
+
+    def test_a_lost_owner_fails_only_its_own_test(self):
+        status, out, err = crank_test("--backend", "all", self.LEAKS)
+        self.assertEqual(status, 1)
+        self.assertEqual(out.count("3/7 tests passed"), 4, out)
+        listed = out[out.index("16 failed:"):]
+        for backend in BACKENDS:
+            stops = backend == "interpreter"
+            raw = f"{self.LEAKS}:19:22: error[R035]: Raw access conflicts with a live loan"
+            for position, name, reason in (
+                    ("31:1", "one", raw if stops else "leaked 1 allocation"),
+                    ("33:1", "two", raw if stops else "leaked 2 allocations"),
+                    ("39:1", "error first", raw if stops else f"{self.LEAKS}:41:5: error: refused"),
+                    ("49:1", "trap missing", f"expected trap R010, got {raw}" if stops else
+                     "expected trap R010, but the test finished without a trap")):
+                with self.subTest(backend=backend, test=name):
+                    self.assertIn(f"  {self.LEAKS}:{position}: {name} [{backend}]: {reason}\n", listed + "\n")
+
+    def faulty(self, patches, *args):
+        """crank test of LOST in this process, with the given faults in the compiler."""
+        import contextlib
+        import io
+        import crank
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as faults:
+            source = Path(temporary) / "faulty.crk"
+            source.write_text(LOST)
+            for fault in patches: faults.enter_context(fault)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(sys, "argv", ["crank", "test", "--backend", "all", *args, str(source)]):
+                status = crank.main()
+        return status, out.getvalue()
+
+    def forgetful(self, *args):
+        """A compiler that forgets to destroy Lost."""
+        import backend_cleanup
+        import runtime
+        plan, release = backend_cleanup.DestructionPlans._plan, runtime.Interpreter.release
+
+        def without_lost(plans, ty):
+            return backend_cleanup.DestructionPlan(ty, True) if ty.name == "Lost" else plan(plans, ty)
+
+        def keep_lost(vm, value, ty=None):
+            if not (isinstance(value, runtime.Buffer) and len(value.data) == 40): release(vm, value, ty)
+
+        return self.faulty([patch.object(backend_cleanup.DestructionPlans, "_plan", without_lost),
+                            patch.object(runtime.Interpreter, "release", keep_lost)], *args)
+
+    def eager(self, count_only):
+        """A compiler that releases Lost twice, or only counts its release twice."""
+        import backend
+        import direct_wasm_memory
+        import runtime
+        from frontend import Ty
+        from wasm_binary import OP, call, const, global_get, global_set
+        release = runtime.Interpreter.release
+        emit, destroy = backend.CBackend.emit_destruction, direct_wasm_memory.MemoryEmitter.destroy
+
+        def release_twice(vm, value, ty=None):
+            # Buffer.released makes a second release do nothing, so only the count can fall here.
+            vm.live -= isinstance(value, runtime.Buffer) and not value.released and len(value.data) == 40
+            release(vm, value, ty)
+
+        def emit_twice(emitter, value, plan):
+            if plan.ty.name == "Lost":
+                data = f"({value}).f_data.data"
+                emitter.line(f"if ({data}) --uni_live_allocations;" if count_only else f"uni_release({data});")
+            emit(emitter, value, plan)
+
+        def destroy_twice(emitter, address, ty, *args, **kwargs):
+            code = b""
+            if ty.name == "Lost":
+                allocator = emitter.backend.allocator
+                field = direct_wasm_memory.add_offset(address, emitter.layout(ty).offset("f_data"))
+                data = emitter.data(field, Ty("buffer", Ty("u8")))
+                code = (global_get(allocator.live) + data + const(0, "i32") + OP["i32.ne"] + OP["i64.extend_i32_u"]
+                        + OP["i64.sub"] + global_set(allocator.live)) if count_only else data + call(allocator.release)
+            return code + destroy(emitter, address, ty, *args, **kwargs)
+
+        return self.faulty([patch.object(runtime.Interpreter, "release", release_twice),
+                            patch.object(backend.CBackend, "emit_destruction", emit_twice),
+                            patch.object(direct_wasm_memory.MemoryEmitter, "destroy", destroy_twice)])
+
+    def test_four_backends_give_one_verdict(self):
+        for limited in (False, True):
+            status, out = self.forgetful(*(("--memory-limit", "65536") if limited else ()))
+            self.assertEqual(status, 1)
+            self.assertEqual(out.count("3/7 tests passed"), 4, out)
+            for backend in BACKENDS:
+                # A compiled backend counts bytes only under --memory-limit.
+                sized = limited or backend == "interpreter"
+                for name, reason in (("lost", "leaked 1 allocation" + " (48 bytes)" * sized),
+                                     ("lost in a container", "leaked 2 allocations" + " (96 bytes)" * sized),
+                                     ("lost in an arena", "leaked 1 allocation" + " (48 bytes)" * sized)):
+                    with self.subTest(backend=backend, test=name, limited=limited):
+                        self.assertIn(f": {name} [{backend}]: {reason}\n", out)
+                self.assertRegex(out, rf"lost before an error \[{backend}\]: .*: error: refused\n")
+
+    def test_a_count_below_the_start_fails(self):
+        status, out = self.eager(count_only=True)
+        self.assertEqual(status, 1)
+        self.assertEqual(out.count("3/7 tests passed"), 4, out)
+        for backend in BACKENDS:
+            for name, count in (("lost", "1 allocation"), ("lost in a container", "2 allocations"),
+                                ("lost in an arena", "1 allocation")):
+                with self.subTest(backend=backend, test=name):
+                    self.assertIn(f": {name} [{backend}]: released {count} more than it made\n", out)
+
+    def test_a_second_release_fails_the_test_on_compiled_backends(self):
+        status, out = self.eager(count_only=False)
+        self.assertEqual(status, 1)
+        for backend in BACKENDS[1:]:
+            for name in ("lost", "lost in a container", "lost in an arena"):
+                with self.subTest(backend=backend, test=name):
+                    self.assertIn(f"FAIL [{backend}] {name}\n", out)
+            for name in ("kept", "kept again"): self.assertIn(f"PASS [{backend}] {name}\n", out)
+
+    def test_only_a_test_build_has_the_readers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "main.crk"
+            source.write_text(LOST)
+            for backend in ("native", "wasm", "direct-wasm"):
+                for tests in (True, False):
+                    with self.subTest(backend=backend, tests=tests):
+                        checker = compile_source(LOST)[2]
+                        checker.include_tests = tests
+                        folder = Path(temporary) / f"{backend}-{tests}"
+                        if backend == "direct-wasm": build_direct(checker, folder)
+                        else: build(checker, folder, target=backend)
+                        artifact = (folder / ("module.c" if backend == "native" else "module.wasm")).read_bytes()
+                        self.assertEqual(b"crank_live_allocations" in artifact, tests)
+                        self.assertNotIn(b"crank_live_bytes", artifact)
+
+    def test_storage_that_c_allocates_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "keep.c").write_text("#include <stdint.h>\n#include <stdlib.h>\nstatic void *kept;\n"
+                                           "int32_t keep_bytes(int32_t n) { kept = malloc((size_t)n); return kept != 0; }\n")
+            made = command(["clang", "-fPIC", "-c", folder / "keep.c", "-o", folder / "keep.o"])
+            self.assertEqual(made.returncode, 0, made.stderr)
+            source = folder / "main.crk"
+            source.write_text('extern "C" fn keep_bytes(n: i32) -> i32;\ntype Lost { data: Buffer(u8) }\n'
+                              'test "c keeps" { let data = try buffer(u8, 4) unsafe { assert_eq(keep_bytes(64), 1) } }\n'
+                              'fn main() {}\n')
+            ir = checked(source)
+            _, manifest = build(ir, folder / "out", target="native", foreign_objects=[folder / "keep.o"])
+            found = run_tests.cases(ir.tests, source)
+            (_, outcome), = run_tests.run_native(folder / "out", manifest, found)
+            self.assertEqual((outcome.ended, outcome.leaked), (None, 0), outcome)
+
+
 class NativeOutcomeTests(unittest.TestCase):
     def test_only_a_signal_after_a_report_is_a_trap(self):
         report = "main.crk:1:2: error[R004]: Index\n"

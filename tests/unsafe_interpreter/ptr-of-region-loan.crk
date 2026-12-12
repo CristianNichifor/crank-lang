@@ -1,0 +1,14 @@
+// expect: 7 R035
+import "base:ptr"
+
+fn main() -> !void {
+    mut backing = [32]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    unsafe {
+        let first = ptr.of_mut(mut backing)
+        ptr.write(first, 7 as u8)
+        print(ptr.read(first))
+        mut space = try arena_from_slice(mut backing)
+        ptr.write(first, 9 as u8)
+        print(arena_remaining(mut space))
+    }
+}

@@ -1760,6 +1760,21 @@ on any error return, then the test fails with the position of the `try` and the
 fails a `traps` test too. `try` inside a closure belongs to the closure, and
 `fail` in a test stays E151: use `assert`. A test without `try` compiles as before.
 
+A test that returns with more live allocations (`live_allocations()`) than it began
+with fails on every backend: `leaked 2 allocations (96 bytes)`. The bytes are the
+lost heap blocks, each rounded to 16; the interpreter always knows them, a compiled
+backend only under `--memory-limit`. A test that traps, fails a `try` or should have
+trapped is not judged, as its end is already decided and a trap releases nothing.
+No allocation is live before a test, so a count that ends lower means storage was
+released twice, which only a fault can do: `released 1 allocation more than it made`.
+An allocator that notices the second release traps there instead.
+Ownership frees every allocation of safe code, whatever exit it takes, so a leak comes
+from unsafe code that overwrites an owner, such as a raw write into the backing of a
+live `arena_from_slice` region, which the interpreter stops with R035, or from a
+compiler fault. Storage that C code allocates for itself is not counted. Constants and
+string literals are static and never counted. Only a build with tests has the two
+functions the runner reads the counters through.
+
 `--filter TEXT` runs only the tests whose name contains TEXT and says how many it
 selected; no match is an error with a nonzero status. `--backend` selects the
 interpreter (the default), `native`, `wasm`, `direct-wasm` or `all` four. Under
@@ -1782,7 +1797,8 @@ compiled only by `crank test`; `crank build` and `crank run` leave them out on
 every backend. A program without tests is unchanged.
 
 Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
-`tests/fixtures/test-try-failures.crk`, `tests/pass/test-try.crk`, `tests/reject/test-try-*.crk`,
+`tests/fixtures/test-try-failures.crk`, `tests/fixtures/test-leaks.crk`, `tests/pass/test-try.crk`,
+`tests/pass/test-leaks.crk`, `tests/reject/test-try-*.crk`,
 `tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`, `tests/test_imported_tests.py`.
 
 ## Experimental direct-Wasm stages 1–5

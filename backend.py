@@ -2493,6 +2493,14 @@ class CBackend(NativeBoundsFacts):
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
+        if self.ir.tests and self.profile != "freestanding":
+            # crank test reads these around a test that returns; __wasm__ exports them by name.
+            live = "uni_live_allocations" + (" + uni_native_provider_runtime.live_allocations" if self.provider_enabled else "")
+            readers = [("crank_live_allocations", live)]
+            if self.memory_limit is not None: readers.append(("crank_live_bytes", "uni_live_bytes"))
+            for reader, value in readers:
+                bodies.append(f'#ifdef __wasm__\n__attribute__((export_name("{reader}")))\n#endif\n'
+                              f"uni_u64 {reader}(void) {{ return {value}; }}")
         if self.trap_reports and self.ir.tests and not (self.foreign_functions or self.c_records):
             # A test runs inside its host, not under main, and crank test asks for the same watch.
             bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { uni_watch_stack(); }\n#endif")

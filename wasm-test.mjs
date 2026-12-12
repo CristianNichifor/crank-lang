@@ -12,15 +12,20 @@ const text = chunks => Buffer.concat(chunks).toString('utf8');
 for (const name of names) {
   const output = [], errors = [];
   const keep = chunks => data => { chunks.push(Buffer.from(data)); return 0; };
-  let report = null, message = null;
+  let report = null, message = null, leaked = null;
   try {
     const instance = await instantiate(binary, keep(output),
       {read: () => 0, write: keep(output), error: keep(errors), files: nodeFiles});
+    // Absent when the module has no allocator, and the bytes without --memory-limit.
+    const live = () => [instance.exports.crank_live_allocations, instance.exports.crank_live_bytes]
+      .map(read => read ? Number(read()) : null);
+    const before = live();
     instance.exports[manifest[name].symbol]();
+    leaked = live().map((count, i) => count === null ? null : count - before[i]);
   } catch (error) {
     report = error.trapReport ?? null;
     message = `Wasm execution failed: ${error.message}`;
   }
-  const line = Buffer.from(JSON.stringify({report, message, output: text(output), errors: text(errors)}) + '\n');
+  const line = Buffer.from(JSON.stringify({report, message, leaked, output: text(output), errors: text(errors)}) + '\n');
   for (let sent = 0; sent < line.length;) sent += writeSync(1, line, sent);
 }

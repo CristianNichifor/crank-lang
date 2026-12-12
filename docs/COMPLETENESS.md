@@ -249,3 +249,4 @@ errors can be bound or bridged would break every `!T` caller with E311.
 ### Wave 3
 
 - slice.chunks (`views.chunks(values, size)` in `core/views.crk`): read-only pieces of a slice, last one shorter, size 0 traps R010; on four backends; native +3.8% instructions against an index loop, Direct Wasm +2.5%, Clang Wasm -10%. Branch feat/slice-chunks.
+- Leak check (F13, D5): `crank test` fails a test that ends with more live allocations than it began with, on four backends (SPEC.md "Tests"); done in `feat/test-leaks`.
