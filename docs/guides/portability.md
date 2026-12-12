@@ -113,8 +113,8 @@ is valid only for the commit and hashes it names.
 ## Not covered
 
 - Full floating-point host formatting: the check host implements only the
-  `env.read`, `env.write`, `env.write_bytes` and `env.integer` imports. A module
-  that imports anything else is rejected rather than approximated.
+  `env.read`, `env.write`, `env.write_bytes`, `env.write_error` and `env.integer`
+  imports. A module that imports anything else is rejected rather than approximated.
 - WASI: no WASI imports are provided or checked.
 - Recovery after a trap, and any unwinding behavior.
 - Exports with aggregate signatures and cross-instance owner transfer.

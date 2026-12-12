@@ -1,7 +1,7 @@
 // Fresh process and fresh instance for each invocation. stdin/stdout of the
 // guest are bytes; stdout of this driver is one JSON measurement record.
 const nodeEntry = performance.now();
-const {readFileSync} = await import('node:fs');
+const {readFileSync, writeSync} = await import('node:fs');
 const {instantiate} = await import('../../runtime/js/wasm-runtime.mjs');
 const binary = readFileSync(process.argv[2]);
 const input = readFileSync(0);
@@ -18,6 +18,8 @@ const instance = await instantiate(module, text => { output.push(Buffer.from(tex
         return count;
     },
     write(bytes) { output.push(Buffer.from(bytes)); return 0; },
+    // As for a native program, its standard error is this process's.
+    error(bytes) { try { for (let n = 0; n < bytes.length;) n += writeSync(2, bytes, n); return 0; } catch { return -1; } },
 });
 const ready = performance.now();
 // Optional warm mode uses the same module, instance, adapter and input bytes.

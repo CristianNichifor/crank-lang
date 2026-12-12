@@ -34,6 +34,8 @@ class GenericData(ViewTypes):
         self.concrete = {}
         self.sites = {}
         self.checked_arguments = []
+        # Whether some constructor leaves out its type arguments (open_constructor).
+        self.has_open = False
         for node in program.children:
             if node.kind not in _DATA_DECLARATIONS | {"context", "fn"}:
                 continue
@@ -397,8 +399,9 @@ class GenericData(ViewTypes):
                     node.attrs[key] = self.resolve(ty, node, {}, symbolic)
         if node.kind == "record":
             instance = node.attrs.pop("instance_type", None)
-            if instance is not None or node.value in self.templates:
-                ty = self.resolve(instance or Ty(node.value), node, {}, symbolic)
+            if instance is None and node.value in self.templates: self.open_constructor(node)
+            elif instance is not None:
+                ty = self.resolve(instance, node, {}, symbolic)
                 node.value = ty.name
                 if ty.args:
                     node.attrs["instance_type"] = ty
@@ -422,6 +425,23 @@ class GenericData(ViewTypes):
         for child in node.attrs.get("fields", {}).values():
             self.rewrite(child, symbolic)
 
+    def open_constructor(self, node):
+        """Box { ... } or Option.Some(x) without type arguments: the checker reads them
+        from the type its place expects (close_constructor)."""
+        node.attrs["open_data"] = self.has_open = True
+
+    def close_constructor(self, node, want):
+        """Give an open constructor the type want, if want applies the same generic type."""
+        owner = node if node.kind == "record" else node.children[0].children[0]
+        if not self.is_application_of(want, owner.value): return False
+        del node.attrs["open_data"]
+        if node.kind == "record":
+            node.value = want.name
+            if want.args: node.attrs["instance_type"] = want
+        else:
+            node.children[0].children[0] = Node("name", owner.token, want.name, attrs={"applied_type": want} if want.args else {})
+        return True
+
     def rewrite_call(self, node, symbolic):
         callee = node.children[0]
         if callee.kind == "member":
@@ -431,10 +451,12 @@ class GenericData(ViewTypes):
                 declaration = self.templates[head.value]
                 if declaration.kind != "enum":
                     self.fail("E190", f"{self.source_name(declaration)} is not an enum", owner)
-                ty = self.resolve(type_operand(owner), owner, {}, symbolic)
                 callee.value = callee.token.text  # Variant names are local to the enum.
-                callee.children[0] = Node("name", owner.token, ty.name,
-                                          attrs={"applied_type": ty} if ty.args else {})
+                if owner.kind == "name": self.open_constructor(node)
+                else:
+                    ty = self.resolve(type_operand(owner), owner, {}, symbolic)
+                    callee.children[0] = Node("name", owner.token, ty.name,
+                                              attrs={"applied_type": ty} if ty.args else {})
         if callee.kind == "name" and callee.value in {"buffer_reserve", "slab_reserve", "arena_reserve", "allocator_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
             position = TYPE_OPERAND_POSITIONS[callee.value] + 1
             argument = node.children[position]

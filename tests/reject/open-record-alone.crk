@@ -1,0 +1,3 @@
+// expect: E130
+type Box(comptime T: Type) { value: T }
+fn main() { print(Box { value: 3 }.value) }

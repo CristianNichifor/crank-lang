@@ -54,6 +54,20 @@ class WasiTarget(unittest.TestCase):
                     run = subprocess.run(wasi_command(scratch / backend / "module.wasm"), capture_output=True)
                     self.assertEqual((run.returncode, run.stdout), (native.returncode, native.stdout))
 
+    def test_standard_error_matches_native_on_both_wasm_backends(self):
+        source = ROOT / "tests" / "fixtures" / "host-streams.crk"
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            for backend in ("clang", "direct"):
+                with self.subTest(backend=backend):
+                    out = scratch / backend
+                    result = build(source, out, "--target", "wasm", "--wasi", "--wasm-backend", backend)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual({module for module, _ in wasm_imports((out / "module.wasm").read_bytes())}, {WASI_MODULE})
+                    run = subprocess.run(wasi_command(out / "module.wasm"), input=b"a\x00b", capture_output=True)
+                    self.assertEqual((run.returncode, run.stdout), (0, b"a\x00bout\n"))
+                    self.assertTrue(run.stderr.endswith(b"err\n"), run.stderr)  # node:wasi warns first
+
     def test_direct_without_float_output_leaves_the_formatter_out(self):
         with tempfile.TemporaryDirectory() as scratch:
             source = Path(scratch) / "i.crk"

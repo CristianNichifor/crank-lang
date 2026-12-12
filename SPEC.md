@@ -50,12 +50,12 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | expression ;
 leave        = "fail" expression | "return" [expression]
              | "break" [identifier] | "continue" [identifier] ;
-catch        = expression "catch" (["|" identifier "|"] (leave | expression) | "|" identifier "|" block) ;
+catch        = expression "catch" ["|" identifier "|"] (leave | expression | block) ;
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
 match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
-byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'") "'" ;
+byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'" | "\x" hex-digit hex-digit) "'" ;
 variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
@@ -74,10 +74,18 @@ and `repeat(` calls a function. Records use `Name { field: value }`, where `fiel
 alone is short for `field: field`, also in a variant with named fields. An owning
 field keeps the long form `field: move field` (E160). Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON
-escapes. A byte literal `'a'` is another spelling of the number 97: one printable
-ASCII character other than `'` and `\`, or one of `\n \r \t \0 \\ \'`. It stands
-wherever a number may, match ranges (`'a'..='z'`) included, and prints as a number.
+escapes and `\xNN`. A byte literal `'a'` is another spelling of the number 97: one
+printable ASCII character other than `'` and `\`, one of `\n \r \t \0 \\ \'`, or
+`\xNN`, the byte with that value from `'\x00'` to `'\xff'`. It stands wherever a
+number may, match ranges (`'a'..='z'`) included, and prints as a number.
 Anything else between single quotes is E001; text is a string in double quotes.
+
+In a string `\xNN`, with exactly two hexadecimal digits, is one byte of its
+UTF-8 text: `"\xc3\xa9"` is `"é"` and `"\x1b[0m"` starts with an escape
+character. A `str` always holds UTF-8, so a string whose bytes together are not
+valid UTF-8, such as `"\xff"`, is E001, also where a `[]u8` is expected. Bytes
+that are no text are an array: `[2]u8 { 'a', '\xff' }`.
+
 A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
 
@@ -1168,7 +1176,8 @@ returning the count, 0 at end of input, with the same right and handle checks
 and `InputFailed` (`tests/fixtures/host-stream-read.crk`). It uses the
 `read` import on Wasm and `fd_read` under `--wasi`. Each checks its right first (`NoInputRight`,
 `NoOutputRight`) and then the handle: stdin reads, stdout and stderr
-write. Results that allocate take the allocator explicitly: `read_stream` and
+write. A write to stderr uses the `write_error` import on Wasm and `fd_write` on
+descriptor 2 under `--wasi`. Results that allocate take the allocator explicitly: `read_stream` and
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
@@ -1577,6 +1586,9 @@ let file = open(path) catch |e| {
   unless the owner's type has a `Drop` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
   as any other exit does.
+- `catch { ... }` is the same block without the error, for a handler that does
+  not read it. The rules of `catch |e| { ... }` hold: its statements give no
+  fallback value, so `catch { 0 }` is E314; write `catch 0`.
 - When the caught expression is `!void` or `E!void` and the catch is the whole
   statement, as in `save() catch |e| { print(e) }`, the block may also reach its
   end: the failure is handled and the next statement runs, or the function ends
@@ -1593,7 +1605,7 @@ let file = open(path) catch |e| {
   so the next statement starts on a new line or after `;`: `catch continue n += v` names a loop `n` (E109).
   The rules of a handler block hold: E314 outside the positions below, E106 and
   E109 for a jump without its loop.
-- A catch that binds the error or leaves must be the first thing its statement evaluates: the value of a
+- A catch that binds the error, has a block or leaves must be the first thing its statement evaluates: the value of a
   `let`, `return`, assignment or expression statement, an `if` condition, a
   `match` scrutinee or `for` sequence, the end of a range whose start is a
   literal, or an operand with only literals and
@@ -2209,7 +2221,21 @@ are checked once and compile unchanged.
 
 Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
-Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
+Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Defaults and integer data parameters are deferred.
+
+A constructor may leave its type arguments out where its place already has a
+type: `return Option.Some(x)` in a function returning `Option(T)` or
+`!Option(T)` is `return Option(T).Some(x)`, and `Box { value: 7 }` in a
+`Box(u8)` field is `Box(u8) { value: 7 }`. Such places are a returned value, an
+annotated `let`, the right side of an assignment, a field, an array element, a
+variant's payload, an argument, a pushed or replaced buffer element, the fallback
+of `catch`, and the right side of `==`, `!=` and `assert_eq`. Only the expected
+type decides; the payload is then checked against it and never consulted. In a
+call that omits its comptime arguments, such a constructor binds none of them,
+like a literal (E360 if nothing else does). Anywhere else, as in
+`let x = Option.None`, it is E130, and a place of another type is E103. Both
+spellings compile to the same code.
+
 Generic functions may use their Type parameters in data applications in signatures,
 constructors and match arms. Specializations share the concrete data-instance interner
 with the base program. Existing move rules apply after substitution: `move` on

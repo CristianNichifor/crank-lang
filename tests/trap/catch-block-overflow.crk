@@ -1,0 +1,13 @@
+// expect: R002
+fn f(n: u8) -> !u8 {
+    if n == 0 { fail "zero" }
+    return n
+}
+fn main() {
+    let zero: u8 = 0
+    let one = f(zero) catch {
+        print(zero - 1)
+        return
+    }
+    print(one)
+}

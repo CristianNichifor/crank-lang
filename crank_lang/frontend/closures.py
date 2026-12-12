@@ -243,6 +243,7 @@ def _check_in_template(checker, template, n):
                 checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
             continue
         actual = arg.children[0] if arg.kind == "prefix" and arg.value == "mut" else arg
+        checker.expect_data(want, actual)
         checker.expect_type(want, checker.expr(actual), actual)
     return checker.substitute(template.attrs["return"], mapping) if mapping else template.attrs["return"]
 
@@ -293,7 +294,7 @@ def _infer_types(checker, template, n):
         checker.infer_comptime(declared, got, mapping, unbound, sources, (p.value, got), callee.value, arg, template)
 
     for p, arg in pairs:
-        if is_ref_fn_param(p) or _numeric_literal(arg) or _string_literal(arg): continue
+        if is_ref_fn_param(p) or _numeric_literal(arg) or _string_literal(arg) or "open_data" in arg.attrs: continue
         # The call is checked again with its types, so this look leaves no mark on it.
         actual = clone_ast(arg.children[0] if arg.kind == "prefix" and arg.value == "mut" else arg)
         bind(p.attrs["type"], checker.read_through(actual, checker.expr(actual, projection_base=True), owning=True), p, arg)
