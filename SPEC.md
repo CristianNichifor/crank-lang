@@ -1208,8 +1208,44 @@ and E must be an error enum (E313). In a function returning `E!T`,
 `fail` takes a value of E, a variant constructor or any other expression of
 that type; a string there, or an error enum
 value in a `!T` function, is E312. `try` requires the operand's error type to
-be the enclosing function's error type, with no implicit conversion between
-error enums or to and from `!T` (E311). `error` is a reserved word.
+be the enclosing function's error type, with two exceptions below: an enum the
+function's enum includes, and the migration bridge to `!T`. Anything else is
+E311. `error` is a reserved word.
+
+An error enum may include others:
+
+```text
+error LoadError {
+    include mem.Error,
+    include fs.Error,
+    BadHeader = "bad header",
+}
+```
+
+- `include X` copies the variants of error enum X, with their messages, under
+  the same names. Each included enum is one contiguous block; blocks are numbered
+  first, in order, and the enum's own variants after them, wherever the includes
+  stand. X may itself include others, and may come from another module.
+- `try` of an `X!U` is accepted in a function returning `LoadError!T`, also when
+  X arrived through another include. The failure path adds the offset of X's
+  block to the code, and nothing when that offset is 0; the success path is that
+  of a same-type `try`.
+- `match` arms and constructors name included variants as `LoadError.NotFound`,
+  and `error_name` returns that name. A variant without a message keeps the
+  default of the enum that declares it.
+- Inclusion is one way: a `match` gets an `fs.Error` back.
+- An operand that is not an error enum, a cycle, and a variant name that arrives
+  twice are E310, as is a total above 65535. Messages are text, not identity: an
+  included message may equal any other, so rewording one breaks no including
+  enum. Only two variants declared in the same enum may not share one.
+- `include` is a word only here, before an enum name on the same line; a variant
+  may still be named `include`.
+
+Migration bridge: `try x` of an `E!U` in a `!T` function means
+`x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
+take, and is reported as warning W311. It is meant for code moving from string
+errors to error enums and will be removed. There is no conversion from a string
+to an error enum.
 
 `catch` may bind the error it caught:
 
@@ -1254,10 +1290,11 @@ bytes where `!i32` takes 32. No message is stored, copied or compared.
 
 `main` may return `E!void` or `E!i32`. An unhandled error writes the variant's
 static message and a newline and exits 1, as `!T` does. The messages of an
-error enum are emitted only when `main` returns it in the hosted profile or the
-program passes it to `error_message`; no other program contains any message
-bytes. Errors do not cross the public C and Wasm ABI: an `export fn` of the
-root module returning `E!T` is E317 on every backend.
+error enum are emitted only when `main` returns it in the hosted profile, the
+program passes it to `error_message` or a `try` bridges it to a string; no
+other program contains any message bytes. Errors do not cross the public C and
+Wasm ABI: an `export fn` of the root module returning `E!T` is E317 on every
+backend.
 
 ## Modules and target contract
 
@@ -1368,13 +1405,16 @@ backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
 ### Trap reports
 
-A hosted native build without `--release` writes one line to stderr before a
-failed check aborts the process: `file:line:col: error[CODE]: message`. The
-code and position are the interpreter's for the same fault; the message may
-leave out the offending value. Standard output printed before the trap is
-flushed first. The process still ends by the trap signal. Release, freestanding
-and `--no-trap` builds contain no report and no source path. Wasm traps carry no
-code yet, nor do checks inside the runtime itself (a C callback entered outside
+A hosted build without `--release` names a failed check before it traps, on every
+backend: `file:line:col: error[CODE]: message`. A native program writes the line
+to stderr. A Wasm module leaves it in memory for the host, and `crank run` and
+`crank test` print it (HOST-ABI.md, "Trap reports"); with `--wasi` the module
+writes it to stderr itself. The code and position are the interpreter's for the
+same fault; the message may leave out the offending value. Standard output printed before the trap is
+flushed first. The process still ends by the trap signal, the module by a Wasm
+trap. Release, freestanding
+and `--no-trap` builds contain no report and no source path. Checks inside the
+runtime itself carry no code (a C callback entered outside
 a foreign call, a corrupted block). Native builds from a `CEmissionSession`
 also carry none: a reused function body may have moved to other lines.
 
@@ -1385,7 +1425,9 @@ The interpreter traps with R011 when a call would be the 1001st one active, coun
 with small frames, and how far they go beyond it depends on frame size and on
 the host's stack. In a hosted Linux debug executable, running out of stack on
 the main thread writes `error[R011]: Stack overflow`, without a position, and
-aborts like any other trap. A program with C imports, a release build and a pool
+aborts like any other trap. Both Wasm backends give the same line when their
+stack in linear memory or the engine's call stack runs out; a release Clang Wasm
+module is told apart only in the second case. A program with C imports, a release build and a pool
 worker thread still end with the plain segmentation fault. A program that recurses deeper than 1000 calls is therefore
 not portable across backends.
 
@@ -1394,7 +1436,8 @@ not portable across backends.
 
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
 binary emission without Clang. The default remains the full-language C/Clang
-backend. The direct backend consumes the same checked, concrete structured IR.
+backend. `--release` only leaves out the trap reports: there is no optimizer to
+turn on. The direct backend consumes the same checked, concrete structured IR.
 
 Supported types include bool, void results, and all numeric scalar types, preserving
 64-bit usize. Supported operations include literals, local bindings/assignment,

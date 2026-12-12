@@ -684,6 +684,8 @@ def lex(source, *, symbols=None, file="", _view=None):
 _TASK_FORMS_PARSED = [False]
 # Set once any source names error_message or error_name (error_handlers).
 _ERROR_TEXT_PARSED = [False]
+# Set once an error enum includes another (error_handlers).
+_ERROR_INCLUDE_PARSED = [False]
 
 _MODULE_CONSTANT_KINDS = frozenset({"const", "type_alias"})
 _CONSTANT_OWNING_NAMES = frozenset({"buffer", "ByteBuf", "Slab", "IO"}) | ALLOCATOR_TYPES
@@ -1146,6 +1148,10 @@ class Parser:
             self.expect("{"); variants = []; seen = set(); messages = set()
             while self.t.text != "}" and self.t.kind != "eof":
                 v = self.ident()
+                if v.text == "include" and self.t.line == v.line and self.t.text not in {"=", ",", ";", "}", "("}:
+                    _ERROR_INCLUDE_PARSED[0] = True
+                    variants.append(Node("include",v,attrs={"type":self.typ()}))
+                    self.accept(","); self.accept(";"); continue
                 if self.t.text == "(": raise Fault("E310", "Error enum variants cannot carry a payload", v)
                 if v.text in seen: raise Fault("E310", f"Duplicate error variant {v.text}", v)
                 seen.add(v.text); message = f"{name}.{v.text}"
@@ -2366,6 +2372,9 @@ class Checker:
             if _TASK_FORMS_PARSED[0]:
                 from task_forms import rewrite
                 rewrite(self.program)
+            if _ERROR_INCLUDE_PARSED[0]:
+                from error_handlers import expand_includes
+                expand_includes(self.program)
             if _ERROR_TEXT_PARSED[0]:
                 from error_handlers import add_text_functions
                 add_text_functions(self.program)
@@ -3380,8 +3389,8 @@ class Checker:
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
                 if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
                 if ty.size != self.ret.size:
-                    self.fail("E311", f"try would change the error type from {ty.size or 'a string'} to {self.ret.size or 'a string'}", n,
-                              "Handle the error with catch and fail with a value of the function's own error type.")
+                    from error_handlers import convert_try
+                    convert_try(self, n, ty)
                 return ty.elem
             ty = self.read_through(source, ty)
             if self.distinct: self.reject_distinct_operand(ty, n, n.value)

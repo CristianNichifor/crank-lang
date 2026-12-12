@@ -107,6 +107,11 @@ def memory_copy():
     return OP['memory.copy'] + b'\x00\x00'
 
 
+def memory_init(segment):
+    """Stack operands: destination, offset in the passive segment, byte count."""
+    return b'\xfc\x08' + _u32(segment) + b'\x00'
+
+
 def memory_fill():
     """Stack operands: destination, byte value, byte count."""
     return OP['memory.fill'] + b'\x00'
@@ -211,7 +216,10 @@ class Module:
     add_data(offset, data) appends an active memory-0 segment. Data may be added
     before memory declaration. encode() requires all segments (including empty
     ones) to fit declared INITIAL memory, without address wraparound. Overlaps
-    are legal and initialize in insertion order. No passive segments are emitted.
+    are legal and initialize in insertion order.
+
+    set_passive_data(data) adds one passive segment after the active ones, at
+    passive_segment(); only memory.init reads it, so it takes no memory.
     """
     def __init__(self):
         self._signatures = []
@@ -223,6 +231,7 @@ class Module:
         self._memory = None
         self._min_pages = None
         self._data = []
+        self._passive = None
         self._globals = []
         # Function indices reachable through call_indirect; slot i is table[i].
         self._table = []
@@ -310,6 +319,13 @@ class Module:
             raise ValueError('Data segment contents must be bytes')
         _u32(len(data))
         self._data.append((offset, data))
+
+    def set_passive_data(self, data: bytes) -> None:
+        self._passive = data
+
+    def passive_segment(self) -> int:
+        """Index of the passive segment; every active segment must be added by now."""
+        return len(self._data)
 
     def define_function(self, index: int, locals: tuple[str, ...], code: bytes):
         self._index(index)
@@ -481,11 +497,16 @@ class Module:
             # Branch hints must precede the code section they describe.
             name = b'metadata.code.branch_hint'
             data += _section(0, _u32(len(name)) + name + _vector(hints))
+        if self._passive is not None:
+            # memory.init needs the segment count before the code section.
+            data += _section(12, _u32(len(self._data) + 1))
         if len(self._functions) > first_defined:
             data += _section(10, _vector([_u32(len(self._bodies[i])) + self._bodies[i]
                                          for i in range(first_defined, len(self._functions))]))
-        if self._data:
+        if self._data or self._passive is not None:
             segments = [b'\x00' + const(offset, 'i32') + OP['end']
                         + _u32(len(contents)) + contents for offset, contents in self._data]
+            if self._passive is not None:
+                segments.append(b'\x01' + _u32(len(self._passive)) + self._passive)
             data += _section(11, _vector(segments))
         return data

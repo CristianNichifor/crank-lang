@@ -43,7 +43,7 @@ def build_commands(dest, tools):
     ports = ROOT/'benchmarks/config-hashed'
     result = {
         'unified-native': [*uni, '--target', 'native', '--release', '--native-artifact', 'exe'],
-        'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct'],
+        'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct', '--release'],
         'clang-wasm': [*uni, '--target', 'wasm', '--release'],
     }
     for key in result:

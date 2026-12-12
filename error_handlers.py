@@ -12,7 +12,7 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 "error" or "value". Hoisting A must not change evaluation order, so the catch
 has to be the first thing its statement evaluates.
 """
-from frontend import BOOL, VOID, Fault, Node, STRING, Ty, deepcopy
+from frontend import BOOL, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
 CAUGHT = "@caught_"
@@ -224,26 +224,122 @@ def lower_catches(body, records):
     return result
 
 
+def expand_includes(program):
+    """Replace "include X" in each error enum by X's variants, numbered before its own.
+
+    included maps every error enum whose variants arrived this way, directly or
+    through another include, to the offset of its block: a code of that enum
+    plus the offset is the same variant's code here.
+    """
+    declared = {n.value: n for n in program.children if n.kind in {"enum", "type", "context"}}
+    expanding = []
+
+    def expand(enum):
+        includes = [n for n in enum.children if n.kind == "include"]
+        if not includes: return
+        expanding.append(enum.value)
+        variants, included = [], {}
+        names = {}
+
+        def add(variant, origin, site):
+            name = variant.value
+            if name in names:
+                raise Fault("E310", f"Variant {name} of {origin} clashes with {names[name]}.{name}", site,
+                            "An included variant keeps its name, so each name may arrive only once.")
+            names[name] = origin
+            variants.append(variant)
+
+        for node in includes:
+            ty = node.attrs["type"]
+            source = declared.get(ty.name) if ty == Ty(ty.name) else None
+            if source is None or not source.attrs.get("error_enum"):
+                raise Fault("E310", f"include expects an error enum, found {ty}", node.token,
+                            "Declare it with error Name { ... }, or import it.")
+            if source.value in expanding:
+                cycle = [*expanding[expanding.index(source.value):], source.value]
+                raise Fault("E310", "Error enums include each other: " + " -> ".join(cycle), node.token)
+            expand(source)
+            offset = len(variants)
+            for variant in source.children:
+                add(Node("variant_decl", variant.token, variant.value, attrs=dict(variant.attrs)), source.value, node.token)
+            for name, inner in source.attrs.get("included", {}).items(): included[name] = offset + inner
+            included[source.value] = offset
+        for variant in enum.children:
+            if variant.kind != "include": add(variant, enum.value, variant.token)
+        if len(variants) > 65535:
+            raise Fault("E310", "An error enum has at most 65535 variants, included ones counted", enum.token)
+        enum.children = variants
+        enum.attrs["included"] = included
+        expanding.pop()
+
+    for enum in declared.values():
+        if enum.attrs.get("error_enum"): expand(enum)
+
+
+def convert_try(checker, node, ty):
+    """Accept a try whose operand fails with another error type, or report E311.
+
+    An including enum adds error_offset to the code. The migration bridge keeps
+    a call of the enum's message function as a second child; its argument stands
+    for the caught error. Either runs on the failure path only.
+    """
+    target = checker.ret
+    if ty.size and target.size:
+        offset = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
+        if offset is not None:
+            node.attrs["error_offset"] = offset
+            return
+        handle = f"handle the error with catch |e| and fail with a value of {target.size}."
+        if target.size.name in checker.records[ty.size.name].attrs.get("included", {}):
+            hint = f"include is one way, from {target.size} to {ty.size}; " + handle
+        else: hint = f"Add include {ty.size} to error {target.size}, or " + handle
+    elif ty.size:
+        enum = checker.records[ty.size.name]
+        name = text_function("error_message", enum.value)
+        if name not in checker.functions:
+            function = text_declaration("error_message", enum)
+            checker.program.children.append(function)
+            checker.functions[name] = function
+        caught = Node("literal", node.token, 0, attrs={"resolved": ty.size})
+        node.children[1:] = [Node("call", node.token, None, [Node("name", node.token, name), caught], {"resolved": STRING})]
+        checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
+                                           f"Return {ty.size}!T, or write catch |e| {{ return fail(error_message(e)) }}."))
+        return
+    else:
+        hint = (f"Only an error enum can be added with include; handle the string with catch |e| "
+                f"and fail with a value of {target.size}.")
+    checker.fail("E311", f"try would change the error type from {ty.size or 'a string'} to {target.size}", node, hint)
+
+
+def bridge_call(node, caught):
+    """The message call of a bridged try, over the node that holds the caught error."""
+    call = node.children[1]
+    return Node("call", call.token, call.value, [call.children[0], caught], call.attrs)
+
+
 def add_text_functions(program):
     """Declare error_message and error_name for each error enum, if the program names them."""
-    import re
     used = {n.value for n in nodes_of(program.children) if n.kind in {"name", "member"}}
     used = [text for text in TEXT_INTRINSICS if text in used]
     declared = {n.value for n in program.children}
     for enum in [n for n in program.children if used and n.attrs.get("error_enum")]:
-        shown = re.sub(r"\bm\d+__", "", enum.attrs.get("display_name", enum.value))
         for text in used:
-            name = text_function(text, enum.value)
-            if name in declared: continue
-            token = enum.token
-            value = lambda v: v.attrs["message"] if text == "error_message" else f"{shown}.{v.value}"
-            answer = lambda v: Node("return", token, None, [Node("literal", token, value(v))])
-            last = enum.children[-1]
-            body = [Node("if", token, None, [Node("enum_is", token, None, [Node("name", token, "e")], {"tag": tag})],
-                         {"body": [answer(v)], "else": []}) for tag, v in enumerate(enum.children[:-1], 1)]
-            program.children.append(Node("fn", token, name, [*body, answer(last)], {
-                "params": [Node("param", token, "e", attrs={"type": Ty(enum.value), "mutable": False, "comptime": False})],
-                "return": STRING, "using": None, "constraints": [], "error_text": True}))
+            if text_function(text, enum.value) not in declared: program.children.append(text_declaration(text, enum))
+
+
+def text_declaration(text, enum):
+    """The function from a value of enum to its message or name."""
+    import re
+    shown = re.sub(r"\bm\d+__", "", enum.attrs.get("display_name", enum.value))
+    token = enum.token
+    value = lambda v: v.attrs["message"] if text == "error_message" else f"{shown}.{v.value}"
+    answer = lambda v: Node("return", token, None, [Node("literal", token, value(v))])
+    last = enum.children[-1]
+    body = [Node("if", token, None, [Node("enum_is", token, None, [Node("name", token, "e")], {"tag": tag})],
+                 {"body": [answer(v)], "else": []}) for tag, v in enumerate(enum.children[:-1], 1)]
+    return Node("fn", token, text_function(text, enum.value), [*body, answer(last)], {
+        "params": [Node("param", token, "e", attrs={"type": Ty(enum.value), "mutable": False, "comptime": False})],
+        "return": STRING, "using": None, "constraints": [], "error_text": True})
 
 
 def text_function(text, enum): return f"__{text}_{enum}"

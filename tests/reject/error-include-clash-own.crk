@@ -1,0 +1,4 @@
+// expect: E310
+error A { X }
+error B { X, include A }
+fn main() { print(1) }
