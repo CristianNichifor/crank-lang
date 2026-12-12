@@ -1743,10 +1743,12 @@ class MemoryEmitter(FunctionEmitter):
                 data, size = self.backend.failure_globals
                 target = self.fn.attrs["return"]
                 if internal:
-                    self.raw_call = source
+                    # An argument may hold another try, which takes its own raw call.
+                    outer, self.raw_call = self.raw_call, source
                     code = self.invoke(source)
-                    if self.raw_call is not None:
+                    if self.raw_call is source:
                         self.backend.fail(source, "internal result call was not lowered")
+                    self.raw_call = outer
                 if target.size is not None:
                     # Typed: the flag is the error code and no message travels.
                     # Typed results are never held (held_in_locals), so this is a call.

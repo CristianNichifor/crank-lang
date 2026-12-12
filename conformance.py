@@ -50,7 +50,7 @@ DIRECT_REQUIRED = {
     "examples/direct-errors.crk", "tests/pass/error-adaptation.crk",
     "tests/exit/direct-error-main.crk", "tests/exit/direct-error-status.crk",
     "tests/exit/direct-error-nul.crk", "tests/trap/direct-error-overflow.crk",
-    "tests/trap/direct-error-bounds.crk",
+    "tests/trap/direct-error-bounds.crk", "tests/pass/nested-try.crk",
     "examples/direct-ownership.crk", "examples/record-buffer.crk",
     "tests/pass/buffer-fill-order.crk", "tests/pass/buffer-fill-values.crk",
     "examples/generic-data.crk", "tests/pass/generic-data-ownership.crk",
