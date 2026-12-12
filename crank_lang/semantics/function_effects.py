@@ -44,7 +44,7 @@ _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
     'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow', 'buffer_append',
     'buffer_replace', 'buffer_swap_remove', 'buffer_swap', 'bytebuf_reserve',
     'bytebuf_append_slice', 'bytebuf_clear',
-}) | _IO | NUMERIC_INTRINSICS
+}) | _IO | _STATE_OBSERVATION | NUMERIC_INTRINSICS
 _FLAGS = ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',
           'may_allocator_mutation', 'may_foreign', 'may_unknown',
           'may_trap', 'may_diverge')

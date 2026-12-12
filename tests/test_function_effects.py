@@ -88,6 +88,18 @@ class FunctionEffectsTests(unittest.TestCase):
             self.assertFalse(summaries[name]['may_io'], name)
         self.assertIn('callee:Drop__Noisy__drop', summaries['nested']['reasons'])
 
+    def test_clock_read_is_a_known_state_observation(self):
+        summaries = self.effects('''
+            fn bounded(clock:time.Clock)->!void {
+                try task_scope tasks=task.scope(task.sequential(),task.Policy.fail_fast) {
+                    time.cancel_after(tasks,clock,1000)
+                }
+            }
+        ''')
+        bounded = summaries['bounded']
+        self.assertTrue(bounded['may_mutable_state'])
+        for flag in ('may_unknown', 'may_foreign', 'may_io', 'may_allocate'): self.assertFalse(bounded[flag], flag)
+
     def test_foreign_and_unknown_fail_closed(self):
         ir = self.program('fn helper()->i32 {return 1}')
         function = ir.functions['helper']

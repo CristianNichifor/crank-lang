@@ -15,8 +15,8 @@ code has no explicit `drop`. Destroying a value is a call of its `Drop` body and
 of those of the values it holds, so a function that may destroy such a value has
 the effects of that body; a function that only moves the value on is counted too.
 Mutable formals and `mut` call arguments count as
-possible state writes. `identity_token()` and `live_allocations()` observe
-runtime mutable state.
+possible state writes. `identity_token()`, `live_allocations()` and a clock
+read observe runtime mutable state.
 
 These flags do not describe exact execution paths. `may_trap` and
 `may_diverge` are separate from effects on state and resources. A false value
