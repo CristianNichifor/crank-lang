@@ -2399,10 +2399,11 @@ class CBackend(NativeBoundsFacts):
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
                      "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
+            watch = "uni_watch_stack(); " if self.trap_reports else ""
             if uses_os_host(bodies):
-                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
+                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { " + watch + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
             else:
-                bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
+                bodies.append("#ifndef __wasm__\nint main(void) { " + watch + "return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
@@ -2414,6 +2415,9 @@ class CBackend(NativeBoundsFacts):
             if marker not in header: raise ValueError("c_runtime.h has no place for c_trap_report.h")
             report = (Path(__file__).parent / "c_trap_report.h").read_text()
             header = header.replace(marker, report + marker, 1)
+            if not (self.foreign_functions or self.c_records):
+                # The POSIX headers declare names a C import may declare itself.
+                header = "#ifdef __linux__\n#define _GNU_SOURCE 1\n#define UNI_WATCH_STACK 1\n#endif\n" + header
         if self.arena_enabled:
             arena_runtime = (Path(__file__).parent / "c_arena_runtime.h").read_text()
             if self.memory_limit is not None:

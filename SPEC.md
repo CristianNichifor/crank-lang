@@ -1267,7 +1267,10 @@ also carry none: a reused function body may have moved to other lines.
 The interpreter traps with R011 when a call would be the 1001st one active, counting
 `main`. Compiled backends have no counter: they reach that depth on functions
 with small frames, and how far they go beyond it depends on frame size and on
-the host's stack. A program that recurses deeper than 1000 calls is therefore
+the host's stack. In a hosted Linux debug executable, running out of stack on
+the main thread writes `error[R011]: Stack overflow`, without a position, and
+aborts like any other trap. A program with C imports, a release build and a pool
+worker thread still end with the plain segmentation fault. A program that recurses deeper than 1000 calls is therefore
 not portable across backends.
 
 

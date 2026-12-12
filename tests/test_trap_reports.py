@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -95,6 +96,20 @@ class TrapReportTests(unittest.TestCase):
                 run = command([self.program("fn main() {\n" + body + "\n}\n") / "program"])
                 self.assertIn("main.crk:3:", run.stderr.decode())
                 self.assertIn(f"error[{code}]", run.stderr.decode())
+
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_stack_overflow_is_r011(self):
+        output = self.program(RECURSION.replace("DEPTH", "100000000"))
+        run = command([output / "program"])
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (-signal.SIGILL, b"start\n", b"error[R011]: Stack overflow\n"))
+
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_other_faults_keep_their_signal(self):
+        output = self.program("import \"base:ptr\"\nfn main() {\n    unsafe {\n"
+                              "        let p = ptr.from_address(i32, 4096)\n        print(ptr.read(p))\n    }\n}\n")
+        run = command([output / "program"])
+        self.assertEqual((run.returncode, run.stderr), (-signal.SIGSEGV, b""))
 
     def test_release_text_has_no_report(self):
         output = self.build(ROOT / "tests" / "trap" / "bounds.crk", optimize=True)
