@@ -12,6 +12,7 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 "error" or "value". Hoisting A must not change evaluation order, so the catch
 has to be the first thing its statement evaluates.
 """
+from dataclasses import replace
 from frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
@@ -411,6 +412,8 @@ def convert_try(checker, node, ty):
             function = text_declaration("error_message", enum)
             checker.program.children.append(function)
             checker.functions[name] = function
+        if len(node.children) > 1 and node.children[1].children[0].value == name:
+            return  # the IR's recheck: lowering has resolved this call already
         caught = Node("literal", node.token, 0, attrs={"resolved": ty.size})
         node.children[1:] = [Node("call", node.token, None, [Node("name", node.token, name), caught], {"resolved": STRING})]
         # Who builds the program cannot move a bundled module to typed errors.
@@ -517,7 +520,7 @@ def text_declaration(text, enum):
     """The function from a value of enum to its message or name."""
     import re
     shown = re.sub(r"\bm\d+__", "", enum.attrs.get("display_name", enum.value))
-    token = enum.token
+    token = replace(enum.token)  # the IR may take this function without a copy
     value = lambda v: v.attrs["message"] if text == "error_message" else f"{shown}.{v.value}"
     answer = lambda v: Node("return", token, None, [Node("literal", token, value(v))])
     last = enum.children[-1]
