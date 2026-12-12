@@ -3,7 +3,7 @@ import pathlib
 import unittest
 from array import array
 
-from frontend import _PATTERN, NO_SYMBOL, Diagnostic, Token, lex, new_symbol_table
+from frontend import _PATTERN, _unexpected, NO_SYMBOL, Token, lex, new_symbol_table
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EDGE_CASES = [
@@ -37,7 +37,7 @@ def reference_lex(source, *, symbols=None, file="", _view=None):
         else:
             t = Token(kind, m.group(), start, end, line, col, file)
             tokens.append(t); significant.append(t); significant_symbols.append(NO_SYMBOL)
-            if kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
+            if kind == "bad": diagnostics.append(_unexpected(t))
             col += end - start
     t = Token("eof", "<eof>", len(source), len(source), line, col, file)
     tokens.append(t); significant.append(t); significant_symbols.append(NO_SYMBOL)
