@@ -186,7 +186,9 @@ origins of the whole, so a value over two texts pins both.
   `continue` and a failing `try`, and after the deferred calls of its block. A write
   or a move of the storage before that is E715. A temporary with such a `Drop` pins
   its sources to the end of its statement (E172), a `while` condition's to the end
-  of the condition.
+  of the condition. One that waits in a call, an operator or a literal pins them while
+  the later parts run: if their `try` fails, the deferred calls run before its `Drop`
+  (E172).
 - An alias, `let part = mut p.part`, keeps `p` itself alive until the last use of
   the alias, beside what the views of `p` borrow.
 - Replacing a field whose type has `Drop` runs the old value's `Drop`, so its

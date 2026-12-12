@@ -40,6 +40,7 @@ class Origins:
         self.views = {}
         self.live = set()
         self.guards, self.pinned, self.given, self.kept_temporaries = set(), set(), set(), set()
+        self.waiting = set()
         self.rebinding = False  # in the value of an assigned field that holds views
         self.forced_loans = set()
         self.returned = set()
@@ -98,6 +99,13 @@ class Origins:
         """A temporary with such a Drop is destroyed after its whole statement."""
         while node.kind in {"member", "index", "slice", "enum_borrow"}: node = node.children[0]
         if node.kind not in {"name", "deref", "static_table"} and self.drops_view(node.attrs["resolved"]): self.kept_temporaries |= roots
+
+    def wait(self, node, roots):
+        """A value with such a Drop, made or moved for a call, an operator or a literal, waits there for
+        the later parts. If one of them leaves through try, the value is destroyed after the defers."""
+        if self.ir_drops and node.kind not in {"name", "member", "index", "slice", "enum_borrow", "deref", "static_table"} and not (
+                node.kind == "prefix" and node.value in {"ref", "mut"}) and self.drops_view(node.attrs["resolved"]):
+            self.waiting = self.waiting | roots
 
     def view_result(self, ty):
         """E![]T, E!Record or E!Enum with views: its origins are those of the success value."""
@@ -341,7 +349,7 @@ class Origins:
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
-        if self.enforce and roots & (self.loans(self.place_identity(node)) | self.kept_temporaries | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
+        if self.enforce and roots & (self.loans(self.place_identity(node)) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
                                      | (exclusive - self.excused(roots & exclusive, node))):
             names = [self.info[r]["name"] for r in sorted(roots) if r >= 0]
             self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} while a read-only view or argument is live", node)
@@ -434,8 +442,12 @@ class Origins:
             # An operand that carries a view is read again by the operator, after the right one ran.
             keep = left if (left_type.name == "slice" or borrowed_type(left_type) or self.view_value(left_type)
                             or self.view_result(left_type) or owns(left_type, self.ir.records)) else set()
-            if self.ir_drops and keep: self.keep_temporary(node.children[0], keep)
+            outer_waiting = self.waiting
+            if node.value != "catch":  # the fallback runs when there is no value
+                if self.ir_drops and keep: self.keep_temporary(node.children[0], keep)
+                self.wait(node.children[0], left)
             right = self.expression(node.children[1], borrowed | keep, exclusive)
+            self.waiting = outer_waiting
             if self.ir_drops and node.value != "catch": self.keep_temporary(node.children[1], right)
             if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or self.view_result(left_type)):
                 if self.enforce and TEMPORARY in right:
@@ -453,8 +465,10 @@ class Origins:
             roots = self.expression(node.children[0], borrowed, exclusive)
             ty = node.attrs["resolved"]
             return roots if ty.name == "slice" or borrowed_type(ty) or self.view_value(ty) else {TEMPORARY} if ty.name in {"array", "buffer"} else set()
+        outer_waiting = self.waiting
         for child in expression_children(node):
-            self.expression(child, borrowed, exclusive)
+            self.wait(child, self.expression(child, borrowed, exclusive))
+        self.waiting = outer_waiting
         if kind == "cast" and node.attrs.get("raw_slice"):
             return {UNSAFE_BLOCK}
         if node.attrs.get("resolved") and node.attrs["resolved"].name in {"array", "buffer"}:
@@ -499,7 +513,7 @@ class Origins:
         # a nested call sees every outer root as whole.
         outer_partial, outer_held_partial = self.partial, self.held_partial
         self.partial, self.held_partial = {}, {}
-        outer_settled = self.settled
+        outer_settled, outer_waiting = self.settled, self.waiting
         actual_origins = []
         for index, argument in enumerate(arguments):
             if index == TYPE_OPERAND_POSITIONS.get(name):
@@ -547,7 +561,8 @@ class Origins:
                         else:
                             self.held_partial.pop(root, None)
                     held.update(roots)
-        self.partial, self.held_partial = outer_partial, outer_held_partial
+                self.wait(actual, roots)
+        self.partial, self.held_partial, self.waiting = outer_partial, outer_held_partial, outer_waiting
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
         if name == "view" and arguments[0].kind == "literal":
