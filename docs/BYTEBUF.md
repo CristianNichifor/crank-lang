@@ -6,11 +6,11 @@ Import operations from [core.bytebuf](../core/bytebuf.crk):
 
 | Operation | Contract |
 | --- | --- |
-| `new() -> !ByteBuf` | Canonical empty state, no allocation. |
-| `with_capacity(n) -> !ByteBuf` | Exact logical reservation, initially empty. Zero does not allocate. |
-| `reserve(mut buf, additional) -> !void` | Ensure room beyond current length without changing length. |
-| `append_byte(mut buf, value) -> !void` | Append one byte. |
-| `append_slice(mut buf, source) -> !void` | Append an independent read-only byte slice. |
+| `new() -> mem.Error!ByteBuf` | Canonical empty state, no allocation. |
+| `with_capacity(n) -> mem.Error!ByteBuf` | Exact logical reservation, initially empty. Zero does not allocate. |
+| `reserve(mut buf, additional) -> mem.Error!void` | Ensure room beyond current length without changing length. |
+| `append_byte(mut buf, value) -> mem.Error!void` | Append one byte. |
+| `append_slice(mut buf, source) -> mem.Error!void` | Append an independent read-only byte slice. |
 | `clear(mut buf)` | Set length to zero and retain backing. |
 | `into_bytes(move buf) -> Buffer(u8)` | Consume the builder without a fallible shrink or copy. |
 | `len(mut buf)`, `capacity(mut buf)` | Read observations using the existing mutable-parameter ABI. |

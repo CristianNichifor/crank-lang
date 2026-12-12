@@ -8,11 +8,11 @@ BOM and noncharacters are valid and failures are exactly `invalid UTF-8`.
 
 | Function | Contract |
 | --- | --- |
-| `from_bytes(bytes: Buffer(u8)) -> !Text` | Validates the consumed buffer, then moves it in. On failure the buffer is dropped once. |
-| `from_slice(source: []u8) -> !Text` | Validates before allocating, then copies. A failed validation allocates nothing; allocation failure is `allocation failed`. |
+| `from_bytes(bytes: Buffer(u8)) -> utf8.Error!Text` | Validates the consumed buffer, then moves it in. On failure the buffer is dropped once. |
+| `from_slice(source: []u8) -> text.Error!Text` | Validates before allocating, then copies. A failed validation allocates nothing; allocation failure is `allocation failed`. |
 | `len(text: mut Text) -> usize` | Byte length. |
 | `as_bytes(text: ref Text) -> []u8` | Shares the validated bytes without copying or transferring ownership. The returned read-only view pins the Text and its storage domain. |
-| `byte_at(text: mut Text, index: usize) -> !u8` | The byte, or the recoverable error `index out of range`. |
+| `byte_at(text: mut Text, index: usize) -> text.Error!u8` | The byte, or the recoverable error `index out of range`. |
 | `eq_slice(text: mut Text, other: []u8) -> bool` | Byte equality with any slice; `other` need not be UTF-8. |
 | `into_bytes(text: Text) -> Buffer(u8)` | Consumes the text and returns its buffer by atomic record destructuring. |
 
