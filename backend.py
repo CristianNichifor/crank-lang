@@ -712,9 +712,9 @@ class CBackend(NativeBoundsFacts):
         """Render ordered, target-neutral recipes; retain original transfer sources."""
         originals, values = {}, {}
         result, snapshot = None, None
-        checkpoint = None
+        checkpoint = unset = None
         def emit(steps):
-            nonlocal result, snapshot, checkpoint
+            nonlocal result, snapshot, checkpoint, unset
             for step in steps:
                 k, i = step.kind, step.index
                 if k == StepKind.MARK_TEMPORARIES:
@@ -773,11 +773,16 @@ class CBackend(NativeBoundsFacts):
                 elif k == StepKind.INITIALIZE_RESULT:
                     initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
                     result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
+                    if step.operator == "catch" and self.destruction.calls_drop(step.target_type):
+                        # On the failed branch it holds nothing until the fallback succeeds.
+                        unset = self.scopes.snapshot()
+                        self.scopes.forget(result)
                 elif k == StepKind.BRANCH:
                     condition = {Gate.TRUE: values[i], Gate.FALSE: f"!{values[i]}", Gate.FAILED: f"{values[i]}.failed"}[step.gate]
                     self.line(f"if ({condition}) {{"); self.indent += 1
                     emit(step.body)
                     self.indent -= 1; self.line("}")
+                    if unset is not None: self.scopes.restore(unset)
                 elif k == StepKind.ENTER_SCOPE:
                     self.scopes.push()
                 elif k == StepKind.SET_RESULT:
