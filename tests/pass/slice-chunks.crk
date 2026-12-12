@@ -1,0 +1,104 @@
+import "core:views"
+
+fn sum(values: []i32) -> i32 {
+    mut total = 0
+    for x in values { total += x }
+    return total
+}
+
+// The same walk with an index loop.
+fn by_index(values: []i32, size: usize) -> i32 {
+    mut at: usize = 0
+    mut acc: i32 = 0
+    while at < values.len {
+        mut end = at + size
+        if end > values.len { end = values.len }
+        acc = acc * 3 + sum(values[at..end])
+        at = end
+    }
+    return acc
+}
+
+fn by_chunks(values: []i32, size: usize) -> i32 {
+    mut acc: i32 = 0
+    let pieces = views.chunks(values, size)
+    for part in pieces { acc = acc * 3 + sum(part) }
+    return acc
+}
+
+test "the last piece is shorter" {
+    let a = [7]i32 { 1, 2, 3, 4, 5, 6, 7 }
+    mut count = 0
+    mut last: usize = 0
+    let pieces = views.chunks(a[0..], 3)
+    for part in pieces {
+        count += 1
+        last = part.len
+    }
+    assert(count == 3)
+    assert(last == 1)
+    assert(by_chunks(a[0..], 3) == by_index(a[0..], 3))
+}
+
+test "an exact multiple has no short piece" {
+    let a = [6]i32 { 1, 2, 3, 4, 5, 6 }
+    mut count = 0
+    let pieces = views.chunks(a[0..], 2)
+    for part in pieces {
+        assert(part.len == 2)
+        count += 1
+    }
+    assert(count == 3)
+}
+
+test "a size past the length gives one piece" {
+    let a = [4]i32 { 1, 2, 3, 4 }
+    mut count = 0
+    let pieces = views.chunks(a[0..], 100)
+    for part in pieces {
+        assert(part.len == 4)
+        count += 1
+    }
+    assert(count == 1)
+}
+
+test "the largest size does not overflow" {
+    let a = [4]i32 { 1, 2, 3, 4 }
+    mut count = 0
+    let pieces = views.chunks(a[0..], 18446744073709551615)
+    for part in pieces {
+        assert(part.len == 4)
+        count += 1
+    }
+    assert(count == 1)
+    assert(by_chunks(a[0..], 18446744073709551614) == 10)
+}
+
+test "an empty slice has no pieces" {
+    let a = [4]i32 { 1, 2, 3, 4 }
+    mut count = 0
+    let pieces = views.chunks(a[0..0], 2)
+    for part in pieces { count += 1 }
+    assert(count == 0)
+}
+
+test "size one visits every element" {
+    let a = [5]i32 { 5, 4, 3, 2, 1 }
+    assert(by_chunks(a[0..], 1) == by_index(a[0..], 1))
+}
+
+test "a piece is a view, not a copy" {
+    mut a = [4]i32 { 1, 2, 3, 4 }
+    let pieces = views.chunks(a[0..], 2)
+    for part in pieces { assert(part.len == 2) }
+    a[0] = 9
+    assert(a[0] == 9)
+}
+
+test "pieces of bytes" {
+    let a = [5]u8 { 1, 2, 3, 4, 5 }
+    mut count = 0
+    let pieces = views.chunks(a[0..], 2)
+    for part in pieces { count += part.len as i32 }
+    assert(count == 5)
+}

@@ -1,0 +1,10 @@
+// expect: E715
+import "core:views"
+fn main() {
+    mut items = [4]u8 { 1, 2, 3, 4 }
+    let pieces = views.chunks(items[0..], 2)
+    for part in pieces {
+        items[0] = 9
+        print(part[0])
+    }
+}

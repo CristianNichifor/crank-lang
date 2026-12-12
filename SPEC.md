@@ -349,6 +349,17 @@ agree on every result and trap.
   then no byte has changed. It is the intrinsic `bytes_move`: `memmove` natively
   and one `memory.copy` on both Wasm backends.
 
+### Views (`core:views`)
+
+- `chunks(values, size)` is a value that `for` walks, bound to a name first (a
+  call in the `for` head is E390). Each piece is a view of `values` of `size`
+  elements, except the last, which is shorter when `size` does not divide the
+  length. An empty slice has no pieces and any `size` up to the largest
+  `usize` is valid. `size` 0 traps (R010) at the call, whatever the length.
+  Nothing is allocated or copied. The pieces are views of `values`, so they
+  cannot be returned from the function that owns the data (E171) and the data
+  cannot be written while the value is live (E715).
+
 ## Ownership
 
 Copyable `Buffer(T)` storage admits numeric scalars, bool,

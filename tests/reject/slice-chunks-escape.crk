@@ -1,0 +1,9 @@
+// expect: E110
+import "core:views"
+fn first(n: usize) -> []i32 {
+    let a = [4]i32 { 1, 2, 3, 4 }
+    let pieces = views.chunks(a[0..], n)
+    for part in pieces { return part }
+    return a[0..0]
+}
+fn main() { print(first(2).len) }
