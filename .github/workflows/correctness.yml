@@ -22,16 +22,61 @@ jobs:
       - name: Detect docs-only change
         id: docs
         run: bash scripts/ci_docs_only.sh
+      # A later push of the same tree to dev finds this run by the marker's name.
+      - name: Name the tested tree
+        id: tree
+        continue-on-error: true
+        if: github.event_name == 'pull_request' && steps.docs.outputs.docs-only != 'true'
+        run: |
+          name=$(python3 scripts/ci_reuse_tested_tree.py --marker)
+          echo "$name" > "$RUNNER_TEMP/tested-tree.txt"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Mark the tested tree
+        if: steps.tree.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.tree.outputs.name }}
+          path: ${{ runner.temp }}/tested-tree.txt
+          retention-days: 14
+          overwrite: true
+  # Read-only API access lives in this job alone, which pull requests skip.
+  reuse:
+    name: reuse tested tree
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: read, actions: read }
+    outputs:
+      phases: ${{ steps.reuse.outputs.phases }}
+      kernel: ${{ steps.reuse.outputs.kernel }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Look for a pull-request run of this tree
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: correctness.yml
+          CHECKS: |
+            phases=correctness (x64), correctness (arm64)
+            kernel=kernel K0 checks (x64)
+          CACHE_KEYS: |
+            compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+            compiler-archives-v1-${{ runner.os }}-arm64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+        run: python3 scripts/ci_reuse_tested_tree.py
   units-x64:
     name: units (x64 shard ${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4]
-    needs: changes
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
       arch: x64
       machine: x86_64
       phase: units
@@ -43,10 +88,11 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
-    needs: changes
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
       arch: x64
       machine: x86_64
       phase: corpus
@@ -54,10 +100,11 @@ jobs:
       shard-count: 4
   wasmtime-x64:
     name: Wasmtime (x64)
-    needs: changes
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
       arch: x64
       machine: x86_64
       phase: wasmtime
@@ -67,10 +114,11 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4]
-    needs: changes
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
       arch: arm64
       machine: aarch64
       phase: units
@@ -82,10 +130,11 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
-    needs: changes
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
       arch: arm64
       machine: aarch64
       phase: corpus
@@ -93,10 +142,11 @@ jobs:
       shard-count: 4
   wasmtime-arm64:
     name: Wasmtime (arm64)
-    needs: changes
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
       arch: arm64
       machine: aarch64
       phase: wasmtime
@@ -129,8 +179,8 @@ jobs:
           if [ -n "$changed" ]; then echo code=true; else echo code=false; fi >> "$GITHUB_OUTPUT"
   kernel-k0:
     name: kernel K0 checks (x64)
-    needs: code-changes
-    if: ${{ needs.code-changes.outputs.code == 'true' }}
+    needs: [code-changes, reuse]
+    if: ${{ !cancelled() && needs.code-changes.outputs.code == 'true' && needs.reuse.outputs.kernel != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -159,27 +209,27 @@ jobs:
   correctness-x64:
     name: correctness (x64)
     if: ${{ always() }}
-    needs: [changes, units-x64, corpus-x64, wasmtime-x64]
+    needs: [changes, reuse, units-x64, corpus-x64, wasmtime-x64]
     env:
-      DOCS_ONLY: ${{ needs.changes.outputs.docs-only }}
+      SKIP_PHASES: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        if: env.DOCS_ONLY != 'true'
+        if: env.SKIP_PHASES != 'true'
         with:
           persist-credentials: false
           ref: "${{ github.sha }}"
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        if: env.DOCS_ONLY != 'true'
+        if: env.SKIP_PHASES != 'true'
         with:
           python-version: '3.14.0'
       - name: Install pinned Wasmtime for schedule inspection
-        if: env.DOCS_ONLY != 'true'
+        if: env.SKIP_PHASES != 'true'
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_requirements.txt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        if: env.DOCS_ONLY != 'true'
+        if: env.SKIP_PHASES != 'true'
         with:
           pattern: "correctness-*-x64-${{ github.run_id }}-${{ github.run_attempt }}"
           path: outputs/ci/x64
@@ -190,32 +240,32 @@ jobs:
           test "${{ needs.units-x64.result }}" = success
           test "${{ needs.corpus-x64.result }}" = success
           test "${{ needs.wasmtime-x64.result }}" = success
-          if [[ $DOCS_ONLY == true ]]; then echo "Docs-only pull request; no phase receipts to aggregate."; exit 0; fi
+          if [[ $SKIP_PHASES == true ]]; then echo "Docs-only change, or a tree its pull request already tested (see the job 'reuse tested tree'); no phase receipts to aggregate."; exit 0; fi
           python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 5 --corpus-shards 4
   correctness-arm64:
     name: correctness (arm64)
     if: ${{ always() }}
-    needs: [changes, units-arm64, corpus-arm64, wasmtime-arm64]
+    needs: [changes, reuse, units-arm64, corpus-arm64, wasmtime-arm64]
     env:
-      DOCS_ONLY: ${{ needs.changes.outputs.docs-only }}
+      SKIP_PHASES: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        if: env.DOCS_ONLY != 'true'
+        if: env.SKIP_PHASES != 'true'
         with:
           persist-credentials: false
           ref: "${{ github.sha }}"
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        if: env.DOCS_ONLY != 'true'
+        if: env.SKIP_PHASES != 'true'
         with:
           python-version: '3.14.0'
       - name: Install pinned Wasmtime for schedule inspection
-        if: env.DOCS_ONLY != 'true'
+        if: env.SKIP_PHASES != 'true'
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_requirements.txt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        if: env.DOCS_ONLY != 'true'
+        if: env.SKIP_PHASES != 'true'
         with:
           pattern: "correctness-*-arm64-${{ github.run_id }}-${{ github.run_attempt }}"
           path: outputs/ci/arm64
@@ -226,5 +276,5 @@ jobs:
           test "${{ needs.units-arm64.result }}" = success
           test "${{ needs.corpus-arm64.result }}" = success
           test "${{ needs.wasmtime-arm64.result }}" = success
-          if [[ $DOCS_ONLY == true ]]; then echo "Docs-only pull request; no phase receipts to aggregate."; exit 0; fi
+          if [[ $SKIP_PHASES == true ]]; then echo "Docs-only change, or a tree its pull request already tested (see the job 'reuse tested tree'); no phase receipts to aggregate."; exit 0; fi
           python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 5 --corpus-shards 4

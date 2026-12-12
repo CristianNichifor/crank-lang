@@ -46,7 +46,7 @@ an issue or pull-request template. Any other path, a push to `dev`, a manual
 dispatch or an unexpected checkout writes `false`, and everything runs.
 
 - `compiler correctness`: a small `detect docs-only change` job passes the
-  result to every phase job (`docs-only` input of `correctness-phase.yml`),
+  result to every phase job (`skip` input of `correctness-phase.yml`),
   which then runs no steps. `correctness (x64)` and `correctness (arm64)`
   still require the detection and every phase job to succeed, then skip the
   receipt aggregation.
@@ -55,6 +55,30 @@ dispatch or an unexpected checkout writes `false`, and everything runs.
 
 Workflow-level `paths-ignore` is not used: a required check that never
 reports blocks the merge.
+
+## Pushes to dev reuse the pull request's run
+
+GitHub tests a pull request on the merge commit of its head and base. When dev
+has not moved since, the squash commit has the same git tree, and running the
+checks again proves nothing new. Each pull-request run therefore uploads a
+small marker artifact, `tested-tree-<tree>`, and on a push to `dev` the
+job `reuse tested tree` (`scripts/ci_reuse_tested_tree.py`) looks for it. The
+phases report success without running only when all of this holds:
+
+- the pushed commit is the merge commit of a pull request into `dev`;
+- a run on that pull request's final head carries the marker of the same tree;
+- `correctness (x64)` and `correctness (arm64)` succeeded in that run;
+- `dev` already has the compiler archive caches. Pull requests read only their
+  own caches and those of their base branch, so a full run must fill them.
+
+Otherwise, and on any API error, everything runs. The job log names the reused
+run or the reason. `kernel K0 checks (x64)` is judged on its own, so it runs
+alone when it had not finished at merge time. `benchmark cachegrind` does the
+same with its own marker, which also names the base commit it compared with.
+A docs-only pull request leaves no marker, since it tested nothing.
+
+The job reads pull requests and Actions data; pull requests skip it, so none of
+their jobs gets those permissions.
 
 ## Runner and tool contract
 
@@ -151,7 +175,8 @@ complete module or fixture boundaries and coverage accounting.
 
 ## Permissions and limits
 
-Workflows use `contents: read`, GitHub-hosted runners and checkouts without
+Workflows use `contents: read` (plus the read access of `reuse tested tree`),
+GitHub-hosted runners and checkouts without
 persisted credentials. They do not publish packages or deploy the project.
 External actions remain pinned to full commit SHAs. Correctness CI does not
 restore generated Crank artifacts from previous runs.
