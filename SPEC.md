@@ -1879,6 +1879,10 @@ codec = []
   error, and an accepted program has the same output bytes as without the table.
   An edited table is a new input of the incremental sessions and of the language
   server.
+- `crank fix permissions ENTRY...` writes the table that the programs need today
+  into their `crank.toml`, next to the entry file when there is none, with a line
+  for every library. It never changes an existing table and takes `--check` and
+  `--diff`.
 
 **The check fails closed.** What it cannot follow is refused, never allowed: a
 builtin or a syntax form it has no entry for is E410 under every list. Where it
@@ -1894,14 +1898,14 @@ that passes `T` on.
   that C is used, never what it does.
 - `unsafe`: a wrong pointer can break any rule, this one included. The strong
   promise holds only when no list contains `extern` or `unsafe`.
+- Hard links: two names of one file are two modules, each with the owner that its
+  import gives it.
 - Which file: `files` is yes or no. The token a library receives limits where.
 - Resources and secrets: a library with `[]` can still loop forever, trap, use
   memory or return a secret. A bug in the compiler or in `core:` stays a bug.
 
 ## Experimental direct-Wasm stages 1–5
 
-- Hard links: two names of one file are two modules, each with the owner that its
-  import gives it.
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
 binary emission without Clang. The default remains the full-language C/Clang
 backend. `--release` only leaves out the trap reports: there is no optimizer to

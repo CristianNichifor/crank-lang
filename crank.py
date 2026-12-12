@@ -426,6 +426,9 @@ def main():
             from crank_lang.tooling.source_fixes import fix, list_rules
             if args.list: return list_rules()
             if args.rule is None: p.error("fix needs a rule; crank fix --list shows them")
+            if args.rule == "permissions":
+                from crank_lang.tooling.fix_permissions import fix_permissions
+                return fix_permissions(args.paths, check=args.check, diff=args.diff)
             if args.rule in {"imports", "method-calls"}:
                 if args.diff: p.error(f"the {args.rule} rule has no --diff; use --check")
                 from crank_lang.tooling.fix_imports import fix_imports
