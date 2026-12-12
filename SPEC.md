@@ -1353,8 +1353,11 @@ static message and a newline and exits 1, as `!T` does. The messages of an
 error enum are emitted only when `main` returns it in the hosted profile, the
 program passes it to `error_message` or a `try` bridges it to a string; no
 other program contains any message bytes. Errors do not cross the public C and
-Wasm ABI: an `export fn` of the root module returning `E!T` is E317 on every
-backend.
+Wasm ABI: `crank build` of a root module that exports a function returning `E!T`
+is E317 on every backend, unless a comptime parameter keeps the function out of
+the ABI. `crank check`, `crank test` and `crank run` enter only `main` and the
+tests, so there an exported function that no C or Wasm caller could use (E317,
+E172, B001) is an ordinary internal function.
 
 ## Modules and target contract
 

@@ -1764,6 +1764,9 @@ class Checker:
         self.native_providers = {}
         # Cell element types already reported as E760 where a type was written.
         self.reported_cell_elements = set()
+        # Set to check, test or run a program: only main and its tests are entered, so an
+        # export that no C or Wasm caller could use stays internal instead of an error.
+        self.program_only = False
         self.diagnostics = []
         self.warnings = []
         self.scopes = [{}]
@@ -2539,10 +2542,6 @@ class Checker:
                 if self.ret.name == "error" and self.ret.size:
                     try:
                         self.error_enum(self.ret, n)
-                        if n.kind == "fn" and n.attrs.get("export"):
-                            # The public C and Wasm ABI carries scalars only.
-                            self.diagnostics.append(Fault("E317", f"An exported function cannot return {self.ret}", n.token,
-                                "Errors do not cross the C boundary; export a scalar adapter that catches the error.").diagnostic)
                     except Fault as e: self.diagnostics.append(e.diagnostic); self.ret = Ty("error", self.ret.elem)
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
