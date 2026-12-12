@@ -2424,11 +2424,11 @@ class Checker(ViewTypes):
     def buffer_element_kind(self, element, node=None, site=None):
         """Classify a storable element: copy, owning, dependent (Type parameter) or None.
 
-        Storable types are finite compositions of scalars, bool, concrete fixed arrays,
+        Storable types are finite compositions of scalars, bool, str, concrete fixed arrays,
         ordinary records, enums and Buffer(storable). Height counts child edges: scalars
         and empty records are 0, records/enums add one over their deepest field or payload,
         arrays and Buffer add one over their element. An element above STORAGE_LEVELS is E183.
-        Strings, views, errors, contexts, ByteBuf and recursive nominal types are not storable.
+        Views, errors, contexts, ByteBuf and recursive nominal types are not storable.
         The traversal is iterative, so graph depth never consumes host stack.
         """
         if node is not None and self.capability_type(element):
@@ -2495,8 +2495,8 @@ class Checker(ViewTypes):
                 if node is not None:
                     self.fail("E130", f"{ty.name} is not a generic record or enum", node)
                 return "done", None
-            if ty.name in NUMBERS or ty == BOOL:
-                return "done", ("copy", 0)
+            if ty.name in NUMBERS or ty == BOOL or ty == STRING:
+                return "done", ("copy", 0)  # the bytes of a str are static (SPEC.md): a copy needs no origin
             if ty.name in self.generics:
                 return "done", ("dependent", 0)
             if (ty, binders) in memo:
@@ -3529,9 +3529,9 @@ class Checker(ViewTypes):
         if ty.name in {'slice', 'ref'}: return False
         return owns(ty, self.records) or self.contains_owning_buffer(ty)
     def plain_value(self, ty):
-        # Storable and copy-kind: scalars, Ids, fixed arrays, records and enums of
-        # those. No owner, view, reference, string, error or context is reachable,
-        # so a copy duplicates no ownership and carries no borrow out of the place.
+        # Storable and copy-kind: scalars, str, Ids, fixed arrays, records and enums
+        # of those. No owner, view, reference, error or context is reachable, so a
+        # copy duplicates no ownership and carries no borrow out of the place.
         return self.buffer_element_kind(ty) == 'copy' and not self.owns_value(ty)
     def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
         if ty.name in _SCALAR_NAMES or ty.name in self.generics:

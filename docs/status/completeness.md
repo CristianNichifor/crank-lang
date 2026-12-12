@@ -201,7 +201,7 @@ Other statements about those languages are **(general knowledge)**.
 | Parse an integer from text | no function in `core` | all have it | W7 |
 | Expected-trap test, test filter | E002; no flag | Go, Rust and Zig filter; Rust `should_panic` | W8 |
 | `i8`, `i16`, `u16`; `int.*` on `u8` | E102; E380 | all have them | later |
-| `Buffer(str)` | E108 | all have it | later |
+| `Buffer(str)` | done: `str` is an element type, also inside records and enums | all have it | done |
 | Sort with a comparator | done: `core:sort_by`, with `unstable_owned` for elements that own storage | all have it | done |
 
 ### 6.2 Tasks
@@ -244,7 +244,7 @@ errors can be bound or bridged would break every `!T` caller with E311.
 - Explicit allocators for `buffer` and `clone` (F6): touches every library
   signature, so after W7.
 - The register ABI for `E!T` (T2): performance, after the foundation waves.
-- Release-build trap locations, `Buffer(str)` and a sort comparator.
+- Release-build trap locations.
 
 ### Wave 3
 

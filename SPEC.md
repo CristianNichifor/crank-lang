@@ -314,7 +314,8 @@ parameter, like a number (E360).
 
 `str` bytes are immutable on every backend. A `str` comes only from a literal
 or a runtime failure message that is itself a literal; no operation builds a
-`str` from runtime bytes. Native and Clang Wasm emit C string literals, Direct
+`str` from runtime bytes, and none may be added: storing a `str` in an element
+relies on it. Native and Clang Wasm emit C string literals, Direct
 Wasm interns them in its static string pool, and the interpreter keeps an
 immutable string whose views are copies. Every write route through `view(s)` or
 `bytes(s)` is rejected: indexed assignment and `mut` arguments, foreign
@@ -368,13 +369,14 @@ agree on every result and trap.
 
 ## Ownership
 
-Copyable `Buffer(T)` storage admits numeric scalars, bool,
+Copyable `Buffer(T)` storage admits numeric scalars, bool, `str`,
 fixed arrays, ordinary records and copyable enums recursively containing only these types.
-Strings, slices, errors, contexts, unresolved generic types and owning
+A `str` is stored like a number: its bytes are static, so the copy borrows nothing.
+Slices, errors, contexts, unresolved generic types and owning
 elements are excluded from this copyable subset, including inside zero-length arrays.
 Reserved buffers admit finite compositions of these scalar types, fixed arrays,
 ordinary records, enums and nested `Buffer` elements, including owning enum payloads
-and buffers of buffers. Strings, views, error unions, contexts, ByteBuf and recursive
+and buffers of buffers. Views, error unions, contexts, ByteBuf and recursive
 nominal types remain excluded from element storage. Fixed arrays, records and enums
 containing buffers are owners too. Plain values copy; owners move. A transfer of a named
 owner requires `move name`; freshly constructed owning values transfer directly.
@@ -770,13 +772,14 @@ A plain value may be copied out of a borrowed place: a `ref` parameter or
 local, a place projected from one (`r.field`, `r[i]`, `r[id]` for a
 `ref Slab(T)`), or a read-only alias. A type is plain when the storage
 classifier (`buffer_element_kind`) gives it kind copy and the ownership
-predicate (`owns_value`) is false: a numeric scalar, bool, `Id(T)`, or a fixed
+predicate (`owns_value`) is false: a numeric scalar, bool, `str`, `Id(T)`, or a fixed
 array, record or enum built only from plain types. The definition is closed, so
 a plain value reaches no `Buffer`, `Slab`, `ByteBuf`, arena or allocator, no
-view or reference, no `str`, error union or context. The copy is sound for two
+view or reference, no error union or context. The copy is sound for two
 reasons. No ownership is duplicated: a plain value holds no owner, so the copy
 acquires no destruction obligation and the borrowed place keeps every one it
-had. No borrow escapes: a plain value holds no view or reference, so the copy
+had. No borrow escapes: a plain value holds no view or reference, and a `str`
+only points at static bytes, so the copy
 has independent value semantics, carries no root of the borrowed place and may
 be mutated, stored or returned without reaching it. An `Id(T)` copied this way
 is a number with a type, not a pointer; indexing with it is checked unless the
