@@ -182,15 +182,37 @@ the element of an active `for mut item in p.left`). Places under an element
 alias compare at the innermost alias both share, so `add(mut pair.count,
 pair.left[0])` and `swap(mut item, mut p.count)` are admitted. Paths are tracked only for
 the call's own arguments: a call nested inside an argument sees each outer
-root whole. An argument that reaches the whole root (`p`,
-`read(p)`), the same or a prefix path, or an index operand that reads the
-root (`p.left[p.count]`) still overlaps: E112 in the checker, E172 in the
-origin checker.
+root whole. An argument that reaches the whole root (`p`), the same or a
+prefix path overlaps, unless it is a settled read (below): E112 in the
+checker, E172 in the origin checker.
+
+A `mut` argument is only an address until the callee starts. Arguments are
+evaluated left to right, so the place, its index operands and its bounds check
+come first, and then every later argument still sees the old value. A later
+argument may therefore read the lent root when it is a settled read:
+`buffer_push(mut xs, xs.len)`, `take(mut r, r.end)`,
+`add(mut xs[1], sum(view(xs)))`. All of these must hold:
+
+- its value and its parameter are a plain number or `bool`, passed by value.
+  Views, `ref` parameters, records, arrays and closure captures of the root
+  stay in use during the call and are refused;
+- evaluating it only reads the root. It has no `mut` or `move` of the root,
+  and no call that could change it through a `using` context;
+- it is made of names, literals, fields, indexing, operators, casts, `try`,
+  `catch` with a plain fallback, and direct calls. Raw pointer operations,
+  foreign calls and calls of function values are refused.
+
+`Checker.mark_settled_read` decides this for both checkers, so they agree. A
+type parameter is not a plain number inside a generic body (E112); a buffer
+intrinsic there is judged for each instance (E172). The order counts: a `mut`
+argument after a read of its root (`take(r.end, mut r)`) still overlaps. For
+every refused argument, bind the value with `let` before the call.
 
 Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
 the call shares its root, except at a field path that diverges from the `mut`
-argument's (disjoint field borrows above) (E112, `Checker.call` in `frontend.py`, including roots
+argument's (disjoint field borrows above) or as a settled read, which is over
+before the callee starts (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,

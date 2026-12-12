@@ -1,0 +1,9 @@
+// expect: E172
+fn cell(a: mut i32, b: i32) { a += b }
+fn main() -> !void {
+    mut xs = try buffer_fill(3, 1)
+    let seen = view(xs)
+    cell(mut xs[2], xs[0])
+    print(seen[0])
+    return
+}

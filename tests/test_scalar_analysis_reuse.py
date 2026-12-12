@@ -178,7 +178,7 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
 
                 mutable_good = path.read_text()
                 path.write_text(mutable_good.replace(
-                    'bump(i32,mut y,1)', 'bump(i32,mut y,y)'))
+                    'bump(i32,mut y,1)', 'bump(i32,mut y,bump(i32,mut y,1))'))
                 good_entries = session._entries
                 def diagnostic(compile):
                     try:

@@ -32,6 +32,8 @@ class Origins:
                           if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
                           or fallible_view(fn.attrs["return"]) or self.view_record(fn.attrs["return"])}
         self.enforce = False
+        # Lent roots the argument being checked may read (Checker.mark_settled_read).
+        self.settled = frozenset()
         self.views = {}
         self.live = set()
         self.forced_loans = set()
@@ -205,8 +207,10 @@ class Origins:
 
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
-        if self.enforce and (roots & exclusive) - self.excused(roots & exclusive, node):
-            self.fail("E172", "Read overlaps an exclusive argument or active mutation", node)
+        overlap = (roots & exclusive) - self.settled
+        if self.enforce and overlap - self.excused(overlap, node):
+            self.fail("E172", "Read overlaps an exclusive argument or active mutation", node,
+                      "Bind the value with let before the call.")
 
     def write_path(self, node):
         # The binding and field path a write reaches: a field place, or the
@@ -328,6 +332,7 @@ class Origins:
         # a nested call sees every outer root as whole.
         outer_partial, outer_held_partial = self.partial, self.held_partial
         self.partial, self.held_partial = {}, {}
+        outer_settled = self.settled
         actual_origins = []
         for index, argument in enumerate(arguments):
             if index == TYPE_OPERAND_POSITIONS.get(name):
@@ -343,7 +348,12 @@ class Origins:
                 seen_held, seen_writes = (held - span_held) | borrowed, (writes - span_writes) | exclusive
             else:
                 seen_held, seen_writes = held, writes
+            if argument.attrs.get("settled_read"):
+                # Nothing is written through the earlier mut arguments before
+                # the callee starts; check_write still refuses any write here.
+                self.settled = outer_settled | (writes - exclusive)
             roots = self.expression(actual, seen_held, seen_writes)
+            self.settled = outer_settled
             actual_origins.append(roots)
             if mutable:
                 self.require_writable_redirect(actual)

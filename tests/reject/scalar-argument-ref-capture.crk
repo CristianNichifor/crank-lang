@@ -1,0 +1,7 @@
+// expect: E112
+// A ref capture of a number is passed as its value, so the callee must not write the variable.
+fn bump(n: mut i32, f: ref fn() -> i32) { n = 5 n = f() }
+fn main() {
+    mut n: i32 = 1
+    bump(mut n, fn [ref n]() -> i32 { return n + 1 })
+}

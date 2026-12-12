@@ -1,0 +1,15 @@
+// expect: E112
+fn bump(total: mut i64, n: i64) -> !i64 {
+    total += n
+    return n
+}
+fn spawned() -> !i64 {
+    mut total: i64 = 3
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, bump(mut total, total + 1)
+        let b = try spawn tasks, bump(mut total, try bump(mut total, 1))
+        let c = try spawn tasks, bump(mut total, total)
+    }
+    return total
+}
+fn main() { print(spawned() catch -1) }

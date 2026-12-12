@@ -76,7 +76,9 @@ class FieldBorrowTests(unittest.TestCase):
                           'for mut item in p.left { try buffer_push(mut p.right, item) }',
                           'for mut item in p.left { add(mut p.count, item) }',
                           'sum_into(p.left, mut p.count)',
-                          'for mut item in p.left { swap(mut item, mut p.count) }']:
+                          'for mut item in p.left { swap(mut item, mut p.count) }',
+                          'add(mut p.count, p.count)', 'add(mut p.count, p.left[p.count as usize])',
+                          'try buffer_push(mut p.right, p.right[0])']:
             with self.subTest(statement=statement):
                 self.compile('fn add(total: mut i32, by: i32) { total += by }\n'
                              'fn sum_into(xs: []i32, total: mut i32) { for x in xs { total += x } }\n'
@@ -84,11 +86,13 @@ class FieldBorrowTests(unittest.TestCase):
 
     def test_call_arguments_with_overlapping_paths_are_rejected(self):
         start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
-        for statement in ['add(mut p.count, p.count)', 'add(mut p.count, p.left[p.count])',
-                          'try buffer_push(mut p.right, p.right[0])',
+        for statement in ['show(mut p.count, p.count)', 'add(mut p.count, p.left[next(mut p)])',
+                          'try buffer_push(mut p.right, buffer_pop(mut p.right) catch 0)',
                           'for mut item in p.left { try buffer_push(mut p.left, item) }']:
             with self.subTest(statement=statement):
-                self.rejected('fn add(total: mut i32, by: i32) { total += by }\n' + start + statement + ' return }\n',
+                self.rejected('fn add(total: mut i32, by: i32) { total += by }\n'
+                              'fn show(total: mut i32, by: ref i32) { total += by }\n'
+                              'fn next(p: mut Pair) -> usize { p.count += 1 return 0 }\n' + start + statement + ' return }\n',
                               ('E112', 'E172'))
 
     def test_iteration_through_element_aliases_blocks_only_the_walked_path(self):
@@ -97,13 +101,14 @@ class FieldBorrowTests(unittest.TestCase):
         for body in ['for pair in h.items { h.tag += pair.count }',
                      'for mut pair in h.items { for mut x in pair.left { x += pair.count + h.tag } }',
                      'for mut pair in h.items { for mut x in pair.left { pair.count += x } }',
-                     'for mut pair in h.items { reset_count(mut pair.count, pair.left[0]) }']:
+                     'for mut pair in h.items { reset_count(mut pair.count, pair.left[0]) }',
+                     'for mut pair in h.items { reset_count(mut pair.count, pair.count) }']:
             with self.subTest(body=body):
                 self.compile(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> !void {{ return }}\n')
         for body in ['for pair in h.items { h.tag += pair.count\n reset(mut h) }',
                      'for mut pair in h.items { for mut x in pair.left { x += pair.left[0] } }',
                      'for mut pair in h.items { for mut x in pair.left { x += h.items[0].count } }',
-                     'for mut pair in h.items { reset_count(mut pair.count, pair.count) }']:
+                     'for mut pair in h.items { reset_count(mut pair.count, h.items[0].count) }']:
             with self.subTest(body=body):
                 self.rejected(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> !void {{ return }}\n',
                               ('E112', 'E172'))

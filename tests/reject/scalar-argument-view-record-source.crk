@@ -1,0 +1,9 @@
+// expect: E112
+type Writer { out: mut []u8, at: usize }
+fn put(w: mut Writer, b: u8) { w.out[w.at] = b }
+fn hit(out: mut []u8) -> u8 { out[0] = 1 return 2 }
+fn run(out: mut []u8) {
+    mut w = Writer { out: out, at: 0 }
+    put(mut w, hit(mut out))
+}
+fn main() {}

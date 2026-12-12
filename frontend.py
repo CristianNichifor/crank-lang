@@ -345,6 +345,11 @@ TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
 NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
 NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
+# What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
+SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
+SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
+    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
+}
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
@@ -4314,9 +4319,11 @@ class Checker:
                 return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_type(expected, self.expr(argument), argument)
+            self.mark_settled_read(argument, expected, self.shared_roots(place))
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 if name == "buffer_replace":
                     self.expect_type(ty.elem, self.expr(args[2]), args[2])
+                    self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))
                 return ty.elem
             return Ty("error", VOID)
         if name == "clone":
@@ -4575,11 +4582,10 @@ class Checker:
                 self.fail("E112", "A mutable context field cannot also be accessed through a using capability in the same call", arg)
             root = self.root(actual)
             # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
-            roots = self.read_roots(actual)
-            # A view-carrying record shares the roots of the parameters it borrows from.
-            for r in list(roots):
-                binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
-                if binding is not None: roots |= binding.view_sources
+            roots = self.shared_roots(actual)
+            lent = {r for r, _, was_mut, _ in accesses if was_mut}
+            settled = (not explicit and not readonly and not fn.attrs.get("foreign")
+                       and self.mark_settled_read(arg, want, lent))
             path = self.argument_field_path(actual)
             if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
@@ -4587,13 +4593,15 @@ class Checker:
                 here = bounds if bounds and r == bounds[0] else None
                 own = path if r == root else ()
                 for old, old_path, was_mut, span in accesses:
-                    if old != r or not (explicit or was_mut): continue
+                    if old != r or settled or not (explicit or was_mut): continue
                     if self.paths_disjoint(own, old_path): continue
                     if here and span and disjoint_spans(here, span):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
-                    self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
+                    self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg,
+                              "Make an explicit value copy before the call." if explicit and was_mut
+                              else "Bind the value with let before the call.")
             if bounds: arg.attrs["subslice_span"] = True
             accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
         if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
@@ -4783,6 +4791,7 @@ class Checker:
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(argument, readonly_slice=True), argument)
             else:
                 self.expect_type(usize, self.expr(argument), argument)
+                self.mark_settled_read(argument, usize, self.shared_roots(place))
             return Ty("error", VOID)
         readonly = name in BYTEBUF_INSPECTION_INTRINSICS
         self.expect_type(BYTEBUF, self.expr(target, projection_base=readonly), target)
@@ -4803,6 +4812,53 @@ class Checker:
             return False
         start, end = n.children[1], n.children[2]
         return (base, start, end) if stable(start) and stable(end) else None
+    def shared_roots(self, n):
+        """read_roots, and for a view-carrying record the roots it borrows from."""
+        roots = self.read_roots(n)
+        for r in list(roots):
+            binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
+            if binding is not None: roots |= binding.view_sources
+        return roots
+    def mark_settled_read(self, argument, want, lent):
+        """Whether a call argument may read the roots that earlier arguments lend as mut.
+
+        A mut argument is only an address until the callee starts, and arguments
+        are evaluated left to right. So the read is sound when nothing of its
+        value can point into those roots (a plain number or bool) and evaluating
+        it cannot move or change them, which could leave the address stale. Forms
+        not listed here are refused. A closure capture is refused too: it stands
+        for the place, whose write during the call would go unseen. The mark
+        tells the origin checker, which still refuses every write of a lent root."""
+        if argument.attrs.get("capture"): return False
+        for ty in (want, argument.attrs.get("resolved")):
+            if ty is None or ty.elem is not None or ty.name not in NUMBERS and ty != BOOL: return False
+        if not lent & self.mentioned_roots(argument): return False
+        pending = [argument]
+        while pending:
+            n = pending.pop()
+            if "comptime_type" in n.attrs: continue
+            if n.kind not in SETTLED_READ_KINDS or any(key.startswith(("raw_", "c_", "volatile_")) for key in n.attrs): return False
+            if n.kind == "prefix" and n.value not in {"-", "!", "try"} and lent & self.mentioned_roots(n.children[0]): return False
+            if n.kind != "call":
+                pending.extend(n.children)
+                continue
+            callee = n.children[0]
+            if n.attrs.get("indirect") or callee.kind != "name": return False
+            fn = self.functions.get(callee.value)
+            if fn is None:
+                if callee.value not in SETTLED_READ_INTRINSICS: return False
+            elif fn.attrs.get("foreign") or "context" in lent and fn.attrs["using"]: return False
+            pending.extend(n.children[1:])
+        argument.attrs["settled_read"] = True
+        return True
+    def mentioned_roots(self, n):
+        """shared_roots of every name in n, index operands included."""
+        roots, pending = set(), [n]
+        while pending:
+            item = pending.pop()
+            if item.kind == "name": roots |= self.shared_roots(item)
+            pending.extend(item.children)
+        return roots
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}

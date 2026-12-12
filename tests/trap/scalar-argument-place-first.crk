@@ -1,0 +1,9 @@
+// expect: R004
+// The mut place is settled before the next argument, so its bounds trap comes before the division.
+fn cell(a: mut i32, b: i32) { a += b }
+
+fn main() {
+    mut xs = [2]i32 { 0, 2 }
+    let at = xs[1] as usize
+    cell(mut xs[at], xs[1] / xs[0])
+}

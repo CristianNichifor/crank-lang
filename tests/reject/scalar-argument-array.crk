@@ -1,0 +1,6 @@
+// expect: E112
+fn put(to: mut [2]i32, from: [2]i32) { to[0] = from[1] to[1] = from[0] }
+fn main() {
+    mut xs = [2]i32 { 1, 2 }
+    put(mut xs, xs)
+}

@@ -1,0 +1,8 @@
+// expect: E112
+context Counter { n: mut i32 }
+fn cell(a: mut i32, b: i32) { a += b }
+fn next(x: i32) -> i32 using Counter { context.n += 1 return x }
+fn run() using Counter { cell(mut context.n, next(context.n)) }
+fn main() {
+    with Counter = Counter { n: 1 } { run() }
+}
