@@ -2557,6 +2557,10 @@ class CBackend(NativeBoundsFacts):
             header = "#define _DEFAULT_SOURCE 1\n" + header + "\n" + (Path(__file__).parents[3] / "runtime/c/c_dir_runtime.h").read_text()
         if uses_os_host(bodies):
             header += OS_HOST_C
+        structs = ""
+        if self.c_records:
+            from crank_lang.frontend.c_interop import c_struct_definitions
+            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
@@ -2572,10 +2576,9 @@ class CBackend(NativeBoundsFacts):
                 parameter_text = ", ".join(parameters) or "void"
                 from crank_lang.frontend.c_interop import foreign_c_type
                 prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});"
-            if self.c_records:
-                from crank_lang.frontend.c_interop import c_struct_definitions
-                header += "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
-            header += "\n".join(prototypes.values()) + "\n"
+            header += structs + "\n".join(prototypes.values()) + "\n"
+        elif structs:
+            header += "\n#include <stdint.h>\n" + structs
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         tables = self.static_table_definitions()
