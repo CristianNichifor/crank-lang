@@ -1,3 +1,4 @@
+// expect: R005
 fn main() {
     let count: u32 = 32
     print(int.rotate_left(1 as u32, count))
