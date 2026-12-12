@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from tools.checks.conformance import checked
-from crank_lang.frontend.frontend import Fault, byte_literal, compile_source, lex
+from crank_lang.frontend.frontend import Fault, Parser, byte_literal, compile_source, lex
 from crank_lang.tooling.source_formatter import format_source
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,12 +54,13 @@ class ByteLiteralTests(SameCode):
             self.assertEqual(diagnostics, [])
             self.assertEqual([t.kind for t in tokens], ["number", "eof"])
             self.assertEqual(byte_literal(tokens[0].text), value)
-        for text, value in (("\\n", 10), ("\\r", 13), ("\\t", 9), ("\\0", 0), ("\\\\", 92), ("\\'", 39)):
+        for text, value in (("\\n", 10), ("\\r", 13), ("\\t", 9), ("\\0", 0), ("\\\\", 92), ("\\'", 39),
+                            *((f"\\x{value:02x}", value) for value in range(256)), ("\\xfF", 255)):
             self.assertEqual(lex(f"'{text}'")[1], [])
             self.assertEqual(byte_literal(f"'{text}'"), value)
 
     def test_one_diagnostic_for_a_malformed_literal(self):
-        for text in ("'é'", "'ab'", "''", "'\\x41'", "'\t'"):
+        for text in ("'é'", "'ab'", "''", "'\\x4'", "'\\x4g'", "'\\x414'", "'\\X41'", "'\t'"):
             diagnostics = lex(f"let x = {text}")[1]
             self.assertEqual([d.code for d in diagnostics], ["E001"], text)
             self.assertIn("string in double quotes", diagnostics[0].hint)
@@ -90,6 +91,34 @@ class ByteLiteralTests(SameCode):
     @unittest.skipUnless(TOOLS, "needs clang and node")
     def test_fixture_on_four_backends(self):
         self.assert_four_backends(ROOT / "tests/pass/byte-literals.crk", 2)
+
+
+class ByteEscapeTests(SameCode):
+    def text(self, literal):
+        try: return Parser(literal).expr().value
+        except Fault as fault: return fault.diagnostic.code
+
+    def test_bytes_of_a_string(self):
+        for literal, text in ((r'"\x41"', "A"), (r'"\x00\x7f"', "\0\x7f"), (r'"a\xc3\xA9b"', "aéb"), (r'"\xf0\x9f\x99\x82"', "🙂"),
+                              (r'"\\x41"', r"\x41"), (r'"\\\x41\n\""', '\\A\n"'), (r'"\u00e9\x21"', "é!"),
+                              (r'"\ud83d\ude42\x21"', "🙂!")):
+            self.assertEqual(self.text(literal), text, literal)
+
+    def test_a_string_stays_valid_utf8(self):
+        for literal in (r'"\xff"', r'"\xc3"', r'"\xc3("', r'"\x80"', r'"\xc0\x80"', r'"\xed\xa0\x80"', r'"\xf4\x90\x80\x80"', r'"\xe9é"',
+                        r'"\x4"', r'"\xg1"', r'"\x"', r'"\X41"', r'"\q\x41"', r'"\ud83d\x41"'):
+            self.assertEqual(self.text(literal), "E001", literal)
+        diagnostics = compile_source(r'fn main() { print("ok \xff") }')[3]
+        self.assertIn(r"byte 3 is \xff", diagnostics[0].message)
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_same_code_as_the_characters(self):
+        short = "fn main() {\n    let mark: u8 = '\\x1b'\n    print(mark, \"\\x1b[1m\\xc3\\xa9\")\n}\n"
+        self.assert_same_code(short, short.replace("'\\x1b'", "000027").replace("\\x1b", "\\u001b").replace("\\xc3\\xa9", "é"))
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_fixture_on_four_backends(self):
+        self.assert_four_backends(ROOT / "tests/pass/byte-escapes.crk", 3)
 
 
 class OpenConstructorTests(SameCode):

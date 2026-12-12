@@ -655,7 +655,7 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\'])')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
@@ -688,13 +688,37 @@ _BYTE_ESCAPES = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92, "'": 39}
 def byte_literal(text):
     """The value of a byte literal such as 'a', or None for any other number."""
     if text[0] != "'": return None
-    return _BYTE_ESCAPES[text[2]] if text[1] == "\\" else ord(text[1])
+    if text[1] != "\\": return ord(text[1])
+    return int(text[3:5], 16) if text[2] == "x" else _BYTE_ESCAPES[text[2]]
+
+
+# "\\x" is a backslash and an x, so every escape is read whole.
+_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|((?:\\[^x]|[^\\])+)')
+
+
+def _string_value(t):
+    r"""The text of a string token: JSON escapes, and \xNN for one byte of its UTF-8."""
+    import json
+    if "\\x" not in t.text: return json.loads(t.text)
+    parts, at, body = [], 0, t.text[1:-1]
+    while at < len(body):
+        part = _STRING_PARTS.match(body, at)
+        if part is None:
+            raise Fault("E001", "Invalid string escape", t, "Write two hexadecimal digits after \\x, as in \\x1b.")
+        byte, text = part.groups()
+        parts.append(bytes([int(byte, 16)]) if byte else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
+        at = part.end()
+    data = b"".join(parts)
+    try: return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Fault("E001", f"The string is not valid UTF-8: byte {error.start} is \\x{data[error.start]:02x}", t,
+                    "A str always holds UTF-8. Write the character itself, or an array of bytes: [2]u8 { '\\xc3', '\\xa9' }.") from None
 
 
 def _unexpected(t):
     if t.text[0] != "'": return Diagnostic("E001", f"Unexpected character {t.text!r}", t)
     return Diagnostic("E001", f"{t.text} is not a byte literal", t,
-                      "Write one printable ASCII character, or \\n \\r \\t \\0 \\\\ \\', between single quotes; "
+                      "Write one printable ASCII character, or \\n \\r \\t \\0 \\\\ \\' \\xNN, between single quotes; "
                       "write other text as a string in double quotes.")
 
 
@@ -1870,8 +1894,7 @@ class Parser:
         elif kind == "number":
             n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
         elif kind == "string":
-            import json
-            try: value = json.loads(t.text)
+            try: value = _string_value(t)
             except ValueError: raise Fault("E001", "Invalid string escape", t)
             if any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
             n = Node("literal", t, value)
