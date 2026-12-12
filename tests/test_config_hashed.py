@@ -234,7 +234,7 @@ class HashedConfigTests(unittest.TestCase):
         # never be reported as duplicate-key. Read the parse body directly.
         source = (ROOT / 'core/config_hashed.crk').read_text()
         body = source[source.index('export fn parse'):]
-        self.assertEqual(body.count('add(usize, mut index'), 1)
+        self.assertEqual(body.count('add(mut index'), 1)
         self.assertIn('if added == duplicate_key() {', body)
         self.assertIn('try added', body)
         self.assertNotIn('added catch', body)

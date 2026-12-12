@@ -162,8 +162,10 @@ class GenericInferenceTests(unittest.TestCase):
                 self.assertEqual(got, want)
             stripped += strip.stripped
             programs += bool(strip.stripped)
-        self.assertGreater(stripped, 100)
-        self.assertGreater(programs, 10)
+        # Only the fixtures for the explicit form still spell the arguments out;
+        # crank fix type-arguments proved the rest when it removed theirs.
+        self.assertGreater(stripped, 20)
+        self.assertGreaterEqual(programs, 5)
 
     def test_rules(self):
         box = 'type Box(comptime U:Type) { value:U }\n'
