@@ -437,7 +437,7 @@ class ModuleLoader:
             return
         raise ValueError("Syntax identity has declarations absent from the parsed program")
 
-    def _resolve_traits(self, program, index, entry, decls, renamed, imported, mapping, public, builtin_module=None):
+    def _resolve_traits(self, program, index, entry, decls, renamed, imported, mapping, public, qualified, builtin_module=None):
         """Give traits and impls declaration identity, as symbols have.
 
         A trait is m{index}__Name; impl tags, bounds and call scopes carry
@@ -454,6 +454,10 @@ class ModuleLoader:
         mapping.update(ids)
         scope = {name: trait for name, trait in mapping.items() if trait in self.trait_table}
         def resolve(name, token):
+            if "." in name and name not in scope:
+                # A trait named through its module is in scope here, as a selected one is.
+                trait = qualified(*name.split(".", 1), token)
+                if trait in self.trait_table: scope[name] = trait
             if name not in scope: self.error("E220", f"Unknown trait {name}", token)
             return scope[name]
         for n in program.children:
@@ -670,7 +674,7 @@ class ModuleLoader:
             for key in ("params", "type_params", "body", "else", "arms"):
                 for c in n.attrs.get(key, []): bind_namespace_members(c)
             for c in n.attrs.get("fields", {}).values(): bind_namespace_members(c)
-        trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public,
+        trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public, qualified,
                                                          builtin_module_name(path))
         trait_ids = tuple(sorted(trait_scope.values()))
         # for-in over a user type resolves the Iter trait this module can see.

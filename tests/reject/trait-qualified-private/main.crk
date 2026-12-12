@@ -1,0 +1,5 @@
+// expect: E204
+import "project:lib"
+
+fn f(comptime T: Type, value: ref T) -> i32 where T: lib.Hidden { return 1 }
+fn main() {}

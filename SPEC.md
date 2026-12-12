@@ -2173,10 +2173,12 @@ direct calls.
 
 Traits are module symbols: `export trait` makes one importable, and a trait is
 identified by its declaration, not its spelling, so two modules may each declare
-a trait of the same name. An impl names a trait its module declares or imports
-(E220 otherwise) and is checked against that trait's resolved signature. A
-method is callable where its trait is in scope: declared or imported by the
-calling module. Impls themselves are global and are never imported.
+a trait of the same name. An impl, a bound or a supertrait names a trait that its
+module declares or selects, or one through its module's namespace:
+`where T: parse.Parse`, `impl shapes.Area for Square` (E220 for an unknown
+trait, E204 for one that is not exported). An impl is checked against that
+trait's resolved signature. A method is callable where its trait is in scope:
+declared, imported or named through its namespace by the calling module. Impls themselves are global and are never imported.
 
 Coherence: a program has at most one impl per `(trait, type)`, both resolved to
 their declarations (E226). Orphan rule: an impl lives in the module that

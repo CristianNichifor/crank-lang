@@ -1,0 +1,5 @@
+// expect: E227
+import "project:lib"
+
+impl lib.Shown for i64 { fn shown(self: ref Self) -> i32 { return 1 } }
+fn main() {}
