@@ -526,7 +526,9 @@ arithmetic, folded by the compiler with checked semantics, so a constant never
 fails at run time and emits no initialiser code. A reference reads as a literal
 of that value with the declared type `T` (so `let x = BIG` has type `T`, and
 a use where another type is expected is E103), and an integer constant,
-local or imported, is usable as an array length. Constants and aliases are private to their module
+local or imported, is usable as an array length. A minus and its
+literal are one number, so the lowest value of a type is a constant
+(`const M: i32 = -2147483648`). Constants and aliases are private to their module
 unless declared with `export`; an importer names them in a selective import
 or reads them through the module's namespace (`limits.MAX`, also as an array
 length: `[limits.MAX]u8`; `limits.Row` for an alias), like any other export.
@@ -1990,7 +1992,7 @@ like every C form; the types keep the bare spellings already in the tree.
 
 - `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
   declaration order, C padding, never reordered. Fields are C scalars (not
-  `usize`/`isize`), fixed arrays, other C-layout records, pointers and `CFn`.
+  `usize`), fixed arrays, other C-layout records, pointers and `CFn`.
   `module.imports.h` carries the `struct` with `_Static_assert` on size,
   alignment and every offset. Fields have their declared names, so C code
   reads `p.x`; each shares an anonymous union with the backend spelling

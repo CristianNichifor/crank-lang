@@ -1,8 +1,9 @@
 # Small integers: `i8`, `i16`, `u16` (design)
 
-Status: design only, 2026-12-12. Line numbers refer to 99758001. This refines
+Status: accepted 2026-12-12 with the decisions of section 8; slice 0 is built.
+Line numbers refer to 99758001. This refines
 slices N2 and N4 of docs/design/numerics-design.md (rules W1 to W5, C3) and checklist item
-F11 of docs/status/completeness.md; where the two differ, section 8 asks the owner.
+F11 of docs/status/completeness.md; where the two differ, section 8 decides.
 
 **probe** means a small program run with the compiler at 99758001. **prototype**
 means the same compiler in a scratch copy with the three types added to the
@@ -206,7 +207,7 @@ debug data was stripped: the new typedefs and layout asserts move line numbers.
 - **`u32`**: no gap found. Bare `wrapping_mul` refuses it, `int.wrapping_mul` does not.
 - **`f32` and `f64`**: `f32_to_bits` has no inverse, so a float cannot be built from
   bytes. That belongs to slice N3 of docs/design/numerics-design.md.
-- **`isize`**: named in five lists but not a type. See question 1.
+- **`isize`**: named in five lists but not a type. Dropped, decision 1.
 
 ## 7. Slices, in build order
 
@@ -229,22 +230,21 @@ type. Direct Wasm must stay at or below `i32`, native within 1% of `u8`.
 without promotion to `int`. Zig widens silently; Crank does not. Rust's `as` cuts
 bits silently, which is why cutting has its own name here.
 
-## 8. Questions for the owner
+## 8. Decisions (2026-12-12)
 
-1. **`isize`?** *Recommended: no.* A signed count is `i64`, and `usize` is 64 bits on
-   every target, so `isize` would be a second name for `i64`. Drop it from the five
-   lists; `ptr.size_of(isize)` then becomes an error.
-2. **`int.truncate` in this work?** *Recommended: yes, slice 2.* Without it every
-   cut to 16 bits is a mask, a cast and, on Direct Wasm, a dead check.
-3. **Generic byte access, or `load_u16_le` next to the two existing names?**
-   *Recommended: generic (S9).* Four names cover six types instead of
-   24 names. The two old names stay, undeprecated.
-4. **Check narrow results coming back from C?** docs/design/numerics-design.md W5 asks for a
-   range check. *Recommended: no check.* Calls go through a C prototype, and Clang
-   extends the result itself (probe, x86-64: `movzwl %ax, %eax` after the call), so
-   a check could never fail.
-5. **Byte-identical output in slice 1?** New typedefs change the debug line numbers
-   of every program. *Recommended: emit a typedef and its assert only for types the
-   program uses*, so that programs without small integers keep the same bytes.
-6. **Packed records later?** *Recommended: no, until a C header needs one.* S9
-   covers files and network data, and an imported C record can be copied in C.
+1. **No `isize`.** A signed count is `i64`, and `usize` is 64 bits on every target,
+   so `isize` would be a second name for `i64`. It is dropped from the five lists;
+   `ptr.size_of(isize)` is an error.
+2. **`int.truncate` is part of this work**, in slice 2. Without it every cut to
+   16 bits is a mask, a cast and, on Direct Wasm, a dead check.
+3. **Byte access is generic (S9)**, not one name per type. Four names cover six
+   types instead of 24 names. `load_u32_le` and `load_u64_le` stay, undeprecated.
+4. **No range check on narrow results coming back from C**, unlike W5 of
+   docs/design/numerics-design.md. Calls go through a C prototype, and Clang extends
+   the result itself (probe, x86-64: `movzwl %ax, %eax` after the call), so a check
+   could never fail.
+5. **Output stays byte-identical in slice 1 for programs without small integers**:
+   a typedef and its assert are emitted only for types the program uses, since new
+   typedefs would change the debug line numbers of every program.
+6. **No packed records** until a C header needs one. S9 covers files and network
+   data, and an imported C record can be copied in C.

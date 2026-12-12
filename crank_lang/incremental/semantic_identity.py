@@ -12,9 +12,14 @@ import json
 from pathlib import Path
 
 from crank_lang.frontend.frontend import Ty, lex
+from crank_lang.integer_types import LANGUAGE_INTEGERS
 
 FORMAT = 'unified.syntax-identities.v1'
 _DECLARATIONS = frozenset({'fn', 'foreign_allocator', 'type', 'context', 'enum', 'test'})
+# Types the compiler defines; any other name needs the identity of its declaration.
+_BUILTIN_TYPES = LANGUAGE_INTEGERS | {
+    'array', 'error', 'ref', 'buffer', 'slice', 'f32', 'f64', 'bool', 'str', 'void', 'Type', 'ByteBuf',
+    'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator', 'IO'}
 
 
 def _hash(value):
@@ -149,11 +154,7 @@ def canonical_substitution(value, data=None, *, _depth=0):
                           for argument in value.args)
         if any(argument is None for argument in arguments):
             return None
-        if value.args or value.name not in {
-                'array', 'error', 'ref', 'buffer', 'slice', 'i32', 'i64', 'u8',
-                'u32', 'u64', 'usize', 'f32', 'f64', 'bool', 'str', 'void',
-                'Type', 'ByteBuf', 'Arena', 'NativeAllocator', 'Allocator',
-                'SystemAllocator', 'IO'}:
+        if value.args or value.name not in _BUILTIN_TYPES:
             declaration = data.declarations.get(value.name) if data is not None else None
             source_id = (declaration.attrs.get('source_declaration_id')
                          if declaration is not None else None)

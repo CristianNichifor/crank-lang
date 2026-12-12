@@ -6,6 +6,7 @@ nullable forms are NullablePtr/NullableMutPtr and a C function pointer is
 CFn(fn(A..) -> R). Everything here is native-only (E212 elsewhere).
 """
 from crank_lang.frontend.frontend import Fault, Node, Ty, VOID, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
+from crank_lang.integer_types import C_CALL_INTEGERS, FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 
 NON_NULL_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
 NULLABLE_POINTER_TYPES = frozenset(("NullablePtr", "NullableMutPtr"))
@@ -20,10 +21,9 @@ C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "point
 # Operations folded into a cast node that the backend lowers to one C expression.
 C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")
 _UNSAFE_OPERATIONS = ("pointer_of", "cast", "read", "write", "offset", "slice_from", "mut_slice_from")
-_C_FIELD_SCALARS = frozenset(_SCALAR_LAYOUT) - {"isize", "usize"}
-_C_SCALAR_NAMES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t",
-                   "u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t", "u64": "uint64_t",
-                   "f32": "float", "f64": "double", "bool": "_Bool"}
+_C_SCALAR_NAMES = {name: INTEGER_TYPES[name].public_c_name for name in FIXED_WIDTH_INTEGERS} | {
+    "f32": "float", "f64": "double", "bool": "_Bool"}
+_C_FIELD_SCALARS = frozenset(_C_SCALAR_NAMES)
 
 
 def nullable_form(name):
@@ -81,7 +81,7 @@ def foreign_value_type(ty, c_records, *, allow_void=False):
 # Scalars that cross a call: narrow integers and bool stay excluded because
 # their C argument promotion is not part of the scalar contract (SPEC "Native
 # scalar C imports"); they are admitted as record fields only.
-_C_CALL_SCALARS = frozenset(("i32", "u32", "i64", "u64", "f32", "f64"))
+_C_CALL_SCALARS = C_CALL_INTEGERS | {"f32", "f64"}
 
 
 def foreign_call_type(ty, c_records, *, allow_void=False):

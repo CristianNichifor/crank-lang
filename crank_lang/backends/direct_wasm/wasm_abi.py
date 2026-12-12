@@ -29,9 +29,10 @@ reuse after a trap. Internal calls/recursion bypass that wrapper and never reset
 The emitter owns frame construction and instructions; this module emits no code.
 """
 from crank_lang.frontend.frontend import VOID
+from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
 
-SCALARS = {'bool': 'i32', 'u8': 'i32', 'i32': 'i32', 'u32': 'i32',
-           'i64': 'i64', 'u64': 'i64', 'usize': 'i64', 'f32': 'f32', 'f64': 'f64',
+SCALARS = {**{name: INTEGER_TYPES[name].wasm_value for name in INTEGER_TYPES if name in LANGUAGE_INTEGERS},
+           'bool': 'i32', 'f32': 'f32', 'f64': 'f64',
            # A function value is its funcref-table slot.
            'fn': 'i32',
            # An own fn environment word is a linear-memory address.

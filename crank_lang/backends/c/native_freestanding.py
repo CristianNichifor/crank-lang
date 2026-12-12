@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 from crank_lang.frontend.frontend import Fault
+from crank_lang.integer_types import INTEGER_TYPES
 
 FREESTANDING_NATIVE_ARTIFACT = "module.freestanding.json"
 NO_TRAP_ARTIFACT = "module.no-trap.json"
@@ -24,21 +25,17 @@ HOSTED_MAIN = "#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif"
 TRAP_SITE = re.compile(r"\buni_trap\(|\buni_index\(|\buni_range\(|\buni_checked_(\w+?)_(\w+)\(")
 
 
-INTEGER_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64,
-                 "i8": 8, "i16": 16, "i32": 32, "i64": 64, "isize": 64}
-
-
 def proven_operator(node, type_name):
     """True when a literal right operand proves a shift or division cannot trap.
 
     Only a no-trap build asks, so hosted emission is unchanged."""
     right = node.children[1]
-    if type_name not in INTEGER_BITS or right.kind != "literal" or type(right.value) is not int:
+    if type_name not in INTEGER_TYPES or right.kind != "literal" or type(right.value) is not int:
         return False
     if node.value == ">>":
-        return 0 <= right.value < INTEGER_BITS[type_name]
+        return 0 <= right.value < INTEGER_TYPES[type_name].bits
     if node.value in {"/", "%"}:
-        return right.value > 0 and (type_name.startswith("u") or right.value != -1)
+        return right.value > 0 and (not INTEGER_TYPES[type_name].signed or right.value != -1)
     return False
 
 

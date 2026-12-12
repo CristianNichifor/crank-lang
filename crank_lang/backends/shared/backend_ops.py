@@ -25,6 +25,8 @@ must be checked without first narrowing or changing the source signedness.
 from dataclasses import dataclass
 from enum import Enum
 
+from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
+
 
 class OperationKind(Enum):
     ADD = "add"
@@ -103,12 +105,17 @@ class OperationPlan:
     min_neg_one_result: int | None = None
 
 
+_NUMERIC_TYPES = {"f32": NumericType("f32", 32, None), "f64": NumericType("f64", 64, None),
+                  **{name: NumericType(name, row.bits, row.signed)
+                     for name, row in INTEGER_TYPES.items() if name in LANGUAGE_INTEGERS}}
+
+
 def numeric_type(name: str) -> NumericType:
     """Describe a language scalar; usize is 64-bit on every current target."""
-    if name not in {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}:
+    found = _NUMERIC_TYPES.get(name)
+    if found is None:
         raise ValueError(f"Unsupported numeric type: {name!r}")
-    return NumericType(name, 64 if name == "usize" else int(name[1:]),
-                       None if name.startswith("f") else name.startswith("i"))
+    return found
 
 
 def plan_arithmetic(op: str, type_name: str) -> OperationPlan:

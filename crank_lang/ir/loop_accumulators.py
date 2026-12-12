@@ -18,12 +18,10 @@ parameters. The facts hold at the update because everything before it in
 the body is a call-free exit guard. Everything here is target-neutral; the
 interpreter keeps its checks, which can never fail.
 """
+from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.ir.bounds_facts import may_write
 
 NONE = frozenset()
-INTEGER_BOUNDS = {"i32": (-(1 << 31), (1 << 31) - 1), "i64": (-(1 << 63), (1 << 63) - 1),
-                  "u8": (0, 255), "u32": (0, (1 << 32) - 1), "u64": (0, (1 << 64) - 1),
-                  "usize": (0, (1 << 64) - 1)}
 ARITHMETIC = frozenset({"+", "-", "*"})
 EXITS = frozenset({"return", "break"})
 # Comparison with the literal on the right; a literal on the left mirrors it.
@@ -35,7 +33,7 @@ MAX_STEPS = 256
 def _bounds(node):
     ty = node.attrs.get("resolved")
     if ty is None or ty.args or ty.elem is not None: return None
-    return INTEGER_BOUNDS.get(ty.name)
+    return INTEGER_RANGES.get(ty.name)
 
 
 def _literal(node):
