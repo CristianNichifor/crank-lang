@@ -309,6 +309,9 @@ class Ownership:
                 if old!=self.env: self.fail(n,"Deferred calls may borrow owners but cannot move them")
                 self.deferred |= self.roots(n.children[0])
             elif n.kind=="if":
+                if n.attrs.get("match_scope"):
+                    # A lowered match always enters its scope: nothing to join.
+                    self.block(n.attrs["body"]); continue
                 self.expr(n.children[0]); branch_initial=dict(self.env)
                 self.block(n.attrs["body"]); yes=dict(self.env)
                 self.env=dict(branch_initial); self.block(n.attrs["else"]); no=dict(self.env)
