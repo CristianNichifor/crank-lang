@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Inspectable/artifact-only C timing, profile or Wasm borrowing A/B
+        description: Inspectable/artifact-only C timing or profile
         type: choice
-        options: [benchmark, artifact, profile, borrowing]
+        options: [benchmark, artifact, profile]
         default: benchmark
       workload_profile:
         description: Workload size (benchmark and artifact modes)
@@ -29,7 +29,7 @@ jobs:
       matrix:
         scenario: ${{ fromJSON((inputs.mode == 'benchmark' || inputs.mode == 'artifact') && inputs.workload_profile == 'hosted-100k' && (inputs.scenario == 'all' || inputs.scenario == '') && '["cold","unchanged","leaf-body"]' || format('["{0}"]', inputs.scenario || 'all')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.mode == 'borrowing' && 10 || 15 }}
+    timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -39,17 +39,11 @@ jobs:
         with:
           persist-credentials: false
           ref: "${{ github.sha }}"
-          fetch-depth: ${{ inputs.mode == 'borrowing' && '0' || '1' }}
+          fetch-depth: 1
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
           architecture: x64
-      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
-        if: inputs.mode == 'borrowing'
-        with:
-          node-version: '24.11.1'
-          architecture: x64
-          package-manager-cache: false
       - name: Record runner environment
         run: |
           mkdir -p "$BENCH_OUTPUT"
@@ -111,18 +105,6 @@ jobs:
         run: |
           set -o pipefail
           python benchmark_semantic_session.py quick-emitted-c-artifact --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --scenario "${SCENARIO:-all}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
-      - name: Run no-clock Direct Wasm borrowing preflight
-        if: inputs.mode == 'borrowing'
-        shell: bash
-        run: |
-          set -o pipefail
-          timeout 180s python benchmark_borrowing_ab.py verify --output-dir "$BENCH_OUTPUT/borrowing" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
-      - name: Measure three adjacent Direct Wasm borrowing pairs
-        if: inputs.mode == 'borrowing'
-        shell: bash
-        run: |
-          set -o pipefail
-          timeout 300s python benchmark_borrowing_ab.py measure --output-dir "$BENCH_OUTPUT/borrowing" 2>&1 | tee -a "$BENCH_OUTPUT/driver.log"
       - name: Add report to workflow summary
         if: always()
         run: |
@@ -132,8 +114,6 @@ jobs:
           report="$BENCH_OUTPUT/emitted-c-report.md"
           if [[ -f "$BENCH_OUTPUT/emitted-c-artifact-report.md" ]]; then
             report="$BENCH_OUTPUT/emitted-c-artifact-report.md"
-          elif [[ -d "$BENCH_OUTPUT/borrowing" ]]; then
-            report="$BENCH_OUTPUT/borrowing/borrowing-ab-report.md"
           fi
           if [[ -f "$report" ]]; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
@@ -147,9 +127,6 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: emitted-c-benchmark-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
-          path: |
-            ${{ runner.temp }}/emitted-c-benchmark/
-            !${{ runner.temp }}/emitted-c-benchmark/borrowing/*/source/**
-            !${{ runner.temp }}/emitted-c-benchmark/borrowing/*/source.tar
+          path: ${{ runner.temp }}/emitted-c-benchmark/
           if-no-files-found: error
           retention-days: 30

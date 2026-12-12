@@ -124,7 +124,6 @@ wasm-worker.mjs	runtime/js/wasm-worker.mjs
 # tools/bench
 bench_changed.py	tools/bench/bench_changed.py
 benchmark_borrowing.py	tools/bench/benchmark_borrowing.py
-benchmark_borrowing_ab.py	tools/bench/benchmark_borrowing_ab.py
 benchmark_config.py	tools/bench/benchmark_config.py
 benchmark_config_arena.py	tools/bench/benchmark_config_arena.py
 benchmark_config_arena_ab.py	tools/bench/benchmark_config_arena_ab.py

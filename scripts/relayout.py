@@ -61,7 +61,7 @@ PACKAGE_DOCS = {
 # Files in which every quoted old path names a file of the current tree.
 QUOTED = {
     'tests/test_borrowing_benchmark.py', 'tests/test_config_arena_ab.py', 'tests/test_config_arena_harness.py',
-    'tests/test_optimization_harness.py', 'tools/bench/benchmark_borrowing_ab.py',
+    'tests/test_optimization_harness.py',
     'tools/bench/benchmark_config_arena_ab.py', 'tools/bench/benchmark_freestanding.py',
     'tools/bench/benchmark_native_byte_equality.py', 'tools/bench/benchmark_programs.py',
     'tools/profiling/profile_error_results.py',
