@@ -68,3 +68,54 @@ jobs:
           name: benchmark-changes-${{ github.run_id }}-${{ github.run_attempt }}
           path: outputs/bench-changed/last.json
           if-no-files-found: ignore
+
+  compiler-throughput:
+    # Not a required check: the owner decides that in the repository settings.
+    name: compiler throughput (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      # Percent the compiler may execute more instructions per source line than
+      # the base commit; see docs/CI.md before changing it.
+      COMPILER_LIMIT_PERCENT: '2'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect docs-only change
+        id: docs
+        run: bash scripts/ci_docs_only.sh
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        if: steps.docs.outputs.docs-only != 'true'
+        with:
+          python-version: '3.14.0'
+      # Executed instructions of the Python compiler, base and candidate on this
+      # runner; no timing. A rise past the limit passes only when the pull request
+      # adds a line to benchmarks/compiler-throughput/accepted.txt.
+      - name: Compiler instructions per source line, base against candidate
+        if: steps.docs.outputs.docs-only != 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: >-
+          python bench_changed.py --base "$BASE_SHA" --candidate HEAD
+          --suites compiler-throughput --max-compiler-increase "$COMPILER_LIMIT_PERCENT"
+          --markdown "$RUNNER_TEMP/compiler-throughput.md"
+      - name: Add report to workflow summary
+        if: ${{ !cancelled() && steps.docs.outputs.docs-only != 'true' }}
+        run: |
+          if [[ -f "$RUNNER_TEMP/compiler-throughput.md" ]]; then
+            cat "$RUNNER_TEMP/compiler-throughput.md" >> "$GITHUB_STEP_SUMMARY"
+            if grep -q 'compiler counts.*unavailable' "$RUNNER_TEMP/compiler-throughput.md"; then
+              echo '::warning::compiler instruction counts are unavailable on this runner; no gate was applied'
+            fi
+          fi
+      - name: Upload evidence
+        if: ${{ !cancelled() && steps.docs.outputs.docs-only != 'true' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: compiler-throughput-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/bench-changed/last.json
+          if-no-files-found: ignore
