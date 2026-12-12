@@ -22,6 +22,7 @@ VIEWS = ROOT / "tests" / "pass" / "task-view-batch.crk"
 LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
 SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
+DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":10:40:"), "spawn-argument-count.crk": ("E108", ":10:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
 PLAIN = ROOT / "examples" / "errors.crk"
@@ -209,6 +210,17 @@ fn main() {
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertNotIn("uni_task_group(u_task_group", text)
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+
+    def test_a_task_whose_drop_prints_stays_on_the_caller(self):
+        expected = uni("run", DROP_OUTPUT).stdout.splitlines()
+        self.assertEqual([line for line in expected if line.startswith("drop")], [f"drop {i}" for i in range(1, 10)])
+        self.agree(DROP_OUTPUT, expected)
+        with tempfile.TemporaryDirectory() as folder:
+            native = build(DROP_OUTPUT, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            for _ in range(5): self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            # The two quiet tasks of mixed() are the only batch left.
+            self.assertEqual(set(re.findall(r"uni_task_group\(u_task_group\w*, (\d+)\)", text)), {"2"})
 
     def test_a_move_after_a_pooled_view_ends_the_batch(self):
         source = """fn first(data: []u8) -> !i64 {

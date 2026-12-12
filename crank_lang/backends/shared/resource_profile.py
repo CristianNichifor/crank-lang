@@ -7,6 +7,7 @@ from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS,
     BYTEBUF_INTRINSICS, Fault, Ty, expression_children, NUMERIC_INTRINSICS,
 )
+from crank_lang.semantics.drop_calls import DropCalls
 
 
 PROFILES = ("hosted", "bounded", "freestanding")
@@ -231,6 +232,7 @@ def prepare_freestanding(ir):
     parents = dict.fromkeys(roots)
     checked_types = set()
     used_records = set()
+    drops = DropCalls(ir)
 
     def reject(node, detail, callee=None):
         raise Fault("P001", f"Freestanding profile: {detail} in reachable function {fn.value}"
@@ -293,6 +295,11 @@ def prepare_freestanding(ir):
             nodes.extend(reversed([
                 *expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ()),
             ]))
+        for callee in drops.of_function(fn):
+            if callee not in reachable:
+                reachable.add(callee)
+                parents[callee] = name
+                pending.append(callee)
 
     functions = {name: fn for name, fn in ir.functions.items() if name in reachable}
     filtered = replace(ir, functions=functions,
@@ -312,7 +319,7 @@ def _prepare_fixed_regions(ir):
                            *(fn.value for fn in ir.tests), *ir.exports.values()])
     pending, reachable, nodes_by_function = list(roots), set(roots), {}
     parents = dict.fromkeys(roots)
-    found = False
+    found, drops = False, DropCalls(ir)
     for name in pending:
         nodes, stack = [], list(reversed(ir.functions[name].children))
         while stack:
@@ -323,6 +330,8 @@ def _prepare_fixed_regions(ir):
                 if callee in ir.functions and callee not in reachable:
                     reachable.add(callee); parents[callee] = name; pending.append(callee)
             stack.extend(reversed([*expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ())]))
+        for callee in drops.of_function(ir.functions[name]):
+            if callee not in reachable: reachable.add(callee); parents[callee] = name; pending.append(callee)
         nodes_by_function[name] = nodes
     if not found: return None
     used_records, checked = set(), set()

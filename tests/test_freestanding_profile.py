@@ -88,6 +88,35 @@ class FreestandingProfileTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=15, check=True)
         return json.loads(result.stdout)
 
+    def test_drop_bodies_are_reachable(self):
+        source = """import base.drop.{Drop}
+type Noisy { id: i32 }
+impl Drop for Noisy { fn drop(self: mut Self) { BODY } }
+type Holder { inner: Noisy }
+fn leaf() -> i32 {
+    let held = Holder { inner: Noisy { id: 3 } }
+    return held.inner.id
+}
+export fn probe() -> i32 { return leaf() }
+"""
+        def program(body):
+            path = self.directory / 'main.crk'
+            path.write_text(source.replace('BODY', body))
+            _, checker, diagnostics, _ = compile_path(path)
+            self.assertEqual(diagnostics, [])
+            return lower(checker)
+        targets = [(engine, lambda ir, out, engine=engine: self.build(engine, ir, out, profile='freestanding'))
+                   for engine in ENGINES]
+        if CLANG: targets.append(('native', lambda ir, out: clang_build(ir, out, target='native', profile='freestanding')))
+        for name, build in targets:
+            with self.subTest(target=name):
+                with self.assertRaises(Fault) as caught: build(program('print(self.id)'), self.directory / f'loud-{name}')
+                self.assertEqual(caught.exception.diagnostic.code, 'P001')
+                self.assertIn('probe -> leaf -> Drop__Noisy__drop -> print', caught.exception.diagnostic.message)
+                out = self.directory / name
+                build(program('self.id = 0'), out)
+                if name != 'native': self.assertEqual(self.inspect(out, [('probe', [])]), {'imports': [], 'values': [3]})
+
     def test_pure_entries_and_hosted_rebuild_from_same_ir(self):
         ir = self.checked(PURE)
         before = ir.dump()
