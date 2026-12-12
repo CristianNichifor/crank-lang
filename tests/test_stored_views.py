@@ -272,7 +272,7 @@ class StoredViewTests(unittest.TestCase):
         self.compare(GENERIC_VIEW_RECORDS, 8300)
 
     def test_unsound_stored_views_are_rejected(self):
-        self.assertGreaterEqual(len(RESULT_FIXTURES), 66)
+        self.assertGreaterEqual(len(RESULT_FIXTURES), 68)
         for name in (*FIXTURES, 'fallible-view-temporary', *RESULT_FIXTURES):
             path = REJECTS / f'{name}.crk'
             want = re.search(r'expect: (E\d+)', path.read_text())[1]

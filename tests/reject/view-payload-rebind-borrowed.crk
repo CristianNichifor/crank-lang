@@ -1,0 +1,14 @@
+// expect: E172
+// The arm's name points into found itself, not only into static bytes.
+enum Part { Text([]u8), None }
+
+fn main() {
+    mut found = Part.Text("ab")
+    match borrow found {
+        Part.Text(text) {
+            found = Part.None
+            print(text[0])
+        }
+        Part.None {}
+    }
+}

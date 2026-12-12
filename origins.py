@@ -539,6 +539,9 @@ class Origins:
     def bind_alias(self, node, roots):
         self.bind_origins(node, roots)
         self.forced_loans.update(roots)
+        # The alias points into the value itself, which borrows other storage.
+        place = self.place_identity(node.children[0])
+        if place in self.view_records: self.forced_loans.add(place)
 
     @staticmethod
     def join_redirects(left, right):
@@ -672,7 +675,7 @@ class Origins:
                 else:
                     roots = self.expression(left)
                     self.require_writable_redirect(left)
-                    self.check_write(roots, set(), set(), left)
+                    self.check_write({identity} if left.kind == "name" and identity in self.view_records else roots, set(), set(), left)
                     found = self.expression(right)
                     if self.enforce and left.kind == "name" and self.view_value(left.attrs["resolved"]) and not found <= roots | {STATIC}:
                         self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
