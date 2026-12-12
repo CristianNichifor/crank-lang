@@ -3,7 +3,7 @@
 A trap ends the process or the Wasm instance it happens in, so on native every
 test is a forked child and on Wasm an instance of its own in one Node process.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import re
@@ -38,6 +38,10 @@ class Outcome:
     code: str | None = None
     output: str = ""
     errors: str = ""
+    # Allocations the test left live and their heap bytes, None where not known.
+    # Only a test that returned is judged: a trap releases nothing.
+    leaked: int | None = None
+    leaked_bytes: int | None = None
 
 
 def cases(nodes, file):
@@ -65,10 +69,17 @@ def settle(case, outcome):
 
 def failure(case, outcome):
     """Why the outcome fails the case, or None when the test passed."""
-    if case.traps is None: return outcome.ended
+    if case.traps is None: return outcome.ended or leak(outcome)
     if outcome.ended is None: return f"expected trap {case.traps}, but the test finished without a trap"
     if outcome.code == case.traps: return None
     return f"expected trap {case.traps}, got {outcome.ended}"
+
+
+def leak(outcome):
+    """What a test that returned left allocated, or None."""
+    if not outcome.leaked or outcome.leaked < 0: return None
+    size = f" ({outcome.leaked_bytes} bytes)" if outcome.leaked_bytes else ""
+    return f"leaked {outcome.leaked} allocation{'s' if outcome.leaked > 1 else ''}{size}"
 
 
 def failure_line(case, reason, backend):
@@ -79,7 +90,7 @@ def summary(passed, total):
     return f"{passed}/{total} tests passed"
 
 
-def _native_child(library, symbol, output, errors):
+def _native_child(library, symbol, output, errors, leaks):
     import ctypes
     import faulthandler
     import os
@@ -95,7 +106,13 @@ def _native_child(library, symbol, output, errors):
     if watch is not None: watch()
     test = getattr(module, symbol)
     test.restype = None
+    # The bytes have a reader only under --memory-limit.
+    readers = [getattr(module, name, None) for name in ("crank_live_allocations", "crank_live_bytes")]
+    for read in readers:
+        if read is not None: read.restype = ctypes.c_uint64
+    before = [read and read() for read in readers]
     test()
+    os.write(leaks, json.dumps([read and read() - start for read, start in zip(readers, before)]).encode())
     ctypes.CDLL(None).fflush(None)
 
 
@@ -105,9 +122,10 @@ def run_native(folder, manifest, selected, timeout=TIMEOUT):
     context = multiprocessing.get_context("fork")
     library = str(Path(folder).resolve() / "module.so")
     for case in selected:
-        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as leaks:
             child = context.Process(target=_native_child, daemon=True, args=(
-                library, manifest[f"__test_{case.index}"]["symbol"], output.fileno(), errors.fileno()))
+                library, manifest[f"__test_{case.index}"]["symbol"], output.fileno(), errors.fileno(),
+                leaks.fileno()))
             child.start()
             child.join(timeout)
             late = child.is_alive()
@@ -115,10 +133,16 @@ def run_native(folder, manifest, selected, timeout=TIMEOUT):
                 child.kill()
                 child.join()
             texts = []
-            for stream in (output, errors):
+            for stream in (output, errors, leaks):
                 stream.seek(0)
                 texts.append(stream.read().decode(errors="replace"))
-            yield case, _native_outcome(None if late else child.exitcode, timeout, *texts)
+            outcome = _native_outcome(None if late else child.exitcode, timeout, *texts[:2])
+            if outcome.ended is None and texts[2]: outcome = replace(outcome, **_leaks(json.loads(texts[2])))
+            yield case, outcome
+
+
+def _leaks(counted):
+    return {"leaked": counted[0], "leaked_bytes": counted[1]}
 
 
 def _native_outcome(status, timeout, output, errors):
@@ -146,7 +170,8 @@ def run_wasm(folder, manifest, selected, timeout=TIMEOUT):
                     result = json.loads(line)
                     report = result["report"] and TRAP_REPORT.fullmatch(result["report"])
                     yield remaining.pop(0), Outcome(result["report"] or result["message"], report[1] if report else None,
-                                                    result["output"], result["errors"])
+                                                    result["output"], result["errors"],
+                                                    **_leaks(result["leaked"] or (None, None)))
                 else: line = ""
             finally:
                 node.kill()

@@ -245,3 +245,7 @@ errors can be bound or bridged would break every `!T` caller with E311.
   signature, so after W7.
 - The register ABI for `E!T` (T2): performance, after the foundation waves.
 - Release-build trap locations, `Buffer(str)` and a sort comparator.
+
+### Wave 3
+
+- Leak check (F13, D5): `crank test` fails a test that ends with more live allocations than it began with, on four backends (SPEC.md "Tests"); done in `feat/test-leaks`.

@@ -99,6 +99,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     result["exit_code"]=value
                     result["ok"]=value==0
             elif action == "test":
+                from dataclasses import replace
                 from run_tests import Outcome, cases, failure, failure_line, select, settle, summary
                 selected, selection = select(cases(typed.tests, name), test_filter, name)
                 if selection: output.append(selection)
@@ -109,7 +110,9 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     printed, written = len(output), len(chunks)
                     vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
                     outcome, rendered = Outcome(), None
-                    try: vm.test(typed.tests[case.index])
+                    try:
+                        vm.test(typed.tests[case.index])
+                        outcome = Outcome(leaked=vm.live, leaked_bytes=vm.heap_bytes)
                     except Fault as e:
                         rendered = e.diagnostic.render(source, name)
                         outcome = Outcome(rendered.split("\n", 1)[0], e.diagnostic.code)
@@ -117,7 +120,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                         rendered = str(e)
                         outcome = Outcome(rendered)
                     heard = b"".join(chunks[written:]).decode("utf-8", errors="replace")
-                    settled = settle(case, Outcome(outcome.ended, outcome.code, heard))
+                    settled = settle(case, replace(outcome, output=heard))
                     if settled.output != heard:
                         # A failed try: its record is the reason, not output.
                         outcome, rendered = settled, settled.ended

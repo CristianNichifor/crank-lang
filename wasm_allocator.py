@@ -7,10 +7,11 @@ PAGE = 65536
 
 
 class AllocatorHandles:
-    def __init__(self, allocate, release, live):
+    def __init__(self, allocate, release, live, live_bytes=None):
         self.allocate = allocate
         self.release = release
         self.live = live
+        self.live_bytes = live_bytes  # counted only under --memory-limit
 
 
 def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None):
@@ -27,7 +28,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     live_bytes = module.declare_global("i64", 0, mutable=True) if memory_limit is not None else None
     allocate = module.declare_function(("i64",), "i32")
     release = module.declare_function(("i32",), None)
-    handles = AllocatorHandles(allocate, release, live)
+    handles = AllocatorHandles(allocate, release, live, live_bytes)
     if arena_table is not None:
         from wasm_arena import install_arena
         install_arena(module, handles, arena_table)

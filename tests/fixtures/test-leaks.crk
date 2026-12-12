@@ -1,0 +1,56 @@
+// A safe program cannot lose an allocation, so these tests zero the storage of a
+// fixed region through a raw pointer while it holds an owner. The interpreter
+// traps at that write (R035); the compiled backends lose the owner.
+import "base:ptr"
+
+type Row { data: Buffer(u8) }
+
+fn refused() -> !void { return fail("refused") }
+
+fn lose(size: usize) -> !void {
+    mut backing = [64]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    unsafe {
+        let start = ptr.of_mut(mut backing)
+        mut space = try arena_from_slice(mut backing)
+        mut rows = try arena_reserve(mut space, Row, 1)
+        try buffer_push(mut rows, Row { data: try buffer(u8, size) })
+        mut i = 16
+        while i < 64 {
+            ptr.write(ptr.offset(start, i), 0 as u8)
+            i += 1
+        }
+        assert_eq(rows.len, 1)
+    }
+}
+
+test "before" {
+    let data = try buffer(u8, 4)
+    assert_eq(data.len, 4)
+}
+
+test "one" { try lose(40) }
+
+test "two" {
+    print("heard")
+    try lose(40)
+    lose(8) catch return
+}
+
+test "error first" {
+    try lose(40)
+    try refused()
+}
+
+test "trap while holding" traps R010 {
+    let data = try buffer(u8, 4)
+    assert_eq(data.len, 5)
+}
+
+test "trap missing" traps R010 { try lose(40) }
+
+test "after" {
+    let data = try buffer(u8, 4)
+    assert_eq(data.len, 4)
+}
+
+fn main() {}

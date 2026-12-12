@@ -293,7 +293,8 @@ class Interpreter:
         self.live = 0
         import time
         self.monotonic_ns = time.monotonic_ns  # the clock hook of time.monotonic; a test may replace it
-        # --memory-limit: live heap bytes, each block rounded to 16 as in the C runtime.
+        # Live heap bytes, each block rounded to 16 as in the C runtime: the --memory-limit
+        # bound and the size of a leak in crank test.
         self.memory_limit = memory_limit
         self.heap_bytes = 0
         self.identity_counter = 0
@@ -503,9 +504,8 @@ class Interpreter:
             used += count
 
     def heap_take(self, owner, nbytes):
-        if self.memory_limit is not None:
-            owner.heap_charge = (nbytes + 15) & ~15
-            self.heap_bytes += owner.heap_charge
+        owner.heap_charge = (nbytes + 15) & ~15
+        self.heap_bytes += owner.heap_charge
 
     def heap_return(self, owner):
         self.heap_bytes -= owner.heap_charge

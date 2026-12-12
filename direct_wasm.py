@@ -559,6 +559,13 @@ class DirectWasmBackend:
         for i, fn in enumerate(self.ir.tests):
             self.export(f"__test_{i}", "uni_" + fn.value, self.functions[fn.value], fn,
                         test_name=fn.attrs["test_name"])
+        if self.ir.tests and self.allocator is not None:
+            # crank test reads these around a test that returns. Without an allocator nothing can leak.
+            from wasm_binary import global_get
+            for reader, counter in (("crank_live_allocations", self.allocator.live),
+                                    ("crank_live_bytes", self.allocator.live_bytes)):
+                if counter is not None:
+                    self.module.define_function(self.module.declare_function((), "i64", export=reader), (), global_get(counter))
         if "main" in self.ir.functions:
             main = self.ir.functions["main"]
             index = self.module.declare_function((), "i32", export="uni_run")
