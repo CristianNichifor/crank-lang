@@ -148,10 +148,10 @@ class Ownership:
         return roots
     def fail(self,n,msg): raise Fault("E160",msg,n.token)
     def borrowed_take(self,n):
-        """E712: a field pattern takes its source apart, so the source must be owned here."""
+        """E754: a field pattern takes its source apart, so the source must be owned here."""
         source=n.children[0] if n.kind=="prefix" and n.value=="move" else n
         if source.kind=="name" and source.value in self.env and self.env[source.value][2] and affine(self.env[source.value][0],self.ir.records):
-            raise Fault("E712",f"Destructuring would move fields out of {source.value}, which is only borrowed",n.token,
+            raise Fault("E754",f"Destructuring would move fields out of {source.value}, which is only borrowed",n.token,
                         "Match it with match borrow, or read its fields by name.")
     def field_place(self,n):
         # A field path, possibly through elements, of a live local, mut parameter

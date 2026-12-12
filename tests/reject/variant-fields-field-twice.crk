@@ -1,4 +1,4 @@
-// expect: E711
+// expect: E753
 enum Shape { Dot, Rect { w: i32, h: i32 }, Text { bytes: Buffer(u8), id: i32 }, One(i32) }
 fn f(s: Shape) -> i32 { match move s { Shape.Rect { w, w: x } { return w } _ { return 0 } } }
 fn main() {}

@@ -309,7 +309,7 @@ Codes: E705 initialiser is not a constant expression; E706 constant
 evaluation overflows or divides by zero; E707 constant cycle; E708 owning or
 capability type in a constant; E709 reserved.
 
-### 4.3 Tuples and multi-payload variants (E710-E712)
+### 4.3 Tuples and multi-payload variants (E752-E754)
 
 1. No anonymous tuple type. A function that returns two values returns a
    named record; naming must be clear with no hidden intent, and `.0` hides
@@ -323,8 +323,8 @@ capability type in a constant; E709 reserved.
    (`let Point { x, y } = p`). Ownership follows the existing whole-value
    move rules field by field.
 
-Codes: E710 unknown or missing field in a destructuring pattern; E711 field
-bound twice; E712 destructuring would move out of a borrowed value.
+Codes: E752 unknown or missing field in a destructuring pattern; E753 field
+bound twice; E754 destructuring would move out of a borrowed value.
 
 ### 4.4 Type aliases and distinct types
 
@@ -551,7 +551,7 @@ existing benchmark set.
 | G0 | Registry to `docs/DIAGNOSTICS.md` plus the test in 4.9 rule 1 | test fails when a code is removed from the registry; no count change |
 | G1 | Wildcard arm (4.1 rule 1) | `selfhost/parser.crk` compiles with at least one exhaustive match rewritten to `_` and identical output on four backends; E700 reject tests; no count change |
 | G2 | Literal and range arms (4.1 rule 2) | `selfhost/lexer.crk` character classification rewritten as one `match`; Direct Wasm instruction count for the lexer benchmark not above the `if` chain it replaces |
-| G3 | Named-field variants and destructuring (4.3) | layouts JSON for a converted enum byte-identical to the single-record form; E710-E712 reject tests |
+| G3 | Named-field variants and destructuring (4.3) | layouts JSON for a converted enum byte-identical to the single-record form; E752-E754 reject tests |
 | G4 | `const` (4.2) | constants usable as array lengths; emitted C and Wasm contain no initialiser code (zero instructions executed before `main`); E705-E708 reject tests |
 | G5 | Trap locations and R011 (4.6 rules 2-4) | every trap test under `tests/trap` reports the same code and line on four backends; a recursion test traps R011 on all four; release binary's loaded segments unchanged in size |
 | G6 | Test filter, trap tests, test parameters, leak check (4.8 rules 1-5) | a deliberately leaking test fails on four backends; a `traps R004` test passes on four; `crank test` wall time on the existing corpus within 5% (estimate target, to be measured in the slice) |
@@ -586,16 +586,17 @@ E350-E359 is free.
 A gap in section 3 that an in-flight design covers takes its codes from
 that design's block above, not from this document. For the gaps no design
 covers (section 4) this document takes **E700-E719 and W700**, except
-E713 and E714, which stored views use (`feat/stored-views`). The trap
-handler takes E750-E751 instead, outside every assigned block:
+E710 and E711, which function values use, and E713 and E714, which stored
+views use (`feat/stored-views`). The trap handler takes E750-E751 and
+destructuring E752-E754 instead, outside every assigned block:
 
 
 | Code | Rule |
 | --- | --- |
 | E700-E704 | patterns (4.1) |
 | E705-E709 | constants and aliases (4.2, 4.4) |
-| E710-E712 | destructuring (4.3) |
 | E750-E751 | trap handler (4.6) |
+| E752-E754 | destructuring (4.3) |
 | E715-E716 | target file variants (4.7) |
 | E717-E718 | tests (4.8) |
 | E719, W700 | deprecation (4.9) |

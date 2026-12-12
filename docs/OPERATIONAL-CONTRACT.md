@@ -249,10 +249,10 @@ Not approved for implementation until grammar and lifetimes are agreed. Recommen
 | Case | Code |
 | --- | --- |
 | Pattern type differs from the source type, enum, array, or error union without `try` | E103 |
-| Unknown or missing field | E710 |
-| Duplicate field (parser) | E711 |
+| Unknown or missing field | E752 |
+| Duplicate field (parser) | E753 |
 | `_` as a binding (parser) | E002 |
-| Source is a borrowed or `mut` parameter or a `match borrow` alias | E712 |
+| Source is a borrowed or `mut` parameter or a `match borrow` alias | E754 |
 | Duplicate binding, redeclared binding, or a binding reusing the source local's name | E104 |
 | Binding shadows a module symbol | E205 |
 | Later use of the moved source, a pending defer reading the source, an owner projection, or an owning local without `move` | E160 |

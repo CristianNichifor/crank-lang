@@ -476,14 +476,14 @@ variant is the only way to build it. Fields cannot be `private` (E206) or views
 A match arm names the fields: `Shape.Rect { w, h: height } { ... }` binds `w`
 and `height`. `field: name` is the pattern of the destructuring `let`, and
 `field` alone is short for `field: field` in both. Every field is written
-exactly once, in any order: an unknown or missing field is E710 and a field
-written twice is E711. In an arm `field: _` ignores a field, so adding a field
+exactly once, in any order: an unknown or missing field is E752 and a field
+written twice is E753. In an arm `field: _` ignores a field, so adding a field
 to a variant stays an error at each pattern until it is handled; there is no
 "rest" form. A field pattern binds names only (E703). The bindings follow the
 payload rules below: in a consuming match every owning field transfers once and
 an ignored one is destroyed at once, and in `match borrow` each is an immutable
 alias. Taking a borrowed value apart, with `match move` or a destructuring
-`let`, is E712. `Shape.Rect(r)` still binds the whole payload, whose fields
+`let`, is E754. `Shape.Rect(r)` still binds the whole payload, whose fields
 are read as `r.w`, and `Shape.Rect(_)` ignores it.
 
 `match` is a statement and evaluates its scrutinee exactly once. Every variant of

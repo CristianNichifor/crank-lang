@@ -1328,7 +1328,7 @@ class Parser:
         while self.t.text != "}":
             field = binding = self.ident()
             if self.accept(":"): binding = self.ident()
-            if field.text in pattern: raise Fault("E711", f"Field {field.text} is bound twice", field)
+            if field.text in pattern: raise Fault("E753", f"Field {field.text} is bound twice", field)
             if binding.text == "_" and (not ignore or binding is field):
                 raise Fault("E002", "Destructuring binds every field; '_' is not supported", binding)
             if ignore and self.t.text in {".", "(", "{"}:
@@ -2869,10 +2869,10 @@ class Checker:
         """Check a field pattern against its record and type its bindings, in declaration order."""
         names = {f.value for f in declaration.children}
         for field, binding in pattern.items():
-            if field not in names: self.fail("E710", f"{self.display(declaration)} has no field {field}", binding)
+            if field not in names: self.fail("E752", f"{self.display(declaration)} has no field {field}", binding)
         missing = [f.value for f in declaration.children if f.value not in pattern]
         if missing:
-            self.fail("E710", f"The pattern for {self.display(declaration)} leaves out {', '.join(missing)}", n,
+            self.fail("E752", f"The pattern for {self.display(declaration)} leaves out {', '.join(missing)}", n,
                       "Name every field; field: _ ignores one." if declaration.attrs.get("variant_record") else "Name every field.")
         bindings = []
         for field in declaration.children:
@@ -2897,7 +2897,7 @@ class Checker:
         name = source.children[0].value
         binding = next((scope[name] for scope in reversed(self.scopes) if name in scope), None)
         if binding is not None and binding.borrowed_alias:
-            self.fail("E712", f"Destructuring would move fields out of {name}, which is only borrowed", source,
+            self.fail("E754", f"Destructuring would move fields out of {name}, which is only borrowed", source,
                       "Match it with match borrow, or read its fields by name.")
     def raw_derived_slice(self, node):
         """A c.slice_from view, directly or through a local bound to one (E371)."""
