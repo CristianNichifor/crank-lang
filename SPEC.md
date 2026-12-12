@@ -621,6 +621,7 @@ Every possible backing binding remains live while the view is live, including
 through aliases, loops, and deferred calls. Mutation and ownership transfer of any
 of those roots are rejected during that interval. No lifetime annotations are used.
 
+A `ref` to an integer indexes as the integer it names.
 A result/local `ref T` is a nonowning read-only reference to stable storable T.
 `return ref place` captures the place once and transfers no ownership. Existing
 `parameter: ref T` syntax continues to borrow a T for the call. A function may

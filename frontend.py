@@ -3513,6 +3513,7 @@ class Checker:
         if k == "index":
             source = n.children[0]
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
+            if idx.name == "ref" and idx.elem.name in _INTEGER_NAMES: idx = self.read_through(n.children[1], idx)
             if self.distinct: self.reject_distinct_operand(base, n, "indexing")
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
             lowered = n.children[1].kind == "cast" and n.children[1].attrs.get("id_index")
