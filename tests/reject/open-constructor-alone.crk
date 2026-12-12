@@ -1,0 +1,5 @@
+// expect: E130
+enum Maybe(comptime T: Type) { None, Some(T) }
+fn main() {
+    let found = Maybe.Some(3)
+}

@@ -1,0 +1,105 @@
+import "core:option"
+
+type Pair(comptime T: Type) { first: T, second: option.Option(T) }
+enum Slot(comptime T: Type) { Empty, Full { value: T, count: u32 }, Nested(option.Option(T)) }
+type Entry { name: i32, next: option.Option(u32) }
+
+fn find(values: []i32, wanted: i32) -> option.Option(usize) {
+    for i in 0..values.len {
+        if values[i] == wanted { return option.Option.Some(i) }
+    }
+    return option.Option.None
+}
+
+fn half(value: u32) -> !option.Option(u32) {
+    if value > 100 { fail "too large" }
+    if value % 2 == 1 { return option.Option.None }
+    return option.Option.Some(value / 2)
+}
+
+fn wrap(comptime T: Type, value: T) -> option.Option(T) { return option.Option.Some(move value) }
+
+fn pair_of(comptime T: Type, value: T) -> Pair(T) { return Pair { first: value, second: option.Option.Some(value) } }
+
+fn or_else(comptime T: Type, found: option.Option(T), fallback: T) -> T {
+    match found {
+        option.Option.Some(value) { return value }
+        option.Option.None { return fallback }
+    }
+}
+
+fn filled() -> !Buffer(u8) {
+    mut bytes = try buffer_reserve(u8, 2)
+    try buffer_push(mut bytes, 7)
+    return move bytes
+}
+
+fn owned(full: bool) -> !option.Option(Buffer(u8)) {
+    if !full { return option.Option.None }
+    let bytes = try filled()
+    return option.Option.Some(move bytes)
+}
+
+test "a return type gives the type arguments" {
+    let values = [3]i32 { 4, 5, 6 }
+    assert_eq(find(values[0..], 5), option.Option.Some(1))
+    assert_eq(find(values[0..], 9), option.Option.None)
+    assert_eq(try half(8), option.Option.Some(4))
+    assert_eq(try half(7), option.Option.None)
+    assert_eq(wrap(i64, 3), option.Option(i64).Some(3))
+    assert_eq(pair_of(3 as u8).second, option.Option.Some(3))
+}
+
+test "let, assignment, field, element and payload" {
+    let first: option.Option(i32) = option.Option.Some(3)
+    mut second: option.Option(i32) = option.Option.None
+    assert(first != second)
+    second = option.Option.Some(3)
+    assert(first == second)
+    assert(second != option.Option.None)
+    let entry = Entry { name: 1, next: option.Option.Some(4294967295) }
+    assert_eq(or_else(entry.next, 0), 4294967295)
+    let many = [2]option.Option(u8) { option.Option.None, option.Option.Some(255) }
+    assert_eq(many[1], option.Option.Some(255))
+    let nested: option.Option(option.Option(u8)) = option.Option.Some(option.Option.Some(9))
+    assert_eq(nested, option.Option.Some(option.Option.Some(9)))
+    let pair: Pair(u8) = Pair { first: 1, second: option.Option.None }
+    assert_eq(pair.second, option.Option.None)
+}
+
+test "named fields and unit variants" {
+    mut slot: Slot(i64) = Slot.Full { value: 5, count: 2 }
+    match slot {
+        Slot.Full { value, count } { assert(value == 5 and count == 2) }
+        _ { assert(false) }
+    }
+    slot = Slot.Nested(option.Option.Some(6))
+    assert_eq(slot, Slot.Nested(option.Option.Some(6)))
+    slot = Slot.Empty
+    assert_eq(slot, Slot.Empty)
+}
+
+test "arguments, a fallback and a pushed element" {
+    assert_eq(or_else(u8, option.Option.None, 7), 7)
+    assert_eq(or_else(option.Option.Some(1), 7 as u32), 1)
+    assert_eq(half(101) catch option.Option.Some(1), option.Option.Some(1))
+    mut list = try buffer_reserve(option.Option(u8), 2)
+    try buffer_push(mut list, option.Option.Some(8))
+    assert_eq(list[0], option.Option.Some(8))
+}
+
+test "an owning payload moves in" {
+    match try owned(true) {
+        option.Option.Some(bytes) { assert_eq(bytes[0], 7) }
+        option.Option.None { assert(false) }
+    }
+    match try owned(false) {
+        option.Option.Some(_) { assert(false) }
+        option.Option.None {}
+    }
+}
+
+fn main() {
+    let values = [2]i32 { 1, 2 }
+    print(find(values[0..], 2))
+}

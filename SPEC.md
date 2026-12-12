@@ -2205,7 +2205,21 @@ are checked once and compile unchanged.
 
 Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
-Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
+Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Defaults and integer data parameters are deferred.
+
+A constructor may leave its type arguments out where its place already has a
+type: `return Option.Some(x)` in a function returning `Option(T)` or
+`!Option(T)` is `return Option(T).Some(x)`, and `Box { value: 7 }` in a
+`Box(u8)` field is `Box(u8) { value: 7 }`. Such places are a returned value, an
+annotated `let`, the right side of an assignment, a field, an array element, a
+variant's payload, an argument, a pushed or replaced buffer element, the fallback
+of `catch`, and the right side of `==`, `!=` and `assert_eq`. Only the expected
+type decides; the payload is then checked against it and never consulted. In a
+call that omits its comptime arguments, such a constructor binds none of them,
+like a literal (E360 if nothing else does). Anywhere else, as in
+`let x = Option.None`, it is E130, and a place of another type is E103. Both
+spellings compile to the same code.
+
 Generic functions may use their Type parameters in data applications in signatures,
 constructors and match arms. Specializations share the concrete data-instance interner
 with the base program. Existing move rules apply after substitution: `move` on

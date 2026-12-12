@@ -92,6 +92,43 @@ class ByteLiteralTests(SameCode):
         self.assert_four_backends(ROOT / "tests/pass/byte-literals.crk", 2)
 
 
+class OpenConstructorTests(SameCode):
+    SHORT = ("enum Maybe(comptime T: Type) { None, Some(T) }\n"
+             "type Box(comptime T: Type) { value: T, spare: Maybe(T) }\n"
+             "fn find(wanted: i32) -> !Maybe(i32) {\n"
+             "    if wanted < 0 { fail \"negative\" }\n"
+             "    if wanted == 0 { return Maybe.None }\n"
+             "    return Maybe.Some(wanted)\n}\n"
+             "fn boxed(comptime T: Type, value: T) -> Box(T) { return Box { value, spare: Maybe.None } }\n"
+             "fn main() {\n"
+             "    let found = find(3) catch Maybe.None\n"
+             "    assert_eq(found, Maybe.Some(3))\n"
+             "    print(found, boxed(i32, 7))\n}\n")
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_same_code_as_written_arguments(self):
+        head, body = self.SHORT.split("fn find")
+        long = "fn find" + re.sub(r"Maybe\.(?=None|Some)", "Maybe(i32).", body)
+        long = long.replace("return Box { value, spare: Maybe(i32).None", "return Box(T) { value, spare: Maybe(T).None")
+        self.assertEqual(long.count("(i32)."), 4)
+        self.assert_same_code(self.SHORT, head + long)
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_fixture_on_four_backends(self):
+        self.assert_four_backends(ROOT / "tests/pass/open-constructors.crk", 5)
+
+    def test_only_the_place_decides(self):
+        head = self.SHORT.split("fn find")[0] + "fn take(value: Maybe(u8)) {}\n"
+        for body in ("take(Maybe.Some(1))", "mut a: Maybe(u8) = Maybe.None a = Maybe.Some(2) take(a)",
+                     "let f: fn(i32) -> i32 = id"):
+            extra = "fn id(x: i32) -> i32 { return x }\n"
+            self.assertEqual(codes(head + extra + f"fn main() {{ {body} }}"), [], body)
+        for body, code in (("let a = Maybe.None", "E130"), ("print(Maybe.Some(1))", "E130"), ("Maybe.Some(1)", "E130"),
+                           ("let a: i32 = Maybe.Some(1)", "E103"), ("take(Maybe.Some(true))", "E103"),
+                           ("take(Maybe.Other)", "E190"), ("let a = Box { value: 1, spare: Maybe.None }", "E130")):
+            self.assertEqual(codes(head + f"fn main() {{ {body} }}"), [code], body)
+
+
 class StringBytesTests(SameCode):
     SHORT = ("enum Level { Info, Warn }\n"
              "fn count(data: []u8) -> usize { return data.len }\n"

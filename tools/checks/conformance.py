@@ -34,6 +34,7 @@ DIRECT_REQUIRED = {
     "tests/pass/error-memory.crk", "tests/trap/error-memory-bounds.crk",
     "tests/pass/owned-list-errors.crk", "tests/pass/text-errors.crk", "tests/pass/map-errors.crk",
     "tests/pass/bytebuf-errors.crk", "tests/pass/format-errors.crk",
+    "tests/pass/open-constructors.crk",
     "tests/pass/byte-literals.crk", "tests/trap/byte-literal-underflow.crk",
     "tests/pass/string-literal-bytes.crk", "tests/trap/string-literal-bytes-bounds.crk",
     "tests/pass/string-literal-field.crk", "tests/trap/string-literal-field-bounds.crk",

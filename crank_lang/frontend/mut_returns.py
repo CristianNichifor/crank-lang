@@ -81,6 +81,7 @@ def expand(checker, bind, init):
             checker.fail("E396", "Arguments beside the borrowed one are names or literals", arg,
                          "Bind the value with let first.")
         want = checker.substitute(param.attrs["type"], bindings) if bindings else param.attrs["type"]
+        checker.expect_data(want, arg)
         checker.expect_type(want, checker.expr(arg), arg)
         mapping[param.value] = arg
     owner = fn.attrs.get("module_id", 0)

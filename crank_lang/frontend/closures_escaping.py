@@ -359,6 +359,7 @@ def check_own_call(checker, n, ty):
     if len(args) != len(ty.args):
         checker.fail("E108", f"{n.children[0].value} expects {len(ty.args)} arguments, found {len(args)}", n)
     for want, arg in zip(ty.args, args):
+        checker.expect_data(want, arg)
         checker.expect_type(want, checker.expr(arg), arg)
     checker.escaping_records["calls"][n.attrs["escaping_id"]] = ty
     return ty.elem

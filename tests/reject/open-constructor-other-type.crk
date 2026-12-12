@@ -1,0 +1,5 @@
+// expect: E103
+enum Maybe(comptime T: Type) { None, Some(T) }
+enum Other(comptime T: Type) { None, Some(T) }
+fn find() -> Maybe(i32) { return Other.None }
+fn main() { assert_eq(find(), Maybe.None) }
