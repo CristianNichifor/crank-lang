@@ -234,6 +234,8 @@ def ir_sha256(path):
         _, checker, diagnostics, _ = compile_path(path)
         if diagnostics:
             raise Refusal(f"does not compile ({diagnostics[0].code}: {diagnostics[0].message})")
+        # As for crank check: a library may export what no C or Wasm caller could use.
+        checker.program_only = True
         dump = lower(checker).dump()
     except Fault as fault:
         raise Refusal(f"does not compile ({fault.diagnostic.code}: {fault.diagnostic.message})") from None
