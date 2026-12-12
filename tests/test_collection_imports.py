@@ -78,6 +78,36 @@ class CollectionImportTests(unittest.TestCase):
             return CBackend(ir).generate(), DirectWasmBackend(ir).generate()
         self.assertEqual(emitted(QUALIFIED), emitted(SELECTIVE))
 
+    def test_base_directory_modules_agree_on_four_backends(self):
+        fixture = ROOT / 'tests/pass/base-collection-imports.crk'
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            run = subprocess.run(
+                [sys.executable, ROOT / 'crank', 'run', fixture, '--backend', backend],
+                capture_output=True, text=True, timeout=300)
+            self.assertEqual((run.returncode, run.stdout.splitlines()[:7]),
+                             (0, ['1', '3', '2', '2', '1', '7', '7']), (backend, run.stderr))
+
+    def test_base_atomic_spellings_lower_to_the_same_program(self):
+        from backend import CBackend
+        from direct_wasm import DirectWasmBackend
+        body = 'fn main() {{ mut c = {0}cell(u32, 1) print({0}load(u32, c, {0}Order.relaxed)) }}\n'
+        qualified = checked(self.write('main.crk', 'import "base:atomic"\n' + body.format('atomic.')))
+        selective = checked(self.write('main.crk', 'import base.atomic.{Order, cell, load}\n' + body.format('')))
+        for backend in (CBackend, DirectWasmBackend):
+            self.assertEqual(backend(qualified).generate(), backend(selective).generate())
+
+    def test_every_file_in_base_is_a_base_module(self):
+        files = {path.stem for path in (ROOT / 'base').glob('*.crk')}
+        self.assertEqual(files, modules.BASE_DIRECTORY_MODULES)
+
+    def test_base_membership_hint_names_only_modules_that_exist(self):
+        for name, hint in (('io', 'import "core:io"'), ('nothing', 'it has atomic, c, drop')):
+            with self.assertRaises(Fault) as caught:
+                checked(self.write('main.crk', f'import "base:{name}"\nfn main() {{}}\n'))
+            self.assertEqual(caught.exception.diagnostic.code, 'E292')
+            self.assertIn(hint, caught.exception.diagnostic.hint)
+            self.assertEqual('core:' in caught.exception.diagnostic.hint, name == 'io')
+
     def test_base_and_core_name_one_module(self):
         path = self.write('main.crk', 'import "base:pool"\nimport "core:pool" as hosted\nfn main() {}\n')
         loader = modules.ModuleLoader()

@@ -436,8 +436,8 @@ the single-thread reference semantics of `cell`, `load`, `store`, `swap`,
 `compare_exchange` and `wrapping_add` (all `T`) with
 `Order { relaxed, seq_cst }`; `tests/pass/atomic-cell.crk` agrees on the
 interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
-with today's loader as `import base.atomic.{...}`, which maps onto
-`base:atomic`. Differences from section 3 that the rest of S1 removes:
+as `import "base:atomic"` or selectively as `import base.atomic.{...}`.
+Differences from section 3 that the rest of S1 removes:
 mutating operations take `mut` cells (not read-only borrows), unit
 variants are written `Order.relaxed()`, and `load` takes `ref Cell(T)`
 (the existing read-only borrow). Native C lowers

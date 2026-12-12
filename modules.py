@@ -141,10 +141,19 @@ def bundled_core(path):
     return Path(path).parent == BUNDLED_CORE
 
 
-# Collection roots (docs/COLLECTIONS.md). Both bundled collections are served
-# from core/ until the files move; base: admits only the freestanding modules.
+# Collection roots (docs/COLLECTIONS.md). base: admits only the freestanding
+# modules: those written for it live in base/, the others in core/ until they move.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
-BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"})
+BASE_DIRECTORY_MODULES = frozenset({"atomic", "drop", "iter", "wrapping"})
+BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"}) | BASE_DIRECTORY_MODULES
+
+
+def bundled_root(collection, module_path):
+    """The bundled directory that serves base:module_path or core:module_path, or None."""
+    if collection == "base" and module_path in BASE_DIRECTORY_MODULES: return BUNDLED_CORE.parent / "base"
+    return COLLECTION_ROOTS.get(collection)
+
+
 # Modules the compiler provides without a source file. Each member maps to an
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
 COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
@@ -269,8 +278,11 @@ def parse_import(node, named=None):
                         "Known collections: " + ", ".join(sorted({*COLLECTION_ROOTS, *roots}))
                         + "; name a root with --collection name=dir or crank.toml")
     if collection == "base" and module_path not in BASE_MODULES and f"base:{module_path}" not in COMPILER_MODULES:
+        known = sorted({*BASE_MODULES, *(name.removeprefix("base:") for name in COMPILER_MODULES)})
+        in_core = BUNDLED_CORE.joinpath(*module_path.split("/")).with_suffix(SOURCE_SUFFIX).is_file()
         raise Fault("E292", f"Module {module_path} is not part of base:", node.token,
-                    f'base: holds only freestanding modules; import "core:{module_path}"')
+                    "base: holds only freestanding modules; " + (
+                        f'import "core:{module_path}"' if in_core else "it has " + ", ".join(known)))
     module_name = f"{collection}:{module_path}"
     return module_name, (), alias or module_path.rsplit('/', 1)[-1]
 
@@ -295,7 +307,7 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     """
     if ':' in module_name:
         collection, module_path = module_name.split(':', 1)
-        root = COLLECTION_ROOTS.get(collection) or named()[collection]
+        root = bundled_root(collection, module_path) or named()[collection]
         stem = root.joinpath(*module_path.split('/'))
         # The bundled library is all .crk; only a named root may still hold .uni.
         return stem.with_suffix(SOURCE_SUFFIX) if collection in COLLECTION_ROOTS else source_file(stem)[0]

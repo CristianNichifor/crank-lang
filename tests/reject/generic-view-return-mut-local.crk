@@ -1,0 +1,10 @@
+// expect: E713
+type Sink(comptime T: Type) { out: mut []T, at: usize }
+fn make(comptime T: Type, out: mut []T) -> Sink(T) {
+    mut local = [2]T { repeat out[0] }
+    return Sink(T) { out: local[0..], at: 0 }
+}
+fn main() {
+    mut buf = [2]u8 { 1, 2 }
+    print(make(mut buf[0..]).at)
+}

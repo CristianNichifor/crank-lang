@@ -152,7 +152,9 @@ shared = "../shared"
 
 Files do not move in slice 1. `core:<file>` resolves every row today;
 `base:<file>` resolves the three base rows. The target path is where the file
-lands once the queued branches are merged.
+lands once the queued branches are merged. Modules written for `base:` already
+live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
+`base:iter` and `base:wrapping`.
 
 | File | Collection | Target import | Reason |
 | --- | --- | --- | --- |
@@ -272,7 +274,8 @@ E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits
 ## Slices
 
 **Slice 1 (implemented).**
-- `import "core:<name>"`, `import "base:<name>"` and `as`, served from `core/`.
+- `import "core:<name>"`, `import "base:<name>"` and `as`, served from `core/`
+  (`base:` also from `base/`).
 - Qualified calls, including generic functions with type operands, and
   qualified types in type positions.
 - E290 to E294, and E204/E202 for qualified names.

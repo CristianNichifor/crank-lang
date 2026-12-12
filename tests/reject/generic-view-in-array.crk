@@ -1,0 +1,4 @@
+// expect: E713
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn count(comptime T: Type, all: [2]Cursor(T)) -> usize { return all.len }
+fn main() {}

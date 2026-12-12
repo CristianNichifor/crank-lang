@@ -1,0 +1,4 @@
+// expect: E713
+type Cursor(comptime T: Type) { items: []T, at: usize }
+enum Outer(comptime T: Type) { Some(Cursor(T)), Nothing }
+fn main() {}

@@ -105,6 +105,35 @@ class GenericData:
                     declaration is None or declaration.kind == "fn"):
                 self.fail("E102", f"Unknown or non-storable field type {ty}", node)
 
+    def applied_fields(self, ty):
+        """Field types of a generic application with its arguments substituted.
+        Unlike fields(), this creates no instance, so emitted code is unchanged."""
+        def substitute(ty, mapping):
+            if ty.name in mapping and ty.elem is None: return mapping[ty.name]
+            if ty.elem is None and not ty.args: return ty
+            return Ty(ty.name, ty.elem and substitute(ty.elem, mapping), ty.size,
+                      tuple(substitute(argument, mapping) for argument in ty.args))
+        declaration = self.templates.get(ty.name)
+        if declaration is None: return []
+        mapping = {param.value: arg for param, arg in zip(self.parameters(declaration), ty.args)}
+        return [substitute(field.attrs["type"], mapping) for field in declaration.children]
+
+    def stored_view_record(self, types):
+        """The first view-carrying record stored in types, such as Cursor(T) in
+        Box(Cursor(T)), or None. Only generic records are entered: the frontend
+        checks the fields of ordinary records and of each instance."""
+        seen, pending = set(), list(types)
+        while pending:
+            held = pending.pop()
+            while held.name in {"array", "buffer", "error", "slice"}: held = held.elem
+            if held in seen: continue
+            seen.add(held)
+            owner = self.concrete.get(held.name) or self.declarations.get(held.name)
+            if owner is not None and owner.kind == "type" and any(f.attrs["type"].name == "slice" for f in owner.children):
+                return held
+            pending.extend(self.applied_fields(held))
+        return None
+
     def check_templates(self, reserved_names):
         for declaration in self.templates.values():
             source_name = self.source_name(declaration)
@@ -402,6 +431,11 @@ class GenericData:
         self.check_templates(reserved_names)
         for _ in self.declaration_order(self.declarations, self.dependencies):
             pass
+        for declaration in self.templates.values():
+            for field in declaration.children:
+                held = self.stored_view_record([field.attrs["type"]])
+                if held is not None:
+                    self.fail("E713", f"View-carrying record {held} cannot be stored in another value type", field)
         # Only the unexposed no-cache parser path may consume declaration
         # graphs. Parser declarations have separate mutable graphs; the loader
         # adds only immutable identity/type metadata. Preserve the root token

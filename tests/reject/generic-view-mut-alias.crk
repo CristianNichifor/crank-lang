@@ -1,0 +1,11 @@
+// expect: E112
+type Sink(comptime T: Type) { out: mut []T, at: usize }
+fn both(comptime T: Type, s: mut Sink(T), out: mut []T, v: T) {
+    s.out[0] = v
+    out[0] = v
+}
+fn run(comptime T: Type, out: mut []T, v: T) {
+    mut s = Sink(T) { out: out, at: 0 }
+    both(mut s, mut out, v)
+}
+fn main() {}

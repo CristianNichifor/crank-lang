@@ -1,11 +1,13 @@
 """Stored views slice 1 (docs/STORED-VIEWS.md): mutable subslices and
 view-carrying records, compared across the four backends."""
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
 from conformance import checked
 from frontend import Fault
+import fuzz_differential as fuzz
 import test_arena_domains as helpers
 
 REJECTS = Path(__file__).parent / 'reject'
@@ -262,8 +264,18 @@ class StoredViewTests(unittest.TestCase):
     def test_generic_view_records_per_instance(self):
         self.compare(GENERIC_VIEW_RECORDS, 8300)
 
+    def test_generic_view_records_agree_on_four_backends(self):
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((REJECTS.parent / 'pass' / 'generic-view-records.crk').read_text(), folder)
+        self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results['interpreter']['output'].decode().split(),
+                         ['6', '15', '7', '331', '3', '6', '43', '4', '4', '33', '2', '89'])
+
     def test_unsound_stored_views_are_rejected(self):
-        for name in FIXTURES:
+        generic = sorted(path.stem for path in REJECTS.glob('generic-view-*.crk'))
+        self.assertTrue(generic)
+        for name in (*FIXTURES, *generic):
             path = REJECTS / f'{name}.crk'
             want = re.search(r'expect: (E\d+)', path.read_text())[1]
             with self.subTest(name=name), self.assertRaises(Fault) as caught:

@@ -1,0 +1,4 @@
+// expect: E110
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn step(comptime T: Type, c: ref Cursor(T)) { c.at = 1 }
+fn main() {}

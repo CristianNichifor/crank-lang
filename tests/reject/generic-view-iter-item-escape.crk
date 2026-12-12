@@ -1,0 +1,16 @@
+// expect: E171
+import base.iter.{Iter}
+type Parts(comptime T: Type) { items: []T, at: usize }
+impl(comptime T: Type) Iter for Parts(T) {
+    fn start(self: ref Parts(T)) -> usize { return self.at }
+    fn has_item(self: ref Parts(T), cursor: usize) -> bool { return cursor < self.items.len }
+    fn item(self: ref Parts(T), cursor: usize) -> []T { return self.items[cursor..cursor + 1] }
+    fn advance(self: ref Parts(T), cursor: usize) -> usize { return cursor + 1 }
+}
+fn last(comptime T: Type, v: T) -> []T {
+    let items = [2]T { v, v }
+    let c = Parts(T) { items: items[0..], at: 0 }
+    for part in c { return part }
+    return items[0..]
+}
+fn main() { print(last(1 as u8)[0]) }

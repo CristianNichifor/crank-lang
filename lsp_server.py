@@ -240,7 +240,7 @@ def _collection_module(importer, collection, module_path):
             return None
     else:
         roots = {"base": modules.BUNDLED_CORE, "core": modules.BUNDLED_CORE}
-    root = roots.get(collection)
+    root = modules.bundled_root(collection, module_path) or roots.get(collection)
     return None if root is None else source_file(Path(root).joinpath(*module_path.split("/")))[0]
 
 
