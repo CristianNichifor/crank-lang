@@ -2378,6 +2378,11 @@ class Checker:
                     else "Use an explicit 'as' conversion if appropriate.")
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
+        found = self.check_program()
+        for diagnostic in [*found, *self.warnings] if getattr(self, "data", None) is not None else ():
+            diagnostic.message, diagnostic.hint = self.data.readable(diagnostic.message), self.data.readable(diagnostic.hint)
+        return found
+    def check_program(self):
         if not getattr(self, "escaping_done", False) and not getattr(self, "escaping_probe", False):
             import closures_escaping
             if closures_escaping.uses_escaping(self.program):

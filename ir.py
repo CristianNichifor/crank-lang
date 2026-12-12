@@ -5,6 +5,7 @@ arguments disappear, and every value has a concrete type. C emission subsequentl
 materializes expression temporaries to enforce left-to-right evaluation.
 """
 from dataclasses import dataclass, field
+from contextlib import contextmanager
 import copy
 import math
 import affine
@@ -540,16 +541,27 @@ def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
         raise RuntimeError("Checker was already consumed by owned lowering")
     checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     from compiler_profile import phase
-    with phase("lower"):
+    with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse, _owned_entry=True).lower()
+
+
+@contextmanager
+def _readable_faults(checker):
+    """Spell generated type names in an error of lowering as the source does."""
+    try: yield
+    except Fault as fault:
+        diagnostic, readable = fault.diagnostic, checker.data.readable
+        diagnostic.message, diagnostic.hint = readable(diagnostic.message), readable(diagnostic.hint)
+        fault.args = (diagnostic.message,)
+        raise
 
 
 def lower(checker, *, stable_bindings=False, _function_reuse=None):
     from compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
-    with phase("lower"):
+    with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse).lower()
 

@@ -475,7 +475,8 @@ fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
 (E103). The payload is one record with those fields in declaration order: the
 layout, the emitted code and printing are those of `Rect(Rect)` over a separate
 `type Rect { w: i32, h: i32 }`, but that record has no name in source, so the
-variant is the only way to build it. Fields cannot be `private` (E206) or views
+variant is the only way to build it; a diagnostic calls its type `Shape.Rect`,
+or `Slot(i32).Full` for a generic enum. Fields cannot be `private` (E206) or views
 (E713), and a variant without fields is declared without braces (E190).
 
 A match arm names the fields: `Shape.Rect { w, h: height } { ... }` binds `w`
