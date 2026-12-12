@@ -1791,6 +1791,9 @@ capability arguments, and intrinsic operations. The plans are per-operation reci
 not a complete target-independent lowered program. Clang emits native or core Wasm.
 There is no SSA optimization pipeline or custom native debug backend.
 
+`crank build --emit c` writes `module.c`, `module.h` and a make dependency file for
+another build to compile: C11 for GCC 13 or newer and Clang, where only the exports
+of `module.h` are stable names (docs/guides/calling-crank.md).
 Public external functions currently have scalar signatures and no context. Their
 C ABI declarations are generated in `module.h`; Wasm symbols/signatures appear in
 `module.json`. Richer types and contexts remain internal. This is not a WIT /

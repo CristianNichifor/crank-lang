@@ -586,6 +586,10 @@ measure different costs.
 - `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
 
+`--emit c` writes only `module.c`, `module.h` and the dependency file `module.d`, and
+`--native-artifact static` writes `libmodule.a`, for the build system of another
+program: see [calling Crank](calling-crank.md).
+
 `--target native|wasm|both` selects targets. For example, `--target native --native-artifact exe`
 links only `program`. Use `shared` for `module.so` or `both` for both native binaries.
 Explicit `exe` and `both` require `main`. By default, native builds link the shared library

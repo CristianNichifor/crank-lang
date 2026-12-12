@@ -45,6 +45,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 How to use, build, test and measure Crank.
 
 - [Benchmark measurement](guides/bench-measurement.md)
+- [Calling Crank from C, Rust, Zig, Go and Python](guides/calling-crank.md)
 - [Correctness CI](guides/ci.md)
 - [Unified — experimental compiling core](guides/compiler-guide.md)
 - [Opt-in compiler phase profiles](guides/compiler-profile.md)

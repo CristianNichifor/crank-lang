@@ -4,6 +4,7 @@ from hashlib import sha256
 import collections
 import ctypes
 import json
+import os
 import platform
 import re
 import shutil
@@ -2742,7 +2743,23 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
-          trap_reports=None, link_libraries=()):
+          trap_reports=None, link_libraries=(), emit=None):
+    """Compile a checked program into output; returns the files written and the export manifest.
+
+    emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
+    compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
+    """
+    if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")
+    outside = emit == "c" or native_artifact == "static"  # somebody else links the result
+    if outside:
+        what = "--emit c" if emit else "--native-artifact static"
+        if target != "native" or profile != "hosted": raise ValueError(f"{what} requires --target native and the hosted profile")
+        if foreign_objects or foreign_bitcode or link_libraries:
+            raise ValueError(f"{what} links nothing: give objects and libraries to the build that links the program")
+        if native_lto not in {"auto", "none"}: raise ValueError(f"{what} requires --native-lto none")
+        native_lto = "none"
+    if emit and (native_artifact or foreign_headers or target_cpu):
+        raise ValueError("--emit c runs no C compiler: drop --native-artifact, --foreign-header and --target-cpu")
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     validate_profile(profile, target)
@@ -2755,8 +2772,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     validate_wasm_memory_pages(wasm_memory_pages, target)
     validate_memory_limit(memory_limit)
     wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, target)
-    if native_artifact not in {None, "exe", "shared", "both"}:
-        raise ValueError("native_artifact must be exe, shared, or both")
+    if native_artifact not in {None, "exe", "shared", "both", "static"}:
+        raise ValueError("native_artifact must be exe, shared, both, or static")
     if native_artifact is not None and target == "wasm":
         raise ValueError("--native-artifact requires --target native or both")
     from crank_lang.backends.c.native_build import resolve_native_lto
@@ -2793,7 +2810,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("C imports, foreign objects and link libraries require --target native")
     if link_libraries and profile == "freestanding":
         raise ValueError("--link-library needs a hosted build: a freestanding object is not linked")
-    if declarations and not foreign_objects and not foreign_bitcode and not link_libraries:
+    if declarations and not foreign_objects and not foreign_bitcode and not link_libraries and not outside:
         raise ValueError("C imports require an explicit native opt-in: --foreign-object, or --link-library (c for libc)")
     for option, names in (("--foreign-object", foreign_objects), ("--foreign-bitcode", foreign_bitcode),
                           ("--link-library", link_libraries)):
@@ -2811,7 +2828,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                              for path in token_paths if Path(path).is_file())
     lto_link_options(native_lto)
     compiler=shutil.which("clang")
-    if not compiler: raise ValueError("clang is required for compilation")
+    if not compiler and not emit: raise ValueError("clang is required for compilation")
     from crank_lang.backends.c.native_build import link_library_inputs
     libraries = link_library_inputs(link_libraries, compiler)
     bitcode_inputs, bitcode_pin = (), None
@@ -2844,11 +2861,26 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.native_header = define + emitter.native_header
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
+    if native_artifact == "static" and "__run" in manifest:
+        raise ValueError("--native-artifact static is for a library: remove main, or build an executable")
+    if outside:
+        dependencies = dependency_file(output, ["module.c", "module.h"] if emit else [STATIC_LIBRARY],
+                                       source_inputs or token_paths)
     output = Path(output).resolve()
+    if emit:
+        output.mkdir(parents=True, exist_ok=True)
+        artifacts = []
+        # Clang may fuse a * b + c inside one expression even under -std=c11, where GCC
+        # does not; the other products of a build get -ffp-contract=off instead.
+        source = "#ifdef __clang__\n#pragma STDC FP_CONTRACT OFF\n#endif\n" + source
+        for name, text in (("module.h", public_header(manifest)), ("module.c", source), ("module.d", dependencies)):
+            (output / name).write_text(text)
+            artifacts.append(output / name)
+        return artifacts, manifest
     if profile == "freestanding" and target == "native":
         return build_freestanding_native(emitter, source, manifest, compiler, output, optimize,
                                          no_trap=no_trap), manifest
-    if foreign or foreign_inputs or bitcode_inputs or libraries:
+    if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries:
         staging_parent = output.parent
         while not staging_parent.is_dir():
             staging_parent = staging_parent.parent
@@ -2897,6 +2929,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target in {"wasm", "both"}:
         if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
+    if outside:
+        (output / "module.d").write_text(dependencies)
+        artifacts.append(output / "module.d")
     return artifacts, manifest
 
 
@@ -2989,11 +3024,21 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # inlines only within a unit, and small library calls in hot loops
         # (core.map increment, core.text hashing and comparison) otherwise
         # cost a frame each. Debug and LTO builds keep per-module objects.
-        whole = optimize and native_lto == "none"
+        # A static library is always one unit: only its exports are global then, so
+        # two of them link into one program.
+        whole = native_artifact == "static" or (optimize and native_lto == "none")
         objects = build_objects(emitter, debug_dir or output, native_common,
                                 whole_program=source if whole else None,
                                 cache_output=output if debug_dir is not None else None,
                                 link_options=link_options)
+    if native_artifact == "static":
+        archive = output / STATIC_LIBRARY
+        archive.unlink(missing_ok=True)
+        archiver = shutil.which("llvm-ar") or shutil.which("ar")
+        if not archiver: raise ValueError("ar or llvm-ar is required for --native-artifact static")
+        with phase("link"):
+            subprocess.run([archiver, "rcsD", str(archive), *map(str, objects)], check=True, capture_output=True, text=True, timeout=60)
+        return [archive]
     links = []
     objects = [*objects, *foreign_objects]
     # ThinLTO keeps per-module objects and still inlines across modules at
@@ -3188,6 +3233,35 @@ class _WasmBuild:
         self.thread.join()
 
 
+# Named so that -lmodule finds it.
+STATIC_LIBRARY = "libmodule.a"
+
+
+def public_header(manifest):
+    """module.h: the C prototypes of the exports."""
+    declarations=[]
+    for name,spec in manifest.items():
+        if name.startswith("__"): continue
+        parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
+        declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
+    return "#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+
+
+def dependency_file(output, targets, sources):
+    """A make rule, as cc -MMD -MP writes it: targets in output, spelled as the caller spelled output,
+    depend on every source file read and on the crank.toml that governs them."""
+    from crank_lang.frontend.modules import nearest_config
+    def spelled(path): return re.sub(r"([ #])", r"\\\1", os.fspath(path).replace("$", "$$"))
+    files = dict.fromkeys(str(Path(path).resolve()) for path in sources if Path(path).is_file())
+    for path in list(files):
+        config = nearest_config(path)
+        if config is not None: files[str(config)] = None
+    rule = " ".join(spelled(os.path.join(output, name)) for name in targets) + ":"
+    return (" \\\n  ".join([rule, *map(spelled, files)]) + "\n"
+            # An empty rule each, so that make does not stop at a deleted module.
+            + "".join(f"\n{spelled(path)}:\n" for path in files))
+
+
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
                      foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
@@ -3196,12 +3270,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
-    declarations=[]
-    for name,spec in manifest.items():
-        if name.startswith("__"): continue
-        parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
-        declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
-    (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
+    (output/"module.h").write_text(public_header(manifest))
     if emitter.foreign_functions or emitter.provider_enabled:
         (output / "module.imports.h").write_text(emitter.foreign_header())
     if foreign_headers:
