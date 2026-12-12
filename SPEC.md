@@ -1847,7 +1847,9 @@ implements the trait `Parse { fn from_text(text: []u8) -> Error!Self }` for it.
   is rounded once, not through `f64`. A finite text that rounds past the largest
   finite value is `OutOfRange`; one that rounds to zero is zero with its sign.
 
-What `print` writes for a supported value parses back to that value. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
+What `print` writes for a supported value parses back to that value. Importing
+the module costs the code of the parsed types only: programs that parse no
+float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
 
 ## Configuration reference library
 
