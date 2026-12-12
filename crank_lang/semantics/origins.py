@@ -880,7 +880,7 @@ class Origins:
         callers = defaultdict(set)
 
         def find_calls(node, caller):
-            if node.kind == "call" and node.children[0].value in self.summaries:
+            if node.kind == "call" and "indirect" not in node.attrs and node.children[0].value in self.summaries:
                 callers[node.children[0].value].add(caller)
             for child in expression_children(node):
                 find_calls(child, caller)

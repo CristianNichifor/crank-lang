@@ -73,7 +73,10 @@ class ProgramIR:
 
     @staticmethod
     def call_parts(node):
-        return node.children[0].value, node.children[1:]
+        """(callee, arguments). A call through a fn value names a local, not a function, and a
+        local of one module may be spelled like a function of another: no function has this name."""
+        name = node.children[0].value
+        return (f"fn value {name}" if "indirect" in node.attrs else name), node.children[1:]
 
     def dump(self):
         result = {"format": "unified.typed-ir.v2", "exports": self.exports, "analysis": self.analysis_stats,
@@ -390,7 +393,8 @@ class Lowerer:
                 self._function_reuse.prepare_generic_call(self._active_source_function, n, self)
             name, args = self.checker.call_parts(n)
             n.attrs.pop("force_ufcs", None)
-            signature = self.function_signatures.get(name)
+            indirect = "indirect" in n.attrs
+            signature = None if indirect else self.function_signatures.get(name)
             if signature is not None and not signature.foreign:
                 params = signature.params
                 if mapping:
@@ -419,8 +423,8 @@ class Lowerer:
                         if old_index in injections}
                 args = [a for a, param in zip(args, params) if not param.comptime]
             n.children = [Node("name", n.token, name), *args]
-            n.attrs["callee"] = name
-            if self._active_source_function is not None and name == self._active_source_function.value:
+            n.attrs["callee"] = self.ir.call_parts(n)[0]
+            if not indirect and self._active_source_function is not None and name == self._active_source_function.value:
                 self._self_recursive.add(name)
             for i, a in enumerate(args):
                 if i == TYPE_OPERAND_POSITIONS.get(name):
