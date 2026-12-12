@@ -7,6 +7,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import kernel_k0_checks
 
 ROOT = Path(__file__).resolve().parents[1]
 MIX = ROOT / "examples" / "freestanding-mix-checksum.crk"
@@ -143,6 +147,34 @@ export fn g() -> u8 {
 }
 """, "case.crk:5:18: error[E720]: index"),
 }
+
+
+class ReproducibleEmissionTests(unittest.TestCase):
+    def check(self, emit_c=kernel_k0_checks.emit_c):
+        fixtures = [MIX, SHIFTING]
+        with patch.object(kernel_k0_checks, "corpus", return_value=fixtures), \
+                patch.object(kernel_k0_checks, "emit_c", emit_c):
+            return kernel_k0_checks.reproducible(SimpleNamespace(jobs=2))
+
+    def test_the_same_c_from_two_checkouts_passes(self):
+        summary, passed = self.check()
+        self.assertTrue(passed, summary)
+        self.assertEqual(summary, {"fixtures": 2, "differing": [], "skipped": []})
+
+    def test_a_checkout_path_in_the_c_fails(self):
+        def leak_path(root, source, output):
+            output.mkdir(parents=True)
+            (output / "module.c").write_text(str(source))
+            return SimpleNamespace(returncode=0)
+
+        summary, passed = self.check(leak_path)
+        self.assertFalse(passed)
+        self.assertEqual(len(summary["differing"]), 2)
+
+    def test_no_compared_fixture_fails(self):
+        summary, passed = self.check(lambda *_: SimpleNamespace(returncode=1))
+        self.assertFalse(passed)
+        self.assertEqual(len(summary["skipped"]), 2)
 
 
 class NativeFreestandingTests(unittest.TestCase):

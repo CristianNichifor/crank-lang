@@ -205,7 +205,7 @@ jobs:
       - name: GCC UBSan over the differential corpus
         run: python kernel_k0_checks.py ubsan --jobs 4
       - name: Emitted C is identical from two checkout paths
-        run: python kernel_k0_checks.py reproducible
+        run: python kernel_k0_checks.py reproducible --jobs 4
   correctness-x64:
     name: correctness (x64)
     if: ${{ always() }}

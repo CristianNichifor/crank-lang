@@ -38,15 +38,19 @@ Path(sys.argv[3]).write_text(CBackend(checker).generate()[0])
 """
 
 
+def emit_c(root, source, output):
+    """Write the emitted C to output/module.c."""
+    output.mkdir(parents=True, exist_ok=True)
+    return subprocess.run([sys.executable, "-c", EMIT_C, str(root), str(source), str(output / "module.c")],
+                          cwd=root, capture_output=True, text=True, timeout=300)
+
+
 def emit(root, source, output):
     """Build the Clang executable and write the emitted C to output/module.c."""
     output.mkdir(parents=True, exist_ok=True)
     built = subprocess.run([sys.executable, str(root / "crank"), "build", str(source), "-o", str(output),
                             "--target", "native"], cwd=root, capture_output=True, text=True, timeout=300)
-    if built.returncode != 0:
-        return built
-    return subprocess.run([sys.executable, "-c", EMIT_C, str(root), str(source), str(output / "module.c")],
-                          cwd=root, capture_output=True, text=True, timeout=300)
+    return built if built.returncode != 0 else emit_c(root, source, output)
 
 
 def run(command, cwd):
@@ -106,25 +110,29 @@ def tracked_copy(destination):
             shutil.copy2(source, target)
 
 
+def reproducible_case(source, scratch, checkouts):
+    """The fixture's label and the digest of its C from each checkout; a checkout that emits none adds no digest."""
+    label = str(source.relative_to(ROOT))
+    digests = []
+    for index, checkout in enumerate(checkouts):
+        output = scratch / f"out{index}" / label.replace("/", "_")
+        if emit_c(checkout, checkout / label, output).returncode == 0:
+            digests.append(hashlib.sha256((output / "module.c").read_bytes()).hexdigest())
+    return label, digests
+
+
 def reproducible(arguments):
-    with tempfile.TemporaryDirectory(prefix="k0-repro-") as scratch:
-        first, second = Path(scratch) / "a", Path(scratch) / "second-checkout" / "longer path"
-        for checkout in (first, second):
+    with tempfile.TemporaryDirectory(prefix="k0-repro-") as temporary:
+        scratch = Path(temporary)
+        checkouts = scratch / "a", scratch / "second-checkout" / "longer path"
+        for checkout in checkouts:
             tracked_copy(checkout)
-        digests, differing = {}, []
-        for source in corpus():
-            label = str(source.relative_to(ROOT))
-            pair = []
-            for index, checkout in enumerate((first, second)):
-                output = Path(scratch) / f"out{index}" / label.replace("/", "_")
-                if emit(checkout, checkout / label, output).returncode != 0 or not (output / "module.c").is_file():
-                    break
-                pair.append(hashlib.sha256((output / "module.c").read_bytes()).hexdigest())
-            if len(pair) == 2:
-                digests[label] = pair[0]
-                if pair[0] != pair[1]:
-                    differing.append(label)
-    return {"fixtures": len(digests), "differing": differing}, bool(digests) and not differing
+        with ThreadPoolExecutor(arguments.jobs) as pool:
+            cases = list(pool.map(lambda source: reproducible_case(source, scratch, checkouts), corpus()))
+    compared = [(label, digests) for label, digests in cases if len(digests) == 2]
+    differing = [label for label, (first, second) in compared if first != second]
+    skipped = [label for label, digests in cases if len(digests) != 2]
+    return {"fixtures": len(compared), "differing": differing, "skipped": skipped}, bool(compared) and not differing
 
 
 def main():
