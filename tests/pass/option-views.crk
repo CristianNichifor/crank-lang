@@ -76,7 +76,7 @@ test "generic functions hand a view on" {
     let pair = tagged(text[0..2], 7)
     assert(pair.value == "ab")
     assert_eq(pair.tag, 7)
-    assert(apply([]u8, fn [](t: []u8) -> []u8 { return t[1..] }, text[0..]) == "bc")
+    assert(apply([]u8, fn (t) { return t[1..] }, text[0..]) == "bc")
     text[0] = 'z'
     assert_eq(length(Either([]u8, u64).Left(text[0..2])), 2)
     assert_eq(length(Either([]u8, u64).Right(9)), 9)

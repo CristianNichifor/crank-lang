@@ -1,6 +1,6 @@
 // Escaping closures returning void or !T, and a closure that owns another.
 fn checked(space: mut Arena, limit: i32) -> !own fn(i32) -> !i32 {
-    return try closure_in(mut space, fn [copy limit](x: i32) -> !i32 {
+    return try closure_in(mut space, fn [copy limit](x) {
             let doubled = try checked_double(x, limit)
             return doubled
     })

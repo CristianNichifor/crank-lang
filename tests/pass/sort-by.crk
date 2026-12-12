@@ -7,20 +7,20 @@ fn print_points(points: []Point) { print(points[0].x, points[1].x, points[2].x, 
 
 fn main() {
     mut points = [4]Point { Point { x: 1, y: 2 }, Point { x: 4, y: 1 }, Point { x: 2, y: 2 }, Point { x: 3, y: 1 } }
-    sort_by.unstable(Point, mut points, fn [](a: ref Point, b: ref Point) -> bool { return a.x > b.x })
+    sort_by.unstable(Point, mut points, fn (a, b) { return a.x > b.x })
     print_points(points)
     mut scratch = points
-    sort_by.stable(Point, mut points, mut scratch, fn [](a: ref Point, b: ref Point) -> bool { return a.y > b.y })
+    sort_by.stable(Point, mut points, mut scratch, fn (a, b) { return a.y > b.y })
     print_points(points)
     let rank = [5]u32 { 0, 3, 1, 4, 2 }
-    sort_by.unstable(Point, mut points, fn [ref rank](a: ref Point, b: ref Point) -> bool { return rank[a.x] < rank[b.x] })
+    sort_by.unstable(Point, mut points, fn [ref rank](a, b) { return rank[a.x] < rank[b.x] })
     print_points(points)
 }
 
 test "an order may capture" {
     let weight = [4]u32 { 7, 1, 9, 3 }
     mut order = [4]usize { 0, 1, 2, 3 }
-    sort_by.unstable(usize, mut order, fn [ref weight](a: ref usize, b: ref usize) -> bool { return weight[a] < weight[b] })
+    sort_by.unstable(usize, mut order, fn [ref weight](a, b) { return weight[a] < weight[b] })
     assert(order[0] == 1 and order[1] == 3 and order[2] == 0 and order[3] == 2)
 }
 
@@ -33,6 +33,6 @@ test "a closure and Ord agree" {
     }
     mut right = left
     sort.unstable(u64, mut left)
-    sort_by.unstable(u64, mut right, fn [](a: ref u64, b: ref u64) -> bool { return a < b })
+    sort_by.unstable(u64, mut right, fn (a, b) { return a < b })
     assert(left == right and sort.is_sorted(u64, left))
 }

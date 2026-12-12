@@ -5,7 +5,7 @@ impl Area for i32 { fn area(self: ref i32) -> i32 { return self } }
 
 fn apply(comptime T: Type, value: ref T, f: ref fn(ref T) -> i32) -> i32 { return f(ref value) }
 fn area_of(comptime T: Type, value: ref T) -> i32 where T: Area {
-    return apply(T, value, fn [](item: ref T) -> i32 { return Area.area(item) })
+    return apply(T, value, fn (item) { return Area.area(item) })
 }
 
 fn main() {

@@ -2,9 +2,9 @@
 // and a parameter reached by five literals (the full dispatcher).
 fn pick(space: mut Arena, double: bool, k: i32) -> !own fn(i32) -> i32 {
     if double {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * 2 + k })
+        return try closure_in(mut space, fn [copy k](x) { return x * 2 + k })
     }
-    return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
+    return try closure_in(mut space, fn [copy k](x) { return x + k })
 }
 
 fn apply(f: ref own fn(i32) -> i32, x: i32) -> i32 {

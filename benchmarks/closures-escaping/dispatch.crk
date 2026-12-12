@@ -3,30 +3,30 @@
 // Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/dispatch.crk --function <direct_many|through_many>
 fn make(space: mut Arena, which: i32, k: i32) -> !own fn(i32) -> i32 {
     if which == 0 {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 3 + k) % 1000003 })
+        return try closure_in(mut space, fn [copy k](x) { return (x * 3 + k) % 1000003 })
     }
     if which == 1 {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 5 + k) % 1000003 })
+        return try closure_in(mut space, fn [copy k](x) { return (x * 5 + k) % 1000003 })
     }
     if which == 2 {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 7 + k) % 1000003 })
+        return try closure_in(mut space, fn [copy k](x) { return (x * 7 + k) % 1000003 })
     }
     if which == 3 {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 11 + k) % 1000003 })
+        return try closure_in(mut space, fn [copy k](x) { return (x * 11 + k) % 1000003 })
     }
     if which == 4 {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 13 + k) % 1000003 })
+        return try closure_in(mut space, fn [copy k](x) { return (x * 13 + k) % 1000003 })
     }
     if which == 5 {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 17 + k) % 1000003 })
+        return try closure_in(mut space, fn [copy k](x) { return (x * 17 + k) % 1000003 })
     }
     if which == 6 {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 19 + k) % 1000003 })
+        return try closure_in(mut space, fn [copy k](x) { return (x * 19 + k) % 1000003 })
     }
     if which == 7 {
-        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 23 + k) % 1000003 })
+        return try closure_in(mut space, fn [copy k](x) { return (x * 23 + k) % 1000003 })
     }
-    return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x })
+    return try closure_in(mut space, fn [copy k](x) { return x })
 }
 
 fn step_direct(which: i32, x: i32, k: i32) -> i32 {

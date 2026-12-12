@@ -74,7 +74,7 @@ fn collect() -> !i32 {
     mut counter = Counter { hits: 0 }
     try Sink.put_twice(mut counter, 4)
     let limit = 5
-    try apply(fn [copy limit](value: i32) -> !void {
+    try apply(fn [copy limit](value) {
             if value > limit { fail "large" }
         }, 3)
     return items[0] + items[1] + counter.hits

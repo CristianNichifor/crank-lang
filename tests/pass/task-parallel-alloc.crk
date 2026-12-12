@@ -52,8 +52,8 @@ fn closures(count: i64) -> !i64 {
     let scale: i64 = 3
     mut sum: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
-        let a = try spawn tasks, fold(count, fn [copy scale](acc: i64, x: i64) -> i64 { return (acc + x * scale) % 1000003 })
-        let b = try spawn tasks, fold(count, fn [ref scale](acc: i64, x: i64) -> i64 { return (acc * scale + x) % 1000003 })
+        let a = try spawn tasks, fold(count, fn [copy scale](acc, x) { return (acc + x * scale) % 1000003 })
+        let b = try spawn tasks, fold(count, fn [ref scale](acc, x) { return (acc * scale + x) % 1000003 })
         sum = try task.join(move a) + try task.join(move b)
     }
     return sum
