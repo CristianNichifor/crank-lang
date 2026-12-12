@@ -88,6 +88,16 @@ class FunctionEffectsTests(unittest.TestCase):
             self.assertFalse(summaries[name]['may_io'], name)
         self.assertIn('callee:Drop__Noisy__drop', summaries['nested']['reasons'])
 
+    def test_every_system_allocation_is_known(self):
+        summaries = self.effects('''
+            fn reserves()->!Buffer(u8) {return buffer_reserve(u8,1)}
+            fn fills()->!Buffer(u8) {return buffer_fill(2,7 as u8)}
+            fn copies(x:[]u8)->!Buffer(u8) {return clone(x)}
+        ''')
+        for name in ('reserves', 'fills', 'copies'):
+            self.assertTrue(summaries[name]['may_allocate'], name)
+            for flag in ('may_unknown', 'may_io', 'may_foreign'): self.assertFalse(summaries[name][flag], (name, flag))
+
     def test_clock_read_is_a_known_state_observation(self):
         summaries = self.effects('''
             fn bounded(clock:time.Clock)->!void {
