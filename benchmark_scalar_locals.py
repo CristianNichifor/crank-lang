@@ -89,7 +89,7 @@ def build_args(revision, name, kind, dest):
     root = source_root(revision)
     source = root / 'examples' / (programs.SOURCES[name] + '.crk')
     flags = {
-        'direct-wasm': ['--target', 'wasm', '--wasm-backend', 'direct'],
+        'direct-wasm': ['--target', 'wasm', '--wasm-backend', 'direct', '--release'],
         'clang-wasm': ['--target', 'wasm', '--release'],
         'native-default': ['--target', 'native', '--release'],
         'native-exe': ['--target', 'native', '--release', '--native-artifact', 'exe'],

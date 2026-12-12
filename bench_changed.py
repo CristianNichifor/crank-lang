@@ -154,7 +154,7 @@ COMPILE_WORKLOAD = 'examples/compiler-workload/main.crk'
 def probe_compile(tree, work):
     timed, static = {}, {}
     for label, flags, files in (
-            ('direct', ('--target', 'wasm', '--wasm-backend', 'direct'), ('module.wasm',)),
+            ('direct', ('--target', 'wasm', *program_engines(tree)['direct']), ('module.wasm',)),
             ('native', ('--target', 'native', '--native-artifact', 'exe'), ('module.c', 'module.h'))):
         out, wall, phases = _profile_build(tree, work, COMPILE_WORKLOAD, flags, label)
         timed[f'{label} build wall ms'] = wall
@@ -282,7 +282,7 @@ def _guest_time(tree, work, engine, flags, export='uni_benchmark', arg=10_000):
 
 def probe_direct_wasm(tree, work):
     timed, static = {}, {}
-    guest, value, digest = _guest_time(tree, work, 'direct', ('--wasm-backend', 'direct'))
+    guest, value, digest = _guest_time(tree, work, 'direct', program_engines(tree)['direct'])
     timed['direct borrowing guest ms'] = guest
     static.update({'direct module.wasm': digest, 'direct borrowing result': value})
     static.update(_instructions(tree, work, 'direct'))
@@ -303,7 +303,18 @@ def probe_clang_wasm(tree, work):
 PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed',
                      'typed-errors', 'typed-errors-string')
 PROGRAM_SIZES = ('small', 'medium')
-PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct'), 'clang': ('--release',)}
+PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct', '--release'), 'clang': ('--release',)}
+
+
+def program_engines(tree):
+    """PROGRAM_ENGINES for a tree; Direct Wasm had no --release before debug
+    modules reported traps, and its only build was today's release one."""
+    cli = tree / 'crank.py'
+    if cli.exists() and 'does not support --release' not in cli.read_text():
+        return PROGRAM_ENGINES
+    return {**PROGRAM_ENGINES, 'direct': ('--wasm-backend', 'direct')}
+
+
 # Shared by the helpers below: counts of one run_main() profile under KEY.
 MAIN_COUNTS = r'''
 def main_counts(profile, key, run):
@@ -405,7 +416,7 @@ def _main_instructions(tree, work, engine, workloads=MAIN_WORKLOADS):
     helper = work / f'main_helper_{engine}.py'
     helper.write_text(_helper(MAIN_HELPER))
     encoded = [(label, source, base64.b64encode(stdin).decode()) for label, source, stdin in workloads]
-    result = _run([sys.executable, helper, tree, work, engine, json.dumps(PROGRAM_ENGINES[engine]),
+    result = _run([sys.executable, helper, tree, work, engine, json.dumps(program_engines(tree)[engine]),
                    json.dumps(encoded), PROFILER], tree, timeout=1800)
     return json.loads(result.stdout)
 
@@ -517,7 +528,7 @@ def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES)
     """Executed Wasm instructions for one whole run of each program on fixed inputs (no timing)."""
     helper = work / 'programs_helper.py'
     helper.write_text(_helper(PROGRAM_HELPER))
-    result = _run([sys.executable, helper, tree, work, ','.join(sizes), json.dumps(PROGRAM_ENGINES),
+    result = _run([sys.executable, helper, tree, work, ','.join(sizes), json.dumps(program_engines(tree)),
                    ','.join(workloads), PROFILER], tree, timeout=3600)
     static = json.loads(result.stdout)
     static.update(probe_native_programs(tree, work, workloads))
