@@ -1,0 +1,33 @@
+// expect: E715
+// The failed call made no value, but the handler still destroys first.
+import base.drop.{Drop}
+
+type Guard { name: []u8, n: u64 }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
+
+fn open(text: []u8, good: bool) -> !Guard {
+    if good { return guard_of(text) }
+    fail "no"
+}
+
+fn eat(bytes: Buffer(u8)) { print(bytes.len) }
+
+fn work(good: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    let first = guard_of(view(bytes))
+    let guard = open(view(bytes), good) catch |_e| {
+        eat(move bytes)
+        return
+    }
+    print(guard.n, first.n)
+}
+
+fn main() -> !void {
+    try work(true)
+    try work(false)
+}

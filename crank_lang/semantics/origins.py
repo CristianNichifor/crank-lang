@@ -916,8 +916,11 @@ class Origins:
             elif node.kind == "if":
                 self.expression(node.children[0])
                 before, given_before = self.redirects.copy(), self.given
+                test = node.children[0]
+                failed = {test.children[0].attrs.get("binding")} if test.kind == "enum_is" and test.attrs["tag"] == "error" else set()
+                self.given = self.given | failed  # a failed result holds no value to destroy
                 yes = self.redirects if self.block(node.attrs["body"]) else None
-                self.redirects, given_then, self.given = before, self.given, given_before
+                self.redirects, given_then, self.given = before, self.given - failed, given_before
                 no = self.redirects if self.block(node.attrs["else"]) else None
                 self.given = self.given | given_then
                 joined = self.join_redirects(yes, no)

@@ -188,7 +188,8 @@ origins of the whole, so a value over two texts pins both.
   its sources to the end of its statement (E172), a `while` condition's to the end
   of the condition. One that waits in a call, an operator or a literal pins them while
   the later parts run: if their `try` fails, the deferred calls run before its `Drop`
-  (E172).
+  (E172). In the handler of `let x = f(..) catch |e| { .. }` there is no `x`, so its
+  sources are free.
 - An alias, `let part = mut p.part`, keeps `p` itself alive until the last use of
   the alias, beside what the views of `p` borrow.
 - Replacing a field whose type has `Drop` runs the old value's `Drop`, so its
