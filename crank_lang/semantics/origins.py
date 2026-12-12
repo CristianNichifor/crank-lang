@@ -968,21 +968,38 @@ class Brands:
         if ty.size == "id": return True
         if ty.name == "buffer": return False
         if ty.elem is not None: return self.has_id(ty.elem)
-        if ty.name not in self.ir.records: return False
-        if ty.name not in self._has_id:
-            self._has_id[ty.name] = False
-            self._has_id[ty.name] = any(self.has_id(f.attrs.get("type")) for f in self.ir.records[ty.name].children)
-        return self._has_id[ty.name]
+        return self.reaches(ty, self._has_id, lambda held: held.size == "id", lambda held: held.name == "buffer")
 
     def has_slab(self, ty):
         if ty is None or ty.size == "id": return False
         if ty.name == "buffer": return ty.size == "slab"
         if ty.elem is not None: return self.has_slab(ty.elem)
-        if ty.name not in self.ir.records: return False
-        if ty.name not in self._has_slab:
-            self._has_slab[ty.name] = False
-            self._has_slab[ty.name] = any(self.has_slab(f.attrs.get("type")) for f in self.ir.records[ty.name].children)
-        return self._has_slab[ty.name]
+        return self.reaches(ty, self._has_slab, lambda held: held.name == "buffer" and held.size == "slab",
+                            lambda held: held.size == "id" or held.name == "buffer")
+
+    def reaches(self, root, known, wanted, closed):
+        """Whether a field of the record or enum root, at any depth, has a wanted type; a
+        closed type is not entered. Its own stack: declarations nest deeper than the host's calls."""
+        if root.name not in self.ir.records: return False
+        if root.name in known: return known[root.name]
+        parents, pending = {root.name: None}, [root.name]
+        while pending:
+            name = pending.pop()
+            found = known.get(name)
+            if found is None:
+                for field in self.ir.records[name].children:
+                    held = field.attrs.get("type")
+                    while held is not None and not wanted(held) and not closed(held) and held.elem is not None: held = held.elem
+                    if held is None: continue
+                    if wanted(held): found = True
+                    elif not closed(held) and held.name in self.ir.records and held.name not in parents:
+                        parents[held.name] = name
+                        pending.append(held.name)
+            if found:
+                while name is not None: known[name], name = True, parents[name]
+                return True
+        known.update(dict.fromkeys(parents, False))
+        return False
 
     def stray_ids(self, ty):
         # H5: ids live in locals, parameters, results and their own slab only.
