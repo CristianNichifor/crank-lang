@@ -20,7 +20,7 @@ test "a good line gives its service, level and duration" {
         assert(false)
         return
     }
-    assert(view(line)[found.service_start..found.service_end] == view("billing"))
+    assert(found.service == view("billing"))
     assert(found.failed)
     assert_eq(found.millis, 124)
 }

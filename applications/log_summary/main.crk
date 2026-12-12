@@ -72,8 +72,8 @@ fn slot_of(summary: mut Summary, name: []u8) -> !usize {
 
 fn service_at(summary: mut Summary, slot: usize) -> mut Service { return mut summary.services.storage[slot] }
 
-fn add_entry(summary: mut Summary, name: []u8, found: entry.Entry) -> !void {
-    let slot = try slot_of(mut summary, name)
+fn add_entry(summary: mut Summary, found: entry.Entry) -> !void {
+    let slot = try slot_of(mut summary, found.service)
     let service = mut service_at(mut summary, slot)
     service.count += 1
     service.total += found.millis as u64
@@ -93,7 +93,7 @@ fn add_malformed(summary: mut Summary, line: u64, why: entry.Error) -> !void {
 fn add_line(summary: mut Summary, line: []u8, number: u64) -> !void {
     if entry.skip_blanks(line, 0) == line.len { return }
     let found = entry.parse_line(line) catch |why| { return add_malformed(mut summary, number, why) }
-    return add_entry(mut summary, line[found.service_start..found.service_end], found)
+    return add_entry(mut summary, found)
 }
 
 fn summarise(comptime S: Type, source: mut S) -> Failure!Summary where S: lines.Source {
