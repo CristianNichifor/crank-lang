@@ -1,0 +1,3 @@
+// expect: E314
+fn f() -> !bool { return fail("no") }
+fn main() { while f() catch |e| e.len == 0 { } }

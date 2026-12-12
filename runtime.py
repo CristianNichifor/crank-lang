@@ -5,6 +5,8 @@ import copy
 from itertools import islice
 import math
 import struct
+import sys
+import threading
 from frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -247,6 +249,15 @@ class LoopExit(Exception):
 class Break(LoopExit): pass
 class Continue(LoopExit): pass
 
+# Call depth every backend reaches on ordinary functions: a debug Clang Wasm
+# module, the shallowest, has a 64 KiB stack.
+CALL_DEPTH = 1000
+# Calls deeper than this continue on a thread with room for CALL_DEPTH.
+SHALLOW_CALLS = 32
+DEEP_STACK_BYTES = 256 * 1024 * 1024
+DEEP_PYTHON_FRAMES = 200_000
+
+
 class Interpreter:
     def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None,
                  native_evidence=None, memory_limit=None):
@@ -269,6 +280,7 @@ class Interpreter:
         self.steps = 0
         self.limit = limit
         self.depth = 0
+        self.on_deep_stack = False
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
@@ -378,6 +390,13 @@ class Interpreter:
             for v in value.values(): self.transfer(v,owner)
         elif isinstance(value, list):
             for v in value: self.transfer(v,owner)
+    def consume(self, value):
+        """An operand whose owner is now a binding, a container or a callee is no temporary any more."""
+        for index in range(len(self.drop_temporaries) - 1, -1, -1):
+            if self.drop_temporaries[index][0] is value:
+                del self.drop_temporaries[index]
+                return
+
     def release_drop_temporaries(self, mark):
         while len(self.drop_temporaries) > mark:
             value, ty = self.drop_temporaries.pop()
@@ -418,7 +437,9 @@ class Interpreter:
                         previous_scopes, previous_capabilities = self.scopes, self.capabilities
                         self.scopes, self.capabilities = scopes, capabilities
                         try:
+                            mark = len(self.drop_temporaries)
                             self.expr(expr)
+                            self.release_drop_temporaries(mark)
                         finally:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
                     # Temporaries of a return or try that left from this block end after its defers.
@@ -529,8 +550,10 @@ class Interpreter:
                 value.data.clear()
         elif isinstance(value, EnumValue):
             self.call_drop(value, ty)
-            self.release(value.value)
-        elif isinstance(value, Result): self.release(value.value)
+            if ty is None: self.release(value.value)
+            elif value.tag: self.release(value.value, self.checker.records[ty.name].children[value.tag-1].attrs["type"])
+        elif isinstance(value, Result):
+            if value.error is None: self.release(value.value, ty.elem if ty is not None else None)
         elif isinstance(value, dict):
             self.call_drop(value, ty)
             if ty is None:
@@ -546,11 +569,9 @@ class Interpreter:
         if self.drop_plans is None: self.execute_statement(n)
         else:
             mark = len(self.drop_temporaries)
-            try: self.execute_statement(n)
-            except (Break, Continue):
-                self.release_drop_temporaries(mark); raise
-            # A return or try exit leaves its temporaries to the enclosing block,
-            # which ends them after its defers, as on the compiled backends.
+            # Any exit leaves its temporaries to the enclosing block, which ends
+            # them after its defers, as on the compiled backends.
+            self.execute_statement(n)
             self.release_drop_temporaries(mark)
         # Control-flow exits unwind through block(), whose defers must execute
         # before automatic destruction of pending owning temporaries.
@@ -560,7 +581,9 @@ class Interpreter:
     def loop_condition(self, n):
         scope = self.resource_scopes[-1]
         pending = set(self.temporaries)
+        mark = len(self.drop_temporaries)
         result = self.expr(n)
+        self.release_drop_temporaries(mark)
         # Propagation skips this boundary and leaves cleanup to block() so defers
         # still run before pending owners. Normal false evaluations clean here too.
         for identity, value in list(self.temporaries.items()):
@@ -575,13 +598,17 @@ class Interpreter:
             if n.attrs.get("borrow_alias"):
                 self.scopes[-1][n.value] = self.ref(child)
                 return
-            value = copy.deepcopy(self.adapt(self.expr(child), child.attrs["resolved"], n.attrs["resolved"], n))
+            value = self.expr(child)
+            self.consume(value)
+            value = copy.deepcopy(self.adapt(value, child.attrs["resolved"], n.attrs["resolved"], n))
             self.scopes[-1][n.value] = Cell(value)
             if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
             if self.calls_drop(n.attrs["resolved"]): self.drop_owners[-1].append((self.scopes[-1][n.value], n.attrs["resolved"]))
         elif n.kind == "destructure":
             child = n.children[0]
-            record = self.adapt(self.expr(child), child.attrs["resolved"], n.attrs["resolved"], n)
+            record = self.expr(child)
+            self.consume(record)
+            record = self.adapt(record, child.attrs["resolved"], n.attrs["resolved"], n)
             # No fallible work from here: every field transfers, then the shell is simply dropped.
             for binding in n.attrs["bindings"]:
                 value = record[binding.attrs["field"]]
@@ -600,6 +627,7 @@ class Interpreter:
         elif n.kind == "assign" and n.attrs.get("replaces_owner"):
             dest = self.ref(n.children[0])
             incoming = self.snapshot(n.children[1])
+            self.consume(incoming)
             old = dest.get()
             # The new owner joins the scope that owned the old one: it dies with the record.
             owner = self.resource_owner(old)
@@ -614,15 +642,14 @@ class Interpreter:
             dest.set(copy.deepcopy(self.adapt(value, n.children[1].attrs["resolved"], n.children[0].attrs["resolved"], n)))
         elif n.kind == "return":
             value = self.expr(n.children[0]) if n.children else None
+            self.consume(value)
             source = n.children[0].attrs["resolved"] if n.children else VOID
             value = copy.deepcopy(self.adapt(value, source, self.return_types[-1], n))
             if n.children and n.children[0].kind == "name" and self.calls_drop(source): self.cell(n.children[0].value, n).set(None)
             self.transfer(value,self.return_scopes[-1] if self.return_scopes else None)
             self.mark_bound(value,False)
             raise Return(value)
-        elif n.kind == "expr":
-            value = self.expr(n.children[0])
-            if self.calls_drop(n.children[0].attrs["resolved"]): self.drop_temporaries.append((value, n.children[0].attrs["resolved"]))
+        elif n.kind == "expr": self.expr(n.children[0])
         elif n.kind == "if": self.block(n.attrs["body"] if self.expr(n.children[0]) else n.attrs["else"])
         elif n.kind == "while":
             while self.loop_condition(n.children[0]):
@@ -665,6 +692,12 @@ class Interpreter:
         self.tick(n)
         value = self._expr(n)
         ty = n.attrs.get("resolved")
+        if self.drop_plans is not None and ty and (
+                n.kind in {"call", "record", "array", "variant", "enum_take"}
+                or n.kind == "prefix" and n.value in {"move", "try"} or n.kind == "binary" and n.value == "catch") \
+                and self.calls_drop(ty):
+            # A Drop value in flight ends with its statement unless consume() says who took it.
+            self.drop_temporaries.append((value, ty))
         # Do not copy borrowed aggregates while traversing paths.
         if ty and self.resolve(ty).name in NUMBERS: return self.coerce(value, ty, n)
         return value
@@ -688,14 +721,27 @@ class Interpreter:
         if k == "name":
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()
-        if k == "array": return [self.adapt(self.snapshot(c), c.attrs["resolved"], n.attrs["type"].elem, c) for c in n.children]
+        if k == "array":
+            values = [self.snapshot(c) for c in n.children]
+            for value in values: self.consume(value)
+            return [self.adapt(value, c.attrs["resolved"], n.attrs["type"].elem, c) for value, c in zip(values, n.children)]
         if k == "variant":
             declaration = self.checker.records[n.attrs["type"].name]
             payload_type = declaration.children[n.attrs["tag"]-1].attrs["type"]
-            payload = copy.deepcopy(self.adapt(self.expr(n.children[0]),n.children[0].attrs["resolved"],payload_type,n)) if n.children else None
+            payload = self.expr(n.children[0]) if n.children else None
+            self.consume(payload)
+            if n.children: payload = copy.deepcopy(self.adapt(payload,n.children[0].attrs["resolved"],payload_type,n))
             return EnumValue(n.attrs["tag"],payload)
         if k in {"enum_is","enum_take"}:
             source = self.expr(n.children[0])
+            if type(source) is Result:
+                # A result held by catch |e| (error_handlers).
+                if k == "enum_is": return source.error is not None
+                if n.attrs["tag"] == "error": return copy.deepcopy(source.error)
+                if owns(n.children[0].attrs["resolved"], self.checker.records):
+                    self.ref(n.children[0]).set(None); self.mark_bound(source, False)
+                    return source.value
+                return copy.deepcopy(source.value)
             if k == "enum_is": return source.tag == n.attrs["tag"]
             if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
             value = copy.deepcopy(source.value)
@@ -704,13 +750,14 @@ class Interpreter:
             return value
         if k == "record":
             types = {f.value: f.attrs["type"] for f in self.checker.records[n.attrs["resolved"].name].children}
-            return {k: copy.deepcopy(self.adapt(self.expr(v), v.attrs["resolved"], types[k], v))
-                    for k, v in n.attrs["fields"].items()}
+            operands, fields = [], {}
+            for name, v in n.attrs["fields"].items():
+                operands.append(self.expr(v))
+                fields[name] = copy.deepcopy(self.adapt(operands[-1], v.attrs["resolved"], types[name], v))
+            for value in operands: self.consume(value)
+            return fields
         if k == "member":
             obj = self.expr(n.children[0])
-            if n.children[0].kind in {"call", "record"} and self.calls_drop(n.children[0].attrs["resolved"]):
-                # An unbound Drop temporary ends with its statement, as on the compiled backends.
-                self.drop_temporaries.append((obj, n.children[0].attrs["resolved"]))
             if n.value == "len" and isinstance(obj, (list, str, Buffer, Slice)): return len(obj.encode("utf-8")) if isinstance(obj,str) else len(obj)
             return obj[n.value]
         if k == "slice":
@@ -738,6 +785,7 @@ class Interpreter:
                 return -n.children[0].value
             v = self.expr(n.children[0])
             if n.value == "try":
+                self.consume(v)
                 if v.error is not None: raise Propagate(v)
                 return v.value
             if n.value == "-": return -v
@@ -747,9 +795,20 @@ class Interpreter:
             a = self.expr(n.children[0])
             if n.value == "catch":
                 right = n.children[1]
-                return self.adapt(self.expr(right), right.attrs["resolved"], n.attrs["resolved"], n) if a.error is not None else a.value
-            if n.value == "and": return a and self.expr(n.children[1])
-            if n.value == "or": return a or self.expr(n.children[1])
+                self.consume(a)
+                if a.error is None: return a.value
+                mark = len(self.drop_temporaries)
+                value = self.expr(right)
+                self.consume(value)
+                self.release_drop_temporaries(mark)
+                return self.adapt(value, right.attrs["resolved"], n.attrs["resolved"], n)
+            if n.value in {"and", "or"}:
+                if a == (n.value == "or"): return a
+                # Temporaries of an operand that may not run end with it.
+                mark = len(self.drop_temporaries)
+                value = self.expr(n.children[1])
+                self.release_drop_temporaries(mark)
+                return value
             if not owns(self.resolve(n.children[0].attrs["resolved"]), self.checker.records):
                 a = copy.deepcopy(a)
             right = n.children[1]
@@ -1173,6 +1232,19 @@ class Interpreter:
             except OSError: return Result(error="input read failed")
             for index, byte in enumerate(raw): into[index] = byte
             return Result(len(raw))
+        if name in {"host_dir_open", "host_dir_open_file"}:
+            import os_dirs
+            directory = name == "host_dir_open"
+            handle = os_dirs.open_beneath(self.expr(args[0]), bytes(self.expr(args[1])), directory)
+            if handle >= 0: return Result(handle)
+            return Result(error=os_dirs.OPEN_ERRORS.get(handle) or ("directory open failed" if directory else "file open failed"))
+        if name == "host_dir_list":
+            import os_dirs
+            handle = self.expr(args[0]); into = self.expr(args[1].children[0])
+            try: raw = os_dirs.listing(handle)
+            except OSError: return Result(error="directory read failed")
+            for index in range(min(len(raw), len(into))): into[index] = raw[index]
+            return Result(len(raw))
         if name == "host_stdin_read":
             into = self.expr(args[0].children[0])
             if self.input_reader is None: return Result(error="input read failed")
@@ -1361,6 +1433,7 @@ class Interpreter:
                 index = self.expr(args[1])
                 if name == "buffer_replace":
                     incoming = self.snapshot(args[2])
+                    self.consume(incoming)
                 length = len(destination)
                 if not 0 <= index < length:
                     raise Fault("R004", f"Index {index} is outside 0..{length - 1}", n.token)
@@ -1384,6 +1457,7 @@ class Interpreter:
             self.adopt(destination, element)
         if name == "buffer_push":
             item = self.expr(args[1])
+            self.consume(item)
             if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
             slot = destination.initialized
             if slot == destination.logical_capacity():
@@ -1523,6 +1597,7 @@ class Interpreter:
                 return math.sqrt(values[0])
         fn = self.checker.functions[name]
         bindings, mapping = {}, {}
+        moved = []
         for p, arg in zip(fn.attrs["params"], args):
             if p.attrs["comptime"]:
                 mapping[p.value] = self.resolve(Ty(arg.value)); continue
@@ -1536,7 +1611,11 @@ class Interpreter:
                              and self.resolve(arg.children[0].attrs["resolved"]).name in {"array", "slice", "buffer", "str"})
                 bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
             elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
-            else: bindings[p.value] = Cell(copy.deepcopy(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg)))
+            else:
+                moved.append(self.expr(arg))
+                bindings[p.value] = Cell(copy.deepcopy(self.adapt(moved[-1], arg.attrs["resolved"], p.attrs["type"], arg)))
+        # The callee owns its arguments only once every operand succeeded.
+        for value in moved: self.consume(value)
         if self.__dict__.get("_raw_allocations"):
             # Raw pointers exist, so record this call's checked loans (R035).
             loans = [(bindings[p.value], bool(p.attrs["mutable"])) for p in fn.attrs["params"]
@@ -1565,11 +1644,41 @@ class Interpreter:
     def call_count_sums(self, fn):
         if fn.kind != "fn": return frozenset()
         return call_count_additions(fn, self.checker.functions, self.checker.call_parts, self.resolve)
+    def invoke_on_deep_stack(self, fn, bindings, mapping):
+        """Run one call, and all it calls, on a thread whose stack fits CALL_DEPTH.
+
+        The main thread's stack and Python's frame limit are sized for shallow
+        programs; those never reach this and stay on the caller's thread."""
+        outcome = []
+        def body():
+            try: outcome.append((self.invoke(fn, bindings, mapping), None))
+            except RecursionError:
+                outcome.append((None, Fault("R011", "Call stack exhausted", fn.token)))
+            except BaseException as error: outcome.append((None, error))
+        frames, stack = sys.getrecursionlimit(), threading.stack_size()
+        sys.setrecursionlimit(max(frames, DEEP_PYTHON_FRAMES))
+        self.on_deep_stack = True
+        try:
+            threading.stack_size(DEEP_STACK_BYTES)
+            worker = threading.Thread(target=body, name="crank-deep-calls", daemon=True)
+            try: worker.start()
+            finally: threading.stack_size(stack)
+            worker.join()
+        except BaseException:
+            self.limit = -1  # an interrupted caller also stops the worker at its next step
+            raise
+        finally:
+            self.on_deep_stack = False
+            sys.setrecursionlimit(frames)
+        result, error = outcome[0]
+        if error is not None: raise error
+        return result
     def invoke(self, fn, bindings=None, mapping=None):
+        if self.depth == SHALLOW_CALLS and not self.on_deep_stack:
+            return self.invoke_on_deep_stack(fn, bindings, mapping)
+        if self.depth == CALL_DEPTH:
+            raise Fault("R011", f"Call depth exceeded ({CALL_DEPTH})", fn.token)
         self.depth += 1
-        if self.depth > 100:
-            self.depth -= 1
-            raise Fault("R001", "Maximum call depth exceeded (100)", fn.token)
         self.return_scopes.append(self.resource_scopes[-1] if self.resource_scopes else None)
         self.return_types.append(fn.attrs.get("return", VOID))
         old_scopes = self.scopes

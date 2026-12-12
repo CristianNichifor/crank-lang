@@ -642,7 +642,8 @@ each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
 four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
-   full statement.
+   full statement. Those of an operand that may not run (the right side of
+   `and`, `or` and `catch`) end with that operand.
 2. Locals dying at the same statement: reverse declaration order.
 3. Scope exit (fall-through, `return`, `break`, `continue`, `try` propagation),
    per scope from inner to outer: deferred calls last in, first out, then the
@@ -684,9 +685,11 @@ enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Drop.drop` from source is E333. A value
 whose type has a `Drop` impl, or that contains one, moved on only some paths
 to a join is E332, as is destructuring a value whose own type has a `Drop`
-impl (it is destroyed whole). So at every scope exit each such local is
+impl, or binding its payload in a consuming match (it is destroyed whole, so
+use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
-a `Drop` impl owns, even with no owning field.
+a `Drop` impl owns, even with no owning field, so `buffer_fill`,
+`buffer_append` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves
@@ -976,6 +979,58 @@ interpreter uses `os.open`. The `host_file_open`, `host_file_read`,
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`, `tests/reject/host-file-*.crk`.
 
+Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
+only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
+create (`Path.wrap` elsewhere is E401). A Path is one or more names joined by
+`/`; it has no parent, root, current-directory or empty segment, so it is
+always relative and cannot name anything above its starting directory. `parse`
+accepts one spelling and never rewrites it:
+
+- an absolute path or a `..` segment fails with `path escapes directory`;
+- an empty path, an empty segment (`a//b`, `a/`), `.`, a byte below 0x20
+  (NUL included), `\`, `:` and invalid UTF-8 fail with `invalid path segment`.
+
+`path.join(space, base, rest)` appends one Path to another, `path.as_bytes`
+borrows the joined bytes and `path.segments` iterates the names. The module is
+plain Crank and behaves the same on all four backends
+(`tests/pass/path.crk`, `tests/reject/path-forged.crk`).
+
+Directories. `core:dir` reads beneath a directory held as a
+`core.host.DirCap`, a token like `File` (private `handle: i32`, affine,
+E141 to construct). Nothing it offers reaches outside that directory:
+
+- `open_working(ref Files) -> !DirCap` opens the process's working directory,
+  the only root, and needs the read right of `Files`. `open_dir(ref DirCap,
+  ref path.Path) -> !DirCap` opens a directory beneath another.
+- `open_read(ref DirCap, ref path.Path) -> !File` opens an existing file with
+  only the read right, for use through `core:fs`. `read_file(ref DirCap,
+  space: mut Allocator, ref path.Path) -> !Buffer(u8)` reads it whole.
+- `entries(ref DirCap, space: mut Allocator) -> !Entries` lists the directory
+  without `.` and `..`, sorted by name bytes, with both of its blocks in
+  `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
+  `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
+  `path.parse` refuses.
+- `close(DirCap) -> !void` consumes the token. An unclosed one stays open
+  until the process exits.
+
+The path is opened one name at a time, each relative to the directory before
+it, and no symbolic link is followed, not even one that stays inside: it fails
+with `path crosses a symbolic link`. Every directory on the way must be
+readable. Other failures are `directory open failed` (missing, not a
+directory, denied), `file open failed` (missing, denied, or not a regular
+file) and `directory read failed`. Only regular files open: a directory, FIFO,
+socket or device fails at once, so an entry in the tree cannot stall a reader.
+
+Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
+The interpreter makes the same calls. Both Wasm backends import `env.dir_open`
+and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
+other host fails with `directories are not available`. A `--wasi` build of a
+program that uses `core:fs` or `core:dir` is refused with E215. The
+`host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
+`core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
+(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/reject/host-dir-*.crk`,
+`tests/test_dir_capabilities.py`.
+
 Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_stdin(mut space)` and `allocator_read_file(mut space,
 handle)`: the host writes straight into storage owned by `space`, with no
@@ -1128,8 +1183,42 @@ and E must be an error enum (E313). In a function returning `E!T`,
 that type; a string there, or an error enum
 value in a `!T` function, is E312. `try` requires the operand's error type to
 be the enclosing function's error type, with no implicit conversion between
-error enums or to and from `!T` (E311). `catch` is unchanged. `error` is a
-reserved word.
+error enums or to and from `!T` (E311). `error` is a reserved word.
+
+`catch` may bind the error it caught:
+
+```text
+let size = parse_size(text) catch |e| size_for(e)
+let file = open(path) catch |e| {
+    match e {
+        OpenError.Missing { return default_config() }
+        OpenError.Denied { return fail(ConfigError.Unreadable()) }
+    }
+}
+```
+
+- `e` is an immutable value, visible only in the handler: the enum value for
+  `E!T`, the `str` for `!T`. Using it after the handler, or capturing it in a
+  closure inside a fallback expression, is E314.
+- `catch |e| fallback` evaluates the fallback only on failure, like
+  `catch fallback`. The fallback extends as far as it would there.
+- `catch |e| { ... }` runs the block on failure. Every path through it must end
+  in `return`, `break` or `continue`; a block that can fall through is E314. It
+  therefore may move an owner of the enclosing scope that later code also uses,
+  unless the owner's type has a `Drop` impl (E332). The success value does not
+  exist in the block, and leaving it releases live owners and runs `defer` calls
+  as any other exit does.
+- The catch must be the first thing its statement evaluates: the value of a
+  `let`, `return`, assignment or expression statement, an `if` condition, a
+  `match` scrutinee or `for` sequence, or an operand with only literals and
+  variables the caught expression cannot write before it. Anywhere else,
+  including a `while` condition and `defer`, is E314; bind the result with
+  `let` first.
+
+`error_message(e)` returns the static message of an error enum value and
+`error_name(e)` its `Enum.Variant` name, both as `str` and without allocating.
+Their text is emitted only for the enums a program passes to them. Any other
+argument is E103. Both names are reserved.
 
 An error enum value is a `u32` code: variants are numbered from 1 in
 declaration order and 0 means "no error". `E!T` is stored as
@@ -1138,9 +1227,9 @@ is `code != 0`; the interpreter keeps the enum value itself. `E!i32` takes 8
 bytes where `!i32` takes 32. No message is stored, copied or compared.
 
 `main` may return `E!void` or `E!i32`. An unhandled error writes the variant's
-static message and a newline and exits 1, as `!T` does. That is the only reader
-of a message: the messages of main's error enum are emitted only when `main`
-returns `E!T` in the hosted profile, and no other program contains any message
+static message and a newline and exits 1, as `!T` does. The messages of an
+error enum are emitted only when `main` returns it in the hosted profile or the
+program passes it to `error_message`; no other program contains any message
 bytes. Errors do not cross the public C and Wasm ABI: an `export fn` of the
 root module returning `E!T` is E317 on every backend.
 
@@ -1250,6 +1339,29 @@ Component Model ABI.
 become exit status; returned errors print a message and exit 1. Wasm exposes an
 adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
+
+### Trap reports
+
+A hosted native build without `--release` writes one line to stderr before a
+failed check aborts the process: `file:line:col: error[CODE]: message`. The
+code and position are the interpreter's for the same fault; the message may
+leave out the offending value. Standard output printed before the trap is
+flushed first. The process still ends by the trap signal. Release, freestanding
+and `--no-trap` builds contain no report and no source path. Wasm traps carry no
+code yet, nor do checks inside the runtime itself (a C callback entered outside
+a foreign call, a corrupted block). Native builds from a `CEmissionSession`
+also carry none: a reused function body may have moved to other lines.
+
+### Call depth
+
+The interpreter traps with R011 when a call would be the 1001st one active, counting
+`main`. Compiled backends have no counter: they reach that depth on functions
+with small frames, and how far they go beyond it depends on frame size and on
+the host's stack. In a hosted Linux debug executable, running out of stack on
+the main thread writes `error[R011]: Stack overflow`, without a position, and
+aborts like any other trap. A program with C imports, a release build and a pool
+worker thread still end with the plain segmentation fault. A program that recurses deeper than 1000 calls is therefore
+not portable across backends.
 
 
 ## Experimental direct-Wasm stages 1–5

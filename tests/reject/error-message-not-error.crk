@@ -1,0 +1,3 @@
+// expect: E103
+fn f() -> !i32 { return fail("no") }
+fn main() -> i32 { return f() catch |e| error_message(e).len as i32 }

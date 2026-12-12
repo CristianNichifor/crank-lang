@@ -1,0 +1,271 @@
+"""catch |e|: placing the handler, checking it, and the text of error enum values.
+
+The parser turns "A catch |e| ..." into ordinary statements before the one that
+holds it, so ownership, cleanup and every backend see forms they already know:
+
+    let @catch = A
+    if enum_is(@catch, error) { let e = enum_take(@catch, error)  block }
+    statement over enum_take(@catch, value)          // block form
+    statement over @catch catch fallback             // expression form
+
+enum_is and enum_take are the match nodes; on an error union their tag is
+"error" or "value". Hoisting A must not change evaluation order, so the catch
+has to be the first thing its statement evaluates.
+"""
+from frontend import BOOL, VOID, Fault, Node, STRING, Ty, deepcopy
+
+HELD = "@catch_"
+CAUGHT = "@caught_"
+TEXT_INTRINSICS = ("error_message", "error_name")
+
+
+def parse_handler(parser, token, operand, record):
+    """The part after "catch", from the opening bar."""
+    parser.expect("|"); name = parser.ident(); parser.expect("|")
+    if parser.t.text in {"return", "break", "continue"}:
+        raise Fault("E314", f"A {parser.t.text} in a catch handler needs a block", parser.t,
+                    "Write catch |" + name.text + "| { " + parser.t.text + " ... }.")
+    attrs = {"caught_name": name}
+    if parser.t.text == "{":
+        attrs["handler"] = parser.block()
+        children = [operand]
+    else:
+        children = [operand, parser.expr(parser.PRECEDENCE["catch"] + 1, record)]
+        hide_binding(children[1], name.text, CAUGHT + str(token.start))
+    node = Node("binary", token, "catch", children, attrs)
+    parser.caught.append(node)
+    return node
+
+
+def nodes_of(root):
+    """Every node below root, including those held in attributes."""
+    stack = [root]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, Node):
+            yield value
+            stack.extend(value.children); stack.extend(value.attrs.values())
+        elif isinstance(value, (list, tuple)): stack.extend(value)
+        elif isinstance(value, dict): stack.extend(value.values())
+
+
+def hide_binding(fallback, name, hidden):
+    """Point the fallback's uses of the binding at a name source cannot spell."""
+    for node in nodes_of(fallback):
+        if node.kind == "closure" and any(n.kind in {"name", "capture"} and n.value == name for n in nodes_of(node)):
+            raise Fault("E314", f"{name} cannot be captured by a closure in a catch fallback", node.token,
+                        "Use a handler block, which may build and call the closure itself.")
+    for node in nodes_of(fallback):
+        if node.kind == "name" and node.value == name: node.value = hidden
+
+
+def misplaced(node):
+    return Fault("E314", "catch |" + node.attrs["caught_name"].text + "| must be the first thing its statement evaluates",
+                 node.token, "Bind it with let on a line of its own, then use the result.")
+
+
+def place_root(node):
+    """The variable a name or field chain starts from, else None."""
+    while node.kind == "member": node = node.children[0]
+    return node.value if node.kind == "name" and node.value != "context" else None
+
+
+def may_write(node, root):
+    """Whether evaluating node could write the variable root: mut access or a method call on it."""
+    for n in nodes_of(node):
+        if n.kind == "prefix" and n.value == "mut":
+            place = n.children[0]
+            while place.kind in {"member", "index", "slice"}: place = place.children[0]
+            if place.kind == "name" and place.value == root: return True
+        if n.kind == "call" and n.children[0].kind == "member" and place_root(n.children[0]) == root: return True
+    return False
+
+
+def operands(node):
+    """Operands node always evaluates, in order; [] when it evaluates none up front."""
+    kind = node.kind
+    if kind == "binary": return node.children[:1] if node.value in {"and", "or", "catch"} else node.children
+    if kind == "prefix": return node.children if node.value in {"try", "-", "!"} else []
+    if kind in {"cast", "member", "index", "slice", "array"}: return node.children
+    if kind == "record": return list(node.attrs["fields"].values())
+    if kind == "call":
+        callee = node.children[0]
+        if callee.kind == "member": return [callee.children[0], *node.children[1:]]
+        return node.children[1:] if callee.kind == "name" else []
+    return []
+
+
+def place_handlers(statement, pending):
+    """The statements that go before statement, which is rewritten to use their results."""
+    waiting = {id(n) for n in pending}
+    before, result = [], []
+
+    def name(node, text): return Node("name", node.token, text)
+
+    def lift(node):
+        for operand in operands(node):
+            if any(id(n) in waiting for n in nodes_of(operand)):
+                outside = len(before)
+                lift(operand)
+                del before[outside:]
+                break
+            if id(node) in waiting: break
+            place = operand.children[0] if operand.kind == "prefix" and operand.value in {"mut", "ref"} else operand
+            root = place_root(place)
+            if root is not None: before.append(root)
+            elif operand.kind != "literal": return
+        if id(node) not in waiting: return
+        source = node.children[0]
+        if any(may_write(source, root) for root in before): return
+        waiting.discard(id(node))
+        caught = node.attrs.pop("caught_name"); handler = node.attrs.pop("handler", None)
+        held = HELD + str(node.token.start)
+        follow = result[-1].attrs["catch_follow"] if result else None
+        result.append(Node("bind", node.token, held, [source],
+                           {"mutable": False, "type": None, "catch_held": True, "catch_follow": follow}))
+        take = lambda tag: Node("enum_take", node.token, None, [name(node, held)], {"tag": tag})
+        bind = Node("bind", caught, caught.text, [take("error")], {"mutable": False, "type": None, "caught": caught.text})
+        if handler is not None:
+            failed = Node("enum_is", node.token, None, [name(node, held)], {"tag": "error"})
+            result.append(Node("if", node.token, None, [failed],
+                               {"body": [bind, *handler], "else": [], "catch_handler": held}))
+            node.kind, node.value, node.children = "enum_take", None, [name(node, held)]
+            node.attrs["tag"] = "value"
+        else:
+            hidden = CAUGHT + str(node.token.start)
+            if any(n.kind == "name" and n.value == hidden for n in nodes_of(node.children[1])):
+                bind.value = hidden
+                result.append(bind)
+            node.children[0] = name(node, held)
+            node.attrs["held_catch"] = hidden
+        for item in result: item.attrs["catch_follow"] = item.attrs.get("catch_follow") or held
+
+    if statement.attrs.get("literal_match"): roots = statement.attrs["body"][0].children
+    elif statement.kind == "assign":
+        target = statement.children[0]
+        root = place_root(target)
+        roots = [] if root is None else statement.children[1:]
+        if statement.value != "=": before.append(root)  # its old value is read first
+    elif statement.kind in {"while", "defer"} or statement.attrs.get("borrowed"): roots = []
+    else: roots = statement.children[:1]
+    for root in roots: lift(root)
+    if waiting: raise misplaced(next(n for n in pending if id(n) in waiting))
+    statement.attrs["catch_follow"] = result[-1].attrs["catch_follow"]
+    return result
+
+
+def check_access(checker, node):
+    """The type of enum_is or enum_take over a held error union."""
+    ty = checker.expr(node.children[0])
+    tag = node.attrs["tag"]
+    if type(tag) is int: return BOOL  # a generated test of an error enum value
+    if ty.name != "error": checker.fail("E151", "catch requires an error union", node)
+    if node.kind == "enum_is": return BOOL
+    if tag == "value": return ty.elem
+    return ty.size or STRING
+
+
+def diverges(body):
+    """Whether control never reaches the end of body."""
+    for n in body:
+        if n.kind in {"return", "break", "continue"}: return True
+        if n.kind == "if":
+            if diverges(n.attrs["body"]) and (diverges(n.attrs["else"]) or n.attrs.get("literal_match")): return True
+        elif n.kind in {"with", "unsafe"}:
+            if diverges(n.attrs["body"]): return True
+        elif n.kind == "match" and (n.attrs["arms"] or n.attrs.get("wildcard")):
+            if all(diverges(a.children) for a in n.attrs["arms"]) and (
+                    not n.attrs.get("wildcard") or diverges(n.attrs["else"])): return True
+    return False
+
+
+def lower_catches(body, records):
+    """Settle the expression form once types are known.
+
+    An owning or move-only payload is moved out of the held result, so the
+    error is read before that. Any other fallback reads the error where it
+    uses it, and the success path does no work for the binding.
+    """
+    from ownership import affine
+    result, bindings = [], {}
+    for statement in body:
+        if "catch_follow" not in statement.attrs:
+            result.append(statement); continue
+        if statement.kind == "bind" and isinstance(statement.value, str) and statement.value.startswith(CAUGHT):
+            bindings[statement.value] = statement
+        result.append(statement)
+        child = statement.children[0] if statement.children else None
+        if child is not None and child.kind == "enum_take" and child.attrs["tag"] == "value" and child.attrs["resolved"] == VOID:
+            # The handler took the failure; a void success has nothing to read.
+            if statement.kind == "expr": result.pop(); continue
+            if statement.kind == "return": statement.children = []
+        # Nested blocks settle their own statements.
+        held = statement.attrs["body"][0].children if statement.attrs.get("literal_match") else statement.children
+        for node in list(nodes_of(held)):
+            hidden = node.attrs.pop("held_catch", None) if node.kind == "binary" else None
+            if hidden is None: continue
+            source = node.children[0]; ty = source.attrs["resolved"]
+            if affine(ty.elem, records):
+                node.children[0] = Node("prefix", source.token, "move", [source], {"resolved": ty})
+                continue
+            binding = bindings.get(hidden)
+            if binding is None: continue
+            uses, parents = [], []
+            for parent in nodes_of(node.children[1]):
+                if parent.kind == "name" and parent.value == hidden: uses.append(parent)
+                if parent.kind in {"member", "index", "slice", "deref"} or (parent.kind == "prefix" and parent.value == "ref"):
+                    parents += [c for c in parent.children if c.kind == "name" and c.value == hidden]
+            if parents: continue  # a place is read there, so the binding stays
+            for use in uses:
+                taken = deepcopy(binding.children[0])
+                use.kind, use.value, use.children = taken.kind, None, taken.children
+                use.attrs = dict(taken.attrs)
+            result = [s for s in result if s is not binding]
+    return result
+
+
+def add_text_functions(program):
+    """Declare error_message and error_name for each error enum, if the program names them."""
+    import re
+    used = {n.value for n in nodes_of(program.children) if n.kind in {"name", "member"}}
+    used = [text for text in TEXT_INTRINSICS if text in used]
+    declared = {n.value for n in program.children}
+    for enum in [n for n in program.children if used and n.attrs.get("error_enum")]:
+        shown = re.sub(r"\bm\d+__", "", enum.attrs.get("display_name", enum.value))
+        for text in used:
+            name = text_function(text, enum.value)
+            if name in declared: continue
+            token = enum.token
+            value = lambda v: v.attrs["message"] if text == "error_message" else f"{shown}.{v.value}"
+            answer = lambda v: Node("return", token, None, [Node("literal", token, value(v))])
+            last = enum.children[-1]
+            body = [Node("if", token, None, [Node("enum_is", token, None, [Node("name", token, "e")], {"tag": tag})],
+                         {"body": [answer(v)], "else": []}) for tag, v in enumerate(enum.children[:-1], 1)]
+            program.children.append(Node("fn", token, name, [*body, answer(last)], {
+                "params": [Node("param", token, "e", attrs={"type": Ty(enum.value), "mutable": False, "comptime": False})],
+                "return": STRING, "using": None, "constraints": [], "error_text": True}))
+
+
+def text_function(text, enum): return f"__{text}_{enum}"
+
+
+def check_text_call(checker, node, name, args):
+    if len(args) != 1: checker.fail("E108", f"{name} expects one error enum value", node)
+    ty = checker.expr(args[0])
+    declaration = checker.records.get(ty.name)
+    if declaration is None or not declaration.attrs.get("error_enum"):
+        checker.fail("E103", f"{name} expects an error enum value, found {ty}", args[0],
+                     "The error of an !T is already a str." if ty == STRING else "")
+    node.children = [Node("name", node.token, text_function(name, ty.name)), args[0]]
+    return STRING
+
+
+def drop_unused_text(checker):
+    """Remove the text functions no checked call reaches."""
+    generated = [n for n in checker.program.children if n.attrs.get("error_text")]
+    if not generated: return
+    used = {n.value for n in nodes_of([n for n in checker.program.children if not n.attrs.get("error_text")]) if n.kind == "name"}
+    for n in generated:
+        if n.value not in used:
+            checker.program.children.remove(n)
+            checker.functions.pop(n.value, None)

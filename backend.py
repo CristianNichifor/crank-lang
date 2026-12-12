@@ -99,6 +99,11 @@ def mark_unused_names(body):
 ALWAYS_INLINE = "static inline __attribute__((always_inline)) "
 
 
+def c_string(text):
+    """A C string literal; octal escapes have a bounded length, unlike hexadecimal ones."""
+    return '"' + ''.join(chr(c) if 32 <= c < 127 and chr(c) not in '\\"?' else f"\\{c:03o}" for c in text.encode("utf-8")) + '"'
+
+
 class LoopFrame:
     """A loop being emitted: its cleanup depth, source label and goto targets."""
     def __init__(self, scope, label):
@@ -198,6 +203,28 @@ class CBackend(NativeBoundsFacts):
     def line(self, text):
         if self.no_trap: reject_trap_site(text, self.trap_site)
         self.lines.append("    " * self.indent + text)
+    # Hosted native debug builds name the code and source line of a failed
+    # check (c_trap_report.h); build() turns this on before generate().
+    trap_reports = False
+    def report_traps(self):
+        self.trap_reports = True
+        self.expr, self.place = self.site_expr, self.site_place
+    def site_place(self, n):
+        outer, self.trap_site = self.trap_site, n
+        try:
+            return CBackend.place(self, n)
+        finally:
+            self.trap_site = outer
+    def source_site(self):
+        token = self.trap_site.token
+        return c_string(f"{token.file or '<source>'}:{token.line}:{token.col}")
+    def site_argument(self):
+        """The trailing argument naming the source line for a checked helper, or nothing."""
+        return f" UNI_AT({self.source_site()})" if self.trap_reports else ""
+    def trap(self, code, message):
+        """The C call for a failed check; the code is the interpreter's for the same fault."""
+        if not self.trap_reports: return "uni_trap()"
+        return f"uni_trap_at({c_string(code)}, {c_string(message)}, {self.source_site()})"
     def ctype(self, ty):
         if ty.name in CTYPES: return CTYPES[ty.name]
         c_spelling = self.c_boundary_ctype(ty)
@@ -553,7 +580,7 @@ class CBackend(NativeBoundsFacts):
         if n.kind == "enum_borrow":
             source = self.place(n.children[0])
             tag = n.attrs["tag"]
-            self.line(f"if (!({self.tag_is(source, self.ty(n.children[0]), tag)})) uni_trap();")
+            self.line(f"if (!({self.tag_is(source, self.ty(n.children[0]), tag)})) {self.trap('R006', 'Invalid enum payload access')};")
             return f"({source}).payload.v_{tag}"
         if n.kind == "index":
             base, index = n.children
@@ -563,7 +590,7 @@ class CBackend(NativeBoundsFacts):
                 idx = self.index_value(index)
                 if fixed:
                     return f"{raw}[(uni_u64){idx}]"
-                checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
+                checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))}{self.site_argument()})")
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             if fixed:
@@ -583,7 +610,7 @@ class CBackend(NativeBoundsFacts):
             if self.proven_element_index(base, index):
                 # A dominating guard gives index < len (see native_bounds).
                 return f"({value}).data[(uni_u64){idx}]"
-            checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
+            checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))}{self.site_argument()})")
             self.note_checked_read(n, base, index)
             return f"({value}).data[{checked}]"
         if n.kind == "cast" and n.attrs.get("raw_mutable"):
@@ -610,7 +637,7 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, f"(uni_u64)({word})({start})")
         if "raw_read" in attrs:
             address = self.expr(n.children[0].children[1])
-            self.line(f"if (!{address}) uni_trap();")
+            self.line(f"if (!{address}) {self.trap('R030', 'Access through a pointer with no allocation')};")
             value_type = Ty("bool") if n.kind == "binary" else ty
             value = self.temporary(value_type, f"({self.ctype(value_type)})0", track=False)
             self.line(f"__builtin_memcpy(&{value}, (const void *)({word}){address}, sizeof {value});")
@@ -623,14 +650,14 @@ class CBackend(NativeBoundsFacts):
             address_node = checked.children[0].children[1]
             address = self.temporary(self.ty(address_node), self.expr(address_node), track=False)
             value = self.temporary(self.ty(value_node), self.expr(value_node), track=False)
-            self.line(f"if (!{address}) uni_trap();")
+            self.line(f"if (!{address}) {self.trap('R030', 'Access through a pointer with no allocation')};")
             self.line(f"__builtin_memcpy((void *)({word}){address}, &{value}, sizeof {value});")
             return "0"
         if attrs.get("raw_offset"):
             address_node, moved = n.children[0].children
             count = self.expr(moved.children[1].children[1].children[0])
             address = self.expr(address_node)
-            self.line(f"if (!{address} && {count}) uni_trap();")
+            self.line(f"if (!{address} && {count}) {self.trap('R031', 'Pointer offset is outside its allocation')};")
             return self.temporary(ty, f"(uni_u64)((uni_i64){address} + (uni_i64){count} * {attrs['raw_offset']})")
         return None
     def readonly_address(self, node, target):
@@ -712,9 +739,9 @@ class CBackend(NativeBoundsFacts):
         """Render ordered, target-neutral recipes; retain original transfer sources."""
         originals, values = {}, {}
         result, snapshot = None, None
-        checkpoint = None
+        checkpoint = unset = None
         def emit(steps):
-            nonlocal result, snapshot, checkpoint
+            nonlocal result, snapshot, checkpoint, unset
             for step in steps:
                 k, i = step.kind, step.index
                 if k == StepKind.MARK_TEMPORARIES:
@@ -773,11 +800,16 @@ class CBackend(NativeBoundsFacts):
                 elif k == StepKind.INITIALIZE_RESULT:
                     initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
                     result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
+                    if step.operator == "catch" and self.destruction.calls_drop(step.target_type):
+                        # On the failed branch it holds nothing until the fallback succeeds.
+                        unset = self.scopes.snapshot()
+                        self.scopes.forget(result)
                 elif k == StepKind.BRANCH:
                     condition = {Gate.TRUE: values[i], Gate.FALSE: f"!{values[i]}", Gate.FAILED: f"{values[i]}.failed"}[step.gate]
                     self.line(f"if ({condition}) {{"); self.indent += 1
                     emit(step.body)
                     self.indent -= 1; self.line("}")
+                    if unset is not None: self.scopes.restore(unset)
                 elif k == StepKind.ENTER_SCOPE:
                     self.scopes.push()
                 elif k == StepKind.SET_RESULT:
@@ -873,9 +905,18 @@ class CBackend(NativeBoundsFacts):
                 (f", .payload.v_{n.attrs['tag']}={self.adapt(values[0],self.ty(n.children[0]),payload)}" if values else "") + "}")
         if k in {"enum_is", "enum_take"}:
             source = self.place(n.children[0]); tag = n.attrs["tag"]
+            if type(tag) is str:
+                # A result held by catch |e| (error_handlers).
+                if k == "enum_is": return self.temporary(BOOL, f"({source}).failed != 0")
+                if tag == "error":
+                    typed = self.ty(n.children[0]).size is not None
+                    return self.temporary(ty, f"({self.ctype(ty)}){{.tag=({source}).failed}}" if typed else f"({source}).error")
+                result = self.temporary(ty, f"({source}).value")
+                self.clear(source, self.ty(n.children[0]))
+                return result
             test = self.tag_is(source, self.ty(n.children[0]), tag)
             if k == "enum_is": return self.temporary(BOOL,test)
-            self.line(f"if (!({test})) uni_trap();")
+            self.line(f"if (!({test})) {self.trap('R006', 'Invalid enum payload access')};")
             result = self.temporary(ty,f"({source}).payload.v_{tag}")
             self.clear(source,self.ty(n.children[0]))
             return result
@@ -893,11 +934,11 @@ class CBackend(NativeBoundsFacts):
                 # since a + k <= len exactly when k <= len and a <= len - k.
                 start = self.expr(n.children[1])
                 length = self.expr(count)
-                self.line(f"if ({length} > {source}.len || {start} > {source}.len - {length}) uni_trap();")
+                self.line(f"if ({length} > {source}.len || {start} > {source}.len - {length}) {self.trap('R004', 'Range is outside its backing storage')};")
                 return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, {length}}}")
             start = self.expr(n.children[1])
             end = self.expr(n.children[2])
-            self.line(f"uni_range((uni_i64){start}, (uni_i64){end}, {source}.len);")
+            self.line(f"uni_range((uni_i64){start}, (uni_i64){end}, {source}.len{self.site_argument()});")
             return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, (uni_u64)({end} - {start})}}")
         if k == "member":
             if owns(ty,self.ir.records): return self.place(n)
@@ -1129,22 +1170,23 @@ class CBackend(NativeBoundsFacts):
         plan = plan_arithmetic(op, ty.name)
         if plan.checks or plan.min_neg_one_result is not None:
             self.helpers.add((ty.name, op))
-            return f"uni_checked_{ty.name}_{plan.kind.value}({a}, {b})"
+            return f"uni_checked_{ty.name}_{plan.kind.value}({a}, {b}{self.site_argument()})"
         return f"({a} {op} {b})"
     def cast(self, value, source, target):
         plan = plan_cast(source.name, target.name)
+        failed = self.trap("R002", f"Integer overflow for {target.name}") if plan.checks else None
         for check in plan.checks:
             if check.kind == CheckKind.CAST_NEGATIVE:
-                self.line(f"if ({value} < 0) uni_trap();")
+                self.line(f"if ({value} < 0) {failed};")
                 continue
             low, high_exclusive = check.bounds.lower, check.bounds.upper
             if check.kind == CheckKind.FLOAT_CAST_RANGE:
                 value=self.temporary(Ty("f64"),f"__builtin_trunc((double){value})")
-                self.line(f"if (!({value} >= {float(low)!r} && {value} < {float(high_exclusive)!r})) uni_trap();")
+                self.line(f"if (!({value} >= {float(low)!r} && {value} < {float(high_exclusive)!r})) {failed};")
             elif check.kind == CheckKind.CAST_RANGE:
-                self.line(f"if ({value} < ({low}LL) || {value} > {high_exclusive-1}LL) uni_trap();")
+                self.line(f"if ({value} < ({low}LL) || {value} > {high_exclusive-1}LL) {failed};")
             elif check.kind == CheckKind.CAST_UPPER_BOUND:
-                self.line(f"if ((uni_u64){value} > {high_exclusive-1}ULL) uni_trap();")
+                self.line(f"if ((uni_u64){value} > {high_exclusive-1}ULL) {failed};")
             else:
                 raise ValueError(f"Unsupported cast check: {check.kind}")
         return f"({self.ctype(target)}){value}"
@@ -1228,10 +1270,10 @@ class CBackend(NativeBoundsFacts):
             return result
         if name in {"int.floor_div", "int.floor_rem"}:
             x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
-            self.line(f"if ({y} == 0) uni_trap();")
+            self.line(f"if ({y} == 0) {self.trap('R005', 'Division by zero')};")
             if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
             if name == "int.floor_div":
-                self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) uni_trap();")
+                self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) {self.trap('R002', f'Integer overflow for {ty.name}')};")
                 quotient = self.temporary(ty, f"{x} / {y}")
                 self.line(f"if ({x} % {y} != 0 && (({x} ^ {y}) < 0)) {quotient} -= 1;")
                 return quotient
@@ -1243,7 +1285,7 @@ class CBackend(NativeBoundsFacts):
         count = literal_count(args, bits)
         if count is None and name in INT_COUNT_INTRINSICS:
             count = self.temporary(Ty(f"u{bits}"), b)
-            self.line(f"if ({count} >= {bits}) uni_trap();")
+            self.line(f"if ({count} >= {bits}) {self.trap('R005', f'Shift amount must be in 0..{bits - 1}')};")
         if name == "int.wrapping_shift_left":
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
@@ -1317,6 +1359,14 @@ class CBackend(NativeBoundsFacts):
             elif name == "host_file_read":
                 handle=self.expr(args[0]); into=self.expr(args[1].children[0])
                 call=f"uni_file_read_some({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},&{result}.value)"
+            elif name in {"host_dir_open", "host_dir_open_file"}:
+                self.uses_dirs = True
+                handle=self.expr(args[0]); path=self.expr(args[1])
+                call=f"uni_dir_open({handle},{path}.data,{self.length(path,self.ty(args[1]))},{int(name == 'host_dir_open')},&{result}.value)"
+            elif name == "host_dir_list":
+                self.uses_dirs = True
+                handle=self.expr(args[0]); into=self.expr(args[1].children[0])
+                call=f"uni_dir_list({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},&{result}.value)"
             elif name == "host_stdin_read":
                 into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
                 count=self.temporary(Ty("i32"), f"uni_input({into}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length}))")
@@ -1481,7 +1531,7 @@ class CBackend(NativeBoundsFacts):
             source, at = self.eager(args)
             source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
             # Subtracting first cannot wrap, unlike at + width.
-            self.line(f"if (({source}).len < {width} || {at} > (uni_u64)({source}).len - {width}) uni_trap();")
+            self.line(f"if (({source}).len < {width} || {at} > (uni_u64)({source}).len - {width}) {self.trap('R004', f'{width}-byte word is outside its bytes')};")
             word = self.temporary(ty, "0")
             self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
             self.line("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__")
@@ -1498,12 +1548,12 @@ class CBackend(NativeBoundsFacts):
                 return "0"
             if name in {"assert", "assert_eq"}:
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))
-                self.line(f"if (!({cond})) uni_trap();")
+                self.line(f"if (!({cond})) {self.trap('R010', 'Assertion failed')};")
                 return "0"
             if name == "fail" and ty.size is not None: return self.temporary(ty, f"({self.ctype(ty)}){{.failed={values[0]}.tag}}")
             if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
             if not never_negative(args[0], self.nonnegative_bindings):
-                self.line(f"if ({values[0]} < 0) uni_trap();")
+                self.line(f"if ({values[0]} < 0) {self.trap('R005', 'sqrt requires a nonnegative argument')};")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         foreign = name in self.foreign_functions
         fn = self.foreign_functions[name] if foreign else self.ir.functions[name]
@@ -1681,7 +1731,7 @@ class CBackend(NativeBoundsFacts):
         position = self.expr(index)
         offered = self.expr(item) if item is not None else None
         # Operands, including a potentially fallible offered value, precede the check.
-        self.line(f"if ({position} >= {buffer}.len) uni_trap();")
+        self.line(f"if ({position} >= {buffer}.len) {self.trap('R004', 'Index is outside its buffer')};")
         slot = f"{buffer}.data[{position}]"
         result = self.temporary(ty, slot)
         if offered is not None:
@@ -1765,9 +1815,14 @@ class CBackend(NativeBoundsFacts):
         if not niche: return f"({value}).tag == {tag}"
         return f"({value}).payload.v_{niche} {'!=' if tag == niche else '=='} {NICHE_EMPTY}u"
     def clear(self, value, ty):
+        """Zero a moved-from owner and stop tracking it."""
         if self.destruction.plan(ty).owns:
-            self.line(f"{value} = ({self.ctype(ty)}){{0}};")
+            self.zero(value, ty)
             if self.destruction.calls_drop(ty): self.scopes.forget(value)
+    def zero(self, value, ty):
+        # A destroyed owner is zeroed but stays tracked: one early exit destroys
+        # it on that path only, and every later exit must still do so.
+        self.line(f"{value} = ({self.ctype(ty)}){{0}};")
     def destroy(self, value, ty):
         self.emit_destruction(value, self.destruction.plan(ty))
     def emit_destruction(self, value, plan):
@@ -1779,10 +1834,10 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"uni_provider_close(&uni_native_provider_runtime, &{closing});")
             elif isinstance(action, ReleaseArena):
                 self.line(f"uni_arena_destroy({value});")
-                self.clear(value, plan.ty)
+                self.zero(value, plan.ty)
             elif isinstance(action, ReleaseBuffer):
                 self.line(f"uni_release(({value}).data);")
-                self.clear(value, plan.ty)
+                self.zero(value, plan.ty)
             elif isinstance(action, OnSuccess):
                 self.line(f"if (!({value}).failed) {{"); self.indent += 1
                 self.emit_destruction(f"({value}).value", action.payload)
@@ -1929,7 +1984,7 @@ class CBackend(NativeBoundsFacts):
         self.line("#endif")
 
     def stmt(self, n):
-        if self.no_trap: self.trap_site = n
+        if self.no_trap or self.trap_reports: self.trap_site = n
         stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
         outer = self.enter_statement(n)
@@ -2142,12 +2197,15 @@ class CBackend(NativeBoundsFacts):
             params = ", ".join(f"{'uni_i64' if signed else 'uni_u64'} {param}"
                                for param, signed in plan.parameters)
             result_type = "uni_u64" if plan.result else "void"
+            if self.trap_reports: params += " UNI_SITE_PARAMETER"
+            failed = ("uni_trap()" if not self.trap_reports else "uni_trap_index(index, length, uni_site)" if name == "index"
+                      else 'uni_trap_at("R004", "Range is outside its backing storage", uni_site)')
             lines.append(f"static __attribute__((unused)) {result_type} uni_{name}({params}) {{")
             for check in plan.checks:
                 left, right = check.left, str(check.right)
                 if check.unsigned:
                     left, right = f"(uni_u64){left}", f"(uni_u64){right}"
-                lines.append(f"    if ({left} {check.relation} {right}) uni_trap();")
+                lines.append(f"    if ({left} {check.relation} {right}) {failed};")
             if plan.result: lines.append(f"    return (uni_u64){plan.result};")
             lines.append("}")
         return "\n".join(lines)
@@ -2160,22 +2218,26 @@ class CBackend(NativeBoundsFacts):
             plan = plan_arithmetic(operator, ty)
             op, c = plan.kind.value, CTYPES[ty]
             checks = {check.kind: check for check in plan.checks}
+            site_parameter = " UNI_SITE_PARAMETER" if self.trap_reports else ""
+            def trap(code, message):
+                return f'uni_trap_at("{code}", "{message}", uni_site)' if self.trap_reports else "uni_trap()"
+            overflow = trap("R002", f"Integer overflow for {ty}")
             if plan.kind == OperationKind.MULTIPLY and plan.result.bits == 64:
                 high = self.numeric_literal(plan.result.bounds.upper - 1, Ty(ty))
                 if plan.result.signed:
                     low = self.numeric_literal(plan.result.bounds.lower, Ty(ty))
-                    body = (f"if (a > 0) {{ if ((b > 0 && a > {high}/b) || (b < 0 && b < {low}/a)) uni_trap(); }} "
-                            f"else if (a < 0) {{ if ((b > 0 && a < {low}/b) || (b < 0 && a < {high}/b)) uni_trap(); }} ")
+                    body = (f"if (a > 0) {{ if ((b > 0 && a > {high}/b) || (b < 0 && b < {low}/a)) {overflow}; }} "
+                            f"else if (a < 0) {{ if ((b > 0 && a < {low}/b) || (b < 0 && a < {high}/b)) {overflow}; }} ")
                 else:
-                    body = f"if (b && a > {high}/b) uni_trap(); "
+                    body = f"if (b && a > {high}/b) {overflow}; "
                 body += "return a * b;"
             elif plan.kind in {OperationKind.ADD, OperationKind.SUBTRACT, OperationKind.MULTIPLY}:
-                body = f"{c} out; if (__builtin_{op}_overflow(a,b,&out)) uni_trap(); return out;"
+                body = f"{c} out; if (__builtin_{op}_overflow(a,b,&out)) {overflow}; return out;"
             elif CheckKind.SHIFT_COUNT in checks:
                 bounds = checks[CheckKind.SHIFT_COUNT].bounds
                 # An unsigned count needs no lower check (-Wtype-limits).
                 low_check = f"b < {bounds.lower} || " if plan.result.signed or bounds.lower > 0 else ""
-                body = f"if ({low_check}b >= {bounds.upper}) {{ uni_trap(); }} "
+                body = f"if ({low_check}b >= {bounds.upper}) {{ {trap('R005', f'Shift amount must be in 0..{bounds.upper - 1}')}; }} "
                 if CheckKind.OVERFLOW in checks:
                     high = self.numeric_literal((plan.result.bounds.upper - 1) // 2, Ty(ty))
                     bad = f"a > {high}"
@@ -2192,24 +2254,24 @@ class CBackend(NativeBoundsFacts):
                         # Clang Wasm keeps the loop: the shorter body shifts
                         # its inlining of callers and costs more there.
                         body += ("\n#ifdef __wasm__\n"
-                                 f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                                 f"for ({c} i=0; i<b; ++i) {{ if ({bad}) {overflow}; a *= 2; }} return a;"
                                  "\n#else\n"
-                                 f"if ({overflows}) {{ uni_trap(); }} return ({c})((unsigned long long)a << b);"
+                                 f"if ({overflows}) {{ {overflow}; }} return ({c})((unsigned long long)a << b);"
                                  "\n#endif\n")
                     else:
-                        body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                        body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) {overflow}; a *= 2; }} return a;"
                 else:
                     body += "return a >> b;"
             elif CheckKind.DIVISION_ZERO in checks:
-                body = "if (b == 0) uni_trap(); "
+                body = f"if (b == 0) {trap('R005', 'Division by zero')}; "
                 if CheckKind.DIVISION_MIN_NEG_ONE in checks or plan.min_neg_one_result is not None:
                     low = self.numeric_literal(plan.result.bounds.lower, Ty(ty))
                     body += f"if (a == {low} && b == -1) "
-                    body += f"return {plan.min_neg_one_result}; " if plan.min_neg_one_result is not None else "uni_trap(); "
+                    body += f"return {plan.min_neg_one_result}; " if plan.min_neg_one_result is not None else f"{overflow}; "
                 body += f"return a {operator} b;"
             else:
                 raise ValueError(f"Unsupported checked operation: {plan.kind}")
-            lines.append(f"static {c} uni_checked_{ty}_{op}({c} a, {c} b) {{ {body} }}")
+            lines.append(f"static {c} uni_checked_{ty}_{op}({c} a, {c} b{site_parameter}) {{ {body} }}")
         return "\n".join(lines)
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""
@@ -2258,7 +2320,8 @@ class CBackend(NativeBoundsFacts):
             emission_environment = (
                 self.profile, self.region_enabled, self.region_only,
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
-                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)))
+                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)),
+                self.trap_reports)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -2363,16 +2426,25 @@ class CBackend(NativeBoundsFacts):
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
                      "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
+            watch = "uni_watch_stack(); " if self.trap_reports else ""
             if uses_os_host(bodies):
-                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
+                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { " + watch + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
             else:
-                bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
+                bodies.append("#ifndef __wasm__\nint main(void) { " + watch + "return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         header=(Path(__file__).parent/"c_runtime.h").read_text()
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
+        if self.trap_reports:
+            marker = "/* Runtime identity namespace;"
+            if marker not in header: raise ValueError("c_runtime.h has no place for c_trap_report.h")
+            report = (Path(__file__).parent / "c_trap_report.h").read_text()
+            header = header.replace(marker, report + marker, 1)
+            if not (self.foreign_functions or self.c_records):
+                # The POSIX headers declare names a C import may declare itself.
+                header = "#ifdef __linux__\n#define _GNU_SOURCE 1\n#define UNI_WATCH_STACK 1\n#endif\n" + header
         if self.arena_enabled:
             arena_runtime = (Path(__file__).parent / "c_arena_runtime.h").read_text()
             if self.memory_limit is not None:
@@ -2399,6 +2471,9 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + (Path(__file__).parent / "c_arena_read_runtime.h").read_text()
         if getattr(self, "uses_files", False):
             header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
+        if getattr(self, "uses_dirs", False):
+            # -std=c11 hides openat and O_NOFOLLOW unless this precedes the first include.
+            header = "#define _DEFAULT_SOURCE 1\n" + header + "\n" + (Path(__file__).parent / "c_dir_runtime.h").read_text()
         if uses_os_host(bodies):
             header += OS_HOST_C
         if self.foreign_functions:
@@ -2565,7 +2640,8 @@ TASK_THUNK_END = "#endif /* uni task thunks */"
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
-          foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False):
+          foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
+          trap_reports=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     validate_profile(profile, target)
@@ -2637,6 +2713,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
+    # Only hosted native debug code reports: release text never changes, and a
+    # freestanding object has no stderr.
+    if trap_reports is None:
+        trap_reports = not optimize and target != "wasm" and profile == "hosted" and not no_trap
+    if trap_reports:
+        emitter.report_traps()
     with phase("emission"):
         source,manifest=emitter.generate()
     if wasi:

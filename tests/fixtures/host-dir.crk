@@ -1,0 +1,85 @@
+import "core:host" as core_host
+import "core:dir"
+import "core:fs"
+import "core:path"
+
+fn open_file(root: ref core_host.DirCap, name: []u8) -> !void {
+    mut space = system_allocator()
+    let at = try path.parse(mut space, name)
+    let file = try dir.open_read(root, at)
+    return fs.close(move file)
+}
+
+fn open_dir(root: ref core_host.DirCap, name: []u8) -> !void {
+    mut space = system_allocator()
+    let at = try path.parse(mut space, name)
+    let child = try dir.open_dir(root, at)
+    return dir.close(move child)
+}
+
+fn escapes() -> !void { return fail("path escapes directory") }
+fn invalid() -> !void { return fail("invalid path segment") }
+fn link() -> !void { return fail("path crosses a symbolic link") }
+fn no_file() -> !void { return fail("file open failed") }
+fn no_directory() -> !void { return fail("directory open failed") }
+
+fn kind_name(kind: dir.Kind) -> str {
+    match kind {
+        dir.Kind.File { return "file" }
+        dir.Kind.Directory { return "directory" }
+        dir.Kind.Link { return "link" }
+        dir.Kind.Other { return "other" }
+    }
+}
+
+// Lists the working directory and each child directory, then tries to leave.
+// tests/test_dir_capabilities.py builds the tree.
+fn main(host: core_host.Host) -> !void {
+    mut space = system_allocator()
+    let root = try dir.open_working(host.files)
+    let list = try dir.entries(root, mut space)
+    mut i: usize = 0
+    while i < dir.count(list) {
+        let name = dir.name(list, i)
+        print(kind_name(dir.kind(list, i)), name.len, name[0], name[name.len - 1])
+        i += 1
+    }
+
+    let nested = try path.parse(mut space, view("sub/inner/deep.txt"))
+    let deep = try dir.read_file(root, mut space, nested)
+    assert(view(deep) == view("deep\n"))
+    let sub_path = try path.parse(mut space, view("sub"))
+    let sub = try dir.open_dir(root, sub_path)
+    assert(open_file(sub, view("inner/deep.txt")) == open_file(root, view("plain.txt")))
+    try open_dir(sub, view("inner"))
+    let empty_path = try path.parse(mut space, view("empty"))
+    let empty = try dir.open_dir(root, empty_path)
+    let nothing = try dir.entries(empty, mut space)
+    assert_eq(dir.count(nothing), 0)
+    try dir.close(move empty)
+
+    // The path cannot spell an escape.
+    assert(open_file(sub, view("../plain.txt")) == escapes())
+    assert(open_file(sub, view("inner/../../plain.txt")) == escapes())
+    assert(open_dir(sub, view("..")) == escapes())
+    assert(open_file(root, view("/etc/passwd")) == escapes())
+    assert(open_file(root, [11]u8 { 112, 108, 97, 105, 110, 46, 116, 120, 116, 0, 120 }) == invalid())
+    // The tree cannot hide one: out -> outside, up -> .., secret -> outside/secret.
+    assert(open_file(root, view("out/secret")) == link())
+    assert(open_dir(root, view("out")) == link())
+    assert(open_dir(root, view("up")) == link())
+    assert(open_file(root, view("secret")) == link())
+    assert(open_file(root, view("sub/up/secret")) == link())
+
+    assert(open_file(root, view("missing")) == no_file())
+    assert(open_file(root, view("sub")) == no_file())
+    // Only a regular file opens; a FIFO without a writer must not block.
+    assert(open_file(root, view("zpipe")) == no_file())
+    assert(open_dir(root, view("zpipe")) == no_directory())
+    assert(open_dir(root, view("plain.txt")) == no_directory())
+    assert(open_file(root, view("plain.txt/x")) == no_file())
+    try dir.close(move sub)
+    try dir.close(move root)
+    print("done")
+    return
+}

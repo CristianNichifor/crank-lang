@@ -13,7 +13,9 @@ from backend_layouts import BackendLayouts
 from frontend import Ty
 
 FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
-            'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n'}
+            'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
+            'catch-binding.crk': b'4 -1 -2 -3\nParseError.TooLong too long\n',
+            'catch-binding-owned.crk': b'6 6 125\n3\n50\n53\ndenied\n50\n50\n'}
 TWINS = ROOT / 'benchmarks' / 'programs' / 'typed-errors'
 TWIN_CASES = {'9\n': 0, '20000\n': 0, '+5': 1}
 TYPED_MAIN = '''
@@ -46,6 +48,7 @@ MODULES = {
             BadDigit = "bad digit",
             Empty,
         }
+        error Spare { One }
         export fn digit(c: u32) -> Error!u32 {
             if c == 0 { return fail(Error.Empty()) }
             if c < 48 or c > 57 { return fail(Error.BadDigit()) }
@@ -76,11 +79,35 @@ MODULES = {
             print(code(52, 7))
             print(code(57, 48))
             print(code(57, 49))
+            print(pair(0, 50) catch |e| error_name(e).len as u32)
+            let last = pair(57, 49) catch |e| {
+                if e == Error.BadDigit() { print(error_message(e)) }
+                return 0
+            }
+            print(last)
             return 0
         }
     ''',
 }
-MODULES_OUTPUT = b'42\n1000\n2000\n1000\n2000\n'
+MODULES_OUTPUT = b'42\n1000\n2000\n1000\n2000\n11\nbad digit\n'
+# Two enums, of which the program asks for the text of one variant set only.
+NAMED_MAIN = '''
+    error Used { Gone = "zq-used-message", Plain }
+    error Unused { Never = "zq-unused-message" }
+    fn pick(n: i32) -> Used!i32 {
+        if n == 1 { return fail(Used.Gone()) }
+        return n
+    }
+    fn other(n: i32) -> Unused!i32 {
+        if n == 1 { return fail(Unused.Never()) }
+        return n
+    }
+    fn main() {
+        let a = other(1) catch |_| 5
+        let b = pick(1) catch |e| { print(CALL(e), a) return }
+        print(b)
+    }
+'''
 ENGINES = {'native': ('--target', 'native', '--release'),
            'clang-wasm': ('--target', 'wasm', '--release'),
            'direct-wasm': ('--target', 'wasm', '--wasm-backend', 'direct')}
@@ -162,6 +189,23 @@ class TypedErrors(unittest.TestCase):
                         for message in MESSAGES:
                             self.assertEqual(message in emitted, present, message)
 
+    def test_error_text_is_emitted_only_for_the_enum_and_form_used(self):
+        texts = (b'zq-used-message', b'Used.Gone', b'zq-unused-message', b'Unused.Never')
+        for call, printed, present in (('error_message', b'zq-used-message 5\n', texts[:1]), ('error_name', b'Used.Gone 5\n', texts[1:2])):
+            with tempfile.TemporaryDirectory() as root:
+                source = Path(root) / 'main.crk'
+                source.write_text(textwrap.dedent(NAMED_MAIN).replace('CALL', call))
+                self.agree(source, printed)
+                for engine, flags in ENGINES.items():
+                    if engine != 'direct-wasm' and not shutil.which('clang'):
+                        continue
+                    out = Path(root) / engine
+                    crank('build', source, *flags, '-o', out)
+                    emitted = b''.join(path.read_bytes() for path in sorted(out.glob('module.*'))
+                                       if path.suffix in {'.wasm', '.c'})
+                    with self.subTest(engine=engine, call=call):
+                        self.assertEqual([text for text in texts if text in emitted], list(present))
+
     def test_root_export_of_a_typed_result_is_rejected_everywhere(self):
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / 'main.crk'
@@ -208,6 +252,11 @@ class TypedErrors(unittest.TestCase):
                 dependency.write_text(dependency.read_text().replace('Empty,', 'Empty,\\n    Later,'))
                 assert bundle(session.compile(path)) == fresh()
                 assert (session.hits, session.misses) == (1, 2)
+                # A body edit elsewhere reuses the functions that handle and name errors.
+                path.write_text(path.read_text().replace('return 1000', 'return 1001'))
+                assert bundle(session.compile(path)) == fresh()
+                path.write_text(path.read_text().replace('== Error.BadDigit()', '== Error.Empty()'))
+                assert bundle(session.compile(path)) == fresh()
             '''))
             done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'semantic_session.py', client],
                                   capture_output=True, text=True, timeout=120)
