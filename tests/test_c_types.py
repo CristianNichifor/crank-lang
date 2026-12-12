@@ -221,13 +221,22 @@ class CTypesTests(unittest.TestCase):
         built = self.build(CRC)
         self.assertIn('--link-library', built.stderr)
 
-    def test_linking_a_library_needs_extern(self):
-        for limits, accepted in (('[]', False), ('["extern"]', True)):
-            (self.root / 'crank.toml').write_text(f'[permissions]\nproject = {limits}\n')
-            with self.subTest(limits=limits):
-                built = self.build('fn main() {}\n', '--link-library', 'c')
-                self.assertEqual(built.returncode, 0 if accepted else 1, built.stderr)
-                self.assertEqual('E410' in built.stderr, not accepted, built.stderr)
+    def test_adding_native_code_needs_extern(self):
+        # Each runs code as it loads, so the program need not call it.
+        loads = '__attribute__((constructor)) static void load(void) {}\n'
+        (self.root / 'load.c').write_text(loads)
+        subprocess.run([CLANG, '-fPIC', '-c', self.root / 'load.c', '-o', self.root / 'load.o'], check=True)
+        subprocess.run(['ar', 'rcs', self.root / 'load.a', self.root / 'load.o'], check=True)
+        for option, value in (('--link-library', 'c'), ('--foreign-object', self.root / 'load.o'), ('--foreign-object', self.root / 'load.a')):
+            for limits, accepted in (('[]', False), ('["extern"]', True)):
+                (self.root / 'crank.toml').write_text(f'[permissions]\nproject = {limits}\n')
+                with self.subTest(option=option, value=value, limits=limits):
+                    built = self.build('fn main() {}\n', option, value)
+                    self.assertEqual(built.returncode, 0 if accepted else 1, built.stderr)
+                    self.assertEqual(f'E410]: {option} {value} uses extern' in built.stderr, not accepted, built.stderr)
+        (self.root / 'crank.toml').write_text('[permissions]\nproject = []\n')
+        built = self.build('fn main() {}\n', '--release', '--native-lto', 'thin', '--foreign-bitcode', self.root / 'absent.bc')
+        self.assertIn('E410', built.stderr)
 
 
 if __name__ == '__main__':

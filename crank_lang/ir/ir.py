@@ -587,7 +587,7 @@ class Lowerer:
         from crank_lang.ir.ir_verify import verify_ir
         with phase("IR verification"):
             verify_ir(self.ir)
-        permissions = getattr(self.checker, "permissions", None)
+        permissions = self.ir.permissions = getattr(self.checker, "permissions", None)
         if permissions is not None:
             from crank_lang.frontend.permissions import enforce
             from crank_lang.frontend.modules import source_libraries

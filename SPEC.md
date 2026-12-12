@@ -1918,7 +1918,7 @@ codec = []
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |
 | `clock` | reading the clock, also by `time.cancel_after` |
-| `extern` | any call into C and any native allocator |
+| `extern` | any call into C, any native allocator, and every object or library given to the build |
 | `unsafe` | any `unsafe` block |
 
 - A library is a name of `[collections]`. The import decides what it owns:
@@ -2136,8 +2136,9 @@ preserving CLI link order, or system libraries. `--link-library NAME` (repeatabl
 ordered, native only) links `libNAME.so`, or `libNAME.a` without one, as `-lNAME`
 after all objects; `c` is libc. `module.native.json` records its name, path and
 SHA-256 under `link_libraries`. The file is not copied: the loader reads the
-system's own one. With a `[permissions]` table the flag needs `extern` for
-`project` (E410), because a library runs code as it loads. Archive object members must match the native ELF target; thin
+system's own one. With a `[permissions]` table, `--foreign-object`,
+`--foreign-bitcode` and `--link-library` need `extern` for `project` (E410), called
+or not, because native code can run as it loads. Archive object members must match the native ELF target; thin
 archives, bitcode and malformed archives are rejected. Unsupported engines reject declarations and
 unsafe scopes before execution/emission. Objects are hashed and staged before
 linking, with link evidence in `module.native.json`; their native code is trusted

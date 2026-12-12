@@ -2795,9 +2795,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("--link-library needs a hosted build: a freestanding object is not linked")
     if declarations and not foreign_objects and not foreign_bitcode and not link_libraries:
         raise ValueError("C imports require an explicit native opt-in: --foreign-object, or --link-library (c for libc)")
-    if link_libraries:
-        from crank_lang.frontend.permissions import require_link_permission
-        require_link_permission(getattr(checker, "permissions", None), link_libraries)
+    for option, names in (("--foreign-object", foreign_objects), ("--foreign-bitcode", foreign_bitcode),
+                          ("--link-library", link_libraries)):
+        if names:
+            from crank_lang.frontend.permissions import require_extern
+            require_extern(getattr(checker, "permissions", None), option, names[0])
     foreign_inputs = foreign_object_inputs(foreign_objects)
     source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
     snapshots = {}
