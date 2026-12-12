@@ -1,0 +1,15 @@
+type H { n: i32 }
+enum E { None, Some(i32) }
+fn each(n: i32, f: ref fn(i32)) { f(n) }
+fn main() {
+    let n: i32 = 2
+    each(7, fn (x) {
+            let H { n } = H { n: x }
+            print(n)
+    })
+    each(8, fn (x) {
+            let e = E.Some(x)
+            match e { E.Some(n) { print(n) } E.None { print(0) } }
+    })
+    print(n)
+}

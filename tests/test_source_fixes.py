@@ -475,5 +475,45 @@ fn main() {
 """)
 
 
+class ClosureTypeRule(FixCase):
+    HEAD = """fn run(comptime T: Type, f: ref fn(T, T) -> T, value: T) -> T { return f(value, value) }
+
+fn call(f: ref fn()) { f() }
+
+"""
+
+    def test_closure_types(self):
+        self.rewrites("closure-types", self.HEAD + """fn main() {
+    let wide: i64 = 7
+    print(run(fn [](a: i64, b: i64) -> i64 { return a * b }, wide))
+    print(run(fn [copy wide](a: i64, b: i64) -> i64 {
+        return run(fn [](c: i64, d: i64) -> i64 { return c + d }, a) + b + wide
+    }, wide))
+    call(fn []() { print(1) })
+}
+""", self.HEAD + """fn main() {
+    let wide: i64 = 7
+    print(run(fn (a, b) { return a * b }, wide))
+    print(run(fn [copy wide](a, b) {
+                return run(fn (c, d) { return c + d }, a) + b + wide
+            }, wide))
+    call(fn () { print(1) })
+}
+""")
+
+    def test_types_that_only_the_literal_gives_stay(self):
+        text = self.HEAD + "fn main() { print(run(fn [](a: i64, b: i64) -> i64 { return a * b }, 7)) }\n"
+        result = self.run_rule("closure-types", text)
+        self.assertEqual((result.text, result.done, result.refused), (text, [], []))
+
+    def test_a_comment_stays(self):
+        self.keeps("closure-types", self.HEAD + """fn main() {
+    let wide: i64 = 7
+    print(run(fn [](a: // left
+            i64, b: i64) -> i64 { return a * b }, wide))
+}
+""", "a comment would be lost")
+
+
 if __name__ == "__main__":
     unittest.main()

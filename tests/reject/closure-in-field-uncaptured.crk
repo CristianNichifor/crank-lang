@@ -1,0 +1,8 @@
+// expect: E229
+type Handler { run: own fn(i32) -> i32 }
+
+fn main() -> !void {
+    mut space = try arena(256)
+    let k: i32 = 3
+    let handler = Handler { run: try closure_in(mut space, fn (x) { return x * k }) }
+}

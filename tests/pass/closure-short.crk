@@ -1,0 +1,85 @@
+type Point { x: i32, y: i32 }
+
+fn each(comptime T: Type, items: []T, f: ref fn(ref T)) {
+    for index in 0..items.len { f(ref items[index]) }
+}
+
+fn put_least_first(comptime T: Type, items: mut []T, less: ref fn(ref T, ref T) -> bool) {
+    mut at: usize = 1
+    while at < items.len {
+        if less(ref items[at], ref items[0]) {
+            let held = items[0]
+            items[0] = items[at]
+            items[at] = held
+        }
+        at += 1
+    }
+}
+
+fn literal_first(comptime T: Type, f: ref fn(T) -> T, value: T) -> T { return f(value) }
+
+fn literal_last(comptime T: Type, value: T, f: ref fn(T) -> T) -> T { return f(value) }
+
+fn twice(comptime T: Type, f: ref fn(T) -> T, g: ref fn(T) -> T, value: T) -> T { return g(f(value)) }
+
+fn count(n: i32, f: ref fn(i32)) { for i in 0..n { f(i) } }
+
+fn total(items: []i32, f: ref fn(i32) -> !i32) -> !i32 {
+    mut sum: i32 = 0
+    for x in items { sum += try f(x) }
+    return sum
+}
+
+fn run(f: ref fn() -> i32) -> i32 { return f() }
+
+fn fill(items: mut []u8, f: ref fn([]u8) -> usize) -> usize {
+    items[0] = 'x'
+    return f(items)
+}
+
+// Inside a generic function the literal takes the abstract type.
+fn widest(comptime T: Type, items: []T, width: ref fn(ref T) -> i32) -> i32 {
+    mut most: i32 = 0
+    for index in 0..items.len { most += width(ref items[index]) }
+    each(items, fn [mut most](x) { most += 1 })
+    return most
+}
+
+fn same(comptime T: Type, start: T) -> T { return literal_first(fn (v) { return v }, start) }
+
+fn double(n: i64) -> i64 { return n * 2 }
+
+fn main() -> !void {
+    mut points = [3]Point { Point { x: 2, y: 1 }, Point { x: 1, y: 2 }, Point { x: 3, y: 3 } }
+    put_least_first(mut points[0..3], fn (a, b) { return a.x < b.x })
+    each(points[0..3], fn (point) { print(point.x, point.y) })
+    print(widest(points[0..3], fn (p) { return p.x * p.y }))
+    // Argument order does not matter, nor which other argument gives T.
+    let start: i64 = 4
+    print(literal_first(fn (n) { return n + 1 }, start), literal_last(start, fn (n) { return n * 2 }))
+    print(twice(fn (n) { return n + 1 }, fn [](n: i64) -> i64 { return n * 2 }, 4))
+    print(twice(fn [](n: i64) { return n + 1 }, fn (n) -> i64 { return n * 2 }, 4))
+    print(same(start), twice(double, fn (n) { return n + 1 }, start))
+    // A parameter may have the name of a local that is not captured.
+    mut sum: i32 = 0
+    let limit: i32 = 3
+    count(limit, fn [mut sum, copy limit](start) {
+            count(start, fn [mut sum, copy start](limit) { sum += start * 10 + limit })
+            sum += limit
+    })
+    print(sum)
+    let numbers = [3]i32 { 1, 2, 3 }
+    print(try total(numbers[0..3], fn [copy limit](n) {
+                if n > limit { fail "large" }
+                return n * limit
+    }))
+    let checked = total(numbers[0..3], fn (n) {
+            if n > 2 { fail "large" }
+            return n
+    }) catch 0 - 1
+    print(checked)
+    print(run(fn () { return 7 }), run(fn []() { return 8 }))
+    mut text = [2]u8 { 'a', 'b' }
+    print(fill(mut text[0..2], fn (bytes) { return bytes.len }))
+    return
+}

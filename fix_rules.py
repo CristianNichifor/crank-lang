@@ -42,6 +42,7 @@ class SpanParser(Parser):
         self.records = []
         self.calls = []
         self.arrays = []
+        self.closures = []      # (index of "fn", literal, index of "{")
 
     def decl(self):
         first = self.pos
@@ -66,6 +67,12 @@ class SpanParser(Parser):
         try: node = super().stmt()
         finally: self.open.pop()
         self.open[-1].append(Statement(node, first, self.pos - 1))
+        return node
+
+    def closure_literal(self, token):
+        first = self.pos - 1
+        node = super().closure_literal(token)
+        self.closures.append((first, node, self.blocks[-1][0]))  # its own block is the last one closed
         return node
 
     def record_literal(self, *args, **options):
@@ -291,10 +298,31 @@ def type_arguments(p, evidence):
         yield place
 
 
+def closure_types(p):
+    """fn [](a: i32) -> bool { ... } -> fn (a) { ... }, where the callee's fn type gives the types"""
+    for first, literal, body in p.closures:
+        open_, edits = first + 1, []
+        if p.tokens[open_].text == "[":
+            captures, open_ = open_, p.match[open_] + 1
+            if not literal.attrs["captures"]: edits.append((p.tokens[captures].start, p.tokens[open_].start, ""))
+        close = p.match[open_]
+        for param in literal.attrs["params"]:
+            if param.attrs["type"] is None: continue
+            name = p.at[param.token.start]
+            after = name + 1
+            while after < close and p.tokens[after].text != ",": after = p.match.get(after, after) + 1
+            edits.append((p.tokens[name].end, p.tokens[after - 1].end, ""))
+        if body > close + 1: edits.append((p.tokens[close].end, p.tokens[body - 1].end, ""))
+        if not edits: continue
+        place = Place("closure-types", p.tokens[first].line, edits)
+        if any(p.commented(start, end) for start, end, _ in edits): place.refused = "a comment would be lost"
+        yield place
+
+
 # In the order they run: no rule makes a new place for one before it.
 SYNTAX_RULES = {"fail": fail_statements, "catch-exit": leaving_handlers, "unit-variants": unit_variants,
                 "field-shorthand": field_shorthand, "final-return": final_returns, "byte-strings": byte_strings,
                 "repeat": repeated_values, "range-loops": range_loops}
-RULES = {**SYNTAX_RULES, "type-arguments": type_arguments}
+RULES = {**SYNTAX_RULES, "type-arguments": type_arguments, "closure-types": closure_types}
 # Whether a place qualifies is the checker's answer, so one it rejects was never a place.
-TYPED_RULES = frozenset({"byte-strings", "type-arguments"})
+TYPED_RULES = frozenset({"byte-strings", "type-arguments", "closure-types"})

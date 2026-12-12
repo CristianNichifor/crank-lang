@@ -26,6 +26,8 @@ The formatter only rewrites whitespace between tokens:
   the operator roles come from the parser's syntax tree, so unary `-` and
   `!` are told apart and lose any space after them (`-x`, `!ok`), except
   before another operator, where the space keeps the two tokens apart;
+- a closure literal without captures is `fn (a, b) { ... }`, with a space, and
+  a function type `fn(i32)` keeps none;
 - a trailing comment is separated by one space;
 - blank lines collapse to at most one; none at the start or end; the file
   ends with one newline.

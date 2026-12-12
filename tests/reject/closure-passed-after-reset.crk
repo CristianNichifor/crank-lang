@@ -1,0 +1,9 @@
+// expect: E230
+fn peek(f: ref own fn(i32) -> i32) -> i32 { return f(1) }
+
+fn main() -> !void {
+    mut space = try arena(256)
+    let f = try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 })
+    arena_reset(mut space)
+    print(peek(ref f))
+}

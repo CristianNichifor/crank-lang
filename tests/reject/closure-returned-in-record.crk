@@ -1,0 +1,9 @@
+// expect: E230
+type Holder { f: own fn([]u8) -> usize }
+
+fn made(k: usize) -> !Holder {
+    mut space = try arena(64)
+    let h = Holder { f: try closure_in(mut space, fn [copy k](x: []u8) -> usize { return x.len * k }) }
+    return move h
+}
+fn main() { print(1) }

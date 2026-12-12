@@ -1,0 +1,21 @@
+fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
+    return try closure_in(mut space, fn [copy k](x) { return x + k })
+}
+
+fn use(f: own fn(i32, i32) -> i32) -> i32 { return f(3, 4) }
+
+fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }
+
+fn main() -> !void {
+    mut space = try arena(512)
+    let k: i32 = 5
+    let add = try make_adder(mut space, 10)
+    let scale: own fn(i32) -> i32 = try closure_in(mut space, fn [copy k](x) { return x * k })
+    print(add(1), scale(2), use(try closure_in(mut space, fn (a, b) { return a - b })))
+    let typed = try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 })
+    let quiet = try closure_in(mut space, fn (x: i32) { print("quiet", x) })
+    quiet(typed(1))
+    let items = [2]i32 { 1, 2 }
+    each(items[0..2], fn [copy k](x) { print(x * k) })
+    return
+}

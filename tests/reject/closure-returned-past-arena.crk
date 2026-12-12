@@ -1,0 +1,6 @@
+// expect: E230
+fn made(k: i32) -> !own fn(i32) -> i32 {
+    mut space = try arena(64)
+    return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k })
+}
+fn main() { print(1) }

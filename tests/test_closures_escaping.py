@@ -35,6 +35,33 @@ REJECTS = {
     'closure-env-pointer-type.crk': 'E236',
     'closure-escaping-type-parameter.crk': 'E233',
     'closure-escaping-size-parameter.crk': 'E233',
+    'closure-assigned-after-reset.crk': 'E230',
+    'closure-captured-after-reset.crk': 'E230',
+    'closure-kept-past-block.crk': 'E230',
+    'closure-moved-through-call.crk': 'E230',
+    'closure-pushed-past-block.crk': 'E230',
+    'closure-put-after-reset.crk': 'E230',
+    'closure-put-past-block.crk': 'E230',
+    'closure-reset-between-spawns.crk': 'E230',
+    'closure-reset-in-branch.crk': 'E230',
+    'closure-returned-in-capture.crk': 'E230',
+    'closure-returned-in-record.crk': 'E230',
+    'closure-returned-past-arena.crk': 'E230',
+    'closure-returned-past-array.crk': 'E230',
+    'closure-stored-past-function.crk': 'E230',
+    'closure-in-array-after-reset.crk': 'E230',
+    'closure-in-buffer-after-reset.crk': 'E230',
+    'closure-in-buffer-element.crk': 'E130',
+    'closure-in-field-after-reset.crk': 'E230',
+    'closure-in-field-mismatch.crk': 'E103',
+    'closure-in-field-reset-in-loop.crk': 'E230',
+    'closure-in-field-uncaptured.crk': 'E229',
+    'closure-in-generic-argument.crk': 'E130',
+    'closure-in-generic-data.crk': 'E130',
+    'closure-in-payload-after-reset.crk': 'E230',
+    'closure-in-shorthand.crk': 'E160',
+    'closure-passed-after-reset.crk': 'E230',
+    'closure-uncaptured-in-field.crk': 'E229',
 }
 
 
@@ -58,6 +85,16 @@ class EscapingClosureTests(unittest.TestCase):
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, ['copied 4 14 3', 'option 6', 'nested 31', 'field 42', 'constant 5 6',
                                          'moved 30', 'plain 27 6 1', 'live 0'])
+
+    def test_creation_in_every_place(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend,
+                                         str(ROOT / 'tests' / 'pass' / 'closure-in-places.crk')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, ['field 6', 'typed 7', 'nested 2', 'payload 5', 'named 6', 'array 31', 'buffer 400',
+                                         'option -5', 'generic 12', 'owning 4 -3', 'inside 16 15', 'live 0'])
 
     def test_closure_from_another_module(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):

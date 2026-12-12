@@ -260,6 +260,18 @@ class InProcessTests(unittest.TestCase):
             self.assertIn("type Point { x: i32, y: i32 }", server.hover(at)["contents"]["value"])
             self.assertEqual(server.definition(at)[0]["range"]["start"], {"line": 0, "character": 5})
 
+    def test_short_closure_shows_its_inferred_signature(self):
+        source = ('type Point { x: i32 }\nfn run(p: ref Point, f: ref fn(ref Point, i32) -> bool) -> bool { return f(p, 1) }\n'
+                  'fn main() { let k: i32 = 2 let q = Point { x: 1 } print(run(ref q, fn [copy k](a, b) { return a.x < b + k })) }\n')
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, source)
+            line = source.split("\n")[2]
+
+            def hover(text):
+                return server.hover({"textDocument": {"uri": uri}, "position": {"line": 2, "character": line.index(text) + 1}})["contents"]["value"]
+            self.assertIn("fn [copy k](a: ref Point, b: i32) -> bool", hover("fn [copy"))
+            self.assertIn("a: ref Point", hover("a, b)"))
+
     def test_try_in_a_test_shows_nothing_generated(self):
         source = ('fn read(word: []u8) -> !u8 { if word == "go" { return \'g\' } return fail("bad") }\n'
                   'test "reads" { let first = try read("go") assert_eq(first, \'g\') }\n')
