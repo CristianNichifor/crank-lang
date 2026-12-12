@@ -1,0 +1,5 @@
+// expect: E380
+fn main() {
+    let byte: u8 = 1
+    print(int.byte_swap(byte))
+}

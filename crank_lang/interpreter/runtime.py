@@ -1561,7 +1561,20 @@ class Interpreter:
                 raise Fault("R004", "Range is outside its backing storage", n.token)
             for index, byte in enumerate([into[at] for at in range(start, end)], to): into[index] = byte
             return None
+        if name in {"load_le", "store_le"}:
+            data = self.expr(args[0] if name == "load_le" else args[0].children[0])
+            at, *value = [self.expr(arg) for arg in args[2:]]
+            row = INTEGER_TYPES[self.resolve(n.attrs["resolved"] if name == "load_le" else args[3].attrs["resolved"]).name]
+            width = row.bits // 8
+            if not 0 <= at <= len(data) - width: raise Fault("R004", f"{width}-byte word is outside its bytes", n.token)
+            if not value: return int.from_bytes(bytes(data[at + i] for i in range(width)), "little", signed=row.signed)
+            for index, byte in enumerate(value[0].to_bytes(width, "little", signed=row.signed), at): data[index] = byte
+            return None
         if name in NUMERIC_INTRINSICS:
+            if name == "int.truncate":
+                row = INTEGER_TYPES[self.resolve(n.attrs["resolved"]).name]
+                low = self.expr(args[1]) & ((1 << row.bits) - 1)
+                return low - (1 << row.bits) if low > row.high else low
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = [self.expr(arg) for arg in args]

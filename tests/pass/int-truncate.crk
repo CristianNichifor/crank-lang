@@ -1,0 +1,18 @@
+fn low(comptime T: Type, value: i64) -> T { return int.truncate(T, value) }
+
+fn main() {
+    let word: i32 = 4660
+    assert_eq(int.truncate(u8, word), 52)
+    let sample: i16 = -1
+    assert_eq(int.truncate(u16, sample), 65535)
+    assert_eq(int.truncate(u8, sample), 255)
+    let byte: u8 = 200
+    assert_eq(int.truncate(i8, byte), -56)
+    assert_eq(low(i16, 98304), -32768)
+    assert_eq(low(u32, -1), 4294967295)
+    let port: u16 = 1
+    assert_eq(int.leading_zeros(port), 15)
+    assert_eq(int.byte_swap(port), 256)
+    assert_eq(int.max_value(i8) as i32 - int.min_value(i8) as i32, 255)
+    print(low(u8, 511), int.rotate_left(byte, 1))
+}

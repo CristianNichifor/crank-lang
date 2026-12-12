@@ -1,0 +1,5 @@
+// expect: E380
+fn main() {
+    let port: u16 = 1
+    print(int.truncate(u32, port))
+}

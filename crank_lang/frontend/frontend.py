@@ -294,7 +294,7 @@ def _literal_bytes(node):
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
-                          "closure_env_read": 1}
+                          "closure_env_read": 1, "int.truncate": 0, "load_le": 1, "store_le": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # Traps that all four backends report, so a test may expect them. The others
 # are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
@@ -341,16 +341,14 @@ INT_COUNT_INTRINSICS = frozenset({"int.rotate_left", "int.rotate_right", "int.wr
 INT_DIVISION_INTRINSICS = frozenset({"int.floor_div", "int.floor_rem"})
 TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
-NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
-# base:int is defined at 32 and 64 bits only, so u8 and usize are E380.
-NUMERIC_INTRINSIC_INTEGERS = frozenset(name for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits >= 32)
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS | {"int.truncate"}
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
+    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "load_le", "f64_to_bits", "f32_to_bits",
 }
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "f64_to_bits", "f32_to_bits",
+                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -4584,9 +4582,9 @@ class Checker(ViewTypes):
             return Ty("ref", Ty(args[1].value))
         if name in INT_TYPE_INTRINSICS:
             operand = args[0] if len(args) == 1 else None
-            if operand is None or operand.kind != "name" or operand.value not in NUMERIC_INTRINSIC_INTEGERS:
+            if operand is None or operand.kind != "name" or operand.value not in LANGUAGE_INTEGERS:
                 self.fail("E380", f"{name} expects one integer type", operand or n,
-                          f"It accepts {', '.join(sorted(NUMERIC_INTRINSIC_INTEGERS))}.")
+                          f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
             ty = Ty(operand.value)
             low, high = INTEGER_RANGES[ty.name]
             if name == "int.max_value":
@@ -4598,6 +4596,17 @@ class Checker(ViewTypes):
                 n.kind, n.value, n.children = "literal", 0, []
             n.attrs["resolved"] = ty
             return ty
+        if name == "int.truncate":
+            if len(args) != 2: self.fail("E108", f"{name} expects an integer type and a value", n)
+            target = args[0].value if args[0].kind == "name" else None
+            source = self.value_expr(args[1])
+            for ty, at in ((target, args[0]), (source.name, args[1])):
+                if ty not in LANGUAGE_INTEGERS and ty not in self.generics:
+                    self.fail("E380", f"{name} expects an integer type and an integer", at,
+                              f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
+            if {target, source.name} <= LANGUAGE_INTEGERS and INTEGER_TYPES[target].bits > INTEGER_TYPES[source.name].bits:
+                self.fail("E380", f"{name}: {target} is wider than {source}", args[0], "Use `as` to widen a value.")
+            return Ty(target)
         if name in INT_WIDE_INTRINSICS:
             arity = 3 if name == "int.add_carry" else 2
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operands", n)
@@ -4611,10 +4620,16 @@ class Checker(ViewTypes):
             arity = 2 if name in INT_BINARY_INTRINSICS else 1
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
             ty = self.value_expr(args[0])
-            domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else NUMERIC_INTRINSIC_INTEGERS
+            if ty.name in self.generics and name not in FLOAT_INTRINSICS:
+                # Checked again for each concrete type, as wrapping_add is.
+                for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+                return Ty("error", ty) if name in INT_CHECKED_INTRINSICS else ty
+            domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else LANGUAGE_INTEGERS
             if ty.name not in domain:
                 self.fail("E380", f"{name} is not defined for {ty}", args[0],
                           f"It accepts {', '.join(sorted(domain))}.")
+            if name == "int.byte_swap" and INTEGER_TYPES[ty.name].bits == 8:
+                self.fail("E380", f"{name} of {ty} would do nothing", args[0], "It swaps the bytes of a type of 16 bits or more.")
             for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
             if name in TRAPPING_NUMERIC_INTRINSICS:
                 operand = args[1]
@@ -4645,6 +4660,24 @@ class Checker(ViewTypes):
             if len(args) != 1: self.fail("E108", f"{name} expects one {source} operand", n)
             self.expect_type(Ty(source), self.value_expr(args[0]), args[0])
             return Ty(bits)
+        if name in {"load_le", "store_le"}:
+            # The primitives of core:bytes read and write: the bytes, the type, the offset, and the value to write.
+            count = 3 if name == "load_le" else 4
+            if len(args) != count: self.fail("E108", f"{name} expects {count} operands", n)
+            target = args[1].value if args[1].kind == "name" else None
+            if target not in self.generics and (target not in LANGUAGE_INTEGERS or INTEGER_TYPES[target].bits == 8):
+                self.fail("E380", f"{target or 'this'} is not an integer of 16, 32 or 64 bits", args[1],
+                          "A single byte is an element: data[at].")
+            lent = None
+            if name == "store_le":
+                self.read_into_view(name, args[0])
+                lent = self.shared_roots(args[0].children[0])
+            elif self.value_expr(args[0]) != Ty("slice", Ty("u8")):
+                self.fail("E108", f"{name} expects a []u8 slice", args[0])
+            for arg, want in zip(args[2:], (Ty("usize"), Ty(target))):
+                self.expect_type(want, self.value_expr(arg), arg)
+                if lent is not None: self.mark_settled_read(arg, want, lent)
+            return VOID if name == "store_le" else Ty(target)
         if name in {"load_u64_le", "load_u32_le"}:
             # An unaligned little-endian read; traps unless at + width <= bytes.len.
             if len(args) != 2: self.fail("E108", f"{name} expects a []u8 slice and a usize offset", n)

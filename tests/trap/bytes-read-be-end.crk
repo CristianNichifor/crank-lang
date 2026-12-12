@@ -1,0 +1,7 @@
+// expect: R004
+import "core:bytes"
+
+fn main() {
+    let data = [5]u8 { 1, 2, 3, 4, 5 }
+    print(bytes.read_be(u32, data, 2))
+}

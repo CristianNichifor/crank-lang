@@ -1,0 +1,3 @@
+// expect: R002
+fn divide(a: i8, b: i8) -> i8 { return int.floor_div(a, b) }
+fn main() { print(divide(-128, -1)) }

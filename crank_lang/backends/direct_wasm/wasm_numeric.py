@@ -143,7 +143,7 @@ def _compare_const(ty, op, index, value):
     return local_get(index) + _c(value, ty) + _op(f"{ty}.{op}")
 
 
-def _outside(ty, index):
+def outside(ty, index):
     """Whether an exact i32 result in a local lies outside a type narrower than 32 bits.
 
     An unsigned difference below zero, and a u16 product above 2**31, compare as large unsigned values."""
@@ -158,7 +158,7 @@ def _checked_left_shift(ty, count, lhs, result):
     code = count + _op(f"{w}.shl") + local_set(result)
     if ty.bits < 32:
         # A narrow shift fits the i32 representation, but can leave the type's range.
-        bad = _outside(ty, result)
+        bad = outside(ty, result)
     else:
         # Reversing with the matching signedness detects lost value or sign bits.
         suffix = "s" if ty.signed else "u"
@@ -255,7 +255,7 @@ def arithmetic(op: str, type_name: str) -> Helper:
             return _wide_arithmetic(op, ty)
         if ty.bits < 32:
             # Operands of at most 16 bits leave the exact result in 32 bits.
-            bad = _binary(w, instruction) + local_set(2) + _outside(ty, 2)
+            bad = _binary(w, instruction) + local_set(2) + outside(ty, 2)
             bad = bad.replace(local_set(2) + local_get(2), local_tee(2), 1)
             return Helper((w, w), w, (w,), _trap(bad) + local_get(2))
         extend = _op(f"i64.extend_i32_{suffix}")
