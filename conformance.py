@@ -98,7 +98,7 @@ DIRECT_REQUIRED = {
     "tests/pass/drop.crk", "tests/pass/drop-fallible-return.crk", "tests/pass/must-consume.crk", "tests/pass/cleanup-exit-order.crk",
     "tests/pass/drop-field-replace.crk", "tests/pass/drop-exactly-once.crk",
     "tests/pass/match-omitted-arguments.crk",
-    "tests/pass/variant-fields.crk", "tests/trap/variant-fields-index.crk",
+    "tests/pass/variant-fields.crk", "tests/pass/variant-fields-drop.crk", "tests/trap/variant-fields-index.crk",
     "tests/pass/map-set-owning.crk", "tests/pass/option.crk",
     "tests/pass/text.crk", "examples/text-validate.crk",
     "tests/pass/collection-imports.crk",
