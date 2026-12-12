@@ -1863,6 +1863,8 @@ type: a borrowed callable that the callee may call or pass on to another
 - Unlike thin `fn` values (E711), a `ref fn` type may take and return any
   value type, including records, slices and `!T`, since every call is direct.
 - `try` in the body returns from the closure.
+- A call may omit the comptime types of such a function as of any other: they
+  come from its plain arguments, then from the literal's parameter types.
 - A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
   each specialisation, a literal with the same captures that calls the
   original target, so the next callee is specialised in turn.

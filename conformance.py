@@ -28,6 +28,7 @@ DIRECT_REQUIRED = {
     "tests/pass/test-try.crk",
     "tests/pass/trait-call-on-ref.crk",
     "tests/pass/index-by-ref.crk",
+    "tests/pass/closure-type-inference.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk", "tests/pass/self-recursion.crk",
     "examples/owning-slices.crk",

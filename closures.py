@@ -9,7 +9,8 @@ indirect call, and every backend sees only plain functions.
 """
 import re
 
-from frontend import FUNCTION_VALUE_SCALARS, VOID, Node, Ty, clone_ast, is_function_type, type_operand
+from frontend import (FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, is_function_type,
+                      type_operand)
 
 CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
 
@@ -180,7 +181,7 @@ def _forwarding_literal(token, target, names, want):
 def _check_in_template(checker, template, n):
     """A call inside a template body: only checked, since the template itself
     is never emitted; its specialisations are checked again with real targets."""
-    mapping = _type_arguments(checker, template.attrs["params"], n.children[1:])
+    mapping = _type_arguments(checker, template, n.children[1:])
     for p, arg in zip(template.attrs["params"], n.children[1:]):
         if p.attrs["comptime"]:
             continue
@@ -239,9 +240,33 @@ def _display_name(checker, name):
     return getattr(checker, "display_names", {}).get(name, name)
 
 
-def _type_arguments(checker, params, args):
+def _infer_types(checker, template, n):
+    """Write out the comptime types a call omits, found from its plain arguments
+    as for any generic function, then from the parameters of its literals."""
+    callee, args, params = n.children[0], n.children[1:], template.attrs["params"]
+    pairs = checker.inference_pairs(template, params, args)
+    if pairs is None:
+        checker.fail("E108", f"{callee.value} expects {len(params)} arguments, found {len(args)}", n)
+    unbound, mapping, sources = {p.value for p in params if p.attrs["comptime"]}, {}, {}
+
+    def bind(declared, got, p, arg):
+        checker.infer_comptime(declared, got, mapping, unbound, sources, (p.value, got), callee.value, arg, template)
+
+    for p, arg in pairs:
+        if is_ref_fn_param(p) or _numeric_literal(arg) or _string_literal(arg): continue
+        # The call is checked again with its types, so this look leaves no mark on it.
+        actual = clone_ast(arg.children[0] if arg.kind == "prefix" and arg.value == "mut" else arg)
+        bind(p.attrs["type"], checker.read_through(actual, checker.expr(actual, projection_base=True), owning=True), p, arg)
+    for p, arg in pairs:
+        if unbound and is_ref_fn_param(p) and arg.kind == "closure" and len(arg.attrs["params"]) == len(p.attrs["type"].args):
+            for declared, given in zip(p.attrs["type"].args, arg.attrs["params"]):
+                bind(declared, given.attrs["type"], p, arg)
+    checker.rewrite_inferred_call(n, callee.value, params, args, mapping, unbound)
+
+
+def _type_arguments(checker, template, args):
     """The concrete types a call passes to the callee's comptime Type parameters."""
-    mapping = {}
+    params, mapping = template.attrs["params"], {}
     for p, arg in zip(params, args):
         if not p.attrs["comptime"]:
             continue
@@ -250,6 +275,9 @@ def _type_arguments(checker, params, args):
         ty = checker.resolve_data_type(type_operand(arg), arg)
         checker.valid_type(ty, arg)
         mapping[p.value] = ty
+        if template.attrs.get("bounds"):
+            from traits import check_bound
+            check_bound(checker, template, p, ty, arg)
     return mapping
 
 
@@ -291,10 +319,11 @@ def specialise_call(checker, n):
     template = checker.closure_templates[callee.value]
     params, args = template.attrs["params"], n.children[1:]
     if len(args) != len(params):
-        checker.fail("E108", f"{callee.value} expects {len(params)} arguments, found {len(args)}", n)
+        _infer_types(checker, template, n)
+        args = n.children[1:]
     if checker.current.kind == "fn" and checker.current.value in checker.closure_templates:
         return _check_in_template(checker, template, n)
-    mapping = _type_arguments(checker, params, args)
+    mapping = _type_arguments(checker, template, args)
     if any(_mentions(ty, checker.generics) for ty in mapping.values()):
         checker.fail("E233", f"A generic function cannot pass its own type parameters to {callee.value} yet", n,
                      "Call it with a concrete element type.")
