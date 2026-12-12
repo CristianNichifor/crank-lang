@@ -61,6 +61,7 @@ class Guest:
         self.input = b''
         self.offset = 0
         self.output = bytearray()
+        self.errors = bytearray()
         self.active = False
         self.consumed = 0
         self.memory_limits = memory_limits(path / 'module.wasm')
@@ -80,6 +81,11 @@ class Guest:
             write(caller, ptr, length)
             return 0
 
+        def write_error(caller, ptr, length):
+            memory, ptr, length = span(caller, ptr, length)
+            self.errors.extend(memory.read(caller, ptr, ptr + length))
+            return 0
+
         def read(caller, ptr, length):
             memory, ptr, length = span(caller, ptr, length)
             chunk = self.input[self.offset:self.offset + min(length, 257)]
@@ -93,7 +99,7 @@ class Guest:
             self.output.extend(str(value).encode('ascii'))
 
         handlers = {'read': read, 'write': write, 'write_bytes': write_bytes,
-                    'integer': integer}
+                    'write_error': write_error, 'integer': integer}
         imports = []
         for item in module.imports:
             if item.module != 'env' or item.name not in handlers:
@@ -105,7 +111,7 @@ class Guest:
     def call(self, name='__run', args=(), data=b''):
         if self.active:
             raise RuntimeError('reentrant invocation')
-        self.input, self.offset, self.output = data, 0, bytearray()
+        self.input, self.offset, self.output, self.errors = data, 0, bytearray(), bytearray()
         self.active = True
         try:
             value = self.instance.exports(self.store)[self.abi[name]['symbol']](self.store, *args)

@@ -11,6 +11,10 @@ from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
 from crank_lang.frontend.frontend import Ty, niche_tag
+from crank_lang.integer_types import LANGUAGE_INTEGERS
+
+# Types whose values own nothing.
+_WITHOUT_DESTRUCTION = LANGUAGE_INTEGERS | {'void', 'bool', 'str', 'f32', 'f64', 'Allocator', 'SystemAllocator'}
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,7 @@ class DestructionPlans:
     def __init__(self, records=None):
         self.records = records if records is not None else {}
         self._plans = {}
+        self._drops = {}
         self._active = set()
 
     def plan(self, ty: Ty) -> DestructionPlan:
@@ -147,7 +152,7 @@ class DestructionPlans:
             if isinstance(drop, str):
                 actions, owns = (CallDrop(drop), *actions), True
             return DestructionPlan(ty, owns, actions)
-        if ty.name in {'void', 'bool', 'str', 'i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'f32', 'f64', 'Allocator', 'SystemAllocator'}:
+        if ty.name in _WITHOUT_DESTRUCTION:
             return DestructionPlan(ty, False)
         if ty.name == 'fn' and ty.size is None:
             return DestructionPlan(ty, False)
@@ -160,13 +165,19 @@ class DestructionPlans:
 
     def calls_drop(self, ty) -> bool:
         """True when destroying ty runs a Drop body, so a second destruction is observable."""
-        def visit(actions):
-            for action in actions:
-                if isinstance(action, CallDrop): return True
-                nested = getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None) or getattr(action, 'child', None)
-                if nested is not None and visit(nested.actions): return True
-            return False
-        return visit(self.plan(ty).actions)
+        return bool(self.drop_functions(ty))
+
+    def drop_functions(self, ty) -> tuple[str, ...]:
+        """The Drop bodies that destroying ty may run, each once, in plan order."""
+        if ty not in self._drops:
+            found, pending = {}, list(reversed(self.plan(ty).actions))
+            while pending:
+                action = pending.pop()
+                if isinstance(action, CallDrop): found[action.function] = None
+                nested = getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None)
+                if nested is not None: pending.extend(reversed(nested.actions))
+            self._drops[ty] = tuple(found)
+        return self._drops[ty]
 
 
 @dataclass(frozen=True)

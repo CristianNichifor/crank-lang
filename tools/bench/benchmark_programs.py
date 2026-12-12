@@ -18,6 +18,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from applications.config_check import oracle as config_oracle
 from applications.log_summary import oracle as log_oracle
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build as build_direct
 from crank_lang.ir.ir import lower
@@ -35,7 +36,7 @@ WORKLOADS = {**SOURCES, **STANDARD}
 # Rust, Go or Zig port, so the competitor run leaves them out.
 LIBRARY = {'identifier-intern': 'identifier-intern'}
 # Applications measured here, with a C port only, by their directory.
-APPLICATIONS = {'log-summary': 'log_summary'}
+APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
 PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed'}
@@ -599,12 +600,100 @@ def log_summary():
     return cases + [log_case(name, wire) for name, wire in edges.items()]
 
 
+CONFIG_GOOD = (b'{"name": "gateway", "port": 8080, "workers": 4, "debug": false, "tags": ["edge", "eu"],\n'
+               b' "limits": {"memory": 4096, "timeout": 30}}\n')
+
+
+def config_member(rng, field):
+    """One member of a document, usually right and sometimes wrong in the way a person would get it wrong."""
+    right = {
+        'name': lambda: b'"%s"' % rng.choice((b'gateway', b'billing', b'caf\xc3\xa9', b'a' * 64)),
+        'port': lambda: b'%d' % rng.randrange(1, 65536),
+        'workers': lambda: b'%d' % rng.randrange(1, 257),
+        'debug': lambda: rng.choice((b'true', b'false')),
+        'tags': lambda: b'[%s]' % b', '.join(b'"t%d"' % n for n in range(rng.randrange(0, 9))),
+        'limits': lambda: b'{"memory": %d%s}' % (rng.randrange(1, 1048577), rng.choice((b'', b', "timeout": 30'))),
+    }[field]
+    wrong = (b'""', b'0', b'-1', b'65536', b'1.5', b'1e3', b'null', b'true', b'"x"', b'[]', b'{}', b'[1, "a", [2]]',
+             b'99999999999999999999999999', b'-99999999999999999999', b'"%s"' % (b'z' * 65), b'"\\u00e9\\ud83d\\ude00"')
+    return right() if rng.randrange(4) else rng.choice(wrong)
+
+
+def config_document(rng):
+    fields = ['name', 'port', 'workers', 'debug', 'tags', 'limits']
+    rng.shuffle(fields)
+    members = [(b'"%s"' % f.encode(), config_member(rng, f)) for f in fields if rng.randrange(8)]
+    for key in rng.sample((b'"extra"', b'"na\\u006de"', b'"caf\xc3\xa9"', b'"port"', b'"x' + b'k' * 60 + b'"'), rng.randrange(3)):
+        members.insert(rng.randrange(len(members) + 1), (key, rng.choice((b'1', b'"v"', b'[1, {"a": null}]', b'{}'))))
+    blank = lambda: rng.choice((b'', b' ', b'\n', b'\r\n  ', b'\t'))
+    text = b'{' + blank() + b',\n'.join(k + blank() + b':' + blank() + v for k, v in members) + blank() + b'}' + blank()
+    if not rng.randrange(3):
+        # A person's slip: cut it short, drop a byte or add one.
+        at = rng.randrange(len(text) + 1)
+        text = rng.choice((text[:at], text[:at] + text[at + 1:],
+                           text[:at] + rng.choice((b'}', b',', b'"', b'\\', b'\x00', b'\xff', b'0')) + text[at:]))
+    return text
+
+
+def config_case(name, wire):
+    status, stdout = config_oracle.check(wire)
+    return Case(name, wire, stdout, status)
+
+
+def config_check():
+    nest = lambda n: b'{"name": "n", "port": 1, "limits": {"memory": 1}, "x": ' + b'[' * n + b'0' + b']' * n + b'}'
+    members = b''.join(b'"u%d": 0,' % n for n in range(150))
+    edges = {
+        'empty': b'', 'blank': b'\n  \r\n\t', 'good': CONFIG_GOOD, 'no-final-newline': CONFIG_GOOD[:-1],
+        'crlf': CONFIG_GOOD.replace(b'\n', b'\r\n'), 'lone-cr': CONFIG_GOOD.replace(b'\n', b'\r'),
+        'byte-order-mark': b'\xef\xbb\xbf' + CONFIG_GOOD, 'trailing': CONFIG_GOOD + b'{}', 'two-documents': CONFIG_GOOD * 2,
+        'not-an-object': b'[1, 2]', 'string-document': b'"x"', 'null-document': b'null', 'number-document': b'-0',
+        'depth-limit': nest(15), 'depth-over': nest(16), 'depth-hostile': b'[' * 200000,
+        'depth-hostile-objects': b'{"a":' * 50000,
+        'truncated-string': CONFIG_GOOD[:20], 'truncated-number': b'{"name": "a", "port": -', 'truncated-literal': b'{"debug": tru',
+        'truncated-escape': b'{"name": "a\\', 'truncated-unicode': b'{"name": "\\u00', 'truncated-pair': b'{"name": "\\ud83d\\u',
+        'truncated-after-key': b'{"name"', 'truncated-after-comma': b'{"name": "a",', 'open': b'{',
+        'bad-utf8-string': b'{"name": "a\xffb"}', 'bad-utf8-outside': b'{"name": 1}\xc3', 'overlong': b'{"name": "\xc0\x80"}',
+        'surrogate-bytes': b'{"name": "\xed\xa0\x80"}', 'cut-sequence': b'{"name": "\xe2\x82"}',
+        'beyond-unicode': b'{"name": "\xf4\x90\x80\x80"}',
+        'escapes': b'{"na\\u006de": "a\\n\\t\\"\\\\\\/\\b\\f\\r", "name": "x", "\\ud83d\\ude00": 1}',
+        'lone-high': b'{"name": "\\ud83d x"}', 'lone-low': b'{"name": "\\ude00"}', 'bad-pair': b'{"name": "\\ud83d\\u0041"}',
+        'bad-escape': b'{"name": "\\x"}', 'bad-hex': b'{"name": "\\u00g0"}', 'control': b'{"name": "a\nb"}',
+        'raw-tab': b'{"name": "a\tb"}',
+        'numbers': b'{"port": 01, "workers": 1., "x": .5}', 'minus': b'{"port": -}', 'plus': b'{"port": +1}',
+        'exponent': b'{"port": 1e}',
+        'fraction': b'{"port": 80.0, "workers": 1E2, "limits": {"memory": 1.5e0}}', 'minus-zero': b'{"port": -0}',
+        'huge': b'{"port": 99999999999999999999999999999999999999, "workers": -99999999999999999999999999}',
+        'huge-fraction': b'{"port": ' + b'9' * 5000 + b'.5}', 'huge-unknown': b'{"x": ' + b'9' * 5000 + b'}',
+        'many-problems': b'{' + members + b'"name": 1}',
+        'exactly-100': b'{' + b''.join(b'"u%d": 0,' % n for n in range(98)) + b'"name": "a"}',
+        'long-key': b'{"' + b'k' * 300 + b'": 1, "' + b'k' * 300 + b'": 2}',
+        'raw-key-limit': b'{"' + b'k' * 38 + b'": 1, "' + b'k' * 39 + b'": 1}',
+        'columns': b'{"name": "\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80", "zz": 1,\n "\xc3\xa9": 2}',
+        'duplicates': b'{"name": "a", "name": 1, "x": 1, "x": 2, "limits": {"memory": 1, "memory": 0}}',
+        'dup-by-escape': b'{"name": "a", "n\\u0061me": "b"}', 'empty-key': b'{"": 1, "": 2}',
+        'wrong-types': b'{"name": 1, "port": "80", "workers": null, "debug": 0, "tags": "a", "limits": []}',
+        'object-wrong': b'{"name": {}, "port": [1, 2], "tags": {"a": 1}, "limits": 5}',
+        'tags': b'{"tags": ["a", "", 1, ["b"], "' + b'c' * 33 + b'", "d", "e", "f", "g", "h"]}',
+        'nested-schema': b'{"limits": {"memory": 0, "timeout": -1, "extra": {"memory": 1}}}',
+        'trailing-comma': b'{"name": "a",}', 'trailing-comma-array': b'{"tags": ["a",]}', 'missing-colon': b'{"name" "a"}',
+        'missing-comma': b'{"name": "a" "port": 1}', 'array-comma': b'{"tags": ["a" "b"]}', 'bad-key': b'{name: 1}',
+        'bad-word': b'{"debug": nul}', 'junk': b'?', 'word-overrun': b'{"debug": truex}',
+        'too-large': b' ' * (4 * 1024 * 1024 + 1), 'at-limit': b' ' * (4 * 1024 * 1024 - 2) + b'{}',
+    }
+    cases = [config_case(name, wire) for name, wire in edges.items()]
+    cases += [config_case(f'random-{i}', config_document(random.Random(SEED + 100 + i))) for i in range(24)]
+    # What a person would write, spread out over many blank lines: the cost of scanning.
+    pad = lambda n: CONFIG_GOOD.replace(b',\n', b',' + b' \n' * n).replace(b'{"name"', b'{' + b'\n' * n + b'"name"')
+    sized = [config_case(name, pad(n)) for name, n in zip(SIZES, (3, 20000, 600000))]
+    return sized + cases
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'binary-trees': binary_trees, 'word-count': word_count,
               'identifier-intern': identifier_intern, 'read-input': read_input, 'hash-mix': hash_mix,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
               'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
-              'log-summary': log_summary,
+              'log-summary': log_summary, 'config-check': config_check,
               'typed-errors': typed_errors, 'typed-errors-string': typed_errors}
 
 

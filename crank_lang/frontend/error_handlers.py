@@ -21,7 +21,7 @@ TEXT_INTRINSICS = ("error_message", "error_name")
 
 
 def parse_handler(parser, token, operand, record):
-    """The part after "catch" when it binds the error or leaves at once."""
+    """The part after "catch" when it binds the error, runs a block or leaves at once."""
     name = None
     if parser.accept("|"): name = parser.ident(); parser.expect("|")
     attrs = {"caught_name": name}
@@ -29,6 +29,7 @@ def parse_handler(parser, token, operand, record):
         attrs["handler"] = leaving_handler(parser, record)
         children = [operand]
     elif parser.t.text == "{":
+        if name is None: attrs["block"] = True
         attrs["handler"] = parser.block()
         children = [operand]
     else:
@@ -72,7 +73,7 @@ def hide_binding(fallback, name, hidden):
 
 def misplaced(node, statement=None):
     name, handler = node.attrs["caught_name"], node.attrs.get("handler")
-    form = f"|{name.text}|" if name is not None else handler[-1].token.text
+    form = f"|{name.text}|" if name is not None else "{ ... }" if "block" in node.attrs else handler[-1].token.text
     if statement is not None and statement.kind == "for" and len(statement.children) == 2 and node in nodes_of(statement.children[1:]):
         return Fault("E314", f"catch {form} in the end of a range loop needs a literal start", node.token,
                      f"Bind the end on the line before: let end = ... catch {form} ..., then for {statement.value} in start..end.".replace(" ... ...", " ..."))
@@ -134,7 +135,7 @@ def place_handlers(statement, pending):
         source = node.children[0]
         if any(may_write(source, root) for root in before): return
         waiting.discard(id(node))
-        caught = node.attrs.pop("caught_name"); handler = node.attrs.pop("handler", None)
+        caught = node.attrs.pop("caught_name"); handler = node.attrs.pop("handler", None); node.attrs.pop("block", None)
         held = HELD + str(node.token.start)
         follow = result[-1].attrs["catch_follow"] if result else None
         result.append(Node("bind", node.token, held, [source],

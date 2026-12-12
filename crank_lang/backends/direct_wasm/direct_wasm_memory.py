@@ -16,6 +16,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_index
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
                           length_fact, sum_fact, descriptor_untouched, loop_invariant_facts)
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
+from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from crank_lang.backends.direct_wasm.wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, local_tee, global_get, global_set, memory_op,
@@ -39,14 +40,16 @@ def indexed_offset(index64, physical_stride):
     return code
 
 
+_LOADS = {name: row.wasm_load for name, row in INTEGER_TYPES.items()} | {"bool": "i32.load8_u"}
+_STORES = {name: row.wasm_store for name, row in INTEGER_TYPES.items()} | {"bool": "i32.store8"}
+
+
 def load(ty, offset=0):
-    op = "i32.load8_u" if ty.name in {"u8", "bool"} else value_type(ty) + ".load"
-    return memory_op(op, offset=offset)
+    return memory_op(_LOADS.get(ty.name) or value_type(ty) + ".load", offset=offset)
 
 
 def store(ty, offset=0):
-    op = "i32.store8" if ty.name in {"u8", "bool"} else value_type(ty) + ".store"
-    return memory_op(op, offset=offset)
+    return memory_op(_STORES.get(ty.name) or value_type(ty) + ".store", offset=offset)
 
 
 # Largest error result, in bytes, cleared with stores. memory.fill is an
@@ -206,7 +209,7 @@ def masked_limit(node):
     An unsigned `x & K` is at most K, and widening to usize cannot change it."""
     masked = node.children[0] if node.kind == "cast" and len(node.children) == 1 else node
     if not (masked.kind == "binary" and masked.value == "&" and node.attrs["resolved"].name == "usize"
-            and masked.attrs["resolved"].name in {"u8", "u16", "u32", "u64", "usize"}):
+            and masked.attrs["resolved"].name in UNSIGNED_INTEGERS):
         return None
     masks = [side.value for side in masked.children if side.kind == "literal"
              and isinstance(side.value, int) and not isinstance(side.value, bool) and side.value >= 0]

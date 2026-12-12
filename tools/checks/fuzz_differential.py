@@ -22,11 +22,9 @@ import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
-INTS = ('i32', 'i64', 'u8', 'u64')
-BOUNDS = {'i32': (-(1 << 31), (1 << 31) - 1), 'i64': (-(1 << 63), (1 << 63) - 1),
-          'u8': (0, 255), 'u64': (0, (1 << 64) - 1), 'usize': (0, (1 << 64) - 1)}
 RECORD = 'type Rec { x: i32, y: i64, z: u8 }'
 ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
 # A fallible helper (fail/try) and its caller, called from main through catch.
@@ -41,10 +39,12 @@ fn checked_pair(a: i32, b: i32) -> !i64 {
 }'''
 FIELDS = {'x': 'i32', 'y': 'i64', 'z': 'u8'}
 ARRAY_LEN = 4
-# Operand masks that keep checked arithmetic in range: sums, differences and
-# products of masked operands cannot overflow, so most programs run to the end.
-ADD_MASK = {'i32': 0xFFFF, 'i64': 0xFFFFFFF, 'u8': 63, 'u64': 0xFFFFFFF}
-MUL_MASK = {'i32': 0x7FFF, 'i64': 0x7FFFFFFF, 'u8': 15, 'u64': 0x7FFFFFFF}
+# The types programs compute in, with operand masks that keep checked arithmetic
+# in range: sums and differences under the first mask, and products under the
+# second, cannot overflow, so most programs run to the end. The order is part of
+# what a seed means.
+MASKS = {'i32': (0xFFFF, 0x7FFF), 'i64': (0xFFFFFFF, 0x7FFFFFFF), 'u8': (63, 15), 'u64': (0xFFFFFFF, 0x7FFFFFFF)}
+INTS = tuple(MASKS)
 SAFE = 0.96  # chance that an arithmetic, cast, shift or index site is bounded
 
 
@@ -65,7 +65,7 @@ class Gen:
         r = self.rng
         if ty == 'bool':
             return r.choice(('true', 'false'))
-        lo, hi = BOUNDS[ty]
+        lo, hi = INTEGER_RANGES[ty]
         roll = r.random()
         if roll < 0.05:
             value = r.choice((lo, hi, lo + 1, hi - 1))
@@ -104,7 +104,7 @@ class Gen:
             op = r.choice(('&', '|', '^'))
             return f'({self.operand(env, ty, depth - 1)} {op} {self.expr(env, ty, depth - 1)})'
         if kind == 'shift':
-            bits = 8 if ty == 'u8' else 32 if ty == 'i32' else 64
+            bits = INTEGER_TYPES[ty].bits
             left = self.operand(env, ty, depth - 1)
             op = r.choice(('<<', '>>'))
             if r.random() < SAFE:
@@ -170,8 +170,8 @@ class Gen:
         # Masks lead as typed casts so a bare literal operand still types contextually.
         if op in ('/', '%'):
             return f'({left} {op} (((7 as {ty}) & {right}) + 1))'
-        mask = (MUL_MASK if op == '*' else ADD_MASK)[ty]
-        if op == '-' and ty in ('u8', 'u64'):
+        mask = MASKS[ty][op == '*']
+        if op == '-' and not INTEGER_TYPES[ty].signed:
             return f'((({mask + 1} as {ty}) | {left}) - (({mask} as {ty}) & {right}))'
         return f'((({mask} as {ty}) & {left}) {op} (({mask} as {ty}) & {right}))'
 
@@ -335,10 +335,10 @@ class Gen:
         out, calls = ['trait Mix { fn mix(self: Self, other: Self) -> Self }'], []
         for index, ty in enumerate(r.sample(INTS, 2)):
             op = r.choice('+*')
-            mask = (ADD_MASK if op == '+' else MUL_MASK)[ty]
+            mask = MASKS[ty][op != '+']
             a, b = (f'(self & {mask})', f'(other & {mask})') if r.random() < SAFE else ('self', 'other')
             out.append(f'impl Mix for {ty} {{ fn mix(self: {ty}, other: {ty}) -> {ty} {{ return {a} {op} {b} }} }}')
-            hi = BOUNDS[ty][1]
+            hi = INTEGER_RANGES[ty][1]
             x, y = (hi if r.random() < 0.1 else r.randint(0, min(hi, 1000)) for _ in range(2))
             calls += [f'    let tm{index}: {ty} = {x}', f'    let tn{index}: {ty} = {y}',
                       f'    print(Mix.mix(tm{index}, tn{index}))', f'    print(Mix.mix(tn{index}, tm{index}))',
@@ -391,7 +391,7 @@ def generate(seed):
 # values at the edge of what the rule proves: the last value that fits and the
 # first that does not. A wrong elision then prints a wrapped value or skips a
 # trap on some backend, which the four-way comparison reports.
-LIMITS = {'i32': BOUNDS['i32'], 'i64': BOUNDS['i64'], 'u8': BOUNDS['u8'], 'u64': BOUNDS['u64']}
+LIMITS = {name: INTEGER_RANGES[name] for name in INTS}
 
 
 def _lit(value):
@@ -466,7 +466,7 @@ class ElisionGen:
     def cast_guard(self):
         """A narrowing cast after a guard; the cast check is dropped only when the guard proves it."""
         r = self.rng
-        source = r.choice(('i32', 'i64', 'u64'))
+        source = r.choice([t for t in INTS if t != 'u8'])
         target = r.choice([t for t in ('u8', 'i32', 'u64', 'i64') if t != source])
         tlo, thi = LIMITS[target]
         slo, shi = LIMITS[source]
@@ -527,7 +527,8 @@ class ElisionGen:
         `for b in s` shape stays checked and serves as the control.
         """
         r = self.rng
-        wide, narrow = r.choice((('u64', 'u8'), ('u32', 'u8')))
+        wide = r.choice(('u64', 'u32'))
+        narrow = 'u8'
         top = (1 << (64 if wide == 'u64' else 32)) - 1
         length = r.randint(1, 6)
         values = [r.choice((255, 255, 254, 0, 1)) for _ in range(length)]

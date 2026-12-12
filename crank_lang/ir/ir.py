@@ -11,6 +11,7 @@ import math
 from crank_lang.semantics import affine
 from collections import deque
 from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
 
 
@@ -31,10 +32,8 @@ def _validate_literals(function):
     def validate_literal(node):
         if node.kind=="literal" and type(node.value) in {int,float}:
             ty=node.attrs["resolved"]
-            if ty.name in NUMBERS and not ty.name.startswith("f"):
-                bits=64 if ty.name=="usize" else int(ty.name[1:])
-                low=-(1<<(bits-1)) if ty.name.startswith("i") else 0
-                high=(1<<(bits-(1 if ty.name.startswith("i") else 0)))-1
+            if ty.name in INTEGER_RANGES:
+                low,high=INTEGER_RANGES[ty.name]
                 if not low<=node.value<=high: raise Fault("E103",f"Literal is outside {ty} range",node.token)
             elif not math.isfinite(float(node.value)): raise Fault("E103","Non-finite numeric literals are not supported",node.token)
     # Preorder over children, body, else and fields, as the first failure reports.
@@ -534,6 +533,8 @@ class Lowerer:
             if has_drop is not None:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
+                from crank_lang.semantics.drop_calls import keep_drop_effects_on_caller
+                keep_drop_effects_on_caller(self.ir)
         with phase("literal validation"):
             for fn in self.ir.functions.values():
                 if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):

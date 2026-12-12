@@ -47,6 +47,59 @@ class FunctionEffectsTests(unittest.TestCase):
         self.assertTrue(summaries['mutate']['may_mutable_state'])
         self.assertTrue(summaries['read_allocations']['may_mutable_state'])
 
+    def test_drop_bodies_are_call_edges(self):
+        summaries = self.effects('''
+            import base.drop.{Drop}
+            type Noisy {id:i32}
+            impl Drop for Noisy {fn drop(self:mut Self) {report(self.id)}}
+            fn report(id:i32) {print(id)}
+            type Quiet {id:i32}
+            impl Drop for Quiet {fn drop(self:mut Self) {self.id=0}}
+            type Box(comptime T:Type) {value:T}
+            enum Slot {
+                Empty
+                Full(Box(Noisy))
+            }
+            fn local()->i32 {let n=Noisy {id:1} return n.id}
+            fn nested()->i32 {let b=Box(Noisy) {value:Noisy {id:1}} return b.value.id}
+            fn owned(s:Slot) {}
+            fn generic(comptime T:Type,b:Box(T)) {}
+            fn loud() {generic(Noisy,Box(Noisy) {value:Noisy {id:1}})}
+            fn soft() {generic(Quiet,Box(Quiet) {value:Quiet {id:1}})}
+            fn carved()->!void {
+                mut space=try arena(256)
+                mut list=try arena_reserve(mut space,Noisy,1)
+                try buffer_push(mut list,Noisy {id:1})
+            }
+            fn replaces(b:mut Box(Noisy)) {b.value=Noisy {id:2}}
+            fn clears(s:mut Slab(Noisy)) {slab_clear(mut s)}
+            fn spawns()->!void {
+                try task_scope tasks=task.scope(task.sequential(),task.Policy.join_all) {
+                    let a=try spawn tasks, local()
+                }
+            }
+            fn caller()->i32 {return nested()}
+            fn reads(n:ref Noisy)->i32 {return n.id}
+            fn lends(n:mut Noisy) {n.id=2}
+        ''')
+        for name in ('local', 'nested', 'owned', 'loud', 'carved', 'replaces', 'clears', 'spawns', 'caller'):
+            self.assertTrue(summaries[name]['may_io'], name)
+        for name in ('soft', 'reads', 'lends'):
+            self.assertFalse(summaries[name]['may_io'], name)
+        self.assertIn('callee:Drop__Noisy__drop', summaries['nested']['reasons'])
+
+    def test_clock_read_is_a_known_state_observation(self):
+        summaries = self.effects('''
+            fn bounded(clock:time.Clock)->!void {
+                try task_scope tasks=task.scope(task.sequential(),task.Policy.fail_fast) {
+                    time.cancel_after(tasks,clock,1000)
+                }
+            }
+        ''')
+        bounded = summaries['bounded']
+        self.assertTrue(bounded['may_mutable_state'])
+        for flag in ('may_unknown', 'may_foreign', 'may_io', 'may_allocate'): self.assertFalse(bounded[flag], flag)
+
     def test_foreign_and_unknown_fail_closed(self):
         ir = self.program('fn helper()->i32 {return 1}')
         function = ir.functions['helper']

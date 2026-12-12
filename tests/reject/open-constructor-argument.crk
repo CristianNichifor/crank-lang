@@ -1,0 +1,4 @@
+// expect: E360
+enum Maybe(comptime T: Type) { None, Some(T) }
+fn is_none(comptime T: Type, value: Maybe(T)) -> bool { return value == Maybe(T).None }
+fn main() { assert(is_none(Maybe.None)) }

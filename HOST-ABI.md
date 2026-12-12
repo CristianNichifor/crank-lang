@@ -184,7 +184,8 @@ limits, not language-level memory quotas or async semantics.
 `crank build FILE --target wasm --wasi` (either `--wasm-backend`) emits a WASI
 0.1 command module instead of a module for the private `env` host above. The
 hosted intrinsics map onto `wasi_snapshot_preview1` with no copy: `print` and
-`write_stdout` call `fd_write(1, ...)` until every byte is accepted, `read_stdin`
+`write_stdout` call `fd_write(1, ...)` until every byte is accepted, a write to the
+`stderr` Stream does the same on `fd_write(2, ...)`, `read_stdin`
 calls `fd_read(0, ...)`, and the exported `_start` calls `uni_run` and passes its
 status to `proc_exit`. The module exports `memory`. A debug module writes trap
 reports to `fd_write(2, ...)` ("Trap reports"). Builds without `--wasi` are

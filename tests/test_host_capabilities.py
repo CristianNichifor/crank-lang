@@ -1,4 +1,6 @@
 """Host capability tokens: minting, attenuation, rejection and the IO literal."""
+import base64
+import json
 import subprocess
 import sys
 import tempfile
@@ -82,6 +84,16 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, b'a\x00bout\n')
                 self.assertTrue(run.stderr.startswith(b'err\n'), run.stderr)
+
+    def test_the_benchmark_host_has_standard_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([sys.executable, ROOT / 'crank', 'build', STREAMS, '--target', 'wasm', '--wasm-backend', 'direct', '-o', folder],
+                           check=True, capture_output=True, timeout=300)
+            run = subprocess.run(['node', ROOT / 'tools/bench/benchmark_programs_wasm.mjs', Path(folder) / 'module.wasm'],
+                                 input=b'a\x00b', capture_output=True, timeout=60)
+            record = json.loads(run.stdout)
+            self.assertEqual((record['status'], base64.b64decode(record['stdout_base64'])), (0, b'a\x00bout\n'))
+            self.assertEqual(run.stderr, b'err\n')
 
     def test_stdin_streams_in_chunks_on_all_backends(self):
         for backend in BACKENDS:

@@ -75,6 +75,12 @@ class LeavingTests(unittest.TestCase):
                                  "let again = read(i) catch |_e| RETURN\n        sum += value + again")
         self.assertEqual(emitted(spelled(source, NEW)), emitted(spelled(source, OLD)))
 
+    def test_a_block_without_a_binding_is_the_same_code(self):
+        source = LEAVING.replace("sum += value + (read(i) catch |_e| RETURN)", "sum += read(i) catch |_e| RETURN\n        sum += value")
+        source = source.replace("|_e| ", "")
+        self.assertIn("catch { continue rows }", spelled(source, OLD))
+        self.assertEqual(emitted(spelled(source, NEW)), emitted(spelled(source, OLD)))
+
     def test_no_binding_costs_nothing(self):
         # catch fail X reads no error value, so it is never larger than catch |_e| fail X.
         source = LEAVING.replace("sum += value + (read(i) catch |_e| RETURN)", "sum += value")

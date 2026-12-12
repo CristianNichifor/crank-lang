@@ -11,11 +11,13 @@ from crank_lang.frontend.frontend import compile_source
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = (ROOT / "tests/pass/const-alias.crk", ROOT / "tests/pass/const-export/main.crk",
             ROOT / "tests/pass/const-shadow/main.crk", ROOT / "tests/pass/const-qualified/main.crk",
-            ROOT / "tests/pass/const-import-chain/main.crk")
+            ROOT / "tests/pass/const-import-chain/main.crk", ROOT / "tests/pass/const-lowest/main.crk")
 REJECTS = {
     "const-call-initialiser.crk": "E705",
     "const-string-type.crk": "E705",
     "const-overflow.crk": "E706",
+    "const-below-lowest.crk": "E706",
+    "const-negated-lowest.crk": "E706",
     "const-divide-by-zero.crk": "E706",
     "const-cycle.crk": "E707",
     "const-capability-type.crk": "E708",
