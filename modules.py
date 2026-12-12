@@ -346,6 +346,8 @@ class ModuleLoader:
             raise TypeError("stable_identities must be a boolean")
         self.parse_cache = parse_cache
         self.stable_identities = stable_identities
+        # One realpath per path in this load: each import resolves its target several times.
+        self._real_paths = {}
         self.modules = {}
         self.core_only = {}
         self.exported_constants = {}
@@ -508,8 +510,12 @@ class ModuleLoader:
             if missing:
                 self.error("E222", f"Impl of {trait} for {self_type.name} is missing {', '.join(missing)}", token)
         return scope, checks
+    def real(self, path):
+        found = self._real_paths.get(path)
+        if found is None: found = self._real_paths[path] = Path(path).resolve()
+        return found
     def visit(self, path, entry=False, import_token=None):
-        path = Path(path).resolve()
+        path = self.real(path)
         if self._entry is None: self._entry = path
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
         if path in self.active: self.error("E201", "Import cycle: " + " -> ".join(p.name for p in [*self.active, path]), import_token)
@@ -555,7 +561,7 @@ class ModuleLoader:
             # reported syntax errors in an imported test; its body is never checked.
             program.children = [n for n in program.children if n.kind != "test"]
         for node in program.children: node.attrs["module_id"] = index
-        if Path(path).resolve() == _BASE_ATOMIC:
+        if self.real(path) == _BASE_ATOMIC:
             # Cell access outside the atomic operations is E764, not the generic E206.
             for node in program.children: node.attrs["base_atomic"] = True
         decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}
@@ -616,8 +622,8 @@ class ModuleLoader:
                 if names and not in_core and module_name.startswith("core.") and bundled_core(target):
                     self.selective_core_imports.append((n.token, module_name, names))
                 # Names the target exports only to its package, hidden from this importer.
-                package_only = self.core_only[Path(target).resolve()]
-                if package_only and same_package(path, Path(target).resolve()): package_only = frozenset()
+                package_only = self.core_only[self.real(target)]
+                if package_only and same_package(path, self.real(target)): package_only = frozenset()
                 scope = "core.* modules" if bundled_core(target) else "modules in its package"
             if namespace is not None:
                 if namespace in namespaces or namespace in imported or namespace in renamed:
@@ -626,7 +632,7 @@ class ModuleLoader:
                 namespaces[namespace] = (module_name, symbols, package_only, scope)
                 if module_name not in COMPILER_MODULES:
                     # Constants and aliases are read through the namespace under their dotted spelling.
-                    resolved_target = Path(target).resolve()
+                    resolved_target = self.real(target)
                     for exported, found in ((self.exported_constants, constant_imports), (self.exported_aliases, alias_imports)):
                         found.update({f"{namespace}.{name}": value for name, value in exported.get(resolved_target, {}).items()
                                       if name not in package_only})
@@ -638,7 +644,7 @@ class ModuleLoader:
                     self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 if name in namespaces:
                     self.error("E293", f"Namespace {name} conflicts with another module symbol", n.token)
-                resolved_target = Path(target).resolve()
+                resolved_target = self.real(target)
                 if name in self.exported_constants.get(resolved_target, {}):
                     constant_imports[name] = self.exported_constants[resolved_target][name]
                 elif name in self.exported_aliases.get(resolved_target, {}):
