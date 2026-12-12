@@ -51,25 +51,30 @@ def run_module(module, args=(), env=()):
     linker.define_wasi()
     store = wasmtime.Store(engine)
     with tempfile.TemporaryDirectory(prefix="uni-wasi-run-") as scratch:
-        stdin, stdout = Path(scratch) / "stdin", Path(scratch) / "stdout"
+        stdin, stdout, stderr = (Path(scratch) / name for name in ("stdin", "stdout", "stderr"))
         stdin.write_bytes(sys.stdin.buffer.read())
         stdout.touch()
+        stderr.touch()
         config = wasmtime.WasiConfig()
         config.argv = [str(module), *args]
         config.env = [pair.split("=", 1) for pair in env]
         config.stdin_file = str(stdin)
         config.stdout_file = str(stdout)
+        config.stderr_file = str(stderr)
         store.set_wasi(config)
         instance = linker.instantiate(store, wasmtime.Module.from_file(engine, str(module)))
+        trapped = None
         try:
             instance.exports(store)["_start"](store)
             status = 0
         except wasmtime.ExitTrap as exit_:
             status = exit_.code
         except wasmtime.Trap as trap:
-            print(trap, file=sys.stderr)
-            status = 134
+            trapped, status = trap, 134
         sys.stdout.buffer.write(stdout.read_bytes())
+        sys.stderr.buffer.write(stderr.read_bytes())
+        if trapped:
+            print(trapped, file=sys.stderr)
     return status
 
 
