@@ -3,7 +3,7 @@
 import "core:host" as core_host
 import "core:io"
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> io.Error!void {
     let narrowed = core_host.read_only(core_host.take_stdout(move host))
     try io.write_stream(narrowed, [2]u8 { 110, 10 })
     return

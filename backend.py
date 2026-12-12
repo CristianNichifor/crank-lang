@@ -1344,51 +1344,47 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
-        if name == "allocator_read_stdin":
+        if name in {"allocator_read_stdin", "allocator_read_file"}:
             authority = self.place(args[0].children[0])
+            if name == "allocator_read_file":
+                self.uses_files = True
+                reader=f"uni_read_file_from({authority},{self.expr(args[1])}"
+            else: reader=f"uni_read_all_from({authority}"
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_read_all_from({authority},&{result}.value.data,&{result}.value.len);")
-            self.line(f"{result}.value.capacity={result}.value.len;")
-            self.line(f"{result}.failed={result}.error.len != 0;")
-            return result
-        if name == "allocator_read_file":
-            self.uses_files = True
-            authority = self.place(args[0].children[0])
-            handle=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_read_file_from({authority},{handle},&{result}.value.data,&{result}.value.len);")
+            call=f"{reader},&{result}.value.data,&{result}.value.len)"
+            if ty.size:
+                # The read loops fail with "input read failed" or "allocation
+                # failed" and nothing else, so the first byte tells which.
+                failed, too_large = (cause.attrs["tag"] for cause in args[-2:])
+                error=self.temporary(Ty("str"), call)
+                self.line(f"{result}.failed=!{error}.len ? 0 : {error}.data[0]=='i' ? {failed} : {too_large};")
+                self.line(f"{result}.value.capacity={result}.value.len;")
+                return result
+            self.line(f"{result}.error={call};")
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
-            result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            if name.startswith("host_dir_"): self.uses_dirs = True
             if name == "host_file_open":
-                path=self.expr(args[0]); write=self.expr(args[1])
-                call=f"uni_file_open({path}.data,{self.length(path,self.ty(args[0]))},{write} ? 1 : 0,&{result}.value)"
-            elif name == "host_file_read":
-                handle=self.expr(args[0]); into=self.expr(args[1].children[0])
-                call=f"uni_file_read_some({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},&{result}.value)"
+                path=self.expr(args[0]); mode=self.expr(args[1])
+                call=f"uni_file_open({path}.data,{self.length(path,self.ty(args[0]))},{mode})"
             elif name in {"host_dir_open", "host_dir_open_file"}:
-                self.uses_dirs = True
                 handle=self.expr(args[0]); path=self.expr(args[1])
-                call=f"uni_dir_open({handle},{path}.data,{self.length(path,self.ty(args[1]))},{int(name == 'host_dir_open')},&{result}.value)"
-            elif name == "host_dir_list":
-                self.uses_dirs = True
+                call=f"uni_dir_open({handle},{path}.data,{self.length(path,self.ty(args[1]))},{int(name == 'host_dir_open')})"
+            elif name in {"host_file_read", "host_dir_list"}:
                 handle=self.expr(args[0]); into=self.expr(args[1].children[0])
-                call=f"uni_dir_list({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},&{result}.value)"
+                call=f"{'uni_dir_list' if name == 'host_dir_list' else 'uni_file_read_some'}({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))})"
             elif name == "host_stdin_read":
                 into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
-                count=self.temporary(Ty("i32"), f"uni_input({into}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length}))")
-                self.line(f"if ({count}<0) {{ {result}.failed=1; {result}.error={self.text('input read failed')}; }} else {result}.value=(uni_u64){count};")
-                return result
+                call=f"uni_input({into}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length}))"
             elif name == "host_file_write":
                 handle=self.expr(args[0]); data=self.expr(args[1])
-                call=f"uni_file_write_all({handle},{data}.data,{self.length(data,self.ty(args[1]))})"
+                call=f"uni_file_output({handle},{data}.data,{self.length(data,self.ty(args[1]))})"
             else:
-                call=f"uni_file_close_status({self.expr(args[0])})"
-            self.line(f"{result}.error={call};")
-            self.line(f"{result}.failed={result}.error.len != 0;")
-            return result
+                call=f"uni_file_close({self.expr(args[0])})"
+            return self.temporary(ty, call)
 
         if name in {"write_stdout", "write_stderr"}:
             writer = "uni_output" if name == "write_stdout" else "uni_error_output"

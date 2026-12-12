@@ -6,22 +6,23 @@ import "core:path"
 fn open_file(root: ref core_host.DirCap, name: []u8) -> !void {
     mut space = system_allocator()
     let at = try path.parse(mut space, name)
-    let file = try dir.open_read(root, at)
-    return fs.close(move file)
+    let file = dir.open_read(root, at) catch |e| { return fail(error_message(e)) }
+    fs.close(move file) catch |e| { return fail(error_message(e)) }
+    return
 }
 
 fn open_dir(root: ref core_host.DirCap, name: []u8) -> !void {
     mut space = system_allocator()
     let at = try path.parse(mut space, name)
-    let child = try dir.open_dir(root, at)
-    return dir.close(move child)
+    let child = dir.open_dir(root, at) catch |e| { return fail(error_message(e)) }
+    dir.close(move child) catch |e| { return fail(error_message(e)) }
+    return
 }
 
 fn escapes() -> !void { return fail("path escapes directory") }
 fn invalid() -> !void { return fail("invalid path segment") }
-fn link() -> !void { return fail("path crosses a symbolic link") }
-fn no_file() -> !void { return fail("file open failed") }
-fn no_directory() -> !void { return fail("directory open failed") }
+fn failed(e: fs.Error) -> !void { return fail(error_message(e)) }
+fn link() -> !void { return failed(fs.Error.SymbolicLink()) }
 
 fn kind_name(kind: dir.Kind) -> str {
     match kind {
@@ -36,9 +37,9 @@ fn kind_name(kind: dir.Kind) -> str {
 // tests/test_dir_capabilities.py builds the tree.
 fn main(host: core_host.Host) -> !void {
     mut space = system_allocator()
-    let root = try dir.open_working(host.files)
+    let root = dir.open_working(host.files) catch |e| { return fail(error_message(e)) }
     defer dir.discard(move root)
-    let list = try dir.entries(root, mut space)
+    let list = dir.entries(root, mut space) catch |e| { return fail(error_message(e)) }
     mut i: usize = 0
     while i < dir.count(list) {
         let name = dir.name(list, i)
@@ -47,18 +48,18 @@ fn main(host: core_host.Host) -> !void {
     }
 
     let nested = try path.parse(mut space, view("sub/inner/deep.txt"))
-    let deep = try dir.read_file(root, mut space, nested)
+    let deep = dir.read_file(root, mut space, nested) catch |e| { return fail(error_message(e)) }
     assert(view(deep) == view("deep\n"))
     let sub_path = try path.parse(mut space, view("sub"))
-    let sub = try dir.open_dir(root, sub_path)
+    let sub = dir.open_dir(root, sub_path) catch |e| { return fail(error_message(e)) }
     defer dir.discard(move sub)
     assert(open_file(sub, view("inner/deep.txt")) == open_file(root, view("plain.txt")))
     try open_dir(sub, view("inner"))
     let empty_path = try path.parse(mut space, view("empty"))
-    let empty = try dir.open_dir(root, empty_path)
+    let empty = dir.open_dir(root, empty_path) catch |e| { return fail(error_message(e)) }
     let listed = dir.entries(empty, mut space)
-    try dir.close(move empty)
-    let nothing = try move listed
+    dir.close(move empty) catch |e| { return fail(error_message(e)) }
+    let nothing = move listed catch |e| { return fail(error_message(e)) }
     assert_eq(dir.count(nothing), 0)
 
     // The path cannot spell an escape.
@@ -74,13 +75,13 @@ fn main(host: core_host.Host) -> !void {
     assert(open_file(root, view("secret")) == link())
     assert(open_file(root, view("sub/up/secret")) == link())
 
-    assert(open_file(root, view("missing")) == no_file())
-    assert(open_file(root, view("sub")) == no_file())
+    assert(open_file(root, view("missing")) == failed(fs.Error.NotFound()))
+    assert(open_file(root, view("sub")) == failed(fs.Error.IsDirectory()))
     // Only a regular file opens; a FIFO without a writer must not block.
-    assert(open_file(root, view("zpipe")) == no_file())
-    assert(open_dir(root, view("zpipe")) == no_directory())
-    assert(open_dir(root, view("plain.txt")) == no_directory())
-    assert(open_file(root, view("plain.txt/x")) == no_file())
+    assert(open_file(root, view("zpipe")) == failed(fs.Error.NotRegularFile()))
+    assert(open_dir(root, view("zpipe")) == failed(fs.Error.NotDirectory()))
+    assert(open_dir(root, view("plain.txt")) == failed(fs.Error.NotDirectory()))
+    assert(open_file(root, view("plain.txt/x")) == failed(fs.Error.NotDirectory()))
     print("done")
     return
 }

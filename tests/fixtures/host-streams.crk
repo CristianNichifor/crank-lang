@@ -1,7 +1,7 @@
 import "core:host" as core_host
 import "core:io"
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> io.Error!void {
     mut space = system_allocator()
     let input = try io.read_stream(host.stdin, mut space)
     try io.write_stream(host.stdout, input)

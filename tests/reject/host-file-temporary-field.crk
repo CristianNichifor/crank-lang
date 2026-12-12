@@ -3,7 +3,7 @@ import "core:host" as core_host
 import "core:fs"
 type Session { file: core_host.File, n: i32 }
 fn mk(f: core_host.File) -> Session { return Session { file: move f, n: 1 } }
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> fs.Error!void {
     mut file = try fs.open_read(host.files, view("x"))
     print(mk(move file).n)
     return

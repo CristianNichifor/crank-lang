@@ -1,9 +1,9 @@
 // exit: 1
-// output: "files are not writable\n"
+// output: "file is not writable\n"
 import "core:host" as core_host
 import "core:fs"
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> fs.Error!void {
     let files = core_host.files_read_only(core_host.take_files(move host))
     try fs.write_file(files, [1]u8 { 120 }, [1]u8 { 120 })
     return

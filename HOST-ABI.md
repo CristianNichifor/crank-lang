@@ -30,12 +30,33 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `read` | `(i32 pointer, i32 capacity) -> i32` | Fill at most capacity bytes; return a count, zero for EOF, or a negative status for failure. |
 | `write_bytes` | `(i32 pointer, i32 length) -> i32` | Write all supplied bytes; return zero for success or nonzero for failure. |
 | `write_error` | `(i32 pointer, i32 length) -> i32` | As `write_bytes`, for standard error. Imported only by `core.io.write_stream` on the `stderr` Stream. |
-| `file_open` | `(i32 path, i32 length, i32 write) -> i32` | Open the raw-byte path for reading (write 0) or create/truncate it for writing (write 1); return a non-negative handle or a negative status; -2 means the host supplies no file system, reported as `files are not available`. A NUL byte in the path fails. |
+| `file_open` | `(i32 path, i32 length, i32 mode) -> i32` | Open the raw-byte path for reading (mode 0), create or truncate it for writing (mode 1), or create it for writing and fail if it exists (mode 2, only from `fs.create_new`). Return a non-negative handle or an open status (below). A directory must not open for reading: -7. |
 | `file_read` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | As `read`, from an open file. |
 | `file_write` | `(i32 handle, i32 pointer, i32 length) -> i32` | As `write_bytes`, to an open file. |
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
-| `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 with an empty path is the working directory. Return a non-negative handle; -2 when the host has no directory support; -3 when a name is a symbolic link; another negative status for any other failure. |
+| `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 with an empty path is the working directory. Return a non-negative handle or an open status (below); -2 when the host has no directory support. |
 | `dir_list` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | List an open directory without `.` and `..`: for each entry a kind byte (`f` file, `d` directory, `l` symbolic link, `o` other), the raw name and a NUL, in any order. Return the full length (negative for failure) and copy at most capacity bytes. |
+
+Open statuses, shared by `file_open` and `dir_open`. `core.fs` turns each into
+the `fs.Error` variant, so hosts must agree on them:
+
+| Status | POSIX cause | `fs.Error` |
+|---|---|---|
+| -1, and any status not listed | any other | `OpenFailed` |
+| -2 | no file system, directory support or mode 2 | `Unavailable` |
+| -3 | `ELOOP`, or a symbolic link in a `dir_open` path | `SymbolicLink` |
+| -4 | `ENOENT` | `NotFound` |
+| -5 | `EACCES`, `EPERM`, `EROFS` | `PermissionDenied` |
+| -6 | `EEXIST` | `AlreadyExists` |
+| -7 | `EISDIR`, or a directory opened as a file | `IsDirectory` |
+| -8 | `ENOTDIR` | `NotDirectory` |
+| -9 | `ENXIO`, or not a regular file in `dir_open` | `NotRegularFile` |
+| -10 | `ENAMETOOLONG`, a NUL byte, a name `dir_open` refuses | `InvalidPath` |
+
+Statuses -4 to -10 and mode 2 were added later, with no change to a signature.
+A host that answers -1 for every failure stays valid and its programs see
+`OpenFailed`. A host that supplies `file_open` itself must tell mode 2 from mode
+1, or `fs.create_new` would truncate; one that cannot must answer -2.
 
 The `dir_*` imports exist only in modules that call `core.dir`. The guest sends
 paths `core.path` has parsed, but a host must not rely on that: it opens the
@@ -81,11 +102,12 @@ program order. `print` retains its existing capability-free diagnostic behavior;
 `instantiate(bytes, write, io)` in `wasm-runtime.mjs` accepts a text callback and
 optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
 `io.files` object (`open(pathBytes, write)`, `read(handle, view)`, `write(handle, view)`,
-`close(handle)`, and optionally `openBeneath(handle, pathBytes, directory)` and
+`close(handle)`, and optionally `createNew(pathBytes)` for `fs.create_new`, which
+is `Unavailable` without it, and `openBeneath(handle, pathBytes, directory)` and
 `list(handle)` for `core.dir`; `wasm-node-files.mjs` is the Node adapter, whose
 directory calls need Linux's `/proc/self/fd` because Node has no `openat`). Without `io.files`,
 as in the browser worker (`wasm-worker.mjs`), `file_open` returns -2 and every
-`core.fs` call fails with `files are not available`. It returns an instance facade
+`core.fs` call fails with `fs.Error.Unavailable` (`files are not available`). It returns an instance facade
 whose exports guard against synchronous same-instance reentry. Every entry releases
 the guard in `finally`, including after traps and host exceptions. Custom hosts
 that instantiate modules themselves must enforce the same no-reentry rule: public

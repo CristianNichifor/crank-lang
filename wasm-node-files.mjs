@@ -1,5 +1,6 @@
 // Node adapter for the core.fs and core.dir host imports (HOST-ABI.md): paths
-// are raw bytes, handles are file descriptors, every failure is a negative status.
+// are raw bytes, handles are file descriptors, every failure is a negative status
+// that names its cause.
 import {openSync, readSync, writeSync, closeSync, fstatSync, lstatSync, readdirSync, existsSync, constants} from 'node:fs';
 
 // Node has no openat. On Linux /proc/self/fd/N names an open directory itself,
@@ -8,26 +9,42 @@ import {openSync, readSync, writeSync, closeSync, fstatSync, lstatSync, readdirS
 const openat = process.platform === 'linux' && existsSync('/proc/self/fd');
 const {O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = constants;
 
+const FAILED = -1, LINK = -3, DIRECTORY = -7, NOT_REGULAR = -9, INVALID_PATH = -10;
+const CAUSES = {ENOENT: -4, EACCES: -5, EPERM: -5, EROFS: -5, EEXIST: -6, EISDIR: DIRECTORY, ENOTDIR: -8,
+  ENXIO: NOT_REGULAR, ENAMETOOLONG: INVALID_PATH, ELOOP: LINK};
+const failure = error => CAUSES[error.code] ?? FAILED;
+
+function openPath(path, flags) {
+  if (path.includes(0)) return INVALID_PATH;
+  try {
+    const opened = openSync(Buffer.from(path), flags);
+    // open(2) takes a directory for reading.
+    if (flags !== 'r' || !fstatSync(opened).isDirectory()) return opened;
+    closeSync(opened);
+    return DIRECTORY;
+  } catch (error) { return failure(error); }
+}
+
 function openName(handle, name, directory) {
   const text = name.toString('latin1');
-  if (text === '' || text === '.' || text === '..' || name.includes(0)) return -1;
+  if (text === '' || text === '.' || text === '..' || name.includes(0)) return INVALID_PATH;
   const path = Buffer.concat([Buffer.from(`/proc/self/fd/${handle}/`), name]);
   try {
     // Only a regular file opens; O_NONBLOCK keeps a FIFO from blocking before the check.
     const opened = openSync(path, O_RDONLY | O_NOFOLLOW | (directory ? O_DIRECTORY : O_NONBLOCK));
-    if (directory || fstatSync(opened).isFile()) return opened;
+    const found = fstatSync(opened);
+    if (directory || found.isFile()) return opened;
     closeSync(opened);
-    return -1;
-  } catch {
-    try { return lstatSync(path).isSymbolicLink() ? -3 : -1; } catch { return -1; }
+    return found.isDirectory() ? DIRECTORY : NOT_REGULAR;
+  } catch (error) {
+    try { if (lstatSync(path).isSymbolicLink()) return LINK; } catch { /* the first error is the cause */ }
+    return failure(error);
   }
 }
 
 export const nodeFiles = {
-  open(path, write) {
-    if (path.includes(0)) return -1;
-    try { return openSync(Buffer.from(path), write ? 'w' : 'r'); } catch { return -1; }
-  },
+  open: (path, write) => openPath(path, write ? 'w' : 'r'),
+  createNew: path => openPath(path, 'wx'),
   read(handle, data) { try { return readSync(handle, data); } catch { return -1; } },
   write(handle, data) {
     try { let n = 0; while (n < data.length) n += writeSync(handle, data, n); return 0; } catch { return -1; }
@@ -37,8 +54,8 @@ export const nodeFiles = {
   openBeneath(handle, path, directory) {
     if (!openat) return -2;
     if (handle < 0) {
-      if (path.length) return -1;
-      try { return openSync('.', O_RDONLY | O_DIRECTORY); } catch { return -1; }
+      if (path.length) return INVALID_PATH;
+      try { return openSync('.', O_RDONLY | O_DIRECTORY); } catch (error) { return failure(error); }
     }
     const bytes = Buffer.from(path);
     for (let current = handle, start = 0; ;) {

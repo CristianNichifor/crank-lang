@@ -1,7 +1,8 @@
 // expect: E400
 import "core:host" as core_host
 import "core:dir"
-fn main(host: core_host.Host) -> !void {
+import "core:fs"
+fn main(host: core_host.Host) -> fs.Error!void {
     let root = try dir.open_working(host.files)
     let raw = view("../secret")
     let file = try dir.open_read(root, raw)

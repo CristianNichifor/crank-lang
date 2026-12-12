@@ -696,7 +696,7 @@ four backends.
 
 `base/drop.crk` declares the marker `trait MustConsume {}`, imported as
 `import base.drop.{MustConsume}`. Cleanup that can fail is an ordinary consuming
-function, `fn close(file: File) -> !void`, called as `try close(move f)`; it
+function, `fn close(file: File) -> fs.Error!void`, called as `try close(move f)`; it
 ends the value by destructuring it. For a type with `impl MustConsume for T {}`,
 or a record or enum that contains one, an implicit destruction on a normal exit
 is E331: reaching the end of its scope or function, `return`, `break`,
@@ -973,27 +973,23 @@ fields are still erased at run time: `read_stdin` and `write_stdout` use the fix
 imports and no backend reads a handle.
 
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
-`core.io.read_stream(ref Stream, space: mut Allocator) -> !Buffer(u8)` and
-`core.io.write_stream(ref Stream, []u8) -> !void` need no context: the Stream
-token is the authority. `core.io.read(ref Stream, into: mut []u8) -> !usize`
+`core.io.read_stream(ref Stream, space: mut Allocator) -> io.Error!Buffer(u8)` and
+`core.io.write_stream(ref Stream, []u8) -> io.Error!void` need no context: the Stream
+token is the authority. `core.io.read(ref Stream, into: mut []u8) -> io.Error!usize`
 streams: one host read of at most `into.len` bytes (at most 2^30 per call),
 returning the count, 0 at end of input, with the same right and handle checks
-and `input read failed` (`tests/fixtures/host-stream-read.crk`). It uses the
-`read` import on Wasm and `fd_read` under `--wasi`. Each checks its right first (`stream is not readable`,
-`stream is not writable`) and then the handle: stdin reads, stdout and stderr
+and `InputFailed` (`tests/fixtures/host-stream-read.crk`). It uses the
+`read` import on Wasm and `fd_read` under `--wasi`. Each checks its right first (`NoInputRight`,
+`NoOutputRight`) and then the handle: stdin reads, stdout and stderr
 write. Results that allocate take the allocator explicitly: `read_stream` and
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
 `Host.files` is a `Files` token (private rights: 1 read, 2 write; rights only
 shrink through `core.host.files_read_only` / `files_write_only`).
-`core.fs.read_file(ref Files, space: mut Allocator, path: []u8) -> !Buffer(u8)` and
-`core.fs.write_file(ref Files, path: []u8, bytes: []u8) -> !void` check the
-right first (`files are not readable`, `files are not writable`), then fail
-with `file open failed` (missing file, denied by the OS, or a NUL byte in the
-path), `input read failed` (the file opened but a read failed, for example a
-directory) or `file write failed`; the text is the same on all four backends.
-A Wasm host without file access fails with `files are not available`.
+`core.fs.read_file(ref Files, space: mut Allocator, path: []u8) -> fs.Error!Buffer(u8)` and
+`core.fs.write_file(ref Files, path: []u8, bytes: []u8) -> fs.Error!void` check the
+right first, then open, read or write; "Why a file call failed" lists the causes.
 `write_file` creates or truncates. Reads share
 the stdin read-all loop and its 64 MiB ceiling.
 
@@ -1001,19 +997,22 @@ File handles. `core.fs` opens a `core.host.File` token (private
 `handle: i32`, the host's descriptor, and `rights: u32`) from a `Files`
 token and streams through it:
 
-- `open_read(ref Files, path: []u8) -> !File` needs the read right and
-  yields a File with only the read right; `create(ref Files, path: []u8) ->
-  !File` needs the write right, creates or truncates, and yields a File with
-  only the write right. Both fail as `read_file` and `write_file` do.
-- `read(mut File, into: mut []u8) -> !usize` makes one host read of at most
+- `open_read(ref Files, path: []u8) -> fs.Error!File` needs the read right and
+  yields a File with only the read right; a directory is refused.
+  `create(ref Files, path: []u8) -> fs.Error!File` needs the write right,
+  creates or truncates, and yields a File with only the write right.
+  `create_new` is `create` for a path that must not exist: it fails with
+  `AlreadyExists` if the path names anything, a symbolic link included, and
+  leaves that untouched. The host decides in one step (`O_EXCL`).
+- `read(mut File, into: mut []u8) -> fs.Error!usize` makes one host read of at most
   `into.len` bytes (at most 2^30 per call) and returns the count; 0 means end
-  of file. `read_all(mut File, space: mut Allocator) -> !Buffer(u8)` reads the
-  rest of the file into `space`, as below. Both fail with `file is not
-  readable` without the read right, then `input read failed`.
-- `write(mut File, data: []u8) -> !void` writes every byte, continuing short
-  writes, or fails with `file is not writable` or `file write failed`.
-- `close(File) -> !void` consumes the token and fails with `file close
-  failed` when the host reports an error. A `File` is affine like every
+  of file. `read_all(mut File, space: mut Allocator) -> fs.Error!Buffer(u8)`
+  reads the rest of the file into `space`, as below. Both fail with
+  `NoReadRight` without the read right, then `ReadFailed`.
+- `write(mut File, data: []u8) -> fs.Error!void` writes every byte, continuing
+  short writes, or fails with `NoWriteRight` or `WriteFailed`.
+- `close(File) -> fs.Error!void` consumes the token and fails with
+  `CloseFailed` when the host reports an error. A `File` is affine like every
   token: a use after `close(move f)` is E160.
 - `discard(File)` consumes the token and ignores the host's status, so a
   `defer` can call it.
@@ -1037,6 +1036,36 @@ modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
 `tests/fixtures/host-file-scope.crk`, `tests/reject/host-file-*.crk`.
 
+Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
+same cause gives the same variant on all four backends:
+
+| `fs.Error` | Cause |
+| --- | --- |
+| `NotFound` | the path, or a directory on the way, does not exist |
+| `PermissionDenied` | the system refuses access, a read-only file system included |
+| `AlreadyExists` | `create_new` on a path that names something |
+| `IsDirectory` | a directory where a file is needed |
+| `NotDirectory` | something else where a directory is needed |
+| `NotRegularFile` | a FIFO, socket or device opened beneath a `DirCap`; `fs.open_read` takes FIFOs and devices, and refuses a socket |
+| `SymbolicLink` | a link in a path beneath a `DirCap`, or a loop of links |
+| `InvalidPath` | a NUL byte, or a name longer than the system takes |
+| `NoReadRight`, `NoWriteRight` | the `Files` or `File` token lacks the right; the host is not asked |
+| `Unavailable` | the host supplies no file system, no directories or no `create_new` |
+| `ReadTooLarge` | the contents or the listing do not fit `space`, or pass 64 MiB |
+| `OpenFailed`, `ReadFailed`, `WriteFailed`, `CloseFailed` | any other failure, by the step that failed |
+
+`core:io` fails with `io.Error`: `NoInputRight`, `NoOutputRight`,
+`InputTooLarge`, `InputFailed` and `OutputFailed`. The variants of `fs.Error`,
+`io.Error` and `parse.Error` have different names, so one error enum may
+include all three. `core:dir` has no enum of its own: an enum that included
+both would receive each `fs.Error` variant twice (E310). For the same reason an
+enum includes `fs.Error` directly or through another enum, not both ways.
+
+A function that still returns `!T` writes
+`catch |e| { return fail(error_message(e)) }`; a bare `try` there is W311.
+Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`,
+`tests/reject/host-errors-diamond.crk`.
+
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
 only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
 create (`Path.wrap` elsewhere is E401). A Path is one or more names joined by
@@ -1057,32 +1086,31 @@ Directories. `core:dir` reads beneath a directory held as a
 `core.host.DirCap`, a token like `File` (private `handle: i32`, affine,
 E141 to construct). Nothing it offers reaches outside that directory:
 
-- `open_working(ref Files) -> !DirCap` opens the process's working directory,
+- `open_working(ref Files) -> fs.Error!DirCap` opens the process's working directory,
   the only root, and needs the read right of `Files`. `open_dir(ref DirCap,
-  ref path.Path) -> !DirCap` opens a directory beneath another.
-- `open_read(ref DirCap, ref path.Path) -> !File` opens an existing file with
+  ref path.Path) -> fs.Error!DirCap` opens a directory beneath another.
+- `open_read(ref DirCap, ref path.Path) -> fs.Error!File` opens an existing file with
   only the read right, for use through `core:fs`. `read_file(ref DirCap,
-  space: mut Allocator, ref path.Path) -> !Buffer(u8)` reads it whole.
-- `entries(ref DirCap, space: mut Allocator) -> !Entries` lists the directory
+  space: mut Allocator, ref path.Path) -> fs.Error!Buffer(u8)` reads it whole.
+- `entries(ref DirCap, space: mut Allocator) -> fs.Error!Entries` lists the directory
   without `.` and `..`, sorted by name bytes, with both of its blocks in
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
   `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
   `path.parse` refuses.
-- `close(DirCap) -> !void` consumes the token; `discard(DirCap)` does too and
+- `close(DirCap) -> fs.Error!void` consumes the token; `discard(DirCap)` does too and
   ignores the host's status. An unclosed one is E331, as for a `File`.
 
 The path is opened one name at a time, each relative to the directory before
 it, and no symbolic link is followed, not even one that stays inside: it fails
-with `path crosses a symbolic link`. Every directory on the way must be
-readable. Other failures are `directory open failed` (missing, not a
-directory, denied), `file open failed` (missing, denied, or not a regular
-file) and `directory read failed`. Only regular files open: a directory, FIFO,
-socket or device fails at once, so an entry in the tree cannot stall a reader.
+with `SymbolicLink`. Every directory on the way must be
+readable. Other failures are those of `core:fs`. Only regular files open: a
+directory, FIFO, socket or device fails at once, so an entry in the tree cannot
+stall a reader.
 
 Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
 The interpreter makes the same calls. Both Wasm backends import `env.dir_open`
 and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
-other host fails with `directories are not available`. A `--wasi` build of a
+other host fails with `Unavailable`. A `--wasi` build of a
 program that uses `core:fs` or `core:dir` is refused with E215. The
 `host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
@@ -1090,9 +1118,12 @@ program that uses `core:fs` or `core:dir` is refused with E215. The
 `tests/test_dir_capabilities.py`.
 
 Reading into an allocator. `read_stream` and `read_all` are
-`allocator_read_stdin(mut space)` and `allocator_read_file(mut space,
-handle)`: the host writes straight into storage owned by `space`, with no
-temporary buffer and no second copy. Growth follows the allocator:
+`allocator_read_stdin(mut space, failed, too_large)` and
+`allocator_read_file(mut space, handle, failed, too_large)`: the host writes
+straight into storage owned by `space`, with no temporary buffer and no second
+copy. The last two arguments, reserved to `core.*` modules, are constructors of
+one error enum and name the two ways a read can fail; `read_stdin(mut alloc)`
+has neither and fails with a string. Growth follows the allocator:
 
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the

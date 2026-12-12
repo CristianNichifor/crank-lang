@@ -9,13 +9,19 @@ import "core:path"
 type Session { file: core_host.File, reads: i32 }
 enum Slot { Empty, Full(core_host.File) }
 
-fn refuse(stop: bool) -> !void {
-    if stop { return fail("stopped") }
+error Failure {
+    include fs.Error,
+    include io.Error,
+    Stopped = "stopped",
+}
+
+fn refuse(stop: bool) -> Failure!void {
+    if stop { return fail(Failure.Stopped()) }
     return
 }
 
 // A deferred discard covers the try lines after it, and the file stays usable.
-fn deferred(files: ref core_host.Files, at: []u8, stop: bool) -> !usize {
+fn deferred(files: ref core_host.Files, at: []u8, stop: bool) -> Failure!usize {
     mut file = try fs.open_read(files, at)
     defer fs.discard(move file)
     mut chunk = [2]u8 { 0, 0 }
@@ -25,7 +31,7 @@ fn deferred(files: ref core_host.Files, at: []u8, stop: bool) -> !usize {
 }
 
 // A writer wants the status of close, so it handles each failure itself.
-fn written(files: ref core_host.Files, at: []u8, stop: bool) -> !void {
+fn written(files: ref core_host.Files, at: []u8, stop: bool) -> Failure!void {
     mut file = try fs.create(files, at)
     let wrote = fs.write(mut file, view("data"))
     refuse(stop) catch |cause| {
@@ -37,21 +43,21 @@ fn written(files: ref core_host.Files, at: []u8, stop: bool) -> !void {
     return
 }
 
-fn opened(files: ref core_host.Files, at: []u8) -> !core_host.File { return try fs.open_read(files, at) }
+fn opened(files: ref core_host.Files, at: []u8) -> fs.Error!core_host.File { return fs.open_read(files, at) }
 
-fn finish(session: Session) -> !i32 {
+fn finish(session: Session) -> Failure!i32 {
     let Session { file: file, reads: reads } = move session
     try fs.close(move file)
     return reads
 }
 
-fn held(files: ref core_host.Files, at: []u8) -> !i32 {
+fn held(files: ref core_host.Files, at: []u8) -> Failure!i32 {
     let file = try opened(files, at)
     let session = Session { file: move file, reads: 3 }
     return try finish(move session)
 }
 
-fn kept(files: ref core_host.Files, at: []u8, stop: bool) -> !i32 {
+fn kept(files: ref core_host.Files, at: []u8, stop: bool) -> Failure!i32 {
     let session = Session { file: try opened(files, at), reads: 4 }
     defer drop_session(move session)
     try refuse(stop)
@@ -62,7 +68,7 @@ fn drop_session(session: Session) {
     fs.discard(move file)
 }
 
-fn slotted(files: ref core_host.Files, at: []u8, full: bool) -> !i32 {
+fn slotted(files: ref core_host.Files, at: []u8, full: bool) -> Failure!i32 {
     if !full { return empty(Slot.Empty()) }
     let slot = Slot.Full(try opened(files, at))
     return empty(move slot)
@@ -77,14 +83,14 @@ fn empty(slot: Slot) -> i32 {
     }
 }
 
-fn beneath(files: ref core_host.Files, stop: bool) -> !void {
+fn beneath(files: ref core_host.Files, stop: bool) -> Failure!void {
     let root = try dir.open_working(files)
     defer dir.discard(move root)
     try refuse(stop)
     return
 }
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
     let at = try io.read_stream(host.stdin, mut space)
     mut sum: usize = 0
