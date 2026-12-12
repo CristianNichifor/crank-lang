@@ -240,7 +240,7 @@ Not approved for implementation until grammar and lifetimes are agreed. Recommen
 
 **Form.** The statement is `let Type {field: binding, ...} = source`.
 - `Type` is written out exactly, including its arguments, as in `Pair(i32) {...}`. Inside a generic function, a named application such as `Box(T)` specializes with the function. A bare template name or a bare type parameter is rejected.
-- Every field is named exactly once, in any order. There is no rest, nesting, shorthand, binding annotation or `mut`.
+- Every field is named exactly once, in any order. `field` alone is short for `field: field`. There is no rest, nesting, binding annotation or `mut`.
 - A trailing comma is accepted, as in record literals. `_` cannot be a destructuring binding (E002), though it remains an ordinary name for a plain `let`.
 - An empty record destructures as `let Empty {} = ...`.
 
@@ -248,12 +248,14 @@ Not approved for implementation until grammar and lifetimes are agreed. Recommen
 
 | Case | Code |
 | --- | --- |
-| Pattern type differs from the source type, missing field, enum, array, or error union without `try` | E103 |
-| Unknown field | E107 |
-| Duplicate field, or `_` as a binding (parser) | E002 |
+| Pattern type differs from the source type, enum, array, or error union without `try` | E103 |
+| Unknown or missing field | E710 |
+| Duplicate field (parser) | E711 |
+| `_` as a binding (parser) | E002 |
+| Source is a borrowed or `mut` parameter or a `match borrow` alias | E712 |
 | Duplicate binding, redeclared binding, or a binding reusing the source local's name | E104 |
 | Binding shadows a module symbol | E205 |
-| Later use of the moved source, a pending defer reading the source, an owner projection, a borrowed or `mut` parameter, a `match borrow` alias, or an owning local without `move` | E160 |
+| Later use of the moved source, a pending defer reading the source, an owner projection, or an owning local without `move` | E160 |
 | Moving a whole element out of owning storage (interior extraction) | E122 |
 | Destructuring outside the defining module a record that has a private field | E206 |
 
@@ -272,7 +274,7 @@ There is no layout, ABI or allocator change.
 - `tests/test_record_destructure.py`: excluded forms, generic and type-parameter rejects, single evaluation, copyable source lifetime, immediate drops, exits (`try`, return, `break`/`continue`, defer), the lowered IR shape and order, and privacy inside and outside the module.
 - `tests/pass/record-destructure.crk`.
 - `tests/exit/record-destructure-order.crk` and `tests/exit/record-destructure-once.crk`, which cover literal, `catch` and fallible sources.
-- 23 `tests/reject/destructure-*.crk` fixtures.
+- 22 `tests/reject/destructure-*.crk` fixtures.
 
 All of these are in the direct-Wasm required list in `conformance.py`.
 

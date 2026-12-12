@@ -644,6 +644,12 @@ class ModuleLoader:
                 resolved_symbols.add(symbol)
                 n.kind, n.value, n.children = "name", symbol, []
                 return
+            if (n.kind == "call" and n.children[-1].attrs.get("variant_payload") and n.children[0].children[0].kind == "name"
+                    and n.children[0].children[0].value in namespaces):
+                # An uppercase namespace: Name.Record { ... } is a record, not a variant.
+                record = n.children[-1]
+                n.kind, n.value, n.children, n.token = "record", f"{n.children[0].children[0].value}.{n.children[0].value}", [], record.token
+                n.attrs = {"fields": record.attrs["fields"]}
             if n.kind == "record" and "." in n.value:
                 namespace, member = n.value.split(".", 1)
                 n.value = qualified(namespace, member, n.token)
@@ -730,7 +736,7 @@ class ModuleLoader:
                 parameters |= set(n.attrs.get("trait_types", ()))
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
                                           for param in n.attrs["params"])
-            if strict and n.kind == "record" and "instance_type" not in n.attrs and (
+            if strict and n.kind == "record" and "instance_type" not in n.attrs and "variant_payload" not in n.attrs and (
                     n.value not in mapping and n.value != "IO" and n.value not in resolved_symbols):
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
             if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
@@ -820,7 +826,7 @@ class ModuleLoader:
                     self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
                 if node.kind in {"bind","param","for"} and node.value in namespaces:
                     self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token)
-                if node.kind == "destructure":
+                if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
                     for binding in node.attrs["pattern"].values():
                         if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
                 if node.kind == "arm" and node.attrs["payload_name"] in mapping:

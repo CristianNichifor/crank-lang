@@ -328,6 +328,30 @@ class InProcessTests(unittest.TestCase):
                                       (8, lines[8].index("Size"))])
 
 
+    def test_variant_fields_hover_and_definition(self):
+        text = ("enum Shape { Dot, Rect { w: i32, h: i32 } }\nfn area(s: Shape) -> i32 {\n    match s {\n"
+                "        Shape.Dot { return 0 }\n        Shape.Rect { w, h: high } { return w * high }\n    }\n}\n"
+                "fn main() -> void {\n    print(area(Shape.Rect { w: 3, h: 4 }))\n}\n")
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            lines = text.split("\n")
+            def at(line, spelling):
+                return {"textDocument": {"uri": uri}, "position": {"line": line, "character": lines[line].index(spelling)}}
+            field_w, field_h = lines[0].index("w: i32"), lines[0].index("h: i32")
+            for place, column in ((at(4, "w, h"), field_w), (at(4, "h: high"), field_h),
+                                  (at(8, "w: 3"), field_w), (at(8, "h: 4"), field_h)):
+                self.assertEqual(server.definition(place)[0]["range"]["start"], {"line": 0, "character": column})
+            self.assertIn("h: i32", server.hover(at(4, "h: high"))["contents"]["value"])
+            self.assertIn("high: i32", server.hover(at(4, "high }"))["contents"]["value"])
+            self.assertEqual(server.definition(at(4, "high }"))[0]["range"]["start"]["character"], lines[4].index("high"))
+            self.assertIn("Rect { w: i32, h: i32 }", server.hover(at(0, "Shape"))["contents"]["value"])
+            self.assertIn("Rect { w: i32, h: i32 }", server.hover(at(0, "Rect"))["contents"]["value"])
+            symbols = server.document_symbols({"textDocument": {"uri": uri}})
+            self.assertEqual([symbol["name"] for symbol in symbols], ["Shape", "area", "main"])
+            body = {"textDocument": {"uri": uri}, "position": {"line": 4, "character": lines[4].index("high }") + 2}}
+            labels = [item["label"] for item in server.completion(body)["items"]]
+            self.assertIn("high", labels)
+
     def test_inlay_hints_show_only_inferred_binding_types(self):
         text = "fn main() -> void {\n    let total = 1 + 2\n    let named: i32 = 3\n    print(total + named)\n}\n"
         with tempfile.TemporaryDirectory() as directory:

@@ -491,6 +491,13 @@ def qualified_name(node):
     return None
 
 
+def enum_path(node):
+    """True for Name, namespace.Name and either applied to types: what may precede .Variant {."""
+    if node.kind == "call" and len(node.children) > 1: node = node.children[0]
+    if node.kind == "member": return node.children[0].kind == "name" and node.value[:1].isupper()
+    return node.kind == "name" and node.value[:1].isupper()
+
+
 def type_operand(node, qualified=False):
     """Read an explicit named type operand from call-shaped syntax.
 
@@ -787,6 +794,11 @@ def _statement_bindings(node):
     return ()
 
 
+# The name of the record that holds a variant's named fields. "@" is not an
+# identifier character (E207), so source code can neither name nor forge it.
+def variant_record_name(enum, variant): return f"{enum}@{variant}"
+
+
 def replace_constant_names(value, constants, substitute_type, shadowed=frozenset()):
     """Rewrite constant references into typed literals under ordinary scoping.
 
@@ -820,6 +832,8 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
     if node.kind in {"fn", "type", "enum"}:
         inner = shadowed | (constants.keys() & {p.value for p in [*node.attrs.get("params", ()), *node.attrs.get("type_params", ())]})
     if node.attrs.get("payload_name") in constants: inner = inner | {node.attrs["payload_name"]}
+    if node.kind == "arm" and "pattern" in node.attrs:
+        inner = inner | (constants.keys() & {binding.value for binding in node.attrs["pattern"].values()})
     # A for binding is visible in the body, not in the sequence it walks.
     node.children = replace_constant_names(node.children, constants, substitute_type, shadowed if node.kind == "for" else inner)
     if node.kind == "for" and node.value in constants: inner = inner | {node.value}
@@ -1067,8 +1081,10 @@ class Parser:
         nodes = []
         while self.t.kind != "eof":
             start = self.pos
+            self.variant_records = []
             try:
                 nodes.append(self.decl())
+                nodes += self.variant_records
             except Fault as e:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
@@ -1146,6 +1162,10 @@ class Parser:
                 if self.accept("("):
                     payload = self.typ(); self.expect(")")
                     if payload == VOID: raise Fault("E190", "Omit parentheses for a payload-free variant declaration", v)
+                elif self.t.text == "{":
+                    variants.append(self.named_variant(t, name, v, attrs))
+                    self.accept(","); self.accept(";")
+                    continue
                 variants.append(Node("variant_decl",v,v.text,attrs={"type":payload}))
                 self.accept(","); self.accept(";")
             self.expect("}")
@@ -1262,20 +1282,61 @@ class Parser:
                 while self.t.kind != "eof" and self.t.text != "}" and self.t.line <= e.diagnostic.token.line: self.take()
         self.expect("}")
         return stmts
-    def destructure(self, keyword):
-        """let Type {field: binding, ...} = source"""
-        head = self.t
-        ty = self.typ()
+    def named_variant(self, enum_token, enum, variant, attrs):
+        """Variant { field: T, ... }: a variant whose payload is a record only the compiler can name."""
+        self.expect("{"); fields = []
+        while self.t.text != "}" and self.t.kind != "eof":
+            f = self.ident()
+            if f.text == "private" and self.t.kind == "id": raise Fault("E206", "Variant fields cannot be private", f)
+            self.expect(":"); ty = self.typ()
+            fields.append(Node("field", f, f.text, attrs={"type": ty, "mutable": False, "private": False}))
+            self.accept(","); self.accept(";")
+        self.expect("}")
+        if not fields: raise Fault("E190", "Omit braces for a payload-free variant declaration", variant)
+        record = variant_record_name(enum, variant.text)
+        parameters = attrs.get("type_params", ())
+        # display_name makes print show the record under the variant's own name.
+        record_attrs = {"display_name": variant.text, "variant_record": True}
+        if parameters: record_attrs["type_params"] = [deepcopy(p) for p in parameters]
+        self.variant_records.append(Node("type", enum_token, record, fields, record_attrs))
+        payload = Ty(record, args=tuple(Ty(p.value) for p in parameters))
+        # The spelled field list marks a named-field variant and serves editor tooling.
+        spelled = ", ".join(f"{f.value}: {f.attrs['type']}" for f in fields)
+        return Node("variant_decl", variant, variant.text, attrs={"type": payload, "named_fields": spelled})
+    def field_pattern(self, ignore):
+        """{field: binding, field, ...}; with ignore, field: _ leaves a field unbound."""
         self.expect("{")
         pattern = {}
         while self.t.text != "}":
-            field = self.ident(); self.expect(":")
-            if field.text in pattern: raise Fault("E002", f"Duplicate field {field.text}", field)
-            binding = self.ident()
-            if binding.text == "_": raise Fault("E002", "Destructuring binds every field; '_' is not supported", binding)
+            field = binding = self.ident()
+            if self.accept(":"): binding = self.ident()
+            if field.text in pattern: raise Fault("E711", f"Field {field.text} is bound twice", field)
+            if binding.text == "_" and (not ignore or binding is field):
+                raise Fault("E002", "Destructuring binds every field; '_' is not supported", binding)
+            if ignore and self.t.text in {".", "(", "{"}:
+                raise Fault("E703", "A field pattern binds a name; match the field's value in the arm body", self.t)
             pattern[field.text] = Node("destructure_field", binding, binding.text)
             if not self.accept(","): break
         self.expect("}")
+        return pattern
+    def field_pattern_follows(self):
+        """True when an arm's "{" opens a field pattern rather than its body.
+
+        No body statement starts with "name ,", and "name :" there is only a
+        loop label. "{ name }" and "{ }" are patterns when a body follows.
+        """
+        tokens, pos = self.tokens, self.pos
+        if tokens[pos].text != "{": return False
+        if tokens[pos + 1].text == "}": return tokens[pos + 2].text == "{"
+        if tokens[pos + 1].kind != "id": return False
+        after = tokens[pos + 2].text
+        if after == ":": return tokens[pos + 3].text not in {"while", "for"}
+        return after == "," or after == "}" and tokens[pos + 3].text == "{"
+    def destructure(self, keyword):
+        """let Type {field: binding, field, ...} = source"""
+        head = self.t
+        ty = self.typ()
+        pattern = self.field_pattern(False)
         self.expect("=")
         n = Node("destructure", head, ty.name, [self.expr()], {"type": ty, "pattern": pattern})
         self.accept(";")
@@ -1319,8 +1380,9 @@ class Parser:
                 # Enum.Variant, or namespace.Enum.Variant for a qualified enum.
                 enum_type = self.typ(qualified=self.arm_enum_is_qualified())
                 self.expect("."); variant = self.ident()
-                binding = None; nested = None
-                if self.accept("("):
+                binding = None; nested = None; pattern = None
+                if self.field_pattern_follows(): pattern = self.field_pattern(True)
+                elif self.accept("("):
                     if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
                         nested = self.nested_pattern()
                     else: binding = self.ident().text
@@ -1328,6 +1390,7 @@ class Parser:
                 attrs = {"enum": enum_type.name, "payload_name": binding}
                 if enum_type != Ty(enum_type.name):
                     attrs["enum_type"] = enum_type
+                if pattern is not None: attrs["pattern"] = pattern
                 arm = Node("arm", variant, variant.text, self.block(), attrs)
                 if nested is not None: arm.attrs["nested"] = nested
                 arms.append(arm)
@@ -1447,12 +1510,14 @@ class Parser:
         """Parse the inner variant of a one-level nested arm (Expr.Unary(Op.Neg))."""
         inner_type = self.typ(qualified=self.arm_enum_is_qualified())
         self.expect("."); variant = self.ident(); binding = None
-        if self.accept("("):
+        pattern = self.field_pattern(True) if self.t.text == "{" else None
+        if pattern is None and self.accept("("):
             if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
                 raise Fault("E703", "A match pattern may nest one level only", self.t)
             binding = self.ident().text; self.expect(")")
         attrs = {"enum": inner_type.name, "payload_name": binding}
         if inner_type != Ty(inner_type.name): attrs["enum_type"] = inner_type
+        if pattern is not None: attrs["pattern"] = pattern
         return Node("arm", variant, variant.text, [], attrs)
     def group_nested_arms(self, arms, wildcard, borrowed):
         """Fold the nested arms of one outer variant into one arm holding an inner match.
@@ -1586,6 +1651,12 @@ class Parser:
                 qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
                 if qualified in NUMERIC_INTRINSICS and tokens[self.pos].text == "(":
                     n = Node("name", name, qualified); continue
+                if tokens[self.pos].text == "{" and record and name.text[:1].isupper() and enum_path(n):
+                    # Enum.Variant { ... }: a constructor call on the variant's record,
+                    # whose type the checker reads from the enum.
+                    payload = self.record_literal(name, name="@variant")
+                    payload.attrs["variant_payload"] = True
+                    n = Node("call", t, children=[Node("member", name, name.text, [n]), payload]); continue
                 if (tokens[self.pos].text == "{" and record and n.kind == "name"
                         and name.text[:1].isupper()):
                     # namespace.Record { ... }
@@ -2734,6 +2805,7 @@ class Checker:
         if declaration is None: self.fail("E102", f"Unknown record {n.value}", n)
         if declaration.kind != "type": self.fail("E190", "Destructuring requires a record type", n)
         source = n.children[0]
+        self.reject_borrowed_take(source)
         got = self.expr(source)
         self.expect_type(ty, got, source)
         pattern = n.attrs["pattern"]
@@ -2741,30 +2813,46 @@ class Checker:
         # included, so they run only where the fields are visible.
         if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
             self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
+        root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
+        bindings = self.pattern_bindings(n, declaration, pattern, self.scopes[-1], root)
+        for binding in bindings:
+            declared = self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
+            if self.index_sink is not None: self.index_declaration(binding.value, declared, binding)
+        n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
+    def pattern_bindings(self, n, declaration, pattern, scope, root=None):
+        """Check a field pattern against its record and type its bindings, in declaration order."""
         names = {f.value for f in declaration.children}
         for field, binding in pattern.items():
-            if field not in names: self.fail("E107", f"Type {self.display(declaration)} has no field {field}", binding)
-        missing = sorted(names - set(pattern))
-        if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
-        root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
+            if field not in names: self.fail("E710", f"{self.display(declaration)} has no field {field}", binding)
+        missing = [f.value for f in declaration.children if f.value not in pattern]
+        if missing:
+            self.fail("E710", f"The pattern for {self.display(declaration)} leaves out {', '.join(missing)}", n,
+                      "Name every field; field: _ ignores one." if declaration.attrs.get("variant_record") else "Name every field.")
         bindings = []
-        for field in declaration.children:  # declaration order, whatever the pattern order
+        for field in declaration.children:
             binding = pattern[field.value]
+            if self.index_sink is not None:
+                self.index_sink.pattern_field(binding.token, field.value, field, field.attrs["type"])
             if binding.value in self.integer_params or binding.value in self.generics:
                 self.fail("E180", "Cannot shadow a compile-time parameter", binding)
-            if root.kind == "name" and root.value == binding.value:
+            if root is not None and root.kind == "name" and root.value == binding.value:
                 self.fail("E104", f"Binding {binding.value} reuses the destructured source", binding)
-            if binding.value in self.scopes[-1] or any(b.value == binding.value for b in bindings):
+            if binding.value != "_" and (binding.value in scope or any(b.value == binding.value for b in bindings)):
                 self.fail("E104", f"Duplicate local binding {binding.value}", binding)
             fty = field.attrs["type"]
             self.valid_type(fty, binding, allow_slice=True)
             if fty.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", binding)
             binding.attrs.update({"field": field.value, "resolved": fty, "type": fty, "mutable": False})
             bindings.append(binding)
-        for binding in bindings:
-            declared = self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
-            if self.index_sink is not None: self.index_declaration(binding.value, declared, binding)
-        n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
+        return bindings
+    def reject_borrowed_take(self, source):
+        """A field pattern takes its source apart, so it cannot consume one that is only borrowed."""
+        if source.kind != "prefix" or source.value != "move" or source.children[0].kind != "name": return
+        name = source.children[0].value
+        binding = next((scope[name] for scope in reversed(self.scopes) if name in scope), None)
+        if binding is not None and binding.borrowed_alias:
+            self.fail("E712", f"Destructuring would move fields out of {name}, which is only borrowed", source,
+                      "Match it with match borrow, or read its fields by name.")
     def raw_derived_slice(self, node):
         """A c.slice_from view, directly or through a local bound to one (E371)."""
         if node.kind == "cast" and node.attrs.get("raw_slice"): return True
@@ -2854,6 +2942,7 @@ class Checker:
             source = n.children[0]
             borrowed = n.attrs.get("borrowed", False)
             if borrowed: self.borrow_place(source)
+            elif any("pattern" in arm.attrs for arm in n.attrs["arms"]): self.reject_borrowed_take(source)
             ty = self.expr(source, projection_base=borrowed)
             if self.distinct: self.reject_distinct_operand(ty, n, "match")
             declaration = self.nominal_declaration(ty, n)
@@ -2878,6 +2967,20 @@ class Checker:
                 if self.index_sink is not None:
                     self.index_sink.reference(arm.token, declaration.value, declaration, None)
                     self.index_sink.reference(arm.token, arm.value, declaration.children[tag-1], ty)
+                pattern = arm.attrs.get("pattern")
+                if pattern is not None:
+                    if "named_fields" not in declaration.children[tag-1].attrs:
+                        self.fail("E190", f"{self.type_display(ty)}.{arm.value} has no named fields", arm,
+                                  "Write no pattern for a unit variant, and (name) for a payload.")
+                    bindings = self.pattern_bindings(arm, self.nominal_declaration(payload, arm), pattern, {})
+                    arm.attrs.update({"tag": tag, "type": payload, "bindings": bindings})
+                    scope = {}
+                    for field in bindings:
+                        if field.value == "_": continue
+                        declared = scope[field.value] = Binding(field.attrs["type"], False, borrowed)
+                        if self.index_sink is not None: self.index_declaration(field.value, declared, field)
+                    self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
+                    continue
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
                 if binding in self.integer_params or binding in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})
@@ -3598,6 +3701,10 @@ class Checker:
             found = operation(self, n)
             if found is not None: return check_operation(self, n, *found)
         callee = n.children[0]
+        if n.children[-1].attrs.get("variant_payload"):
+            owner = callee.children[0]
+            declaration = self.nominal_declaration(owner.attrs.get("applied_type", Ty(owner.value)), n) if owner.kind == "name" else None
+            if declaration is None or declaration.kind != "enum": self.fail("E190", f"{owner.token.text} is not an enum", owner)
         if callee.kind == "name" and callee.value == "read_stdin" and len(n.children) == 2:
             # read_stdin(mut alloc): the caller's allocator owns the input.
             callee.value = "allocator_read_stdin"
@@ -3618,6 +3725,12 @@ class Checker:
                 tag,v = variant; payload = v.attrs["type"]; args = n.children[1:]
                 if self.index_sink is not None: self.index_sink.reference(callee.token, callee.value, v, owner_type)
                 if len(args) != (0 if payload == VOID else 1): self.fail("E190", "Variant constructor has the wrong payload arity",n)
+                if args and ("named_fields" in v.attrs) != args[0].attrs.get("variant_payload", False):
+                    self.fail("E190", f"{callee.value} has named fields; construct it with {callee.value} {{ field: value }}"
+                              if "named_fields" in v.attrs else f"{callee.value} has no named fields; construct it with {callee.value}(value)", n)
+                if args and "named_fields" in v.attrs:
+                    args[0].value = payload.name
+                    if payload.args: args[0].attrs["instance_type"] = payload
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type

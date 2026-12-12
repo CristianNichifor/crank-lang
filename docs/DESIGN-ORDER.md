@@ -281,7 +281,9 @@ D5; `--wasi` needs `--target wasm` and the hosted profile in
 `wasi_target.py`), E216 (`take`/`give` contract, per D5; `--wasi` needs a
 `main` function in `direct_wasm.py` and `wasi_target.py`) and E320 (`extern
 "wasm"` import, per D5; `--foreign-bitcode` needs a native target in
-`crank.py`, `backend.py` and `native_build.py`).
+`crank.py`, `backend.py` and `native_build.py`), E710 (unknown or missing
+field in a field pattern; a function that cannot be used as a value) and E711
+(field bound twice; a function type with a non-scalar parameter or result).
 
 E120 (narrowed) and E121 (relaxed) keep their numbers in D2. D4's
 "unreadable after a failed scope" rule (D4-4) takes E308 when slice C2

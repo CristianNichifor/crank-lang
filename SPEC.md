@@ -16,7 +16,8 @@ declaration  = module-line | import-line | ["export"] (record | enum-decl | cont
 record       = "type" identifier [data-params] "{" { field [","] } "}" ;
 enum-decl    = "enum" identifier [data-params] "{" { variant [","] } "}" ;
 data-params  = "(" "comptime" identifier ":" "Type" {"," "comptime" identifier ":" "Type"} ")" ;
-variant      = identifier ["(" type ")"] ;
+variant      = identifier ["(" type ")" | "{" named-field { [","] named-field } [","] "}"] ;
+named-field  = identifier ":" type ;
 context      = "context" identifier "{" { field [","] } "}" ;
 field        = identifier ":" ["mut"] type ;
 function     = "fn" identifier "(" [parameters] ")"
@@ -35,6 +36,7 @@ type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
              | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
+             | "let" type field-pattern "=" expression
              | lvalue assignment-op expression
              | "return" [expression]
              | "if" expression block ["else" (block | if-statement)]
@@ -45,11 +47,13 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "with" identifier "=" expression block
              | "defer" call
              | "break" [identifier] | "continue" [identifier] | expression ;
-match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")"] block
+match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
 match-literal = ["-"] integer | "true" | "false" ;
-variant-pattern = identifier "." identifier ["(" identifier ")"] ;
+variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
+field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
+field-binding = identifier [":" identifier] ;
 ```
 
 Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
@@ -440,9 +444,9 @@ Wasm. A program without a `distinct` declaration is unchanged.
 
 ## Enums and exhaustive matching
 
-An enum declares one or more distinct variants, each with no payload or one typed
-payload. Use a record payload to group fields; use another enum payload and a nested
-match for further variant selection. Generic enums are described under generic data.
+An enum declares one or more distinct variants, each with no payload, one typed
+payload, or named fields. Use another enum payload and a nested match for further
+variant selection. Generic enums are described under generic data.
 Payloads must have runtime value types: slices, `void`, and `Type` cannot be stored.
 Value-recursive layouts, including cycles through records and arrays, are rejected.
 
@@ -460,6 +464,28 @@ fn size(message: Message) -> usize {
 
 Constructors are `Message.Empty()` and `Message.Bytes(value)`. Unit constructors
 require empty parentheses; unit declarations and unit match patterns omit them.
+
+**Named fields.** `Rect { w: i32, h: i32 }` declares a variant with named
+fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
+(E103). The payload is one record with those fields in declaration order: the
+layout, the emitted code and printing are those of `Rect(Rect)` over a separate
+`type Rect { w: i32, h: i32 }`, but that record has no name in source, so the
+variant is the only way to build it. Fields cannot be `private` (E206) or views
+(E713), and a variant without fields is declared without braces (E190).
+
+A match arm names the fields: `Shape.Rect { w, h: height } { ... }` binds `w`
+and `height`. `field: name` is the pattern of the destructuring `let`, and
+`field` alone is short for `field: field` in both. Every field is written
+exactly once, in any order: an unknown or missing field is E710 and a field
+written twice is E711. In an arm `field: _` ignores a field, so adding a field
+to a variant stays an error at each pattern until it is handled; there is no
+"rest" form. A field pattern binds names only (E703). The bindings follow the
+payload rules below: in a consuming match every owning field transfers once and
+an ignored one is destroyed at once, and in `match borrow` each is an immutable
+alias. Taking a borrowed value apart, with `match move` or a destructuring
+`let`, is E712. `Shape.Rect(r)` still binds the whole payload, whose fields
+are read as `r.w`, and `Shape.Rect(_)` ignores it.
+
 `match` is a statement and evaluates its scrutinee exactly once. Every variant of
 that enum must appear exactly once, qualified by its enum name. Missing, duplicate,
 and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
@@ -685,9 +711,9 @@ catches its own failures. Calling `Drop.drop` from source is E333. A value
 whose type has a `Drop` impl, or that contains one, moved on only some paths
 to a join is E332, as is destructuring a value whose own type has a `Drop`
 impl, or binding the payload of such an enum in a consuming match (it is
-destroyed whole; `match borrow` reads it). So at every scope exit each such local is
-statically either live or moved, and no backend keeps a drop flag. A type with
-a `Drop` impl owns, even with no owning field.
+destroyed whole; `match borrow` reads it). So at every scope exit each such
+local is statically either live or moved, and no backend keeps a drop flag. A
+type with a `Drop` impl owns, even with no owning field.
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves

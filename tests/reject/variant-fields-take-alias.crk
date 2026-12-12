@@ -1,0 +1,5 @@
+// expect: E712
+enum Shape { Dot, Rect { w: i32, h: i32 }, Text { bytes: Buffer(u8), id: i32 }, One(i32) }
+enum Outer { In(Shape), None }
+fn f(o: ref Outer) -> i32 { match borrow o { Outer.In(s) { match move s { Shape.Rect { w, h } { return w + h } _ { return 0 } } } Outer.None { return 0 } } }
+fn main() {}

@@ -95,6 +95,7 @@ DIRECT_REQUIRED = {
     "tests/exit/record-destructure-once.crk", "tests/pass/qualified-patterns.crk",
     "tests/pass/drop.crk", "tests/pass/must-consume.crk", "tests/pass/cleanup-exit-order.crk",
     "tests/pass/drop-field-replace.crk", "tests/pass/match-omitted-arguments.crk",
+    "tests/pass/variant-fields.crk", "tests/trap/variant-fields-index.crk",
     "tests/pass/drop-enum-payload.crk",
     "tests/pass/map-set-owning.crk", "tests/pass/option.crk",
     "tests/pass/text.crk", "examples/text-validate.crk",
