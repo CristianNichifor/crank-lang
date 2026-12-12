@@ -2001,11 +2001,17 @@ class Checker:
             if t.elem is not None: pending.append(t.elem)
             pending.extend(t.args)
         return found
+    def view_declaration(self, ty):
+        """The declaration of a record with a []T field, else None. Inside a
+        generic body Cursor(T) has no instance yet, so its template answers:
+        no type argument is a view, so every instance has the same view fields."""
+        if not isinstance(ty, Ty): return None
+        decl = self.data.templates.get(ty.name) if ty.args else self.records.get(ty.name)
+        if decl is None or decl.kind != "type": return None
+        return decl if any(f.attrs["type"].name == "slice" for f in decl.children) else None
     def view_record(self, ty):
         """A record with a []T field: it borrows from the parameters it was built from."""
-        if not isinstance(ty, Ty) or ty.args or ty.name not in self.records: return False
-        decl = self.records[ty.name]
-        return decl.kind == "type" and any(f.attrs["type"].name == "slice" for f in decl.children)
+        return self.view_declaration(ty) is not None
     def view_source(self, n):
         """The binding a stored view borrows from: s, s[a..b] or s[a..] where s
         is a slice parameter, a slice local or an array local. origins.py pins
@@ -2022,7 +2028,7 @@ class Checker:
     def mut_view_record(self, ty):
         """A view-carrying record with a mut []T field: it cannot be returned."""
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
-                                            for f in self.records[ty.name].children)
+                                            for f in self.view_declaration(ty).children)
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
         if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
@@ -2230,6 +2236,9 @@ class Checker:
                 self.admitted_pointee(ty, node)
                 return
             self.resolve_data_type(ty, node)
+            inner = self.data.stored_view_record(self.data.applied_fields(ty))
+            if inner is not None:
+                self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", node)
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
@@ -3015,7 +3024,7 @@ class Checker:
             base = place.children[0]
             if place.kind == "member" and self.view_record(base.attrs.get("resolved")):
                 # Also the field as a whole: f(mut r.data) and for mut x in r.data write through it.
-                field = next(f for f in self.records[base.attrs["resolved"].name].children if f.value == place.value)
+                field = next(f for f in self.view_declaration(base.attrs["resolved"]).children if f.value == place.value)
                 if field.attrs["type"].name == "slice" and not field.attrs["mutable"]:
                     self.fail("E245", f"View field {place.value} is read-only; declare it mut []T", n)
             place = base
@@ -3178,11 +3187,12 @@ class Checker:
             self.mutable(left, owning_ok=field)
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
+            self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
             if left.kind == "name" and self.view_record(ty):
+                # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
                 if not self.view_sources(right) <= binding.view_sources:
                     self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
-            self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
             self.reject_cell_copy(right, ty)
             if self.raw_derived_slice(right):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,

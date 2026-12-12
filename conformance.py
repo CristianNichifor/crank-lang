@@ -29,6 +29,7 @@ DIRECT_REQUIRED = {
     "tests/pass/string-literal-bytes.crk", "tests/trap/string-literal-bytes-bounds.crk",
     "tests/pass/string-literal-field.crk", "tests/trap/string-literal-field-bounds.crk",
     "tests/pass/test-try.crk",
+    "tests/pass/generic-view-records.crk", "tests/trap/generic-view-bounds.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk", "tests/pass/self-recursion.crk",
     "examples/owning-slices.crk",

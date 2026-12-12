@@ -1,0 +1,4 @@
+// expect: E172
+type Sink(comptime T: Type) { out: mut []T, at: usize }
+fn peek(comptime T: Type, s: ref Sink(T)) -> T { return s.out[s.at] }
+fn main() {}

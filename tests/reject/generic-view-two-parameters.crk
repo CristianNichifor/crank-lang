@@ -1,0 +1,10 @@
+// expect: E715
+type Pair(comptime A: Type, comptime B: Type) { left: []A, right: []B }
+fn size(comptime A: Type, comptime B: Type, p: ref Pair(A, B)) -> usize { return p.left.len + p.right.len }
+fn main() {
+    let left = [2]u8 { 1, 2 }
+    mut right = [2]u32 { 1, 2 }
+    let p = Pair(u8, u32) { left: left[0..], right: right[0..] }
+    right[0] = 9
+    print(size(p))
+}

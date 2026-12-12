@@ -1,0 +1,9 @@
+// expect: E171
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn rest(comptime T: Type, c: ref Cursor(T)) -> []T { return c.items[c.at..] }
+fn make(comptime T: Type, v: T) -> []T {
+    let items = [2]T { v, v }
+    let c = Cursor(T) { items: items[0..], at: 0 }
+    return rest(c)
+}
+fn main() { print(make(1 as u8)[0]) }

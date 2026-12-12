@@ -1,0 +1,6 @@
+// expect: E245
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn poke(comptime T: Type, c: mut Cursor(T), v: T) {
+    for mut item in c.items { item = v }
+}
+fn main() {}

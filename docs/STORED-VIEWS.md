@@ -25,7 +25,12 @@ pinned by `origins.py` (slice 2, below).
   Views of owning elements, arrays of views and enum payloads keep E120.
   A generic record may hold `items: []T` (slice 3): each instance is an
   ordinary record, so the field, origin and escape checks run per instance
-  and `[]T` over an owning `T` is E120 at the instance.
+  and `[]T` over an owning `T` is E120 at the instance. Inside a generic
+  body `Cursor(T)` has no instance yet, so its template gives the view
+  fields: `ref Cursor(T)`, `self: ref Cursor(T)` in an impl and every
+  rejection below hold there as for an ordinary record, even when nothing
+  calls the function. Origins (E715, and E713 for a view of a local) are
+  checked in each instance.
 - A view field is initialised from a slice binding `s`, `s[a..b]` or
   `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
   name is a value copy, so it is E714). A `[]u8` field also takes a string

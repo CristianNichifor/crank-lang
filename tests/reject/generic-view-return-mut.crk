@@ -1,0 +1,4 @@
+// expect: E713
+type Sink(comptime T: Type) { out: mut []T, at: usize }
+fn make(comptime T: Type, out: mut []T, other: mut []T) -> Sink(T) { return Sink(T) { out: out, at: 0 } }
+fn main() {}

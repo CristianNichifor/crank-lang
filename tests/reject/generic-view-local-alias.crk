@@ -1,0 +1,10 @@
+// expect: E715
+type Sink(comptime T: Type) { out: mut []T, at: usize }
+fn put(comptime T: Type, s: mut Sink(T), v: T) { s.out[s.at] = v }
+fn main() {
+    mut buf = [2]u8 { 1, 2 }
+    mut a = Sink(u8) { out: buf[0..], at: 0 }
+    mut b = Sink(u8) { out: buf[0..], at: 1 }
+    put(mut a, 1)
+    put(mut b, 2)
+}

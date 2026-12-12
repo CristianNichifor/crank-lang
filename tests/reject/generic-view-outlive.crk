@@ -1,0 +1,11 @@
+// expect: E245
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn read(comptime T: Type, items: []T) -> T {
+    mut c = Cursor(T) { items: items, at: 0 }
+    if items.len > 0 {
+        let local = [2]T { items[0], items[0] }
+        c = Cursor(T) { items: local[0..], at: 0 }
+    }
+    return c.items[c.at]
+}
+fn main() {}
