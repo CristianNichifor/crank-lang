@@ -493,6 +493,7 @@ Additions to the design above:
 | `range-loops` | `mut i = a` directly before `while i < b { ... i += 1 }` to `for i in a..b { ... }` |
 | `syntax` | all of the above, in this order |
 | `type-arguments` | `map.len(i32, mut m)` to `map.len(mut m)` where the arguments give the types |
+| `closure-types` | `fn [](a: i32) -> bool { ... }` to `fn (a) { ... }` where the callee's function type gives the types |
 
 These rules tie to no warning yet: the old spellings stay valid. Numbers are
 never turned into byte literals, as the tool cannot know that 48 means `'0'`.
@@ -510,8 +511,8 @@ original before anything is written:
   calls, must have an equal checked tree instead.
 - When the whole file does not pass, places are tried in halves, so only
   those that change the code are left out. Each is reported as E816 with the
-  reason. A place that the checker rejects under `byte-strings` or
-  `type-arguments` was never a place of that rule and is not reported.
+  reason. A place that the checker rejects under `byte-strings`,
+  `type-arguments` or `closure-types` was never a place of that rule and is not reported.
 
 `--check` and `--diff` write nothing and prove every place they show.
 Exit status: 0 done; 1 places to change (`--check`); 2 some file does not
