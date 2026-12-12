@@ -593,7 +593,7 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\'])')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
@@ -618,6 +618,22 @@ _KIND_BY_FIRST["\n"] = "nl"
 _KIND_BY_FIRST.update(dict.fromkeys("0123456789", "number"))
 _KIND_BY_FIRST.update(dict.fromkeys("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_", "id"))
 _KIND_BY_FIRST.update(dict.fromkeys("{}()[],:;.+=*%<>!&|^-", "op"))
+
+
+_BYTE_ESCAPES = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92, "'": 39}
+
+
+def byte_literal(text):
+    """The value of a byte literal such as 'a', or None for any other number."""
+    if text[0] != "'": return None
+    return _BYTE_ESCAPES[text[2]] if text[1] == "\\" else ord(text[1])
+
+
+def _unexpected(t):
+    if t.text[0] != "'": return Diagnostic("E001", f"Unexpected character {t.text!r}", t)
+    return Diagnostic("E001", f"{t.text} is not a byte literal", t,
+                      "Write one printable ASCII character, or \\n \\r \\t \\0 \\\\ \\', between single quotes; "
+                      "write other text as a string in double quotes.")
 
 
 def _kind_of(text):
@@ -674,7 +690,7 @@ def lex(source, *, symbols=None, file="", _view=None):
         else:
             t = Token(kind, text, start, end, line, col, file)
             add_token(t); add_significant(t); add_symbol(NO_SYMBOL)
-            if kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
+            if kind == "bad": diagnostics.append(_unexpected(t))
             col += end - start
         start = end
     t = Token("eof", "<eof>", len(source), len(source), line, col, file)
@@ -1589,9 +1605,10 @@ class Parser:
         def bound():
             token = self.take(); negative = token.text == "-"
             number = self.take() if negative else token
-            if number.kind != "number" or not number.text.isdigit():
+            byte = byte_literal(number.text) if number.kind == "number" else None
+            if byte is None and (number.kind != "number" or not number.text.isdigit()):
                 raise Fault("E701", "Match arms take integer or bool literals", number)
-            literal = Node("literal", number, int(number.text))
+            literal = Node("literal", number, int(number.text) if byte is None else byte)
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
@@ -1631,7 +1648,10 @@ class Parser:
         tokens = self.tokens
         t = self.take()
         kind, text = t.kind, t.text
-        if kind == "number":
+        if kind == "number" and text[0] == "'":
+            # The number itself; "byte" only makes u8 its type where no other is expected.
+            n = Node("literal", t, byte_literal(text), attrs={"byte": True})
+        elif kind == "number":
             n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
         elif kind == "string":
             import json
@@ -3224,6 +3244,7 @@ class Checker:
         if k == "literal":
             if "constant_type" in n.attrs:
                 n.attrs["resolved"] = n.attrs["constant_type"]; return n.attrs["constant_type"]
+            if "byte" in n.attrs: return Ty("u8")
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
         if k == "function_ref":
             return self.function_value(n)
@@ -3444,7 +3465,8 @@ class Checker:
                 self.expect_type(at.elem, bt.elem, b)
                 return BOOL
             # Numeric literal on either side takes its peer's type.
-            if a.kind == "literal" and "constant_type" not in a.attrs and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
+            # A byte literal keeps u8 beside a plain number: 'a' + 1 has the type of 1 + 'a'.
+            if a.kind == "literal" and "constant_type" not in a.attrs and not ("byte" in a.attrs and _numeric_literal(b)) and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL

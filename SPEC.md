@@ -50,7 +50,8 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
-match-literal = ["-"] integer | "true" | "false" ;
+match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
+byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'") "'" ;
 variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
@@ -58,7 +59,11 @@ field-binding = identifier [":" identifier] ;
 
 Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON
-escapes. A bare return ends at a newline. Imports occupy a source line and use
+escapes. A byte literal `'a'` is another spelling of the number 97: one printable
+ASCII character other than `'` and `\`, or one of `\n \r \t \0 \\ \'`. It stands
+wherever a number may, match ranges (`'a'..='z'`) included, and prints as a number.
+Anything else between single quotes is E001; text is a string in double quotes.
+A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
 
 Precedence, low to high: `catch`; `or`; `and`; `|`; `^`; `&`; `== !=`;
@@ -70,7 +75,8 @@ only in a mutable call argument; `move` only in ownership-transfer positions.
 ## Static rules
 
 Signatures and fields are typed; locals infer. Numeric literal types follow their
-expected concrete type. Other numeric conversion is explicit. Fields/bindings
+expected concrete type; without one a byte literal is a `u8`, also beside a plain
+number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit. Fields/bindings
 cannot have `void` or runtime `Type` values. Value-recursive record and enum layouts are
 rejected. All non-void functions require a syntactically provable return; loops are
 handled conservatively. `!void` functions may return without a payload.
@@ -498,7 +504,7 @@ and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
 covers the variants not named (E700 when it is repeated or not last); a match
 without it stays exhaustive, so adding a variant is still an error there. A
 match on an integer or `bool` scrutinee takes literal arms and inclusive
-integer ranges (`48..=57`), tested in source order. Arms must have the
+integer ranges (`48..=57`, or `'0'..='9'`), tested in source order. Arms must have the
 scrutinee type, be non-empty, lie inside its range and not overlap (E701), and
 must cover the type unless `_` is present (E702). Other scrutinee types,
 including `str`, are rejected (E704). A payload pattern may itself be one
