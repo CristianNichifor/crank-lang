@@ -1,0 +1,20 @@
+// expect: E171
+// An enum rebound to a literal hands the literal to its arm.
+type Rec { text: []u8, n: i32 }
+enum Next { Line([]u8), Full(Rec), End }
+fn next(t: []u8) -> Next { if t.len == 0 { return Next.End } return Next.Line(t) }
+fn set(out: mut []u8, text: []u8) {
+    mut n = next(text)
+    n = Next.Line("abc")
+    match n { Next.Line(l) { out = l
+            out[0] = 9 } _ { } }
+}
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let fixed = [2]u8 { 1, 2 }
+    set(mut xs[0..], fixed[0..])
+    print(fixed, xs)
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

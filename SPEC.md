@@ -782,7 +782,10 @@ records (docs/STORED-VIEWS.md; #122, #129). `Cursor(T)` in a generic body has th
 ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, an enum
 payload and the value of an error union; it is stored in no record, array, buffer or view (E713).
 A view value passed to a call, the left operand of any operator, or a view field of a literal keeps
-its storage borrowed while the later arguments, the right operand or the later fields run (E172). Views are still rejected in mutable bindings
+its storage borrowed while the later arguments, the right operand or the later fields run (E172). A `mut []T` parameter may be
+assigned other storage (`out = out[1..]`). It stays writable only when that storage is reached
+through a mutable place: a view field without `mut` is read-only whatever holds it (E172), and a
+record or enum that was ever assigned a literal may hold static bytes (E171). Views are still rejected in mutable bindings
 (E170), buffer and array elements and error payloads. Analysis
 is conservative at whole-binding granularity, including disjoint fields/indices;
 it does not prove that a runtime condition selects only one of several origins.

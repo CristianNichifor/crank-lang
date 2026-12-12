@@ -176,7 +176,19 @@ class Origins:
                if identity not in allowed and not self.disjoint_iteration(identity, node)):
             self.fail("E172", "Access overlaps an exclusive iteration", node)
 
+    def readonly_view(self, node):
+        # Whether the place goes through a view field without mut, or a view payload: the
+        # record may be a mut local, the bytes behind the field are still read-only.
+        while node.kind in {"member", "index", "slice", "enum_borrow", "deref"}:
+            base = node.children[0]
+            if node.kind in {"member", "enum_borrow"} and node.attrs["resolved"].name == "slice":
+                fields = {f.value: f for f in self.ir.records[base.attrs["resolved"].name].children}
+                return node.kind == "enum_borrow" or not fields[node.value].attrs["mutable"]
+            node = base
+        return False
+
     def writable_backing(self, node):
+        if self.readonly_view(node): return False
         identity = self.place_identity(node)
         if identity in self.redirects:
             return self.redirects[identity][1]
@@ -609,6 +621,10 @@ class Origins:
                 self.expression(node.children[0])
         self.active, self.forced_loans, self.iterations, self.live, self.assigned = saved
 
+    def static_views(self):
+        """The view values a literal may reach now; a loop repeats until its body adds none at the head."""
+        return {identity for identity in self.view_records if STATIC in self.views.get(identity, ())}
+
     def loop(self, node):
         source = node.children[0]
         entry = self.redirects.copy()
@@ -652,7 +668,7 @@ class Origins:
                     self.forced_loans.update(roots)
         head = entry
         while True:
-            self.redirects = head.copy()
+            self.redirects, static = head.copy(), self.static_views()
             self.live = set(node.attrs["live_before"])
             if node.kind == "while":
                 self.expression(source)
@@ -662,7 +678,7 @@ class Origins:
             self.loop_exits.pop()
             back = self.join_redirects(jumps["continue"], self.redirects if reaches_back else None)
             next_head = self.join_redirects(entry, back)
-            if next_head == head:
+            if next_head == head and self.static_views() == static:
                 self.redirects = self.join_redirects(head, jumps["break"])
                 break
             head = next_head
@@ -723,6 +739,8 @@ class Origins:
                     self.assigned = None
                     if self.enforce and left.kind == "name" and self.view_value(left.attrs["resolved"]) and not found <= roots | {STATIC}:
                         self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
+                    if STATIC in found and left.kind == "name" and identity in self.view_records and STATIC not in roots:
+                        self.views[identity] = self.views[identity] | {STATIC}
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
                 result = self.function.attrs["return"]

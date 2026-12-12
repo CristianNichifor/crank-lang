@@ -1,0 +1,107 @@
+// A mut slice may be redirected to writable storage and written, or to a read-only view and read.
+type Entry { text: []u8, n: i32 }
+type Rebound { text: []u8, n: usize }
+type Writer { out: mut []u8, n: i32 }
+type Wrap { text: []u8, arr: [2]u8 }
+
+fn set_read(out: mut []u8, text: []u8) {
+    mut entry = Entry { text: text, n: 1 }
+    entry.n = 2
+    out = entry.text
+    print(out[0], entry.n)
+}
+
+fn set_writer(out: mut []u8, text: []u8) {
+    mut w = Writer { out: out, n: 1 }
+    w.n = 2
+    w.out[0] = text[1]
+    w.out[1] = 7
+}
+
+fn set_range(out: mut []u8, text: []u8) {
+    out = out[1..]
+    out[0] = text[0]
+    mut mine = [2]u8 { 5, 6 }
+    out = mine[0..]
+    out[1] = 3
+    print(mine)
+}
+
+fn set_local(out: mut []u8, text: []u8) {
+    mut w = Wrap { text: text, arr: [2]u8 { 4, 5 } }
+    out = w.arr[0..]
+    out[0] = 9
+    print(out[0])
+}
+
+fn set_rebind(out: mut []u8, text: []u8) {
+    mut entry = Entry { text: text, n: 1 }
+    entry = Entry { text: "abcd", n: 2 }
+    print(entry.text)
+    out[0] = entry.text[1]
+}
+
+fn set_mutfield(out: mut []u8, text: []u8) {
+    mut w = Writer { out: out, n: 1 }
+    w.n = 3
+    fill(mut w)
+}
+
+fn fill(w: mut Writer) { w.out[0] = 8 }
+
+fn set_mutredirect(out: mut []u8, text: []u8) {
+    mut w = Writer { out: out, n: 1 }
+    w.n = 3
+    out = w.out
+    out[0] = 8
+}
+
+fn set_mutredirect2(out: mut []u8, text: []u8) {
+    mut w = Writer { out: out[0..], n: 1 }
+    w.n = 3
+    w.out[0] = 4
+    out = w.out
+    print(out[0])
+    out[0] = 8
+}
+
+// A record bound in the loop body starts each step anew, whatever it was rebound to.
+fn rebound(text: []u8) {
+    for i in 0..3 {
+        mut entry = Rebound { text: text, n: i }
+        print(entry.text.len, entry.n)
+        for k in 0..2 { entry = Rebound { text: "lit!", n: k } }
+        print(entry.text.len, entry.n)
+    }
+}
+
+fn work() -> !void {
+    let fixed = [2]u8 { 1, 2 }
+    mut x0 = try buffer_fill(3, 'a')
+    set_read(mut x0[0..], fixed[0..])
+    print(fixed, x0)
+    mut x1 = try buffer_fill(3, 'a')
+    set_writer(mut x1[0..], fixed[0..])
+    print(fixed, x1)
+    mut x2 = try buffer_fill(3, 'a')
+    set_range(mut x2[0..], fixed[0..])
+    print(fixed, x2)
+    mut x3 = try buffer_fill(3, 'a')
+    set_local(mut x3[0..], fixed[0..])
+    print(fixed, x3)
+    mut x4 = try buffer_fill(3, 'a')
+    set_rebind(mut x4[0..], fixed[0..])
+    print(fixed, x4)
+    mut x5 = try buffer_fill(3, 'a')
+    set_mutfield(mut x5[0..], fixed[0..])
+    print(fixed, x5)
+    mut x6 = try buffer_fill(3, 'a')
+    set_mutredirect(mut x6[0..], fixed[0..])
+    print(fixed, x6)
+    mut x7 = try buffer_fill(3, 'a')
+    set_mutredirect2(mut x7[0..], fixed[0..])
+    print(fixed, x7)
+    rebound(fixed[0..])
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

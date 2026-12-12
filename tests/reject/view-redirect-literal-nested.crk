@@ -1,0 +1,21 @@
+// expect: E171
+// The inner loop rebinds the record the outer body bound; its next step redirects to the literal.
+type Entry { text: []u8, n: i32 }
+fn set(out: mut []u8) {
+    for i in 0..2 {
+        mut entry = Entry { text: out[0..], n: 1 }
+        for j in 0..2 {
+            out = entry.text
+            entry = Entry { text: "abcd", n: 2 }
+        }
+    }
+    print(out[0])
+}
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    set(mut xs[0..])
+    print(xs)
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }
