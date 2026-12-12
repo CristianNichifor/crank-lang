@@ -571,9 +571,11 @@ class CBackend(NativeBoundsFacts):
         exact or, when x < c, wraps to at least 2**64 - c >= 2**63. Every
         length stays below 2**63 (backend_access), so the wrapped index fails
         uni_index exactly where the checked subtraction would have trapped,
-        with nothing observable between the two.
+        with nothing observable between the two. Only a build whose traps
+        report no code may do so: the subtraction's fault is R002, the
+        index's R004.
         """
-        if (index.kind == "binary" and index.value == "-" and self.ty(index) == Ty("usize")
+        if (not self.trap_reports and index.kind == "binary" and index.value == "-" and self.ty(index) == Ty("usize")
                 and index.children[1].kind == "literal" and type(index.children[1].value) is int
                 and 0 <= index.children[1].value < 1 << 63 and id(index) not in self.call_count_sums):
             left = self.expr(index.children[0])
@@ -1033,7 +1035,12 @@ class CBackend(NativeBoundsFacts):
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
     def counted_end(self, start, end):
-        """k when end is the checked usize sum start + k of a repeated pure start, else None."""
+        """k when end is the checked usize sum start + k of a repeated pure start, else None.
+
+        One check for both the sum and the range cannot tell R002 from R004,
+        so a build whose traps report their code keeps the two apart."""
+        if self.trap_reports:
+            return None
         if not (end.kind == "binary" and end.value == "+" and id(end) not in self.call_count_sums
                 and self.ty(end) == Ty("usize")):
             return None

@@ -1697,7 +1697,9 @@ backend: `file:line:col: error[CODE]: message`. A native program writes the line
 to stderr. A Wasm module leaves it in memory for the host, and `crank run` and
 `crank test` print it (HOST-ABI.md, "Trap reports"); with `--wasi` the module
 writes it to stderr itself. The code and position are the interpreter's for the
-same fault; the message may leave out the offending value. Standard output printed before the trap is
+same fault; the message may leave out the offending value. An index or slice bound
+is evaluated before it is checked, so `s[i - 6]` with `i < 6` and an
+overflowing `s[a..a + n]` report R002 at the arithmetic, not R004. Standard output printed before the trap is
 flushed first. The process still ends by the trap signal, the module by a Wasm
 trap. Release, freestanding
 and `--no-trap` builds contain no report and no source path. Checks inside the
