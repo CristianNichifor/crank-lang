@@ -1,6 +1,6 @@
 # Enforced permissions (design)
 
-Status: design only, 2026-12-12, for checklist item F9 (docs/status/completeness.md:38).
+Status: accepted 2026-12-12 (section 10), for checklist item F9 (docs/status/completeness.md:38).
 Nothing here is built. Line numbers are for commit 99758001. "Probe" means a
 small program run on that commit.
 
@@ -82,7 +82,7 @@ Evidence against B:
   export and cannot take them (E143). It would compile only with a claim the
   compiler cannot check.
 
-**Recommended: A.** B can be added later for single functions (question 5). A
+**Recommended: A.** B can be added later for single functions (decision 5). A
 third option, a token argument on every `extern`, was rejected: C ignores it.
 
 ## 3. The rules
@@ -233,18 +233,21 @@ edits an existing table.
 
 Slice 1 fixes bugs, so it is worth doing whatever is decided. F9 is met after 3.
 
-## 10. Questions for the owner
+## 10. Decisions (2026-12-12)
 
-1. **Table in `crank.toml`, or a clause in the source?** Recommended: the
-   table. It needs no new syntax and the user of a library decides.
-2. **Does `print` count?** Recommended: yes, as `output`, only where a table
-   exists. It still needs no token. An exception would be a hidden rule.
-3. **Is a library without a line refused everything?** Recommended: yes. A new
-   dependency then starts with nothing, and the error names the line to add.
-4. **Is memory a permission?** Recommended: not yet. `buffer` and `clone` still
-   allocate silently (F6). Once allocators are explicit everywhere, `memory`
-   can mean "calls `system_allocator()`".
-5. **A limit on one function, for example "never prints"?** Recommended: no,
-   until a real program needs it; moving the code into its own library works.
-6. **Drop the planned `allow-unsafe` key (docs/design/tooling-design.md:134, not built)?**
-   Recommended: yes, the table says the same in one place.
+The owner accepted the recommended answer to each question.
+
+1. **The limit is a table in `crank.toml`**, not a clause in the source. It
+   needs no new syntax and the user of a library decides.
+2. **`print` counts**, as `output`, only where a table exists. It still needs
+   no token. An exception would be a hidden rule.
+3. **A library without a line is refused everything.** A new dependency then
+   starts with nothing, and the error names the line to add.
+4. **Memory is not a permission yet.** `buffer` and `clone` still allocate
+   silently (F6). Once allocators are explicit everywhere, `memory` can mean
+   "calls `system_allocator()`".
+5. **There is no limit on one function**, such as "never prints", until a real
+   program needs it; moving the code into its own library works.
+6. **The planned `allow-unsafe` key is dropped**
+   (docs/design/tooling-design.md:134, not built): the table says the same in
+   one place.
