@@ -732,8 +732,15 @@ class MemoryEmitter(FunctionEmitter):
     def propagate_message(self, node, code):
         """Return from a !T function with the message of a typed error's code (W311),
         or after the report of any error, then given as a str, in a test."""
-        from error_handlers import Node, bridge_call
-        caught = node.children[1].children[1]
+        from error_handlers import Node, bridge_call, text_function
+        called, caught = node.children[1].children[:2]
+        enum = self.backend.ir.records.get(caught.attrs["resolved"].name)
+        if enum is not None and len(enum.children) == 1 and called.value == text_function("error_message", enum.value):
+            # One variant has one message: no slot for the code, so no frame either.
+            text, target = enum.children[0].attrs["message"], self.fn.attrs["return"]
+            if self.ires: return self.ires_finish(self.ires_static(text, node), const(1, "i32"))
+            return (self.clear_returned_result(target) + self.write_static_failure(local_get(0), target, text, node)
+                    + self.emit_unwind(0) + self.epilogue() + OP["return"])
         slot = self.slot(caught.attrs["resolved"])
         if caught.attrs["resolved"].name == "str":
             part = self.write(slot, code, Ty("str"))
