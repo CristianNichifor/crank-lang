@@ -1958,6 +1958,34 @@ to a `ByteBuf` and empties the scratch; growth fails with the `ByteBuf`'s
 error and leaves the scratch unchanged. A program that does not import the
 module emits no code from it.
 
+## Text parsing library
+
+`core:parse` turns text into a value without allocation:
+`parse.value(T, text: []u8) -> parse.Error!T` for `u8`, `u32`, `u64`, `usize`,
+`i32`, `i64`, `f32`, `f64` and `bool`. Another type is E223, unless the program
+implements the trait `Parse { fn from_text(text: []u8) -> Error!Self }` for it.
+
+- The whole text is the value. White space, `_`, and the prefixes `0x` and `0b`
+  are bad characters; numbers are decimal.
+- `Error` is `Empty` (no bytes), `BadCharacter` (not a value of that kind, which
+  includes a text that stops early, such as `-` or `1e`) or `OutOfRange` (a
+  well-formed number the type cannot hold). `BadCharacter` wins: `999x` as a
+  `u8` is not `OutOfRange`.
+- Integers are an optional `+` or `-` and digits. Leading zeros are allowed. A
+  sign is accepted for unsigned types too, where `-0` is 0 and `-1` is
+  `OutOfRange`.
+- `bool` is exactly `true` or `false`.
+- Floats are an optional sign, digits, optionally `.` and digits, optionally
+  `e` or `E`, a sign and digits; `inf` with an optional sign; or `nan`. The
+  result is the nearest value of the type, ties to even, for a text of any
+  length, with the same bits on every backend (a NaN's are unspecified). `f32`
+  is rounded once, not through `f64`. A finite text that rounds past the largest
+  finite value is `OutOfRange`; one that rounds to zero is zero with its sign.
+
+What `print` writes for a supported value parses back to that value. Importing
+the module costs the code of the parsed types only: programs that parse no
+float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
+
 ## Configuration reference library
 
 `core.config.parse(input: []u8) -> !ParseResult` demonstrates library composition

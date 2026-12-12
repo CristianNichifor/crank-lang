@@ -1,0 +1,39 @@
+module tests.parse_floats
+
+// Prints, for each input line, the bits it parses to as f64 and as f32, or
+// the error. Driven by tests/test_parse.py.
+import "core:parse"
+
+fn show(text: []u8) {
+    let wide = parse.value(f64, text) catch |e| {
+        print(error_name(e))
+        return
+    }
+    print(f64_to_bits(wide))
+    let narrow = parse.value(f32, text) catch |e| {
+        print(error_name(e))
+        return
+    }
+    print(f32_to_bits(narrow))
+}
+
+fn lines() -> !void using IO {
+    let input = try read_stdin()
+    mut start: usize = 0
+    mut at: usize = 0
+    while at < input.len {
+        if input[at] == 10 {
+            show(input[start..at])
+            start = at + 1
+        }
+        at += 1
+    }
+    return
+}
+
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
+        try lines()
+    }
+    return
+}

@@ -3,12 +3,13 @@
 Every emitted function is checked against the supported subset, including dead
 branches and unused functions. W001 means unsupported lowering, never fallback.
 """
+from dataclasses import replace
 from pathlib import Path
 import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from frontend import expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from ir import lower, _lower_owned_fresh
 from backend_cleanup import join_owners
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
@@ -36,6 +37,30 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_fi
                  "allocator_read_stdin", "allocator_read_file",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
+PARSE_MODULE = Path(__file__).resolve().parent / "core" / "parse.crk"
+
+
+def drop_unused_parsers(ir):
+    """Keep only the core/parse functions the rest of the program reaches.
+
+    Its trait impls are ordinary functions, one per type, so without this a
+    program that parses an i32 carries the float parsers and their tables.
+    """
+    owned = {name for name, fn in ir.functions.items() if Path(fn.token.file or "") == PARSE_MODULE}
+    if not owned:
+        return ir
+    roots = [name for name in ir.functions if name not in owned]
+    pending, reached = list(roots), set(roots)
+    while pending:
+        nodes = list(ir.functions[pending.pop()].children)
+        while nodes:
+            node = nodes.pop()
+            name = ir.call_parts(node)[0] if node.kind == "call" else node.value if node.kind == "function_ref" else None
+            if name in ir.functions and name not in reached:
+                reached.add(name)
+                pending.append(name)
+            nodes.extend([*expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ())])
+    return replace(ir, functions={name: fn for name, fn in ir.functions.items() if name in reached})
 
 
 class FloatFormatterRequired(Exception):
@@ -105,6 +130,7 @@ class DirectWasmBackend:
         check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
+        self.ir = drop_unused_parsers(self.ir)
         self.arena_enabled = uses_arena(self.ir)
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = profile == "freestanding" and self.region_enabled
