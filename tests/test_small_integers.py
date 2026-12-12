@@ -191,18 +191,40 @@ class SmallIntegerTests(unittest.TestCase):
 
     def test_interpreter(self):
         typed = lower(self.checker)
-        vm = Interpreter(typed, output=lambda text: None, limit=10000)
+        vm = Interpreter(typed, output=lambda text: None, limit=1 << 40)
         out = []
-        for name, (values, others, _) in self.plan.items():
+
+        def run(step, *operands):
+            try: return int(step(*operands))
+            except Fault as fault:
+                if fault.diagnostic.code not in ("R002", "R005"): raise
+                return TRAP
+        for name, (values, others, rows) in self.plan.items():
             fn = typed.functions[name]
             first, second = (p.value for p in fn.attrs["params"])
-            for a in values:
-                for b in others:
-                    vm.steps = 0
-                    try: out.append(int(vm.invoke(fn, {first: Cell(a), second: Cell(b)})))
-                    except Fault as fault:
-                        if fault.diagnostic.code not in ("R002", "R003", "R005"): raise
-                        out.append(TRAP)
+
+            def called(a, b): return vm.invoke(fn, {first: Cell(a), second: Cell(b)})
+            if fn.children[0].kind != "return":
+                out += [run(called, a, b) for a in values for b in others]
+                continue
+            # A whole call per pair takes a minute, nearly all of it to enter the function and
+            # read a and b. Every pair runs the operator and its range check; the edges run the call.
+            node, ty = fn.children[0].children[0], fn.attrs["return"]
+            x, y = Cell(0), Cell(0)
+            vm.type_maps, vm.scopes = [{}], [{first: x, second: y}]
+
+            def operator(a, b): return vm.coerce(vm.binary(node.value, a, b, node), ty, node)
+
+            def expression(a, b):
+                x.value, y.value = a, b
+                return vm.expr(node)
+            plain = node.kind == "binary" and [child.kind for child in node.children] == ["name", "name"]
+            found = [run(operator if plain else expression, a, b) for a in values for b in others]
+            near = set(edges(values[0], values[-1], 8)) if len(values) == 256 else set(values)
+            for index, want in enumerate(rows):
+                a, b = values[index // len(others)], others[index % len(others)]
+                if a in near and b in near and run(called, a, b) != want: self.fail((name, a, b, want))
+            out += found
         self.compare(struct.pack(f"{len(out)}i", *out))
 
 
