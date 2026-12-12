@@ -1,0 +1,135 @@
+error MemError {
+    OutOfMemory = "allocation failed",
+    InvalidSize,
+}
+
+error FileError {
+    NotFound = "file not found",
+    Denied,
+}
+
+// Included blocks are numbered before Empty, wherever the includes stand.
+error LoadError {
+    Empty = "nothing to load",
+    include MemError,
+    include FileError,
+    Corrupt,
+}
+
+// Reaches MemError and FileError through LoadError, and a variant may be named include.
+error AppError {
+    Usage = "bad usage"
+    include LoadError
+    include = "include failed"
+}
+
+type Pair { a: i64, b: i64 }
+
+fn reserve(n: i32) -> MemError!i32 {
+    if n == 1 { return fail(MemError.OutOfMemory()) }
+    if n == 2 { return fail(MemError.InvalidSize()) }
+    return n
+}
+
+fn open(n: i32) -> FileError!i64 {
+    if n == 3 { return fail(FileError.NotFound()) }
+    if n == 4 { return fail(FileError.Denied()) }
+    return n as i64
+}
+
+fn touch(n: i32) -> FileError!void {
+    if n == 5 { return fail(FileError.Denied()) }
+    return
+}
+
+fn pair(n: i32) -> FileError!Pair {
+    if n == 6 { return fail(FileError.NotFound()) }
+    return Pair { a: n as i64, b: 1 }
+}
+
+fn bytes(n: i32) -> MemError!Buffer(u8) {
+    if n == 7 { return fail(MemError.InvalidSize()) }
+    let b = buffer(u8, 8) catch |_| { return fail(MemError.OutOfMemory()) }
+    return move b
+}
+
+fn load(n: i32) -> LoadError!i32 {
+    if n == 0 { return fail(LoadError.Empty()) }
+    let held = try bytes(n)
+    defer note(n)
+    let size = try reserve(n)
+    let file = try open(n)
+    try touch(n)
+    let p = try pair(n)
+    if n == 8 { return fail(LoadError.Corrupt()) }
+    return size + file as i32 + p.a as i32 + held.len as i32
+}
+
+fn note(n: i32) { if n == 4 { print(n) } }
+
+fn wide(n: i32) -> LoadError!Pair {
+    let p = try pair(n)
+    let size = try reserve(n)
+    return Pair { a: p.a + size as i64, b: p.b }
+}
+
+fn app(n: i32) -> AppError!i32 {
+    if n == 10 { return fail(AppError.Usage()) }
+    if n == 11 { return fail(AppError.include()) }
+    let first = try load(n)
+    // Straight from an enum two includes away.
+    let size = try reserve(n - 11)
+    return first + size
+}
+
+fn kind(e: AppError) -> i32 {
+    match e {
+        AppError.OutOfMemory { return 1 }
+        AppError.InvalidSize { return 2 }
+        AppError.NotFound { return 3 }
+        AppError.Denied { return 4 }
+        AppError.Empty { return 5 }
+        AppError.Corrupt { return 6 }
+        AppError.Usage { return 7 }
+        AppError.include { return 8 }
+    }
+}
+
+fn narrow(e: LoadError) -> FileError!i32 {
+    match e {
+        LoadError.NotFound { return fail(FileError.NotFound()) }
+        LoadError.Denied { return fail(FileError.Denied()) }
+        LoadError.OutOfMemory { return 1 }
+        LoadError.InvalidSize { return 2 }
+        LoadError.Empty { return 3 }
+        LoadError.Corrupt { return 4 }
+    }
+}
+
+test "try adds the offset of the included block" {
+    assert_eq(load(1) catch |e| (narrow(e) catch -1), 1)
+    assert_eq(app(1) catch |e| kind(e), 1)
+    assert_eq(app(13) catch |e| kind(e), 2)
+    assert_eq(app(20) catch 0, 77)
+    let before = live_allocations()
+    assert_eq(app(4) catch |e| kind(e), 4)
+    assert_eq(live_allocations(), before)
+}
+
+fn main() {
+    mut n = 0
+    while n < 14 {
+        let result = app(n) catch |e| {
+            print(n, kind(e), error_name(e), error_message(e))
+            n += 1
+            continue
+        }
+        print(n, result)
+        n += 1
+    }
+    let p = wide(1) catch |e| {
+        print(error_name(e), narrow(e) catch -1)
+        return
+    }
+    print(p.a)
+}

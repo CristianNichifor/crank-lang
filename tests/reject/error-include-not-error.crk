@@ -1,0 +1,4 @@
+// expect: E310
+enum Plain { A }
+error E { include Plain, B }
+fn main() { print(1) }

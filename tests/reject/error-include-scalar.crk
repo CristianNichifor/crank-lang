@@ -1,0 +1,3 @@
+// expect: E310
+error E { include []u8, B }
+fn main() { print(1) }
