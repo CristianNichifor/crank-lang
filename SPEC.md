@@ -1458,7 +1458,8 @@ let file = open(path) catch |e| {
 
 - `e` is an immutable value, visible only in the handler: the enum value for
   `E!T`, the `str` for `!T`. Using it after the handler, or capturing it in a
-  closure inside a fallback expression, is E314.
+  closure inside a fallback expression, is E314. A handler that never names it
+  compiles to the same code as one without `|e|`.
 - `catch |e| fallback` evaluates the fallback only on failure, like
   `catch fallback`. The fallback extends as far as it would there.
 - `catch |e| { ... }` runs the block on failure. Every path through it must end

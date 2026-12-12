@@ -1,0 +1,93 @@
+import base.drop.{Drop}
+
+// A caught error that its handler does not read is not bound: the program is
+// the one written without the name, and cleanup is the same.
+error Refused { Zero = "zero", Full = "full" }
+
+type Guard { id: i32 }
+impl Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
+
+fn filled(n: i32) -> Refused!Buffer(i32) {
+    if n == 0 { fail Refused.Zero }
+    mut items = buffer_reserve(i32, 1) catch |_e| { fail Refused.Full }
+    buffer_push(mut items, n) catch |_e| { fail Refused.Full }
+    return move items
+}
+
+fn guarded(id: i32) -> Refused!Guard {
+    if id == 0 { fail Refused.Zero }
+    return Guard { id }
+}
+
+fn texted(n: i32) -> !i32 {
+    if n == 0 { fail "no " }
+    return n
+}
+
+// An owned success next to an error that nothing reads.
+fn owned(n: i32) -> i32 {
+    let guard = guarded(n + 1) catch |_e| { return -2 }
+    let items = filled(n) catch |_e| {
+        print("none", guard.id)
+        return -1
+    }
+    return items[0] + guard.id
+}
+
+// A try in the handler turns its typed error into text.
+fn bridged(n: i32) -> !i32 {
+    let value = texted(n) catch |_e| {
+        let items = try filled(n)
+        return items[0]
+    }
+    return value
+}
+
+fn sized(size: ref fn(usize) -> usize) -> usize { return size(4) }
+
+// A closure that names the error keeps it.
+fn captured(n: i32) -> i32 {
+    let value = texted(n) catch |e| {
+        return sized(fn [copy e](more: usize) -> usize { return e.len + more }) as i32
+    }
+    return value
+}
+
+// A name of its own inside the handler is not the caught error.
+fn renamed(n: i32) -> i32 {
+    let value = texted(n) catch |e| {
+        let inner = texted(n + 1) catch |_| { return -1 }
+        return inner + (e.len as i32)
+    }
+    return value
+}
+
+fn ignored(n: i32) -> !void {
+    if n == 0 { fail "ignored" }
+}
+
+fn check() {
+    print(owned(0), owned(5), owned(-1))
+    print(bridged(0) catch -9, bridged(2) catch -9)
+    print(captured(0), captured(6), renamed(0))
+    ignored(0) catch |_e| { }
+    for n in 0..3 {
+        let value = texted(n as i32) catch |_e| { continue }
+        print(value)
+    }
+}
+
+fn main() {
+    check()
+    assert_eq(live_allocations(), 0)
+}
+
+test "cleanup is the same without the binding" {
+    check()
+    assert_eq(live_allocations(), 0)
+}
+
+test "a try in a test after an unread error" {
+    let value = texted(0) catch |_e| { try texted(1) return }
+    assert(value == 1)
+}
