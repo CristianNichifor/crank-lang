@@ -23,6 +23,8 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
                                  b'8 6 AppError.Corrupt LoadError.Corrupt\n9 33\n10 7 AppError.Usage bad usage\n'
                                  b'11 8 AppError.include include failed\n12 1 AppError.OutOfMemory allocation failed\n'
                                  b'13 2 AppError.InvalidSize MemError.InvalidSize\nLoadError.OutOfMemory 1\n',
+            'error-include-same-message.crk': b'1 StreamError.Closed stream closed\n3 StreamError.Broken stream closed\n'
+                                              b'4 StreamError.Gone stream closed\n8\n',
             'error-bridge.crk': b'1 stream closed\n2 other\n3 stream closed\n4 ReadError.Short\n5\n5 stream closed\n'
                                 b'6 ReadError.Short\n7 plain string\n8 37\nstream closed\n'}
 TWINS = ROOT / 'benchmarks' / 'programs' / 'typed-errors'

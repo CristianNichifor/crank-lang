@@ -1,4 +1,0 @@
-// expect: E310
-error A { X = "same" }
-error B { include A, Y = "same" }
-fn main() { print(1) }

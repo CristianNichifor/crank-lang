@@ -239,16 +239,14 @@ def expand_includes(program):
         if not includes: return
         expanding.append(enum.value)
         variants, included = [], {}
-        names, messages = {}, {}
+        names = {}
 
         def add(variant, origin, site):
-            name, message = variant.value, variant.attrs["message"]
+            name = variant.value
             if name in names:
                 raise Fault("E310", f"Variant {name} of {origin} clashes with {names[name]}.{name}", site,
                             "An included variant keeps its name, so each name may arrive only once.")
-            if message in messages:
-                raise Fault("E310", f"Message {message!r} of {origin}.{name} clashes with {messages[message]}", site)
-            names[name] = origin; messages[message] = f"{origin}.{name}"
+            names[name] = origin
             variants.append(variant)
 
         for node in includes:

@@ -1152,8 +1152,10 @@ error LoadError {
   and `error_name` returns that name. A variant without a message keeps the
   default of the enum that declares it.
 - Inclusion is one way: a `match` gets an `fs.Error` back.
-- An operand that is not an error enum, a cycle, and a variant name or message
-  that arrives twice are E310, as is a total above 65535.
+- An operand that is not an error enum, a cycle, and a variant name that arrives
+  twice are E310, as is a total above 65535. Messages are text, not identity: an
+  included message may equal any other, so rewording one breaks no including
+  enum. Only two variants declared in the same enum may not share one.
 - `include` is a word only here, before an enum name on the same line; a variant
   may still be named `include`.
 
