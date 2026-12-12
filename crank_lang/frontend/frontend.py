@@ -799,6 +799,8 @@ def _evaluate_constant(node, ty, values, evaluate):
         value = evaluate(node.value, node)
     elif kind == "member" and qualified_name(node) in values:
         value = evaluate(qualified_name(node), node)
+    elif kind == "literal" and type(node.value) is str:
+        value = node.value
     elif kind == "prefix" and node.value == "-" and len(node.children) == 1:
         operand = node.children[0]
         # A minus and its literal are one number: the lowest value of a type has no positive counterpart.
@@ -808,6 +810,8 @@ def _evaluate_constant(node, ty, values, evaluate):
         left = _evaluate_constant(node.children[0], ty, values, evaluate)
         right = _evaluate_constant(node.children[1], ty, values, evaluate)
         op = node.value
+        if str in {type(left), type(right)}:
+            raise Fault("E705", f"Operator {op} is not a constant operation on text", node.token)
         if type(left) is bool or type(right) is bool:
             if type(left) is not type(right) or op not in {"and", "or", "==", "!="}:
                 raise Fault("E705", f"Operator {op} is not a constant bool operation", node.token)
@@ -828,6 +832,10 @@ def _evaluate_constant(node, ty, values, evaluate):
             raise Fault("E705", f"Operator {op} is not allowed in a constant", node.token)
     else:
         raise Fault("E705", "A constant initialiser takes literals, other constants and arithmetic only", node.token)
+    if type(value) is str or ty.name in {"str", "slice"}:
+        if type(value) is not str or ty.name not in {"str", "slice"}:
+            raise Fault("E705", f"A {ty} constant needs {'a string literal' if type(value) is not str else 'another initialiser than text'}", node.token)
+        return value
     if type(value) is int:
         if ty == BOOL: raise Fault("E705", "A bool constant needs a bool initialiser", node.token)
         low, high = INTEGER_RANGES[ty.name]
@@ -850,6 +858,23 @@ def _free_names(node, local):
     return found
 
 
+def _scalar_constant(ty):
+    """A type whose constants are literals at each use: an integer, bool, str or []u8."""
+    return ty == BOOL or ty.name in LANGUAGE_INTEGERS and not is_id(ty) or ty == STRING or ty == Ty("slice", Ty("u8"))
+
+
+def _unsupported_constant(declaration):
+    return Fault("E705", f"Constants of type {declaration.attrs['type']} are not supported; use an integer, bool, str, record or enum", declaration.token)
+
+
+def _aggregate_constant(ty):
+    """A constant that constant_values folds: a named type, or an array that _evaluate_table does not take."""
+    held = ty
+    while held.name == "array": held = held.elem
+    if held.name not in TYPES and held.elem is None and held.size is None and held.name not in {"error", "fn", "ref", "slice"}: return True
+    return ty.name == "array" and _scalar_constant(held) and (ty.elem.name == "array" or held.name in {"str", "slice"})
+
+
 def evaluate_pending_constants(pending, known):
     """Fold the constants whose initialisers read other modules' constants.
 
@@ -863,14 +888,13 @@ def evaluate_pending_constants(pending, known):
         if name in results: return results[name][0]
         if name in known:
             if isinstance(known[name][0], StaticTable):
-                raise Fault("E705", f"Constant array {name} is not a scalar; index it inside a function", site.token)
+                raise Fault("E705", f"Constant {name} is not a scalar; read it inside a function", site.token)
             return known[name][0]
         if name in evaluating:
             raise Fault("E707", f"Constants depend on each other: {' -> '.join([*evaluating[evaluating.index(name):], name])}", site.token)
         declaration = pending[name]
         ty = declaration.attrs["type"]
-        if ty != BOOL and ty.name not in LANGUAGE_INTEGERS or is_id(ty):
-            raise Fault("E705", f"Constants of type {ty} are not supported; use an integer or bool", declaration.token)
+        if not _scalar_constant(ty): raise _unsupported_constant(declaration)
         evaluating.append(name)
         try: results[name] = (_evaluate_constant(declaration.children[0], ty, names, evaluate), ty)
         finally: evaluating.pop()
@@ -884,18 +908,23 @@ def evaluate_pending_constants(pending, known):
 
 
 class StaticTable:
-    """Folded elements of a module-level constant array of scalars.
+    """Folded elements of a module-level constant array of scalars, or, with a
+    key, the value of any other constant (constant_values.py): its type and
+    values are known once the program is checked.
 
     Every reference to the constant shares this one object, so a backend
     emits the table once as read-only data and indexing it is a load.
     symbol is stable across modules: importers of an exported table name the
     same storage."""
-    __slots__ = ("name", "ty", "values", "symbol")
-    def __init__(self, name, ty, values):
+    __slots__ = ("name", "ty", "values", "symbol", "key")
+    def __init__(self, name, ty, values, key=None):
+        self.name, self.key = name, key
+        self.fill(ty, tuple(values))
+    def fill(self, ty, values):
         import zlib
-        self.name, self.ty, self.values = name, ty, tuple(values)
-        digest = zlib.crc32(repr((name, str(ty), self.values)).encode())
-        self.symbol = f"uni_table_{name}_{digest:08x}"
+        self.ty, self.values = ty, values
+        digest = zlib.crc32(repr((self.name, str(ty), self.values)).encode())
+        self.symbol = f"uni_table_{self.name}_{digest:08x}"
     def __deepcopy__(self, memo): return self
     def __copy__(self): return self
     def __repr__(self): return f"StaticTable({self.name}: {self.ty})"
@@ -905,7 +934,7 @@ def static_table_node(node, table):
     """Turn a reference node into a read of a static table."""
     node.kind, node.value, node.children = "static_table", table.name, []
     node.attrs["static_table"] = table
-    node.attrs["type"] = table.ty
+    if table.key is None: node.attrs["type"] = table.ty
     return node
 
 
@@ -1014,6 +1043,10 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
         # declaration, not the use site, decides the type.
         literal, ty = constants[name]
         if isinstance(literal, StaticTable): return static_table_node(node, literal)
+        if type(literal) is str and ty.name == "slice":
+            node.kind, node.value = "call", None
+            node.children = [Node("name", node.token, "view"), Node("literal", node.token, literal)]
+            return node
         node.kind, node.value, node.children = "literal", literal, []
         if ty != BOOL: node.attrs["constant_type"] = ty
         return node
@@ -1040,7 +1073,7 @@ def substitute_constant_sizes(ty, constants, token, shadowed=frozenset()):
     if isinstance(size, affine.Affine) and (size.symbols & constants.keys()) - shadowed:
         mapping = {}
         for symbol in (size.symbols & constants.keys()) - shadowed:
-            if constants[symbol][1] == BOOL or isinstance(constants[symbol][0], StaticTable):
+            if type(constants[symbol][0]) is not int:
                 raise Fault("E705", f"Constant {symbol} is not an integer", token)
             mapping[symbol] = constants[symbol][0]
         size = size.substitute(mapping, token)
@@ -1068,6 +1101,13 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         finally: resolving.pop()
         return resolved_aliases[name]
 
+    def aggregate(declaration):
+        ty, seen = declaration.attrs["type"], set()
+        while ty.name in aliases and ty.name not in seen:
+            seen.add(ty.name)
+            ty = aliases[ty.name].attrs["type"]
+        return ty.name == "array" or _aggregate_constant(ty)
+
     # A constant that reads a name this module does not declare may be reading an
     # imported constant, which is known only once the imports are visited. It
     # and every constant that reads it wait for modules.py.
@@ -1077,7 +1117,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         while waiting:
             waiting = False
             for name, declaration in declarations.items():
-                if name in pending or declaration.attrs["type"].name == "array": continue
+                if name in pending or aggregate(declaration): continue
                 if _free_names(declaration.children[0], {k: 0 for k in declarations if k not in pending}):
                     pending[name] = declaration
                     waiting = True
@@ -1092,8 +1132,8 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         if name in evaluating:
             raise Fault("E707", f"Constants depend on each other: {' -> '.join([*evaluating[evaluating.index(name):], name])}", site.token)
         declaration = declarations[name]
-        if declaration.attrs["type"].name == "array":
-            raise Fault("E705", f"Constant array {name} is not a scalar; index it inside a function", site.token)
+        if aggregate(declaration):
+            raise Fault("E705", f"Constant {name} is not a scalar; read it inside a function", site.token)
         evaluating.append(name)
         try:
             values[name] = _evaluate_constant(declaration.children[0], declaration.attrs["type"], declarations, evaluate)
@@ -1110,7 +1150,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         if isinstance(size, affine.Affine) and (size.symbols & declarations.keys()) - shadowed:
             mapping = {}
             for symbol in (size.symbols & declarations.keys()) - shadowed:
-                if declarations[symbol].attrs["type"] == BOOL or declarations[symbol].attrs["type"].name == "array":
+                if aggregate(declarations[symbol]) or declarations[symbol].attrs["type"].name not in LANGUAGE_INTEGERS and declarations[symbol].attrs["type"].name not in aliases:
                     raise Fault("E705", f"Constant {symbol} is not an integer", token)
                 mapping[symbol] = evaluate(symbol, declarations[symbol])
             size = size.substitute(mapping, token)
@@ -1123,6 +1163,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
             if name in TYPES or name in declarations: raise Fault("E709", f"Type alias {name} redeclares a name", declaration.token)
             alias(name, declaration.token)
         except Fault as e: diagnostics.append(e.diagnostic)
+    hidden = []
     for declaration in pending.values():
         try: declaration.attrs["type"] = substitute_type(declaration.attrs["type"], declaration.token)
         except Fault as e: diagnostics.append(e.diagnostic)
@@ -1130,24 +1171,30 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         try:
             ty = substitute_type(declaration.attrs["type"], declaration.token)
             declaration.attrs["type"] = ty
-            if ty.name in _CONSTANT_OWNING_NAMES or ty.name in {"slice", "ref"}:
-                raise Fault("E708", f"A constant cannot hold the owning or capability type {ty}", declaration.token)
+            held = ty
+            while held.name == "array": held = held.elem
+            if held.name in _CONSTANT_OWNING_NAMES or held.name in {"slice", "ref"} and held != Ty("slice", Ty("u8")):
+                raise Fault("E708", f"A constant cannot hold the owning or capability type {held}", declaration.token)
+            if _aggregate_constant(ty):
+                from crank_lang.frontend.constant_values import function
+                tables[name] = StaticTable(name, None, (), f"{declaration.token.file}:{name}")
+                hidden.append(function(declaration, tables[name]))
+                continue
             if ty.name == "array":
                 declaration.children[0].attrs["type"] = substitute_type(declaration.children[0].attrs.get("type"), declaration.token)
                 if declaration.children[0].kind == "array": expand_repeat(declaration.children[0])
                 tables[name] = _evaluate_table(declaration, ty, declarations, evaluate)
                 continue
-            if ty != BOOL and ty.name not in LANGUAGE_INTEGERS or is_id(ty):
-                raise Fault("E705", f"Constants of type {ty} are not supported; use an integer or bool", declaration.token)
+            if not _scalar_constant(ty): raise _unsupported_constant(declaration)
             evaluate(name, declaration)
         except Fault as e: diagnostics.append(e.diagnostic)
 
     constants = {name: (values[name], declarations[name].attrs["type"]) for name in values}
     constants.update({name: (table, table.ty) for name, table in tables.items()})
     def rewrite(value, shadowed):
-        return replace_constant_names(value, constants, lambda ty, hidden: substitute_type(ty, None, hidden), shadowed)
+        return replace_constant_names(value, constants, lambda ty, hidden: substitute_type(ty, value.token, hidden), shadowed)
 
-    kept = [n for n in nodes if n.kind not in _MODULE_CONSTANT_KINDS]
+    kept = [n for n in nodes if n.kind not in _MODULE_CONSTANT_KINDS] + hidden
     for node in kept:
         try: rewrite(node, frozenset())
         except Fault as e: diagnostics.append(e.diagnostic)
@@ -2925,6 +2972,7 @@ class Checker(ViewTypes):
             mark_instance_checked(self)
         from crank_lang.frontend import closures
         closures.collect_templates(self)
+        self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
         # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
@@ -3000,7 +3048,10 @@ class Checker(ViewTypes):
                         declared = self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
                         if self.index_sink is not None: self.index_declaration(p.value, declared, p)
-                    self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
+                    if "constant" in n.attrs:
+                        from crank_lang.frontend.constant_values import check_type
+                        check_type(self, self.ret, n)
+                    else: self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
                     if self.index_sink is not None and n.kind == "fn":
                         self.index_sink.return_annotation(n.token, n.value, self.nominal_declarations(self.ret))
                     if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
@@ -3050,6 +3101,10 @@ class Checker(ViewTypes):
         for n in [n for n in self.program.children if n.attrs.get("instance_checked")]:
             self.program.children.remove(n)
             self.functions.pop(n.value, None)
+        if self.constants:
+            from crank_lang.frontend import constant_values
+            if not self.diagnostics: constant_values.fold_all(self)
+            if not getattr(self, "escaping_probe", False): constant_values.drop_functions(self)
         if self.distinct and not self.diagnostics and not getattr(self, "escaping_probe", False):
             from crank_lang.frontend import distinct_types
             distinct_types.erase(self)
@@ -3628,6 +3683,10 @@ class Checker(ViewTypes):
         if self.index_sink is not None and n.kind == "member":
             self.index_sink.reference(n.token, n.value, None, ty)
         if not projection_base:
+            if n.kind == "static_table" and ty.name == "array" and n.attrs["static_table"].key is not None:
+                from crank_lang.frontend.constant_values import holds_views
+                if holds_views(self, ty) and "constant" not in self.current.attrs:
+                    self.fail("E713", f"A copy of {n.value} would be an array of views; use {n.value}[i], {n.value}.len or a for loop", n)
             self.check_projection(n, ty, readonly_slice)
         return ty
     def check_repeated(self, n):
@@ -3648,7 +3707,13 @@ class Checker(ViewTypes):
             n.attrs['borrowed_projection'] = True
             return source.elem
         if k == "static_table":
-            return n.attrs["static_table"].ty
+            table = n.attrs["static_table"]
+            # Lowering has folded the constants and checks the concrete program again.
+            if table.key not in self.constants: return table.ty
+            # An imported module may come from a cache with its own copy of the table.
+            declaration = self.constants[table.key]
+            n.attrs["static_table"] = declaration.attrs["constant"]
+            return declaration.attrs["return"]
         if k == "enum_is" or k == "enum_take":
             from crank_lang.frontend.error_handlers import check_access
             return check_access(self, n)
@@ -3682,7 +3747,8 @@ class Checker(ViewTypes):
                 if binding.alias_mutable: n.attrs["alias_mut"] = True
             return binding.ty
         if k == "array":
-            ty = n.attrs["type"]; self.valid_type(ty, n)
+            ty = n.attrs["type"]
+            if not n.attrs.get("constant_array"): self.valid_type(ty, n)
             repeated = n.attrs.pop("repeat", None)
             if repeated is False:
                 count = written_values(n.children[0])

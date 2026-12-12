@@ -1,0 +1,111 @@
+// A constant may be text, a record, an enum value, or an array of them: read-only data,
+// built by the compiler (SPEC.md, Constants and type aliases).
+import "core:option"
+
+const NAME: str = "port"
+const RAW: []u8 = "raw"
+const LOW: u64 = 1
+
+type Point { v: i32, on: bool }
+
+enum Kind { Port(Point), Text([]u8), Range { low: i32, high: i32 }, None }
+
+type Field { name: str, low: u64, high: u64, flags: [2]bool, kind: Kind }
+
+type Word { text: []u8, digits: [2]u8 }
+
+type Holder { word: Word, count: u64 }
+
+const FIRST: Field = Field { name: NAME, low: LOW, high: LOW + 65534, flags: [2]bool { true, false }, kind: Kind.Port(Point { v: -1, on: true }) }
+const FIELDS: [3]Field = [3]Field {
+    FIRST,
+    Field { name: "", low: 0, high: 255, flags: [2]bool { repeat false }, kind: Kind.Text("näme\n\"q\"") },
+    Field { high: 2, low: 1, name: "last", flags: [2]bool { repeat true }, kind: Kind.Range { low: -5, high: 7 } },
+}
+const WORDS: [2]Word = [2]Word { Word { text: "one", digits: [2]u8 { 1, 2 } }, Word { text: "three", digits: [2]u8 { 3, 4 } } }
+const NAMES: [3]str = [3]str { "a", NAME, "ccc" }
+const VIEWS: [2][]u8 = [2][]u8 { "xy", RAW }
+const GRID: [2][3]i32 = [2][3]i32 { [3]i32 { 1, 2, 3 }, [3]i32 { 4, 5, -6 } }
+const FOUND: option.Option(Point) = option.Option(Point).Some(Point { v: 9, on: false })
+
+fn show(kind: ref Kind) {
+    match kind {
+        Kind.Port(p) { print("port", p.v, p.on) }
+        Kind.Text(text) { print("text", text.len, text[1]) }
+        Kind.Range { low, high } { print("range", low, high) }
+        Kind.None { print("none") }
+    }
+}
+
+fn limit(field: ref Field) -> u64 { return field.high }
+
+fn named(comptime T: Type, value: T, i: usize) -> str { return FIELDS[i].name }
+
+// Constant bytes live for the whole program, so a view of them may be returned.
+fn word(i: usize) -> []u8 { return WORDS[i].text }
+
+fn pick(i: usize) -> Word { return WORDS[i] }
+
+fn digits(i: usize) -> []u8 { return WORDS[i].digits[0..] }
+
+fn shadow(FIELDS: u64) -> u64 { return FIELDS + 1 }
+
+fn reset(holder: mut Holder) { holder.word = WORDS[1] }
+
+fn second() -> !u8 {
+    mut space = try arena(256)
+    let i = 1 as usize
+    let read = try closure_in(mut space, fn [copy i]() -> u8 { return WORDS[i].text[2] })
+    return read()
+}
+
+test "text constants" {
+    assert(NAME == "port")
+    assert_eq(RAW.len, 3)
+    assert_eq(VIEWS[1][2], 119)
+    assert(NAMES[1] == NAME)
+}
+
+test "rows are read in place and copied out" {
+    assert_eq(limit(FIELDS[0]), 65535)
+    assert(FIRST == FIELDS[0] and FIELDS[1] != FIELDS[2])
+    mut copy = FIELDS[0]
+    copy.low = 77
+    copy.flags[1] = true
+    assert_eq(FIELDS[0].low, 1)
+    assert(!FIELDS[0].flags[1])
+    mut grid = GRID
+    grid[1][2] = 5
+    assert_eq(GRID[1][2], -6)
+    assert_eq(shadow(4), 5)
+}
+
+test "views of constants outlive every function" {
+    assert_eq(word(1).len, 5)
+    assert_eq(pick(0).text[2], 101)
+    assert_eq(digits(1)[1], 4)
+    let local = [2]u8 { 8, 9 }
+    mut holder = Holder { word: Word { text: local[0..], digits: local }, count: 1 }
+    reset(mut holder)
+    assert_eq(holder.word.text[0], 116)
+    assert_eq(second() catch 0, 114)
+}
+
+fn main() {
+    for field in FIELDS {
+        print(field.name, field.low, field.high, field.flags[0])
+        show(field.kind)
+    }
+    for row in WORDS { print(row.text.len, row.text[0], row.digits[1]) }
+    for name in NAMES { print(name) }
+    for bytes in VIEWS { print(bytes.len, bytes[0]) }
+    mut i = 0 as usize
+    while i < FIELDS.len {
+        print(named(bool, true, i), limit(FIELDS[i]))
+        i += 1
+    }
+    match FOUND {
+        option.Option.Some(point) { print(point.v) }
+        option.Option.None { print("none") }
+    }
+}

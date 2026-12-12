@@ -1,0 +1,7 @@
+// expect: E705
+// Floats are not folded.
+type Field { ratio: f64 }
+
+const FIELD: Field = Field { ratio: 1.5 }
+
+fn main() {}

@@ -1,0 +1,9 @@
+// expect: E110
+// No mut parameter reaches it.
+type Field { name: []u8, code: u8 }
+
+const FIELDS: [1]Field = [1]Field { Field { name: "ab", code: 1 } }
+
+fn set(field: mut Field) { field.code = 2 }
+
+fn main() { set(mut FIELDS[0]) }

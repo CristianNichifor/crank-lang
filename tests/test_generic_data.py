@@ -26,6 +26,15 @@ class GenericDataTests(unittest.TestCase):
     checked = scalar.DirectWasmTests.checked
     execute = scalar.DirectWasmTests.execute
 
+    def test_a_chain_of_records_may_be_deeper_than_the_host_stack(self):
+        for leaf in ("u64", "[]u8"):
+            chain = "\n".join(f"type R{i} {{ x: {leaf if i == 1499 else f'R{i + 1}'} }}" for i in range(1500))
+            _, _, checker, diagnostics = compile_source(chain + "\nfn f(a: R0) {}\nfn main() {}\n")
+            self.assertEqual(diagnostics, [])
+            lines = []
+            Interpreter(lower(checker), lines.append).run()
+            self.assertEqual(lines, [])
+
     def diagnostic(self, source):
         _, _, checker, diagnostics = compile_source(source)
         if diagnostics:

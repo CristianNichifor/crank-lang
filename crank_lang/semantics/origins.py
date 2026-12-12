@@ -375,6 +375,7 @@ class Origins:
 
     def origins_of(self, node, borrowed, exclusive):
         kind = node.kind
+        if kind == "static_table" and node.attrs["static_table"].key is not None: return {STATIC}
         if kind == "name":
             identity = node.attrs.get("binding")
             if identity is None:
@@ -394,7 +395,7 @@ class Origins:
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
-            if self.stored_inside(node):
+            if self.stored_inside(node) and not self.in_static_table(node):
                 roots = roots | {self.storage_of(node)}
             if self.ir_drops: self.keep_temporary(node, roots)
             return roots
@@ -418,7 +419,8 @@ class Origins:
                 place = node.children[0]
                 while place.kind in {"member", "index", "enum_borrow"}:
                     place = place.children[0]
-                    if self.view_value(place.attrs.get("resolved")): return roots | {self.storage_of(place)}
+                    if self.view_value(place.attrs.get("resolved")):
+                        return roots if self.in_static_table(place) else roots | {self.storage_of(place)}
                 return roots
             if node.value == "try":
                 self.check_defers(0)
@@ -491,6 +493,11 @@ class Origins:
         parameter = function.attrs["params"][index]
         return (bool(parameter.attrs.get("readonly")) and self.view_value(parameter.attrs["type"])
                 and (borrowed_type(function.attrs["return"]) or not self.only_views(parameter.attrs["type"])))
+
+    @staticmethod
+    def in_static_table(node):
+        while node.kind in {"member", "index", "slice", "enum_borrow"}: node = node.children[0]
+        return node.kind == "static_table"
 
     def stored_inside(self, node):
         # An owned or inline field of a view-carrying record lives in the record,
@@ -799,6 +806,9 @@ class Origins:
                     self.iteration_paths[identity] = place[1:]
                 parent = self.place_identity(source)
                 self.parents[identity] = parent if parent in outer_iterations else None
+            elif source.kind == "static_table" and roots == {STATIC}:
+                self.views[identity] = roots
+                self.info[identity]["origins"] = set(roots)
             elif source.attrs["resolved"].name in {"slice", "buffer"}:
                 if field_place and roots == {place[1]}:
                     self.loan_paths = {**self.loan_paths, place[1]: self.loan_paths.get(place[1], ()) + (place[2],)}
@@ -1071,21 +1081,38 @@ class Brands:
         if ty.size == "id": return True
         if ty.name == "buffer": return False
         if ty.elem is not None: return self.has_id(ty.elem)
-        if ty.name not in self.ir.records: return False
-        if ty.name not in self._has_id:
-            self._has_id[ty.name] = False
-            self._has_id[ty.name] = any(self.has_id(f.attrs.get("type")) for f in self.ir.records[ty.name].children)
-        return self._has_id[ty.name]
+        return self.reaches(ty, self._has_id, lambda held: held.size == "id", lambda held: held.name == "buffer")
 
     def has_slab(self, ty):
         if ty is None or ty.size == "id": return False
         if ty.name == "buffer": return ty.size == "slab"
         if ty.elem is not None: return self.has_slab(ty.elem)
-        if ty.name not in self.ir.records: return False
-        if ty.name not in self._has_slab:
-            self._has_slab[ty.name] = False
-            self._has_slab[ty.name] = any(self.has_slab(f.attrs.get("type")) for f in self.ir.records[ty.name].children)
-        return self._has_slab[ty.name]
+        return self.reaches(ty, self._has_slab, lambda held: held.name == "buffer" and held.size == "slab",
+                            lambda held: held.size == "id" or held.name == "buffer")
+
+    def reaches(self, root, known, wanted, closed):
+        """Whether a field of the record or enum root, at any depth, has a wanted type; a
+        closed type is not entered. Its own stack: declarations nest deeper than the host's calls."""
+        if root.name not in self.ir.records: return False
+        if root.name in known: return known[root.name]
+        parents, pending = {root.name: None}, [root.name]
+        while pending:
+            name = pending.pop()
+            found = known.get(name)
+            if found is None:
+                for field in self.ir.records[name].children:
+                    held = field.attrs.get("type")
+                    while held is not None and not wanted(held) and not closed(held) and held.elem is not None: held = held.elem
+                    if held is None: continue
+                    if wanted(held): found = True
+                    elif not closed(held) and held.name in self.ir.records and held.name not in parents:
+                        parents[held.name] = name
+                        pending.append(held.name)
+            if found:
+                while name is not None: known[name], name = True, parents[name]
+                return True
+        known.update(dict.fromkeys(parents, False))
+        return False
 
     def stray_ids(self, ty):
         # H5: ids live in locals, parameters, results and their own slab only.

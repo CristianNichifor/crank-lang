@@ -1,0 +1,7 @@
+// expect: E103
+// A leaf has the range of its field.
+type Field { code: u8 }
+
+const FIELD: Field = Field { code: 256 }
+
+fn main() {}
