@@ -1,4 +1,4 @@
-"""An index `x - c` folds its subtraction into the bounds check and still traps."""
+"""A release build folds an index `x - c` into the bounds check and still traps."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -26,13 +26,13 @@ fn main() -> !i32 {
 
 @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
 class IndexSubtractTests(unittest.TestCase):
-    def run_with(self, end):
+    def run_with(self, end, *options):
         with TemporaryDirectory() as tmp:
             source = Path(tmp, 'subtract.crk')
             source.write_text(SOURCE.replace('END', str(end)))
             out = Path(tmp, 'out')
             subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', '--target', 'native',
-                            '--native-artifact', 'exe', '-o', str(out), str(source)],
+                            '--native-artifact', 'exe', *options, '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
@@ -41,17 +41,20 @@ class IndexSubtractTests(unittest.TestCase):
             return emitted, run, interpreted
 
     def test_in_range_index_has_no_checked_subtraction(self):
-        emitted, run, interpreted = self.run_with(2)
-        self.assertNotIn('uni_checked_usize_sub', emitted)
-        self.assertEqual(run.returncode, 0)
-        self.assertEqual(run.stdout, b'0\n0\n')
-        self.assertEqual(interpreted.stdout, run.stdout)
+        # A build that reports trap codes keeps the two checks apart: R002, then R004.
+        for options, separate in ((('--release',), False), ((), True)):
+            with self.subTest(options=options):
+                emitted, run, interpreted = self.run_with(2, *options)
+                self.assertEqual('uni_checked_usize_sub' in emitted, separate)
+                self.assertEqual(run.returncode, 0)
+                self.assertEqual(run.stdout, b'0\n0\n')
+                self.assertEqual(interpreted.stdout, run.stdout)
 
     def test_underflow_and_overrun_still_trap(self):
         # end 1: end - 2 wraps; end 0: end - 1 wraps; end 6: end - 1 overruns.
-        for end in (1, 0, 6):
-            with self.subTest(end=end):
-                _, run, interpreted = self.run_with(end)
+        for end, options in ((end, options) for end in (1, 0, 6) for options in ((), ('--release',))):
+            with self.subTest(end=end, options=options):
+                _, run, interpreted = self.run_with(end, *options)
                 self.assertEqual(run.stdout, b'0\n')
                 self.assertNotEqual(run.returncode, 0)
                 self.assertNotEqual(interpreted.returncode, 0)
