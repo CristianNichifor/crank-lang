@@ -1,6 +1,7 @@
 """The [permissions] table: E410, E414 and what a changed table invalidates."""
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -270,6 +271,36 @@ class PermissionsTests(unittest.TestCase):
                 self.assertEqual((found.code, found.hint), ('E414', part))
                 self.assertEqual((found.token.file, found.token.line), (str(self.root / 'app/crank.toml'), 4))
 
+    def test_a_config_that_cannot_be_read_is_not_passed_over(self):
+        config, parked = self.root / 'app/crank.toml', self.root / 'parked'
+        table = '[permissions]\nproject = []\n'
+        def dangling(): config.symlink_to('nowhere')
+        def unreadable():
+            config.write_text(table)
+            config.chmod(0)
+        def above(): (self.root / 'CRANK.toml').write_text(table)
+        cases = [('dangling', dangling, config), ('directory', config.mkdir, config),
+                 ('case', lambda: (self.root / 'app/Crank.toml').write_text(table), self.root / 'app/Crank.toml'),
+                 ('case above', above, self.root / 'CRANK.toml')]
+        if os.geteuid(): cases.append(('unreadable', unreadable, config))
+        for case, make, path in cases:
+            for source in ('fn main() { print(1) }\n', 'import "project:other"\nfn main() { print(1) }\n'):
+                with self.subTest(case=case, source=source):
+                    (self.root / 'app/other.crk').write_text('pub fn act() {}\n')
+                    self.entry.write_text(source)
+                    make()
+                    with self.assertRaises(Fault) as caught: compile_path(self.entry)
+                    self.assertEqual(caught.exception.diagnostic.code, 'E414')
+                    self.assertIn(str(path), caught.exception.diagnostic.message)
+                    self.assertIn('E414', caught.exception.diagnostic.render(source, 'main.crk'))
+                    path.rename(parked)
+                    compile_path(self.entry)
+                    if parked.is_dir(): parked.rmdir()
+                    else: parked.unlink()
+        config.symlink_to('../real.toml')
+        (self.root / 'real.toml').write_text(table)
+        self.assertEqual(self.fault().code, 'E410')
+
     def test_bad_tables(self):
         self.program('pub fn act() {}\n', CALL)
         escaped = chr(92) + 'u0073'
@@ -278,13 +309,13 @@ class PermissionsTests(unittest.TestCase):
                            ('[permissions]\ncore = []\n', 'takes no permissions'),
                            ('[permissions]\nlib = ["files", "files"]\n', 'listed twice'),
                            ('[permissions]\nlib = []\nlib = []\n', 'crank.toml'),
+                           ('[permissions]\nlib = []\n[permissions]\n', 'crank.toml'),
+                           ('[collections]\n', 'crank.toml'),
                            ('[permissions]\nlib = "files"\n', 'must be a list'),
                            ('[[permissions]]\nlib = []\n', 'must map'),
                            ('[permissions]\nlib = [\n', 'crank.toml'),
                            ('["permi' + escaped + 'sions"]\nlib = ["network"]\n', 'unknown permission')):
             with self.subTest(text=text):
-                # A table that names a collection is read first when an import needs it (E296).
-                if part == 'crank.toml': self.entry.write_text('fn main() {}\n')
                 self.table(text)
                 with self.assertRaises(Fault) as caught: compile_path(self.entry)
                 self.assertEqual(caught.exception.diagnostic.code, 'E414')

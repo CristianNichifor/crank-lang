@@ -1202,7 +1202,7 @@ class Server:
             self.publish(path)
         elif method == "workspace/didChangeWatchedFiles":
             # An edited crank.toml changes what every open file may import and use.
-            if any(path_from_uri(change["uri"]).endswith("crank.toml") for change in params["changes"]):
+            if any(path_from_uri(change["uri"]).lower().endswith("crank.toml") for change in params["changes"]):
                 self.analyses.clear()
                 self.scanned.clear()
                 for path in list(self.documents): self.publish(path)
