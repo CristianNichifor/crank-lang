@@ -1,0 +1,5 @@
+// expect: E103
+enum Slot(comptime T: Type) { Empty, Full { item: T, count: i32 } }
+fn want(value: i32) {}
+fn read(slot: Slot(u8)) { match slot { Slot.Full(full) { want(full) } Slot.Empty {} } }
+fn main() {}

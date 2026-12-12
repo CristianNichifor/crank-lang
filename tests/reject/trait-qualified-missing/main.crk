@@ -1,0 +1,6 @@
+// expect: E223
+import "core:parse"
+
+type Point { x: i32 }
+fn read(comptime T: Type, text: []u8) -> parse.Error!T where T: parse.Parse { return parse.value(T, text) }
+fn main() { let point = read(Point, view("1")) catch Point { x: 0 } }

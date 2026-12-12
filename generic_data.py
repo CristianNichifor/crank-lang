@@ -1,5 +1,6 @@
 """Elaborate explicit generic records and enums to ordinary nominal types."""
 import copy
+import re
 
 import affine
 # Raw pointers and C function pointers (c_interop): one word, no declaration.
@@ -226,6 +227,35 @@ class GenericData:
         if length > _MAX_DISPLAY_LENGTH:
             self.fail("E183", f"Generic data display name exceeds {_MAX_DISPLAY_LENGTH} characters", site)
         return f"{name}({', '.join(arguments)})"
+
+    def readable(self, text):
+        """A diagnostic's text with each generated type name spelled as the source does.
+
+        Types reach messages through str(ty), under the names the compiler gave
+        them: m1__Shape, @template_0_Slot(T), the instance @data_3, and Shape@Rect
+        for the record behind a variant's named fields, shown as Shape.Rect or
+        Slot(i32).Full.
+        """
+        if "@" not in text and "__" not in text: return text
+        def instance(match):
+            for (name, arguments), ty in self.instances.items():
+                if ty.name != match[0] or ty.name not in self.concrete: continue
+                if not self.concrete[ty.name].attrs.get("variant_record"): return self.display_type(ty, None)
+                return f"{name}({', '.join(self.display_type(argument, None) for argument in arguments)})"
+            return match[0]
+        text = re.sub(r"@data_\d+", instance, text)
+        text = re.sub(r"@template_\d+_|\bm\d+__", "", text)
+        for record in [name for name, node in self.declarations.items() if node.attrs.get("variant_record")]:
+            enum, variant = re.sub(r"^(@template_\d+_|m\d+__)", "", record).split("@")
+            for match in reversed(list(re.finditer(rf"\b{enum}@{variant}\b", text))):
+                end, depth = match.end(), 0
+                if text[end:end + 1] == "(":
+                    for end in range(end, len(text)):
+                        depth += {"(": 1, ")": -1}.get(text[end], 0)
+                        if not depth: break
+                    end += 1
+                text = f"{text[:match.start()]}{enum}{text[match.end():end]}.{variant}{text[end:]}"
+        return text
 
     def display_type(self, ty, site):
         if ty.name == "buffer":

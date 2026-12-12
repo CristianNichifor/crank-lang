@@ -1,0 +1,66 @@
+// Recursion that some path stops (E712 needs every path to recurse).
+enum Step { Down(i32), Stop }
+
+fn guarded(n: i32) -> i32 {
+    if n == 0 { return 0 }
+    return 1 + guarded(n - 1)
+}
+
+fn short_circuit(n: i32) -> bool { return n > 5 or short_circuit(n + 1) }
+
+fn propagates(n: i32) -> !i32 {
+    let left = try budget(n)
+    return propagates(left)
+}
+
+fn budget(n: i32) -> !i32 {
+    if n == 0 { return fail("spent") }
+    return n - 1
+}
+
+fn fallback(n: i32) -> i32 { return budget(n) catch fallback(n + 1) }
+
+fn by_match(step: Step) -> i32 {
+    match step {
+        Step.Down(n) {
+            if n == 0 { return by_match(Step.Stop()) }
+            return by_match(Step.Down(n - 1)) + 1
+        }
+        Step.Stop { return 0 }
+    }
+}
+
+fn in_loop(values: []i32, from: usize) -> i32 {
+    mut sum = 0
+    while from < values.len { return values[from] + in_loop(values, from + 1) }
+    return sum
+}
+
+fn leaves_loop(n: i32) -> i32 {
+    while true {
+        if n > 3 { break }
+        return leaves_loop(n + 1)
+    }
+    return n
+}
+
+fn generic(comptime T: Type, value: T, n: i32) -> T {
+    if n > 0 { return generic(T, value, n - 1) } else { return value }
+}
+
+fn even(n: i32) -> bool { return n == 0 or odd(n - 1) }
+fn odd(n: i32) -> bool { return n != 0 and even(n - 1) }
+
+fn main() {
+    assert_eq(guarded(5), 5)
+    assert(short_circuit(0))
+    assert_eq(propagates(3) catch 7, 7)
+    assert_eq(fallback(0), 0)
+    assert_eq(by_match(Step.Down(4)), 4)
+    let values = [3]i32 { 1, 2, 3 }
+    assert_eq(in_loop(values[0..3], 0), 6)
+    assert_eq(leaves_loop(0), 4)
+    assert_eq(generic(i32, 9, 2), 9)
+    assert(even(6))
+    print(guarded(5) + by_match(Step.Down(4)))
+}

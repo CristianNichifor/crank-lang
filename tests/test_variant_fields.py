@@ -9,6 +9,7 @@ import unittest
 
 from conformance import checked
 from frontend import Fault
+from modules import compile_path
 from runtime import Interpreter
 from source_formatter import format_source, significant
 
@@ -90,6 +91,27 @@ class VariantFieldTests(unittest.TestCase):
             files["module.layouts.json"] = json.loads(files["module.layouts.json"].replace(b"Shape@", b""))
             built[named] = files
         self.assertEqual(built[True], built[False])
+
+    def messages(self, main, extra=None):
+        for name, source in {"main.crk": main, **(extra or {})}.items(): (self.root / name).write_text(source)
+        return [d.message for d in compile_path(self.root / "main.crk")[2]]
+
+    def test_diagnostics_name_the_variant_as_the_source_does(self):
+        enums = """export enum Shape { Dot, Rect { w: i32, h: i32 } }
+export enum Slot(comptime T: Type) { Empty, Full { item: T, n: i32 } }
+"""
+        body = """fn want(x: i32) {}
+fn plain(s: Shape) { match s { Shape.Rect(r) { want(r) let q = r.q } Shape.Dot {} } }
+fn nested(s: Slot(Slot(i32))) { match s { Slot.Full(r) { want(r) } Slot.Empty {} } }
+fn generic(comptime T: Type, s: Slot(T)) { match s { Slot.Full(r) { want(r) } Slot.Empty {} } }
+fn whole(s: Slot(u8)) { want(s) }
+fn main() {}
+"""
+        expected = ["Expected i32, found Shape.Rect", "Type Shape.Rect has no field q",
+                    "Expected i32, found Slot(Slot(i32)).Full", "Expected i32, found Slot(T).Full",
+                    "Expected i32, found Slot(u8)"]
+        self.assertEqual(self.messages(enums + body), expected)
+        self.assertEqual(self.messages("import shapes.{Shape, Slot}\n" + body, {"shapes.crk": enums}), expected)
 
     def test_enums_cross_module_boundaries(self):
         shapes = """module shapes

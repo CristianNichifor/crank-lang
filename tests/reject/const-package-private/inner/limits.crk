@@ -1,0 +1,2 @@
+pub(package) const LIMIT: i32 = 4
+pub fn get() -> i32 { return LIMIT }
