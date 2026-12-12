@@ -642,7 +642,8 @@ each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
 four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
-   full statement.
+   full statement. Those of an operand that may not run (the right side of
+   `and`, `or` and `catch`) end with that operand.
 2. Locals dying at the same statement: reverse declaration order.
 3. Scope exit (fall-through, `return`, `break`, `continue`, `try` propagation),
    per scope from inner to outer: deferred calls last in, first out, then the
