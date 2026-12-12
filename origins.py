@@ -304,7 +304,11 @@ class Origins:
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
         roots = self.origins_of(node, borrowed, exclusive)
-        return {TEMPORARY} if self.enforce and not roots and self.views_temporary(node) else roots
+        if roots or not self.enforce: return roots
+        # Only a slice can be a view of a call's own result: leave every other type out first.
+        resolved = node.attrs.get("resolved")
+        if resolved is None or resolved.name != "slice": return roots
+        return {TEMPORARY} if self.views_temporary(node) else roots
 
     @staticmethod
     def views_temporary(node):
