@@ -1,0 +1,5 @@
+// expect: E711
+error Low { First = "first" }
+fn low(n: i32) -> Low!void { if n == 1 { fail Low.First } }
+fn apply(f: fn(i32) -> Low!void) { f(1) catch |_e| { } }
+fn main() { apply(low) }

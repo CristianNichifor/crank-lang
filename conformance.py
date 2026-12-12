@@ -27,7 +27,7 @@ DIRECT_REQUIRED = {
     "tests/pass/scalar-argument-swap-and-move.crk", "tests/trap/scalar-argument-swap-end.crk",
     "tests/pass/syntax-mix-control.crk", "tests/pass/level-report.crk",
     "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/error-bridge.crk",
-    "tests/trap/error-include-bounds.crk", "tests/pass/error-include-diamond.crk",
+    "tests/pass/error-void-calls.crk", "tests/trap/error-include-bounds.crk", "tests/pass/error-include-diamond.crk",
     "tests/pass/error-memory.crk", "tests/trap/error-memory-bounds.crk",
     "tests/pass/owned-list-errors.crk", "tests/pass/text-errors.crk", "tests/pass/map-errors.crk",
     "tests/pass/bytebuf-errors.crk", "tests/pass/format-errors.crk",

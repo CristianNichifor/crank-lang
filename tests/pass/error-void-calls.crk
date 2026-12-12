@@ -1,0 +1,125 @@
+// An E!void result is packed on Clang Wasm. Every way to call a function must
+// unpack it: directly, through a closure parameter, an escaping closure and its
+// dispatcher, a trait, a generic function and recursion.
+error Low { First = "first", Second = "second" }
+error High { Own = "own", include Low }
+
+trait Check { fn check(self: ref Self, n: i32) -> High!void }
+type Gate { limit: i32 }
+impl Check for Gate {
+    fn check(self: ref Gate, n: i32) -> High!void {
+        if n > self.limit { fail High.Own }
+        return low(n) catch |e| {
+            if e == Low.First { fail High.First }
+            fail High.Second
+        }
+    }
+}
+
+fn low(n: i32) -> Low!void {
+    if n == 1 { fail Low.First }
+    if n == 2 { fail Low.Second }
+}
+
+fn forwarded(n: i32) -> Low!void { return low(n) }
+fn widened(n: i32) -> High!void { try low(n) }
+
+fn counted(n: i32, left: i32) -> Low!void {
+    if left == 0 { return low(n) }
+    return counted(n, left - 1)
+}
+
+fn passed(f: ref fn(i32) -> Low!void, n: i32) -> Low!void { return f(n) }
+fn tried(f: ref fn(i32) -> High!void, n: i32) -> High!void {
+    try f(n)
+    try f(n)
+}
+fn stored(f: ref own fn(i32) -> Low!void, n: i32) -> Low!void { return f(n) }
+fn generic(comptime T: Type, gate: ref T, n: i32) -> High!void where T: Check { try Check.check(gate, n) }
+
+fn shown(call: str, n: i32, result: i32) { print(call, n, result) }
+
+fn low_code(e: Low) -> i32 {
+    match e {
+        Low.First { return 1 }
+        Low.Second { return 2 }
+    }
+}
+
+fn high_code(e: High) -> i32 {
+    match e {
+        High.Own { return 10 }
+        High.First { return 11 }
+        High.Second { return 12 }
+    }
+}
+
+fn direct(n: i32) -> i32 {
+    low(n) catch |e| { return low_code(e) }
+    return 0
+}
+
+fn through(n: i32) -> i32 {
+    forwarded(n) catch |e| { return low_code(e) }
+    return 0
+}
+
+fn wide(n: i32) -> i32 {
+    widened(n) catch |e| { return high_code(e) }
+    return 0
+}
+
+fn deep(n: i32) -> i32 {
+    counted(n, 3) catch |e| { return low_code(e) }
+    return 0
+}
+
+fn closure(n: i32) -> i32 {
+    let shift = 0
+    passed(fn [copy shift](x: i32) -> Low!void { return low(x + shift) }, n) catch |e| { return low_code(e) }
+    return 0
+}
+
+fn changing(n: i32) -> i32 {
+    mut calls = 0
+    tried(fn [mut calls](x: i32) -> High!void {
+            calls += 1
+            try low(x)
+            if x == 3 and calls == 2 { fail High.Own }
+        }, n) catch |e| { return high_code(e) * 10 + calls }
+    return calls
+}
+
+fn method(n: i32) -> i32 {
+    let gate = Gate { limit: 3 }
+    generic(Gate, gate, n) catch |e| { return high_code(e) }
+    return 0
+}
+
+fn escaping() -> !void {
+    mut space = try arena(512)
+    let base = 1
+    let one = try closure_in(mut space, fn [copy base](x: i32) -> Low!void { return low(x + base) })
+    let two = try closure_in(mut space, fn [copy base](x: i32) -> Low!void {
+            if x == base { fail Low.Second }
+    })
+    for n in 0 as i32..3 {
+        one(n) catch |e| print("one", n, low_code(e))
+        stored(one, n) catch |e| print("stored one", n, low_code(e))
+        stored(two, n) catch |e| print("stored two", n, low_code(e))
+    }
+}
+
+fn main() {
+    for n in 0 as i32..5 {
+        shown("direct", n, direct(n))
+        shown("through", n, through(n))
+        shown("wide", n, wide(n))
+        shown("deep", n, deep(n))
+        shown("closure", n, closure(n))
+        shown("changing", n, changing(n))
+        shown("method", n, method(n))
+    }
+    escaping() catch assert(false)
+    assert_eq(live_allocations(), 0)
+}
