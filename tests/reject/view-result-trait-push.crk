@@ -1,0 +1,29 @@
+// expect: E172
+type Entry {
+    service: []u8,
+    number: u64,
+}
+
+fn entry(line: []u8) -> !Entry {
+    if line.len == 0 { return fail("empty") }
+    return Entry { service: line[0..1], number: 1 }
+}
+
+fn word(line: []u8) -> ![]u8 {
+    if line.len == 0 { return fail("empty") }
+    return line[0..1]
+}
+
+type Lines { data: Buffer(u8) }
+trait Source { fn first(self: ref Self) -> ![]u8 }
+impl Source for Lines { fn first(self: ref Lines) -> ![]u8 { return view(self.data) } }
+
+fn work() -> !void {
+    mut lines = Lines { data: try buffer_fill(2, 7 as u8) }
+    let found = try Source.first(lines)
+    try buffer_push(mut lines.data, 1 as u8)
+    print(found[0])
+    return
+}
+
+fn main() { work() catch return }

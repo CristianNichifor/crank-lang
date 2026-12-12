@@ -1,0 +1,22 @@
+// expect: E122
+type Entry {
+    service: []u8,
+    number: u64,
+}
+
+fn entry(line: []u8) -> !Entry {
+    if line.len == 0 { return fail("empty") }
+    return Entry { service: line[0..1], number: 1 }
+}
+
+fn word(line: []u8) -> ![]u8 {
+    if line.len == 0 { return fail("empty") }
+    return line[0..1]
+}
+
+fn work() -> !void {
+    mut all = try buffer_reserve(Entry, 1)
+    return
+}
+
+fn main() { work() catch return }

@@ -2023,6 +2023,10 @@ class Checker:
         """A view-carrying record with a mut []T field: it cannot be returned."""
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
                                             for f in self.records[ty.name].children)
+    def view_result(self, ty):
+        """E![]T or E!Record whose record has only read-only view fields: the
+        success value borrows like the bare view or record (docs/STORED-VIEWS.md)."""
+        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and self.readonly_view_record(ty.elem)
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
         if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
@@ -2032,7 +2036,8 @@ class Checker:
         if n.kind == "name":
             binding = self.lookup(n.value, n)
             return binding.view_sources if binding.view_sources else frozenset({n.value})
-        if n.kind == "enum_take": return self.view_sources(n.children[0])
+        if n.kind == "enum_take" or n.kind == "prefix" and n.value == "try": return self.view_sources(n.children[0])
+        if n.kind == "binary" and n.value == "catch": return self.view_sources(n.children[0]) | self.view_sources(n.children[1])
         return frozenset()
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
@@ -2233,7 +2238,11 @@ class Checker:
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
-        if ty.name in {"buffer", "slice", "array", "error"} and self.view_record(ty.elem):
+        view_result = allow_fallible_view and self.view_result(ty)
+        if ty.name == "error" and allow_fallible_view and self.mut_view_record(ty.elem):
+            self.fail("E713", f"View-carrying record {ty.elem} has a mut view field and cannot be the value of an error union", node,
+                      "Return the record itself, or give it read-only view fields.")
+        if ty.name in {"buffer", "slice", "array", "error"} and not view_result and self.view_record(ty.elem):
             self.fail("E713", f"View-carrying record {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
             if self.data.depends(ty.elem, self.generics):
@@ -2250,8 +2259,9 @@ class Checker:
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
-            # ![]T is admitted only as a function result, with the same origins as a []T result.
-            self.valid_type(ty.elem, node, allow_slice=allow_fallible_view and fallible_view(ty))
+            # ![]T and !Record with views are admitted only as a function result or an
+            # immutable local, with the origins of the success value.
+            self.valid_type(ty.elem, node, allow_slice=view_result)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
             if match is not None:
@@ -3146,14 +3156,14 @@ class Checker:
                 return
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
-            self.valid_type(want, n, allow_slice=True)
-            if (want.name == "slice" or borrowed_type(want)) and n.attrs["mutable"]:
+            self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
+            if (want.name == "slice" or borrowed_type(want) or self.view_result(want)) and n.attrs["mutable"]:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
-            sources = self.view_sources(init) if self.view_record(want) else frozenset()
+            sources = self.view_sources(init) if self.view_record(want) or self.view_result(want) else frozenset()
             bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
             if "loop_index" in n.attrs: bound.loop_index = True
             if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])

@@ -194,7 +194,7 @@ argument's (disjoint field borrows above) (E112, `Checker.call` in `frontend.py`
 nested in argument expressions and the `using` context), no read-only view of the
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,
-pinned while the record is live and returned only when they borrow read-only
+pinned while the record is live and returned, also through an error union, only when they borrow read-only
 slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
@@ -339,8 +339,12 @@ No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
 below. Mutable returned views are not supported. A function result may be a
-fallible view `![]T` (as `!ref T`): its success view follows the origin rules of
-a `[]T` result, and `try`/`catch` keep those origins; `![]T` stays E120 elsewhere.
+fallible view `![]T` (as `!ref T`) or `!Record` whose view fields are all
+read-only: the success value follows the origin rules of the bare `[]T` or
+record, and `try` and every form of `catch` keep those origins, a fallback
+adding its own. A `let` may hold such a result, which pins its origins while it
+is live (E172, E715); a `mut` local is E170, and parameters, fields and elements
+of these types stay E120 or E713 (docs/STORED-VIEWS.md, slice 4).
 `clone(buffer)` explicitly allocates an independent owner of copyable elements
 and returns `!Buffer(T)`.
 

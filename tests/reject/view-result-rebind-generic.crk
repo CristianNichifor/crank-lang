@@ -1,0 +1,27 @@
+// expect: E245
+type Entry {
+    service: []u8,
+    number: u64,
+}
+
+fn entry(line: []u8) -> !Entry {
+    if line.len == 0 { return fail("empty") }
+    return Entry { service: line[0..1], number: 1 }
+}
+
+fn word(line: []u8) -> ![]u8 {
+    if line.len == 0 { return fail("empty") }
+    return line[0..1]
+}
+
+fn set(comptime T: Type, out: mut T, value: T) { out = value }
+
+fn main() {
+    let a = [2]u8 { 1, 2 }
+    mut found = entry(a[0..]) catch return
+    if true {
+        let b = [2]u8 { 3, 4 }
+        set(Entry, mut found, Entry { service: b[0..], number: 0 })
+    }
+    print(found.service[0])
+}

@@ -17,7 +17,10 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds',
             'stored-view-return-mut-pinned', 'stored-view-return-mut-alias', 'stored-view-return-mut-local',
             'stored-view-generic-owning', 'stored-view-generic-nested', 'stored-view-generic-local-write',
-            'stored-view-generic-field-assign', 'stored-view-generic-enum', 'fallible-view-temporary')
+            'stored-view-generic-field-assign', 'stored-view-generic-enum')
+
+# Every way a view inside E![]T or E!Record could outlive its storage (slice 4).
+RESULT_FIXTURES = tuple(sorted(path.stem for path in REJECTS.glob('view-result-*.crk')))
 
 SUBSLICE = '''
 fn put_digits(out: mut []u8, value: u32) -> usize {
@@ -263,7 +266,8 @@ class StoredViewTests(unittest.TestCase):
         self.compare(GENERIC_VIEW_RECORDS, 8300)
 
     def test_unsound_stored_views_are_rejected(self):
-        for name in FIXTURES:
+        self.assertGreaterEqual(len(RESULT_FIXTURES), 31)
+        for name in (*FIXTURES, 'fallible-view-temporary', *RESULT_FIXTURES):
             path = REJECTS / f'{name}.crk'
             want = re.search(r'expect: (E\d+)', path.read_text())[1]
             with self.subTest(name=name), self.assertRaises(Fault) as caught:

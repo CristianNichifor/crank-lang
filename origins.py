@@ -30,7 +30,7 @@ class Origins:
         self.info = ir.binding_info
         self.summaries = {name: set() for name, fn in ir.functions.items()
                           if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
-                          or fallible_view(fn.attrs["return"]) or self.view_record(fn.attrs["return"])}
+                          or self.view_result(fn.attrs["return"]) or self.view_record(fn.attrs["return"])}
         self.enforce = False
         self.views = {}
         self.live = set()
@@ -51,6 +51,10 @@ class Origins:
         decl = self.ir.records.get(ty.name) if getattr(ty, "name", None) else None
         return (decl is not None and decl.kind == "type"
                 and any(f.attrs["type"].name == "slice" for f in decl.children))
+
+    def view_result(self, ty):
+        """E![]T or E!Record with views: its origins are those of the success value."""
+        return fallible_view(ty) or ty.name == "error" and self.view_record(ty.elem)
 
     def mut_view_record(self, ty):
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
@@ -305,9 +309,9 @@ class Origins:
         if kind == "binary":
             left = self.expression(node.children[0], borrowed, exclusive)
             left_type = node.children[0].attrs["resolved"]
-            keep = left if left_type.name == "slice" or borrowed_type(left_type) or fallible_view(left_type) or owns(left_type,self.ir.records) else set()
+            keep = left if left_type.name == "slice" or borrowed_type(left_type) or self.view_result(left_type) or owns(left_type,self.ir.records) else set()
             right = self.expression(node.children[1], borrowed | keep, exclusive)
-            if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or (fallible_view(left_type) and node.attrs["resolved"].name == "slice")):
+            if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or self.view_result(left_type)):
                 return left | right
             return set()
         if kind == "enum_take" and node.attrs["tag"] == "value":
@@ -577,9 +581,9 @@ class Origins:
                     self.bind_alias(node, roots)
                 elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
-                elif self.view_record(node.attrs["resolved"]):
+                elif self.view_record(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
-                    self.view_records.add(node.attrs["binding"])
+                    if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Arena" and roots:
                     # Retain backing storage without treating Arena operations
                     # as reads/writes through an ordinary byte-view descriptor.
@@ -607,14 +611,17 @@ class Origins:
                     roots = self.expression(left)
                     self.require_writable_redirect(left)
                     self.check_write(roots, set(), set(), left)
-                    self.expression(right)
+                    found = self.expression(right)
+                    if self.enforce and left.kind == "name" and self.view_record(left.attrs["resolved"]) and not found <= roots | {STATIC}:
+                        self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
-                if self.view_record(self.function.attrs["return"]) and self.enforce and any(
+                result = self.function.attrs["return"]
+                if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
                     self.fail("E713", "A returned view-carrying record may borrow only from read-only slice parameters or its function's single mut []T parameter", node)
-                if self.function.attrs["return"].name == "slice" or borrowed_type(self.function.attrs["return"]) or fallible_view(self.function.attrs["return"]) or self.view_record(self.function.attrs["return"]):
-                    if roots or self.function.attrs["return"].name != "error": self.validate_view(roots, node, returned=True)
+                if result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_record(result):
+                    if roots or result.name != "error": self.validate_view(roots, node, returned=True)
                     self.returned.update(roots)
                 self.check_defers(0)
                 falls_through = False

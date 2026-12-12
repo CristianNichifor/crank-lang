@@ -32,9 +32,10 @@ pinned by `origins.py` (slice 2, below).
   literal, whose bytes are static and pin nothing. A `mut []T` field needs mutable
   storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
   such as call results are E714.
-- A view-carrying record is not stored in another record, enum, array, buffer
-  or error union (E713). It is a local (`let` or `mut`), a parameter
-  (`it: mut CodePoints` advances an iterator in place), or a result (below).
+- A view-carrying record is not stored in another record, enum, array or
+  buffer (E713), and in an error union only as a result (slice 4, below). It is
+  a local (`let` or `mut`), a parameter (`it: mut CodePoints` advances an
+  iterator in place), or a result (below).
 - A view field is fixed at construction: assigning it, rebinding the record to
   one built from other parameters, or writing elements through a read-only
   view field is rejected (E245, D2's reserved code). Scalar fields change
@@ -78,6 +79,32 @@ are disjoint whenever both exist. The checker marks the later argument and
 `origins.py` excludes roots held only by proven subslices from its read and
 write checks for that argument. Mutable bounds, unrelated names and overlapping
 literals stay E112.
+
+## Slice 4: views in fallible results
+
+A function that can fail returns the same views as one that cannot:
+`fn entry(line: []u8) -> Bad!Entry`, `fn word(line: []u8) -> ![]u8`.
+
+**The origins of `E!V` are those of `V`. Taking the value out (`try`,
+`catch value`, `catch |e|` and the short catch forms) passes them on, and a
+fallback adds its own. Nothing else changes about how long a view may live.**
+
+- `V` is `[]T` or a record whose view fields are all read-only. A record with
+  a `mut []T` field in an error union is E713: return the record itself.
+- The return rule is that of `V`: every success path and every fallback
+  borrows from read-only slice or `ref` parameters, else E171 for a slice and
+  E713 for a record. An error path borrows nothing.
+- `E!V` is a result or a `let` (the hidden binding of a `catch |e|` is one).
+  While it is live it pins its origins like `V` does: E172 for a slice, E715
+  for a record. It is not a `mut` local (E170), a parameter, a field, an
+  element, a capture or a context field (E120, E713).
+- A call given a view of a temporary returns a view of a temporary, which no
+  binding may hold (E171), also where the union has not been taken apart yet.
+- A `mut` record local is rebound only to a record over the origins it was
+  built with (E245). `origins.py` compares origin sets, so a shadowed name, a
+  `try`, a fallback or a generic `mut T` parameter cannot hide another source.
+- The result of a spawned task has no known origin, so a view in it cannot be
+  bound after `task.join` (E171).
 
 ## Lowering and cost
 
