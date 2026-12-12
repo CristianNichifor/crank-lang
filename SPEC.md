@@ -1850,10 +1850,14 @@ codec = []
 | `extern` | any call into C and any native allocator |
 | `unsafe` | any `unsafe` block |
 
-- A library is a name of `[collections]` and owns the source files below its
-  directory; of nested directories the innermost owns the file. `project` owns
-  every other file. `base:` and `core:` take no line: what they do counts for
-  the code that calls them.
+- A library is a name of `[collections]`. The import decides what it owns:
+  `"codec:bits"` belongs to `codec`, also through a symbolic link, and a module
+  found beside its importer belongs to the library of the importer. `project` owns
+  the entry file and what it imports that way or with `project:`. `base:` and
+  `core:` take no line: what they do counts for the code that calls them.
+- A module without a certain owner is E414: one that two libraries import as
+  theirs, or a file below the directory of one library that is imported as part of
+  another or of `project`.
 - **With the table, every library is limited, `project` included.** A missing line
   is an empty list. Without the table nothing is limited.
 - A library uses everything its reachable code can reach through the functions it
@@ -1894,6 +1898,8 @@ that passes `T` on.
 
 ## Experimental direct-Wasm stages 1–5
 
+- Hard links: two names of one file are two modules, each with the owner that its
+  import gives it.
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
 binary emission without Clang. The default remains the full-language C/Clang
 backend. `--release` only leaves out the trap reports: there is no optimizer to

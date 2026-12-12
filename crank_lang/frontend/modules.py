@@ -144,6 +144,7 @@ def bundled_core(path):
 # Collection roots (docs/reference/collections.md). base: admits only the freestanding
 # modules: those written for it live in base/, the others in core/ until they move.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
+_BUNDLED_FOLDERS = frozenset({BUNDLED_CORE, BUNDLED_CORE.parent / "base"})
 BASE_DIRECTORY_MODULES = frozenset({"atomic", "drop", "iter", "wrapping"})
 BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIRECTORY_MODULES
 
@@ -234,25 +235,63 @@ def named_collections(entry):
     return dict(sorted(roots.items()))
 
 
-def load_permissions(entry, token=None):
-    """The [permissions] table of the nearest crank.toml at or above entry, or None.
-
-    Every build asks, so a program without a table pays a few file tests and no import."""
+def nearest_config(entry):
+    """The crank.toml that governs entry, or None."""
     for folder in Path(entry).absolute().parents:
         config = folder / CONFIG_FILE
-        if config.is_file():
-            raw = config.read_bytes()
-            # A TOML key can spell the name with an escape, so only a file with neither is known to have no table.
-            if b"permissions" not in raw and b"\\" not in raw: return None
-            from crank_lang.frontend.permissions import parse_permissions
-            return parse_permissions(entry, config, raw, token)
+        if config.is_file(): return config
     return None
 
 
-def source_libraries(roots):
-    """Which of the named roots owns a source file, for the reports per library."""
+def load_permissions(entry, token=None):
+    """The [permissions] table of the nearest crank.toml at or above entry, or None.
+
+    Every build asks, so a program without a crank.toml pays a few file tests and no import."""
+    config = nearest_config(entry)
+    if config is None: return None
+    from crank_lang.frontend.permissions import parse_permissions
+    return parse_permissions(entry, config, config.read_bytes(), token)
+
+
+def module_owners(entry, imports, roots):
+    """({source file: library}, [(import token, reason)]) of one program.
+
+    The import decides: a module belongs to the collection that names it, and one
+    found beside its importer to the library of the importer. Its place on disk only
+    contradicts: a module below the root of a library, but imported as something
+    else, has no certain owner, and neither has one that two libraries import as theirs.
+    imports lists (importer, module spelling, file, token) in the order of discovery,
+    so the owner of an importer is known before its imports."""
+    from crank_lang.semantics.host_uses import UNOWNED
+    project = roots[PROJECT_COLLECTION]
+    by_depth = sorted(((root, name) for name, root in roots.items() if name != PROJECT_COLLECTION),
+                      key=lambda item: -len(item[0].parts))
+    def place(path):
+        root, name = next(((root, name) for root, name in by_depth if root in path.parents), (None, None))
+        # A root that is the project directory, or holds it, proves nothing about a file of the project.
+        return None if root is None or project in path.parents and root in (project, *project.parents) else name
+    owners, unclear = {entry: place(entry) or PROJECT_COLLECTION}, []
+    for importer, spelling, path, token in imports:
+        if path.parent in _BUNDLED_FOLDERS: continue
+        library = spelling.split(":", 1)[0] if ":" in spelling else owners.get(importer, UNOWNED)
+        found = place(path)
+        if found is not None and found != library:
+            unclear.append((token, f"{path} is in library {found}, but {spelling} imports it as {library}",
+                            f'Import it as "{found}:...".'))
+            library = UNOWNED
+        elif owners.setdefault(path, library) != library:
+            unclear.append((token, f"{path} is imported both as {owners[path]} and as {library}",
+                            "Import it one way, or give the library a directory of its own."))
+            library = UNOWNED
+        if library == UNOWNED: owners[path] = library
+    return {str(path): library for path, library in owners.items()}, unclear
+
+
+def source_libraries(checker):
+    """Which library owns each source file of a checked program."""
     from crank_lang.semantics.host_uses import Libraries
-    return Libraries(roots, {BUNDLED_CORE, BUNDLED_CORE.parent / "base"})
+    entry, imports = checker.module_imports
+    return Libraries(module_owners(entry, imports, named_collections(entry))[0], _BUNDLED_FOLDERS)
 
 
 def same_package(importer, target):
@@ -388,6 +427,7 @@ class ModuleLoader:
         self._entry = None
         self._named_collections = None
         self.permissions = None
+        self.imports = []  # (importer, module spelling, file, token) of every import of a source file
         # (import token, module spelling, selected names) of legacy core.* imports.
         self.selective_core_imports = []
         # (path, import token or None for the entry) of sources still named .uni.
@@ -644,6 +684,7 @@ class ModuleLoader:
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
                 target = self.resolve_import(path, module_name)
+                self.imports.append((path, module_name, self.real(target), n.token))
                 symbols = self.visit(target, import_token=n.token)
                 if names and not in_core and module_name.startswith("core.") and bundled_core(target):
                     self.selective_core_imports.append((n.token, module_name, names))
@@ -1024,6 +1065,9 @@ class ModuleLoader:
                 DEPRECATION_SINK.collect(self)
         token = self.units[0].token if self.units else Parser("").t
         self.permissions = self.load_permissions(token)
+        if self.permissions is not None:
+            for at, reason, hint in module_owners(self._entry, self.imports, named_collections(self._entry))[1]:
+                raise Fault("E414", f"No library owns this module for certain: {reason}", at, hint)
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
@@ -1036,6 +1080,7 @@ class ModuleLoader:
         checker.source_inputs = dict(self.sources)
         with phase("checking"):
             diagnostics=checker.check()
+        checker.module_imports = self._entry, tuple(self.imports)
         checker.permissions = self.permissions  # set last: checking own fn values replaces the state of the checker
         return checker, diagnostics
     def load(self, path):

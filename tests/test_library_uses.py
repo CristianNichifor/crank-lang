@@ -6,9 +6,9 @@ import sys
 import tempfile
 import unittest
 
-from crank_lang.frontend.modules import named_collections, source_libraries
+from crank_lang.frontend.modules import compile_path, source_libraries
+from crank_lang.ir.ir import lower
 from crank_lang.semantics.host_uses import compute_library_uses, display_chain
-from tools.checks.conformance import checked
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEC = '''
@@ -52,8 +52,10 @@ class LibraryUsesTests(unittest.TestCase):
         (self.root / 'codec/codec.crk').write_text(codec)
         entry = self.root / 'app/main.crk'
         entry.write_text(head + main)
-        ir = checked(entry)
-        libraries = source_libraries(named_collections(entry))
+        _, checker, diagnostics, _ = compile_path(entry)
+        self.assertEqual(diagnostics, [])
+        ir = lower(checker)
+        libraries = source_libraries(checker)
         return {library: {use: display_chain(ir, libraries, chain) for use, (chain, _) in found.items()}
                 for library, found in compute_library_uses(ir, libraries).items()}
 

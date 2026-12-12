@@ -91,16 +91,16 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                                   for name, summary in compute_function_effects(typed).items()},
                 }
                 if Path(name).is_file():
-                    from crank_lang.frontend.modules import named_collections, source_libraries
+                    from crank_lang.frontend.modules import source_libraries
                     from crank_lang.semantics.host_uses import compute_library_uses, display_chain
-                    libraries = source_libraries(named_collections(name))
+                    libraries = source_libraries(checker)
                     report["libraries"] = {
                         library: {use: display_chain(typed, libraries, chain) for use, (chain, _) in found.items()}
                         for library, found in compute_library_uses(typed, libraries).items()}
                     if permissions is not None:
                         from crank_lang.frontend.permissions import refusals
                         refused = report["refused"] = {library: {} for library in report["libraries"]}
-                        for library, use, fault in refusals(typed, permissions):
+                        for library, use, fault in refusals(typed, permissions, libraries):
                             refused[library][use] = fault.diagnostic.hint
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:

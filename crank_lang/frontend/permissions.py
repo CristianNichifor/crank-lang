@@ -58,16 +58,16 @@ def parse_permissions(entry, config, raw, token=None):
     return Permissions(str(config), tuple(sorted(limits)), tuple((name, str(root)) for name, root in roots.items()))
 
 
-def enforce(ir, permissions, *, testing=False):
+def enforce(ir, permissions, libraries, *, testing=False):
     """E410 when the code of a library reaches what its line does not allow."""
-    for _, _, fault in refusals(ir, permissions, testing=testing): raise fault
+    for _, _, fault in refusals(ir, permissions, libraries, testing=testing): raise fault
 
 
-def refusals(ir, permissions, *, testing=False):
+def refusals(ir, permissions, libraries, *, testing=False):
     """(library, use, E410) for every use that the table does not allow."""
-    from crank_lang.frontend.modules import PROJECT_COLLECTION, source_libraries
+    from crank_lang.frontend.modules import PROJECT_COLLECTION
     from crank_lang.semantics.host_uses import UNKNOWN, compute_library_uses, display_chain
-    libraries, limits = source_libraries(dict(permissions.roots)), dict(permissions.limits)
+    limits = dict(permissions.limits)
     for library, uses in compute_library_uses(ir, libraries).items():
         if testing and library == PROJECT_COLLECTION: continue
         allowed = limits.get(library)

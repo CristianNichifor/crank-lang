@@ -7,7 +7,6 @@ report per library can leave them to the code that supplied the argument.
 """
 from collections import deque
 import re
-from pathlib import Path
 
 from crank_lang.frontend.frontend import Node, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
@@ -16,6 +15,8 @@ from crank_lang.semantics.function_effects import _KNOWN_INTRINSICS, _KNOWN_NODE
 NAMES = ("files", "input", "output", "args", "env", "clock", "extern", "unsafe")
 # A builtin or syntax this module has no entry for. No list can allow it.
 UNKNOWN = "unknown"
+# The library of a source file whose owner is not certain. No table can name it, so nothing is allowed to it.
+UNOWNED = "(no library)"
 _KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
 # Every intrinsic that reaches the host has exactly one name here.
 HOST_FUNCTIONS = {
@@ -159,21 +160,14 @@ def library_roots(ir):
 
 
 class Libraries:
-    """Which library owns a source file: the innermost named directory, or the project."""
-    def __init__(self, roots, bundled):
-        self.roots = sorted(((Path(root), name) for name, root in roots.items()), key=lambda item: -len(item[0].parts))
-        self.bundled, self.known = [Path(root) for root in bundled], {}
+    """Which library owns a source file (frontend/modules.module_owners)."""
+    def __init__(self, owners, bundled):
+        self.owners, self.bundled = owners, {str(folder) for folder in bundled}
 
     def owner(self, file):
-        """The library name, or None for base: and core:, whose uses count for the code that calls them."""
-        if file not in self.known:
-            path = Path(file).resolve() if file else None
-            owner = "project"
-            if path is not None:
-                if any(root in path.parents for root in self.bundled): owner = None
-                else: owner = next((name for root, name in self.roots if root in path.parents), "project")
-            self.known[file] = owner
-        return self.known[file]
+        """The library name; None for base: and core:, whose uses count for the code that calls them;
+        UNOWNED, which no table can allow anything, for a file that no import explains."""
+        return self.owners.get(file) or (None if file and file.rpartition("/")[0] in self.bundled else UNOWNED)
 
 
 def readable(name):

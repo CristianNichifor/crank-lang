@@ -42,8 +42,9 @@ because the code that named the function already counts. In this list a call
 through an `own fn` or `ref fn` value also counts as a call of the closures it
 may run. Functions are listed by their lowered names.
 
-`libraries` groups the uses by the library whose directory holds the source: one
-entry per collection of `crank.toml`, and `project` for the rest. `base:` and
+`libraries` groups the uses by the library that owns the source: one entry per
+collection of `crank.toml`, and `project` for the rest. The import decides the
+owner (SPEC.md, "Permissions per library"); `(no library)` marks an unclear one. `base:` and
 `core:` have no entry, because what they do counts for the code that calls them.
 Only code reachable from `main`, an export, a C callback or a test is grouped,
 and tests do not count for `project`. A call made through a parameter counts

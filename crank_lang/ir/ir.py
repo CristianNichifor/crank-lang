@@ -591,7 +591,9 @@ class Lowerer:
         permissions = getattr(self.checker, "permissions", None)
         if permissions is not None:
             from crank_lang.frontend.permissions import enforce
-            with phase("permissions"): enforce(self.ir, permissions, testing=getattr(self.checker, "testing", False))
+            from crank_lang.frontend.modules import source_libraries
+            with phase("permissions"):
+                enforce(self.ir, permissions, source_libraries(self.checker), testing=getattr(self.checker, "testing", False))
         return self.ir
 
 def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
