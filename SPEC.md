@@ -778,9 +778,11 @@ contexts cannot escape through a return. Local views of temporaries or contexts
 are also rejected. A view is stored in a record only as a view field borrowed from a named
 slice or array binding, pinned while the record is live, including view fields of generic
 records (docs/STORED-VIEWS.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
-ordinary view-carrying record: it is a `ref` parameter when its views are read-only, and it is
-stored in no record, enum, array, buffer, view or error union (E713). Views are still rejected in mutable bindings
-(E170), buffer and array elements, enum payloads and error payloads. Analysis
+ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, an enum
+payload and the value of an error union; it is stored in no record, array, buffer or view (E713).
+A view value passed to a call, or a view field of a literal, keeps its storage borrowed while the
+later arguments or fields run (E172). Views are still rejected in mutable bindings
+(E170), buffer and array elements and error payloads. Analysis
 is conservative at whole-binding granularity, including disjoint fields/indices;
 it does not prove that a runtime condition selects only one of several origins.
 
