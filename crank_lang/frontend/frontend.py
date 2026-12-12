@@ -773,7 +773,10 @@ def _evaluate_constant(node, ty, values, evaluate):
     elif kind == "member" and qualified_name(node) in values:
         value = evaluate(qualified_name(node), node)
     elif kind == "prefix" and node.value == "-" and len(node.children) == 1:
-        value = -_evaluate_constant(node.children[0], ty, values, evaluate)
+        operand = node.children[0]
+        # A minus and its literal are one number: the lowest value of a type has no positive counterpart.
+        value = -(operand.value if operand.kind == "literal" and type(operand.value) is int
+                  else _evaluate_constant(operand, ty, values, evaluate))
     elif kind == "binary" and len(node.children) == 2:
         left = _evaluate_constant(node.children[0], ty, values, evaluate)
         right = _evaluate_constant(node.children[1], ty, values, evaluate)

@@ -1,0 +1,17 @@
+// The lowest value of each signed type is a constant, though its positive counterpart is not.
+import "project:limits"
+
+const M: i32 = -2147483648
+const L: i64 = -9223372036854775808
+const NEXT: i32 = M + 1
+const IMPORTED: i32 = limits.LOWEST32 + 1
+const TABLE: [3]i32 = [3]i32 { -2147483648, 0, 2147483647 }
+const WIDE: [2]i64 = [2]i64 { -9223372036854775808, 9223372036854775807 }
+
+fn pick(at: usize) -> i32 { return TABLE[at] }
+
+fn main() {
+    print(M, L, NEXT, limits.LOWEST32, limits.LOWEST64, IMPORTED, pick(0), WIDE[0])
+    assert_eq(M, int.min_value(i32))
+    assert_eq(L, int.min_value(i64))
+}
