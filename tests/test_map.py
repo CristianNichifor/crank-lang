@@ -1,5 +1,5 @@
 """Staged core.map (new/len/contains/get/add/set, rehash) and the unstable Text
-hash (docs/OPERATIONAL-CONTRACT.md section 14). take/update wait for the
+hash (docs/reference/operational-contract.md section 14). take/update wait for the
 replace/swap_remove primitives."""
 import ctypes
 import itertools
@@ -9,11 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from frontend import Fault
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Cell, Interpreter
 from test_utf8 import accepted, scalar_vectors
 import test_direct_wasm as scalar
 
@@ -511,7 +511,7 @@ fn main() -> !void {
             self.assertEqual(got, [{'value': '0'}] * 2, engine)
 
     def test_slice_key_inserts_validate_once(self):
-        from config_arena_counters import counting_interpreter
+        from tools.bench.config_arena_counters import counting_interpreter
         cases = {
             'add': ('core.map.{new,add}', 'mut m = try new(i32, 1)', 'try add(i32, mut m, k, 1)'),
             'set': ('core.map.{new,set}', 'mut m = try new(i32, 1)', 'try set(i32, mut m, k, 1)'),

@@ -3,8 +3,8 @@ import base.drop.{Drop, MustConsume}
 error SaveError { Full = "disk full", Closed }
 
 fn save(n: i32) -> SaveError!void {
-    if n == 0 { fail SaveError.Full() }
-    if n < 0 { fail SaveError.Closed() }
+    if n == 0 { fail SaveError.Full }
+    if n < 0 { fail SaveError.Closed }
 }
 
 fn check(n: i32) -> !void {
@@ -17,7 +17,7 @@ fn last(log: mut i32, n: i32) -> !void {
 
 fn last_typed(log: mut i32, n: i32) -> SaveError!void {
     save(n) catch |e| {
-        if e == SaveError.Closed() { fail e }
+        if e == SaveError.Closed { fail e }
         log += 1
     }
 }
@@ -27,7 +27,7 @@ fn plain(log: mut i32, n: i32) {
 }
 
 fn bytes(n: usize) -> Buffer(u8) {
-    return buffer(u8, n) catch |_| { return bytes(0) }
+    return buffer(u8, n) catch return bytes(0)
 }
 
 fn drain(b: Buffer(u8)) -> i32 { return b.len as i32 }
@@ -43,8 +43,8 @@ type File { data: ByteBuf, fd: i32 }
 impl MustConsume for File {}
 
 fn open(fd: i32) -> File {
-    let data = bytebuf_with_capacity(8) catch |_| { return open(fd) }
-    return File { data: move data, fd: fd }
+    let data = bytebuf_with_capacity(8) catch return open(fd)
+    return File { data: move data, fd }
 }
 
 fn close(file: File) -> i32 {
@@ -116,7 +116,7 @@ test "inside loops and other handlers" {
     mut seen = 0
     for i in -2 as i32..3 {
         save(i) catch |e| {
-            if e == SaveError.Full() { continue }
+            if e == SaveError.Full { continue }
             check(0) catch |_| { seen += 10 }
             seen += 1
         }

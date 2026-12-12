@@ -8,8 +8,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from backend import CBackend, build
-import native_build
+from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.backends.c import native_build
 from tests import test_native_incremental as support
 
 
@@ -30,7 +30,7 @@ class NativeLTOTests(unittest.TestCase):
                 self.assertIn("-flto=" + mode, self.report["command"])
                 self.assertIn("binary", self.report["link"]["linker"])
                 self.execute(22)
-                subprocess.run([sys.executable, "-c", "from backend import native_call; import sys; assert native_call(sys.argv[1],'probe',[])==22",
+                subprocess.run([sys.executable, "-c", "from crank_lang.backends.c.backend import native_call; import sys; assert native_call(sys.argv[1],'probe',[])==22",
                                 str(self.output)], check=True, timeout=10)
                 self.assertEqual(self.compile(optimize=True, native_lto=mode), [])
         self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
@@ -40,7 +40,7 @@ class NativeLTOTests(unittest.TestCase):
         self.execute(22)
 
     def test_lto_flags_do_not_reach_wasm_and_debug_flags_remain(self):
-        with patch("backend.subprocess.run", wraps=subprocess.run) as link:
+        with patch("crank_lang.backends.c.backend.subprocess.run", wraps=subprocess.run) as link:
             self.compile(target="both", native_lto="thin")
         commands = [call.args[0] for call in link.call_args_list]
         wasm = next(command for command in commands if "--target=wasm32" in command)
@@ -55,7 +55,7 @@ class NativeLTOTests(unittest.TestCase):
         digest_file = native_build.digest_file
         def changed_linker(path):
             return "changed-linker-content" if Path(path).resolve() == linker.resolve() else digest_file(path)
-        with patch("native_build.digest_file", side_effect=changed_linker):
+        with patch("crank_lang.backends.c.native_build.digest_file", side_effect=changed_linker):
             self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 4)
             self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
         self.execute(22)
@@ -71,7 +71,7 @@ class NativeLTOTests(unittest.TestCase):
             if "-shared" in command:
                 raise subprocess.CalledProcessError(1, command, stderr="injected LTO link failure")
             return real_run(command, **kwargs)
-        with patch("backend.subprocess.run", side_effect=fail_link):
+        with patch("crank_lang.backends.c.backend.subprocess.run", side_effect=fail_link):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="both", native_lto="thin")
         self.assertEqual(snapshot(), before)
@@ -97,7 +97,7 @@ class NativeLTOTests(unittest.TestCase):
         self.execute(22)
 
     def test_profile_counts_backend_jobs_not_reused(self):
-        from compiler_profile import CompilerProfiler
+        from crank_lang.tooling.compiler_profile import CompilerProfiler
         with CompilerProfiler() as profile:
             self.compile(optimize=True, native_lto="thin")
         self.assertGreater(profile.counters["native_thinlto_backends_compiled"], 0)
@@ -118,7 +118,7 @@ class NativeLTOTests(unittest.TestCase):
             if "-shared" in command:
                 raise subprocess.CalledProcessError(1, command, stderr="injected LTO link failure")
             return real_run(command, **kwargs)
-        with patch("backend.subprocess.run", side_effect=fail_link):
+        with patch("crank_lang.backends.c.backend.subprocess.run", side_effect=fail_link):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="both", optimize=True, native_lto="thin")
         self.assertEqual(native_build.thinlto_cache_entries(self.output), before)
@@ -183,7 +183,7 @@ class NativeLTOTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build(self.checker(), self.output, target=target, native_lto=mode)
         self.assertFalse(self.output.exists())
-        with patch("native_build.shutil.which", return_value=None):
+        with patch("crank_lang.backends.c.native_build.shutil.which", return_value=None):
             with self.assertRaisesRegex(ValueError, "ld.lld"):
                 build(self.checker(), self.output, target="native", native_lto="thin")
         self.assertFalse(self.output.exists())
@@ -276,21 +276,21 @@ class DefaultReleaseLTOTests(unittest.TestCase):
         native_build.release_thinlto_linker.cache_clear()
 
     def test_resolution_rule(self):
-        with patch("native_build.release_thinlto_linker", return_value="/usr/bin/ld.lld"):
+        with patch("crank_lang.backends.c.native_build.release_thinlto_linker", return_value="/usr/bin/ld.lld"):
             resolve = native_build.resolve_native_lto
             self.assertEqual(resolve("auto", optimize=True, target="native"), "thin")
             self.assertEqual(resolve("auto", optimize=True, target="both"), "thin")
             self.assertEqual(resolve("auto", optimize=True, target="wasm"), "none")
             self.assertEqual(resolve("auto", optimize=False, target="native"), "none")
             self.assertEqual(resolve("full", optimize=True, target="native"), "full")
-        with patch("native_build.release_thinlto_linker", return_value=None):
+        with patch("crank_lang.backends.c.native_build.release_thinlto_linker", return_value=None):
             self.assertEqual(native_build.resolve_native_lto("auto", optimize=True, target="native"), "none")
         with self.assertRaises(ValueError):
             native_build.resolve_native_lto("bad", optimize=True, target="native")
 
     def test_detection_runs_once(self):
         native_build.release_thinlto_linker.cache_clear()
-        with patch("native_build.shutil.which", return_value="/usr/bin/ld.lld") as which:
+        with patch("crank_lang.backends.c.native_build.shutil.which", return_value="/usr/bin/ld.lld") as which:
             for _ in range(3):
                 native_build.resolve_native_lto("auto", optimize=True, target="native")
         self.assertEqual(which.call_count, 1)
@@ -304,7 +304,7 @@ class DefaultReleaseLTOTests(unittest.TestCase):
         self.assertEqual(self.compile(optimize=True, native_lto="auto"), [])
 
     def test_auto_release_without_lld_compiles_one_unit(self):
-        with patch("native_build.release_thinlto_linker", return_value=None):
+        with patch("crank_lang.backends.c.native_build.release_thinlto_linker", return_value=None):
             self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 1)
         self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
         self.assertFalse(native_build.thinlto_cache_directory(self.output).exists())

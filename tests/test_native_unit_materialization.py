@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import native_build
+from crank_lang.backends.c import native_build
 
 
 class _Body(str):

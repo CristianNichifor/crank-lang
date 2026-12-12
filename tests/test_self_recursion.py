@@ -8,9 +8,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frontend import Fault
-from ir import lower
-from modules import compile_path
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parent.parent
 HELPERS = """fn spend(n: i32) -> !i32 { if n == 0 { return fail("spent") } return n - 1 }
@@ -127,7 +127,7 @@ class MutualRecursionTests(unittest.TestCase):
                                            cwd=ROOT, capture_output=True, text=True, timeout=120)
                     self.assertEqual(built.returncode, 0, label + built.stdout + built.stderr)
                     ran = (subprocess.run([str(out / "program")], capture_output=True, text=True, timeout=60) if label == "native"
-                           else subprocess.run(["node", "wasm-call.mjs", str(out), "__run"], cwd=ROOT, capture_output=True, text=True, timeout=60))
+                           else subprocess.run(["node", "runtime/js/wasm-call.mjs", str(out), "__run"], cwd=ROOT, capture_output=True, text=True, timeout=60))
                     results[label] = (ran.returncode == 0, ran.stdout.strip() if expected else ran.returncode != 0)
                 if expected: self.assertEqual(set(results.values()), {(True, expected)}, results)
                 else:

@@ -5,12 +5,12 @@ import json
 import unittest
 from unittest.mock import patch
 
-from backend import build, native_call
-from direct_wasm import build as build_direct
-from conformance import checked
-from resource_profile import prepare_freestanding, verify_freestanding_wasm
-from frontend import Fault
-from runtime import Interpreter, RegionData
+from crank_lang.backends.c.backend import build, native_call
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from tools.checks.conformance import checked
+from crank_lang.backends.shared.resource_profile import prepare_freestanding, verify_freestanding_wasm
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Interpreter, RegionData
 import test_arena_domains as helpers
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -80,5 +80,4 @@ fn main() -> !void {
     print("nested", try nested(), "live", live_allocations())
     print("rows", try rows(), "live", live_allocations())
     print("deferred", try deferred())
-    return
 }

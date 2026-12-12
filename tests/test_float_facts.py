@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import unittest
 
-from float_facts import never_negative, record_binding
+from crank_lang.ir.float_facts import never_negative, record_binding
 
 
 F64 = SimpleNamespace(name="f64")

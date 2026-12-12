@@ -3,9 +3,11 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
-from frontend import compile_source
-from closures_escaping import nodes as _nodes
+from crank_lang.frontend import closures_escaping
+from crank_lang.frontend.frontend import compile_source
+from crank_lang.frontend.closures_escaping import nodes as _nodes
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = {
@@ -66,6 +68,19 @@ REJECTS = {
 
 
 class EscapingClosureTests(unittest.TestCase):
+    def test_only_programs_that_name_escaping_closures_are_searched(self):
+        from crank_lang.frontend import frontend
+        plain = 'fn main() { print(1) }'
+        created = ('fn run() -> !i32 { mut space = try arena(256)\n'
+                   'let f = try closure_in(mut space, fn [](x: i32) -> i32 { return x })\nreturn f(1) }')
+        named = 'type Handler { run: own fn(i32) -> i32 }\nfn main() { print(1) }'
+        for source, searched in ((plain, False), (created, True), (named, True)):
+            with self.subTest(source=source), mock.patch.object(frontend, '_ESCAPING_PARSED', [False]), \
+                    mock.patch('crank_lang.frontend.closures_escaping.uses_escaping', wraps=closures_escaping.uses_escaping) as search:
+                *_, diagnostics = compile_source(source)
+                self.assertEqual(diagnostics, [])
+                self.assertEqual(search.called, searched)
+
     def test_four_backends_agree(self):
         for name, expected in EXAMPLES.items():
             for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):

@@ -88,7 +88,7 @@ fn add_entry(summary: mut Summary, found: entry.Entry) -> Failure!void {
 fn add_malformed(summary: mut Summary, line: u64, why: entry.Error) -> mem.Error!void {
     summary.malformed += 1
     if summary.first_malformed.len < REPORTED_LINES {
-        try buffer_push(mut summary.first_malformed, Malformed { line: line, why: why })
+        try buffer_push(mut summary.first_malformed, Malformed { line, why })
     }
     return
 }
@@ -111,7 +111,7 @@ fn summarise(comptime S: Type, source: mut S) -> Failure!Summary where S: lines.
                 try add_line(mut summary, r.chunk[start..end], number)
             }
             lines.Next.TooLong {
-                try add_malformed(mut summary, number, entry.Error.LineTooLong())
+                try add_malformed(mut summary, number, entry.Error.LineTooLong)
             }
             lines.Next.End { break }
         }
@@ -133,7 +133,7 @@ fn ranked(summary: ref Summary) -> mem.Error!Buffer(Rank) {
     mut ranks = try buffer_reserve(Rank, owned_list.len_readonly(summary.services))
     for service in summary.services.storage {
         let slot = ranks.len
-        try buffer_push(mut ranks, Rank { count: service.count, slot: slot })
+        try buffer_push(mut ranks, Rank { count: service.count, slot })
     }
     sort.unstable(Rank, mut ranks)
     return move ranks
@@ -142,16 +142,16 @@ fn ranked(summary: ref Summary) -> mem.Error!Buffer(Rank) {
 // The mean in tenths, rounded half up. There is no mean of nothing.
 fn mean_tenths(total: u64, count: u64) -> u64 { return (total * 10 + count / 2) / count }
 
-fn left(width: usize) -> format.Padding { return format.Padding { width: width, align: format.Align.Left(), fill: SPACE } }
-fn right(width: usize) -> format.Padding { return format.Padding { width: width, align: format.Align.Right(), fill: SPACE } }
+fn left(width: usize) -> format.Padding { return format.Padding { width, align: format.Align.Left, fill: SPACE } }
+fn right(width: usize) -> format.Padding { return format.Padding { width, align: format.Align.Right, fill: SPACE } }
 
 fn heading(row: mut []u8, width: usize) -> format.Error!usize {
     mut out = format.Writer { out: row, used: 0 }
-    try format.padded_text(mut out, view("service"), left(width))
-    try format.padded_text(mut out, view("count"), right(10))
-    try format.padded_text(mut out, view("errors"), right(10))
-    try format.padded_text(mut out, view("mean ms"), right(14))
-    try format.padded_text(mut out, view("max ms"), right(12))
+    try format.padded_text(mut out, "service", left(width))
+    try format.padded_text(mut out, "count", right(10))
+    try format.padded_text(mut out, "errors", right(10))
+    try format.padded_text(mut out, "mean ms", right(14))
+    try format.padded_text(mut out, "max ms", right(12))
     try format.byte(mut out, NEWLINE)
     return out.used
 }
@@ -228,7 +228,7 @@ fn summarise_file(files: ref core_host.Files, path: []u8) -> Failure!Summary {
 fn path_length(arguments: []u8) -> Failure!usize {
     mut at: usize = 0
     while at < arguments.len and arguments[at] != 0 { at += 1 }
-    if at + 1 < arguments.len { return fail(Failure.Usage()) }
+    if at + 1 < arguments.len { fail Failure.Usage }
     return at
 }
 
@@ -247,9 +247,9 @@ fn run(host: mut core_host.Host) -> Failure!void {
 fn main(host: core_host.Host) -> Failure!i32 {
     mut own = move host
     run(mut own) catch |e| {
-        try io.write_stream(own.stderr, view("log_summary: "))
+        try io.write_stream(own.stderr, "log_summary: ")
         try io.write_stream(own.stderr, view(error_message(e)))
-        try io.write_stream(own.stderr, view("\n"))
+        try io.write_stream(own.stderr, "\n")
         return 1
     }
     return 0
@@ -257,10 +257,10 @@ fn main(host: core_host.Host) -> Failure!i32 {
 
 fn total_of_two() -> Failure!void {
     mut summary = try new_summary()
-    try add_line(mut summary, view("2026-12-12T13:37:00Z INFO api 10 ok"), 1)
-    try add_line(mut summary, view("2026-12-12T13:37:00Z ERROR api 21 late"), 2)
-    try add_line(mut summary, view("  "), 3)
-    try add_line(mut summary, view("nonsense"), 4)
+    try add_line(mut summary, "2026-12-12T13:37:00Z INFO api 10 ok", 1)
+    try add_line(mut summary, "2026-12-12T13:37:00Z ERROR api 21 late", 2)
+    try add_line(mut summary, "  ", 3)
+    try add_line(mut summary, "nonsense", 4)
     assert_eq(owned_list.len_readonly(summary.services), 1)
     assert_eq(summary.services.storage[0].total, 31)
     assert_eq(summary.services.storage[0].errors, 1)

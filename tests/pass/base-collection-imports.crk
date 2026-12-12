@@ -19,11 +19,11 @@ impl drop.Drop for Guard {
     fn drop(self: mut Guard) { print(self.id) }
 }
 
-fn read(counter: ref atomic.Cell(u32)) -> u32 { return atomic.load(u32, counter, atomic.Order.relaxed) }
+fn read(counter: ref atomic.Cell(u32)) -> u32 { return atomic.load(counter, atomic.Order.relaxed) }
 
 fn main() {
     mut counter: atomic.Cell(u32) = atomic.cell(u32, 1)
-    print(atomic.wrapping_add(u32, mut counter, 2, atomic.Order.seq_cst))
+    print(atomic.wrapping_add(mut counter, 2, atomic.Order.seq_cst))
     print(read(counter))
     print(wrap.sum(u8, 255, 3))
     let countdown = Countdown { from: 2 }

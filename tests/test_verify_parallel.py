@@ -7,7 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import conformance
+from tools.checks import conformance
 from scripts import ci_verify, verify_parallel
 from scripts.ci_aggregate import SHARD_COUNTS
 

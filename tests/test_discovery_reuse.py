@@ -10,11 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 CLIENT = r'''
 from pathlib import Path
-from semantic_session import SemanticSession
-from benchmark_semantic_session import canonical_ir_sha256
-from frontend import Fault
-from ir import lower
-from modules import compile_path
+from crank_lang.incremental.semantic_session import SemanticSession
+from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 root = Path(__file__).parent
 main = root / 'main.crk'
@@ -23,8 +23,8 @@ builds = 0
 
 def artifacts(ir, tag):
     """Native, Clang Wasm and Direct Wasm artifacts, keyed by relative path."""
-    import backend
-    import direct_wasm
+    from crank_lang.backends.c import backend
+    from crank_lang.backends.direct_wasm import direct_wasm
     import shutil
     # One output path for both builds, so path-dependent bytes agree.
     out = root / 'out'
@@ -113,7 +113,7 @@ class DiscoveryReuseTests(unittest.TestCase):
             script = Path(directory) / 'client.py'
             script.write_text(CLIENT.replace('REUSE', repr(reuse)).replace('BUILD', repr(build)))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return result.stdout

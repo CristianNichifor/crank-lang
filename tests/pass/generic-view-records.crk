@@ -19,7 +19,7 @@ impl(comptime T: Type) Iter for Chunks(T) {
     }
 }
 
-fn chunks(comptime T: Type, data: []T, size: usize) -> Chunks(T) { return Chunks(T) { data: data, size: size } }
+fn chunks(comptime T: Type, data: []T, size: usize) -> Chunks(T) { return Chunks(T) { data, size } }
 
 fn first_chunk(comptime T: Type, c: ref Chunks(T)) -> []T { return c.data[0..c.size] }
 
@@ -42,7 +42,7 @@ fn sum(values: []i32) -> i32 {
 }
 
 fn pair(comptime A: Type, comptime B: Type, left: []A, right: []B) -> Pair(A, B) {
-    return Pair(A, B) { left: left[1..], right: right, skip: 1 }
+    return Pair(A, B) { left: left[1..], right, skip: 1 }
 }
 
 fn pick(comptime A: Type, comptime B: Type, p: ref Pair(A, B)) -> B { return p.right[p.skip] }
@@ -77,7 +77,7 @@ fn main() {
     print(sizes(p))
     let swapped = pair(numbers[0..], bytes[0..])
     print(pick(swapped))
-    mut out = [3]u32 { 0, 0, 0 }
+    mut out = [3]u32 { repeat 0 }
     mut s = sink(mut out[0..], 1)
     push(mut s, 8)
     push(mut s, 9)

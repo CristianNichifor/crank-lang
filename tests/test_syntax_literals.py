@@ -7,9 +7,9 @@ import sys
 import tempfile
 import unittest
 
-from conformance import checked
-from frontend import Fault, byte_literal, compile_source, lex
-from source_formatter import format_source
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault, byte_literal, compile_source, lex
+from crank_lang.tooling.source_formatter import format_source
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = shutil.which("clang") and shutil.which("node")

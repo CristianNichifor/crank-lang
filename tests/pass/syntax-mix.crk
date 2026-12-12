@@ -5,7 +5,7 @@ type Word { text: []u8, level: Level }
 type Cell { mark: u8, level: Level }
 
 fn level_of(word: []u8) -> Refused!Level {
-    if word == "" { return fail(Refused.Empty) }
+    if word == "" { fail Refused.Empty }
     if word == "info" { return Level.Info }
     if word[0] == '#' { return Level.Custom(word[word.len - 1]) }
     let first = word[0]
@@ -26,12 +26,12 @@ fn labelled(level: Level) -> Word { return Word { text: "static", level } }
 
 fn all_printable(bytes: []u8) -> Refused!void {
     for byte in bytes {
-        match byte { ' '..='~' {} _ { return fail(Refused.Odd) } }
+        match byte { ' '..='~' {} _ { fail Refused.Odd } }
     }
 }
 
 fn fill(out: mut []u8, mark: u8) -> !void {
-    if out.len == 0 { return fail("no room") }
+    if out.len == 0 { fail "no room" }
     for mut byte in out { byte = mark }
 }
 
@@ -39,7 +39,7 @@ fn until(limit: u32, rounds: mut u32) -> !void {
     while true {
         rounds += 1
         if rounds == limit { return }
-        if rounds > 100 { return fail("too many") }
+        if rounds > 100 { fail "too many" }
     }
 }
 

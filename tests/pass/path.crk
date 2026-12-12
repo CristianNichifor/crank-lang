@@ -4,14 +4,13 @@ fn check(raw: []u8) -> !void {
     mut space = system_allocator()
     let parsed = try path.parse(mut space, raw)
     assert(path.as_bytes(parsed) == raw)
-    return
 }
-fn escapes() -> !void { return fail("path escapes directory") }
-fn invalid() -> !void { return fail("invalid path segment") }
+fn escapes() -> !void { fail "path escapes directory" }
+fn invalid() -> !void { fail "invalid path segment" }
 
 fn main() -> !void {
     mut space = system_allocator()
-    let file = try path.parse(mut space, view("logs/2026/day.txt"))
+    let file = try path.parse(mut space, "logs/2026/day.txt")
     let names = path.segments(file)
     for name in names { print(name.len, name[0]) }
 
@@ -26,14 +25,13 @@ fn main() -> !void {
     assert(check([2]u8 { 97, 0 }) == invalid())
     assert(check([2]u8 { 97, 255 }) == invalid())
 
-    let directory = try path.parse(mut space, view("logs"))
-    let rest = try path.parse(mut space, view("2026/day.txt"))
+    let directory = try path.parse(mut space, "logs")
+    let rest = try path.parse(mut space, "2026/day.txt")
     let joined = try path.join(mut space, directory, rest)
     assert(path.as_bytes(joined) == path.as_bytes(file))
 
     // A refused path allocates nothing; a full allocator is its own error.
     let before = live_allocations()
-    assert(check(view("a/../b")) == escapes())
+    assert(check("a/../b") == escapes())
     assert_eq(live_allocations(), before)
-    return
 }

@@ -24,5 +24,5 @@ jobs:
       - name: Check tracked .crk files are formatted
         # Syntax-rejection fixtures do not parse and are left as written. The
         # config-arena workload is pinned byte-for-byte by the A/B benchmark
-        # (benchmark_config_arena_ab.py SHARED), so it is formatted on its own.
+        # (tools/bench/benchmark_config_arena_ab.py SHARED), so it is formatted on its own.
         run: git ls-files -z '*.crk' ':!examples/config-arena-report.crk' | xargs -0 python3 crank fmt --check --skip-invalid

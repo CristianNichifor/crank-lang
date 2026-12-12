@@ -1,8 +1,8 @@
 import unittest
 
-from backend_arena import uses_arena
-from frontend import Node, Token, Ty
-from ir import ProgramIR
+from crank_lang.backends.shared.backend_arena import uses_arena
+from crank_lang.frontend.frontend import Node, Token, Ty
+from crank_lang.ir.ir import ProgramIR
 
 
 class BackendFeatureWalkTests(unittest.TestCase):

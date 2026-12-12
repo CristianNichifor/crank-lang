@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from frontend import compile_source
+from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = (ROOT / "tests/pass/const-alias.crk", ROOT / "tests/pass/const-export/main.crk",
@@ -88,7 +88,7 @@ class ConstantAliasTests(unittest.TestCase):
                 out = Path(temp) / label
                 built = run(sys.executable, "crank", "build", *flags, "-o", out, FIXTURE)
                 self.assertEqual(built.returncode, 0, label + built.stdout + built.stderr)
-                ran = run(out / "program") if label == "native" else run("node", "wasm-call.mjs", out, "__run")
+                ran = run(out / "program") if label == "native" else run("node", "runtime/js/wasm-call.mjs", out, "__run")
                 self.assertEqual(ran.returncode, 0, label + ran.stderr)
                 outputs[label] = ran.stdout.strip()
             self.assertEqual(outputs, dict.fromkeys(outputs, expected))

@@ -8,7 +8,7 @@ fn header(named: bool) -> Line {
 }
 
 fn first_or(text: []u8, own: bool) -> Line {
-    if own { return Line { text: text, number: 1 } }
+    if own { return Line { text, number: 1 } }
     return Line { text: "default", number: 2 }
 }
 
@@ -42,7 +42,7 @@ test "rebound to another literal" {
 test "generic field and the long form" {
     let cursor = Cursor(u8) { items: "xyz", at: 1 }
     assert_eq(cursor.items[cursor.at], 'y')
-    let line = Line { text: view("long form"), number: 1 }
+    let line = Line { text: "long form", number: 1 }
     assert_eq(line.text.len, 9)
 }
 

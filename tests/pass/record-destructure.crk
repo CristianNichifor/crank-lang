@@ -10,7 +10,7 @@ type Empty {}
 fn row(id: i32) -> !Row {
     mut cells = try buffer_reserve(u8, 2)
     try buffer_push(mut cells, 1)
-    return Row {cells: move cells, id: id, tags: try buffer(u8, 3)}
+    return Row {cells: move cells, id, tags: try buffer(u8, 3)}
 }
 fn fresh(calls: mut i32) -> Pair {
     calls += 1
@@ -28,7 +28,7 @@ fn unwrap(comptime T: Type, b: Box(T)) -> i32 {
 }
 fn early(stop: bool) -> !i32 {
     let Row {cells: c, id: n, tags: t} = try row(4)
-    if stop { return fail("stop") }
+    if stop { fail "stop" }
     return n + (c.len as i32)
 }
 
@@ -46,9 +46,9 @@ fn main() -> !void {
     assert_eq(live_allocations(), 0)
     let Row {id: only, cells: c1, tags: t1} = try row(2)
     assert_eq(live_allocations(), 0)
-    let boxed = unwrap(Buffer(u8), Box(Buffer(u8)) {item: try buffer(u8, 1), n: 5})
+    let boxed = unwrap(Box(Buffer(u8)) {item: try buffer(u8, 1), n: 5})
     assert_eq(live_allocations(), 0)
-    assert_eq(unwrap(i32, Box(i32) {item: 8, n: 6}), 6)
+    assert_eq(unwrap(Box(i32) {item: 8, n: 6}), 6)
     assert_eq(early(true) catch -1, -1)
     assert_eq(live_allocations(), 0)
     mut i = 0
@@ -68,8 +68,7 @@ fn main() -> !void {
     assert_eq(live_allocations(), 0)
     let Empty {} = Empty {}
     print(x + y + total + only + boxed + seen + (try early(false)))
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "record destructure main succeeds" { assert(main() == succeeded()) }

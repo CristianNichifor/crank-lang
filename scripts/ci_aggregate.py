@@ -129,7 +129,7 @@ def check_inventory(phase, receipt):
             raise ValueError('corpus: duplicate operation inventory')
         if 'shard_index' not in receipt:
             try:
-                from conformance import corpus_inventory
+                from tools.checks.conformance import corpus_inventory
                 checkout_plan = corpus_inventory(ROOT)
                 independent={canonical(value) for value in checkout_plan['operations']}
                 if {canonical(value) for value in expected} != {canonical(value) for value in checkout_plan['tasks']}:
@@ -233,7 +233,7 @@ def validate_shard_unions(phase, receipts):
         if sorted(map(canonical,actual)) != sorted(map(canonical,wanted)):
             raise ValueError('units: shard occurrence union is incomplete or overlapping')
     elif phase == 'corpus':
-        from conformance import corpus_inventory, _partition_corpus_inventory, DIRECT_REQUIRED
+        from tools.checks.conformance import corpus_inventory, _partition_corpus_inventory, DIRECT_REQUIRED
         full=corpus_inventory(ROOT)
         task_union=[]; operation_union=[]; supported=set()
         for receipt in receipts:

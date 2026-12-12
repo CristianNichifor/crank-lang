@@ -12,7 +12,7 @@ fn copy_chunk(offset: usize, source: []u8) -> !Chunk {
         bytes[i] = byte
         i += 1
     }
-    return Chunk { offset: offset, bytes: move bytes }
+    return Chunk { offset, bytes: move bytes }
 }
 
 fn chunk_pair(source: []u8, split: usize) -> !Buffer(Chunk) {
@@ -26,10 +26,7 @@ fn chunk_pair(source: []u8, split: usize) -> !Buffer(Chunk) {
 fn main() -> !void {
     let source = [4]u8 { 11, 12, 21, 22 }
     let chunks = try chunk_pair(source, 2)
-    mut i: usize = 0
-    while i < chunks.len {
+    for i in 0..chunks.len {
         print("offset", chunks[i].offset, "length", chunks[i].bytes.len, "first byte", chunks[i].bytes[0])
-        i += 1
     }
-    return
 }

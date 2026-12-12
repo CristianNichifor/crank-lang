@@ -11,10 +11,10 @@ import subprocess
 import tempfile
 import unittest
 
-from backend import CBackend, build
-from frontend import Fault
-from ir import lower
-from modules import compile_path
+from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
@@ -102,7 +102,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         self.provider.write_text(PROVIDER)
         self.object = self.directory / 'provider.o'
         subprocess.run([CLANG, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fPIC',
-                        '-I', str(ROOT), '-c', str(self.provider), '-o', str(self.object)],
+                        '-I', str(ROOT / 'runtime/c'), '-c', str(self.provider), '-o', str(self.object)],
                        check=True, capture_output=True, text=True)
 
     def compile(self, source):
@@ -134,7 +134,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def sanitize_output(self):
         binary = self.directory / 'sanitized'
         command = [CLANG, '-std=c11', '-O1', '-g', '-Wall', '-Werror',
-                   '-Wno-unused-variable', '-Wno-unused-function', '-I', str(ROOT),
+                   '-Wno-unused-variable', '-Wno-unused-function', '-I', str(ROOT / 'runtime/c'),
                    '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                    str(self.output / 'module.c'), str(self.provider), '-lm', '-o', str(binary)]
         compiled = subprocess.run(command, capture_output=True, text=True)
@@ -414,7 +414,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         # Foreign object identity invalidates the link receipt; generated native
         # units can still reuse their unchanged content-addressed objects.
         self.provider.write_text(PROVIDER + '\nuint64_t fixture_build_marker=1;\n')
-        subprocess.run([CLANG, '-std=c11', '-fPIC', '-I', str(ROOT), '-c', str(self.provider),
+        subprocess.run([CLANG, '-std=c11', '-fPIC', '-I', str(ROOT / 'runtime/c'), '-c', str(self.provider),
                         '-o', str(self.object)], check=True, capture_output=True, text=True)
         self.assemble(source)
         changed = json.loads((self.output / 'module.native.json').read_text())

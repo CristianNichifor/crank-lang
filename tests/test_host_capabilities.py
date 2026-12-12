@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault, compile_source, expression_children
-from modules import compile_path
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault, compile_source, expression_children
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/exit/host-capabilities.crk'
@@ -166,7 +166,7 @@ class HostCapabilityTests(unittest.TestCase):
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
                 subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'wasm', '--wasm-backend', backend,
                                 '-o', folder, FILE_READ], check=True, capture_output=True, timeout=300)
-                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-runtime.mjs').as_uri(),
+                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'files are not available\n')
@@ -232,8 +232,8 @@ class HostCapabilityTests(unittest.TestCase):
     def test_native_units_inline_host_functions(self):
         # core.host functions live in the shared header as static inline, so
         # Clang folds mint and stdio into main instead of calling another unit.
-        from backend import CBackend
-        from ir import lower
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.ir.ir import lower
         _, checker, diagnostics, _ = compile_path(FIXTURE)
         self.assertEqual(diagnostics, [])
         backend = CBackend(lower(checker))

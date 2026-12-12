@@ -1,6 +1,6 @@
 // Slice 1: legacy constructors publish capacity == len; legacy buffers join push/grow.
 type Row { a: u8, b: i32 }
-fn full() -> !void { return fail("buffer full") }
+fn full() -> !void { fail "buffer full" }
 fn sum(values: []u8) -> i32 {
     mut total = 0
     for value in values { total += value as i32 }
@@ -37,8 +37,7 @@ fn main() -> !void {
     assert_eq(copy[2], 0)
     assert_eq(rows[1].b, 2)
     print(sum(view(zero)))
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "storage legacy capacity main succeeds" { assert(main() == succeeded()) }

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import benchmark_config_arena_ab as ab
+from tools.bench import benchmark_config_arena_ab as ab
 
 
 class ScheduleTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class ScheduleTests(unittest.TestCase):
         snapshots = {'baseline': {'sources': {**same, 'core/map.crk': 'a'}},
                      'candidate': {'sources': {**same, 'core/map.crk': 'b', 'new.py': 'c'}}}
         self.assertEqual(ab.changed_sources(snapshots), ['core/map.crk', 'new.py'])
-        snapshots['candidate']['sources']['wasm-runtime.mjs'] = 'y'
+        snapshots['candidate']['sources']['runtime/js/wasm-runtime.mjs'] = 'y'
         with self.assertRaises(AssertionError):
             ab.changed_sources(snapshots)
 
@@ -47,13 +47,13 @@ class ScheduleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             trees = {v: Path(folder) / v for v in ab.VARIANTS}
             for variant, text in zip(ab.VARIANTS, (base, added)):
-                trees[variant].mkdir()
-                (trees[variant] / 'wasm-runtime.mjs').write_text(text)
+                (trees[variant] / 'runtime/js').mkdir(parents=True)
+                (trees[variant] / 'runtime/js/wasm-runtime.mjs').write_text(text)
             same = {name: 'x' for name in ab.SHARED}
             snapshots = {'baseline': {'sources': dict(same)},
-                         'candidate': {'sources': {**same, 'wasm-runtime.mjs': 'y'}}}
-            self.assertEqual(ab.changed_sources(snapshots, trees), ['wasm-runtime.mjs'])
-            (trees['candidate'] / 'wasm-runtime.mjs').write_text(base + 'extra\n')
+                         'candidate': {'sources': {**same, 'runtime/js/wasm-runtime.mjs': 'y'}}}
+            self.assertEqual(ab.changed_sources(snapshots, trees), ['runtime/js/wasm-runtime.mjs'])
+            (trees['candidate'] / 'runtime/js/wasm-runtime.mjs').write_text(base + 'extra\n')
             with self.assertRaises(AssertionError):
                 ab.changed_sources(snapshots, trees)
 
@@ -82,15 +82,15 @@ class ScheduleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             trees = {v: Path(folder) / v for v in ab.VARIANTS}
             for variant, text in zip(ab.VARIANTS, (base, candidate)):
-                trees[variant].mkdir()
-                (trees[variant] / 'wasm-runtime.mjs').write_text(text)
+                (trees[variant] / 'runtime/js').mkdir(parents=True)
+                (trees[variant] / 'runtime/js/wasm-runtime.mjs').write_text(text)
             same = {name: 'x' for name in ab.SHARED}
             snapshots = {'baseline': {'sources': dict(same)},
-                         'candidate': {'sources': {**same, 'wasm-runtime.mjs': 'y'}}}
+                         'candidate': {'sources': {**same, 'runtime/js/wasm-runtime.mjs': 'y'}}}
             with self.assertRaises(AssertionError):
                 ab.changed_sources(snapshots, trees)
             unreached = set()
-            self.assertEqual(ab.changed_sources(snapshots, trees, unreached), ['wasm-runtime.mjs'])
+            self.assertEqual(ab.changed_sources(snapshots, trees, unreached), ['runtime/js/wasm-runtime.mjs'])
             self.assertEqual(unreached, {'env.number'})
 
     @unittest.skipUnless(shutil.which('node'), 'needs node')

@@ -26,7 +26,7 @@ fn class(byte: u8) -> str {
 fn same(comptime T: Type, a: T, b: T) -> bool { return a == b }
 
 fn main() {
-    print(digits(view("2048,")), class('q'), class('Q'), class('\n'), class('\''), class('\\'), class(' '), class('"'))
+    print(digits("2048,"), class('q'), class('Q'), class('\n'), class('\''), class('\\'), class(' '), class('"'))
     let plain = 'a'
     let wide: u32 = 'z'
     let next = 'a' + 1
@@ -48,5 +48,5 @@ test "a byte literal is its number" {
 test "quotes and comment marks inside a byte literal" {
     let marks = [3]u8 {'"', '/', '/'} // '"' is not a string
     assert_eq(marks[1], '/')
-    assert_eq(digits(view("77x")), 77)
+    assert_eq(digits("77x"), 77)
 }

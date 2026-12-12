@@ -11,7 +11,7 @@ export type Account {
 export type Stamp { private serial: u32 }
 
 fn checked_amount(value: i32) -> !i32 {
-    if value < 0 { return fail("negative amount") }
+    if value < 0 { fail "negative amount" }
     return value
 }
 fn bump(value: mut i32, by: i32) { value += by }
@@ -20,7 +20,7 @@ export fn open(owner: i32, initial: i32) -> !Account {
     let amount = try checked_amount(initial)
     mut history = try buffer_reserve(u8, 4)
     try buffer_push(mut history, 1)
-    return Account {owner: owner, balance: amount, history: move history, kind: Kind.Open()}
+    return Account {owner, balance: amount, history: move history, kind: Kind.Open}
 }
 export fn stamp(value: u32) -> Stamp { return Stamp {serial: value} }
 export fn serial(s: Stamp) -> u32 { return s.serial }
@@ -30,7 +30,6 @@ export fn deposit(a: mut Account, amount: i32) -> !void {
     bump(mut a.balance, try checked_amount(amount))
     defer bump(mut a.balance, 0)
     try buffer_push(mut a.history, 2)
-    return
 }
 export fn freeze(a: mut Account, code: i32) {
     match borrow a.kind { Kind.Open {} Kind.Frozen(_) {} }

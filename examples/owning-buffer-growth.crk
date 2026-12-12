@@ -7,7 +7,7 @@ type Row {
 
 fn make_row(id: i32) -> !Row {
     let bytes = try buffer_fill(2, id as u8)
-    return Row { id: id, bytes: move bytes }
+    return Row { id, bytes: move bytes }
 }
 
 fn pop_id(rows: mut Buffer(Row)) -> !i32 {
@@ -15,8 +15,8 @@ fn pop_id(rows: mut Buffer(Row)) -> !i32 {
     return row.id
 }
 
-fn empty() -> !i32 { return fail("buffer empty") }
-fn allocation_failure() -> !void { return fail("allocation failed") }
+fn empty() -> !i32 { fail "buffer empty" }
+fn allocation_failure() -> !void { fail "allocation failed" }
 
 fn main() -> !void {
     mut rows = try buffer_reserve(Row, 1)
@@ -32,5 +32,4 @@ fn main() -> !void {
     assert_eq(pop_id(mut rows) catch -1, 4)
     assert(pop_id(mut rows) == empty())
     assert_eq(live_allocations(), 0)
-    return
 }

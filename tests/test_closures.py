@@ -4,7 +4,7 @@ import subprocess
 import sys
 import unittest
 
-from frontend import compile_source
+from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / 'examples' / 'closures.crk'
@@ -77,7 +77,7 @@ class ClosureTests(unittest.TestCase):
 
     def test_short_form_emits_the_code_of_the_long_one(self):
         import tempfile
-        from source_fixes import compile_text
+        from crank_lang.tooling.source_fixes import compile_text
         head = ('type Pair { x: i32, y: i32 }\n'
                 'fn after(comptime T: Type, f: ref fn(T, ref Pair) -> T, value: T, pairs: []Pair) -> T { return f(value, ref pairs[0]) }\n'
                 'fn before(comptime T: Type, value: T, f: ref fn(T) -> T) -> T { return f(value) }\n'

@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class IncrementalFunctionTests(unittest.TestCase):
     def test_capture_purity_fuses_nested_call_and_leaf_checks(self):
-        from frontend import Node, Token
-        from incremental_functions import _capture_is_pure
+        from crank_lang.frontend.frontend import Node, Token
+        from crank_lang.incremental.incremental_functions import _capture_is_pure
 
         token = Token('identifier', 'x', 0, 1, 1, 1)
         shared = Node('literal', token, attrs={})
@@ -29,8 +29,8 @@ class IncrementalFunctionTests(unittest.TestCase):
         self.assertFalse(_capture_is_pure(root, {'leaf'}))
 
     def test_capture_purity_checks_types_fields_and_tuple_bodies(self):
-        from frontend import Node, Token, Ty
-        from incremental_functions import _capture_is_pure
+        from crank_lang.frontend.frontend import Node, Token, Ty
+        from crank_lang.incremental.incremental_functions import _capture_is_pure
 
         token = Token('identifier', 'x', 0, 1, 1, 1)
         leaf = Node('literal', token, attrs={'resolved': Ty('i32')})
@@ -43,8 +43,8 @@ class IncrementalFunctionTests(unittest.TestCase):
         self.assertFalse(_capture_is_pure(root, set()))
 
     def test_capture_purity_rejects_malformed_executable_collections(self):
-        from frontend import Node, Token
-        from incremental_functions import _capture_is_pure
+        from crank_lang.frontend.frontend import Node, Token
+        from crank_lang.incremental.incremental_functions import _capture_is_pure
 
         token = Token('identifier', 'x', 0, 1, 1, 1)
         self.assertFalse(_capture_is_pure(Node('fn', token, children=[None]), set()))
@@ -60,21 +60,21 @@ class IncrementalFunctionTests(unittest.TestCase):
             script.write_text('from pathlib import Path\n'
                               'root = Path(__file__).parent\n' + textwrap.dedent(body))
             result = subprocess.run([sys.executable, '-I', '-S',
-                                     str(ROOT / 'semantic_session.py'), str(script)],
+                                     str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                                     capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_leaf_edit_reuses_unrelated_snapshot_and_skips_lowering(self):
         self.client('''
-            from incremental_functions import FunctionReuseSession
-            from backend import CBackend
-            from direct_wasm import DirectWasmBackend
-            from benchmark_semantic_session import canonical_ir_sha256
-            from modules import ModuleLoader
-            from ir import lower
-            import ir as lowering
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.ir import ir as lowering
             from unittest.mock import patch
-            from runtime import Interpreter
+            from crank_lang.interpreter.runtime import Interpreter
             helper = root / 'helpers.crk'
             helper.write_text('module helpers\\n'
                 'export fn keep(x:i32)->i32 { let n = x+2 return n }\\n'
@@ -123,8 +123,8 @@ class IncrementalFunctionTests(unittest.TestCase):
 
     def test_invalidated_guard_discards_retained_functions(self):
         self.client('''
-            from incremental_functions import FunctionReuseSession
-            from semantic_session import CompilerDrift
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.incremental.semantic_session import CompilerDrift
             entry = root / 'main.crk'
             entry.write_text('fn main()->i32 { return 1 }')
             session = FunctionReuseSession()
@@ -139,9 +139,9 @@ class IncrementalFunctionTests(unittest.TestCase):
 
     def test_failure_retains_last_success_and_diagnostics_match_fresh(self):
         self.client('''
-            from incremental_functions import FunctionReuseSession
-            from frontend import Fault
-            from modules import ModuleLoader
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.frontend.modules import ModuleLoader
             path = root / 'main.crk'
             good = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
                     'fn main()->i32 { return leaf(2) }')
@@ -170,7 +170,7 @@ class IncrementalFunctionTests(unittest.TestCase):
 
     def test_source_location_edit_invalidates_snapshot_without_changing_binding_ids(self):
         self.client('''
-            from incremental_functions import FunctionReuseSession
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
             path = root / 'main.crk'
             source = 'fn leaf(x:i32)->i32 { let n = x+1 return n }'
             path.write_text(source)

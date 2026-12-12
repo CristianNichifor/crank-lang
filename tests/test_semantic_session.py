@@ -17,12 +17,12 @@ class SemanticSessionTests(unittest.TestCase):
         workload = self.root / 'workload'
         shutil.copytree(ROOT / 'examples/compiler-workload', workload)
         self.client('''
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256
-            from direct_wasm import DirectWasmBackend
-            from frontend import Fault
-            from ir import lower
-            from modules import compile_path
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.ir.ir import lower
+            from crank_lang.frontend.modules import compile_path
             path = root / 'workload/main.crk'
             dependency = root / 'workload/lexer.crk'
             session = SemanticSession(max_entries=4)
@@ -61,24 +61,24 @@ class SemanticSessionTests(unittest.TestCase):
 
     def client(self, body, compiler=ROOT):
         script = self.root / 'client.py'
-        script.write_text('from pathlib import Path\nfrom semantic_session import SemanticSession, CompilerDrift\n'
+        script.write_text('from pathlib import Path\nfrom crank_lang.incremental.semantic_session import SemanticSession, CompilerDrift\n'
                           'root = Path(__file__).parent\n' + textwrap.dedent(body))
-        result = subprocess.run([sys.executable, '-I', '-S', str(compiler / 'semantic_session.py'), str(script)],
+        result = subprocess.run([sys.executable, '-I', '-S', str(compiler / 'crank_lang/incremental/semantic_session.py'), str(script)],
                                 capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def compiler_copy(self):
         compiler = self.root / 'compiler'
-        compiler.mkdir()
-        for path in ROOT.glob('*.py'):
-            shutil.copyfile(path, compiler / path.name)
+        shutil.copytree(ROOT / 'crank_lang', compiler / 'crank_lang', ignore=shutil.ignore_patterns('__pycache__'))
+        for folder in ('base', 'core', 'runtime'):
+            (compiler / folder).symlink_to(ROOT / folder)
         return compiler
 
     def test_hit_skips_all_semantic_passes_and_preserves_owned_graph(self):
         self.client('''
-            from compiler_profile import CompilerProfiler
-            from modules import compile_path
-            from ir import lower
+            from crank_lang.tooling.compiler_profile import CompilerProfiler
+            from crank_lang.frontend.modules import compile_path
+            from crank_lang.ir.ir import lower
             path = root / 'main.crk'
             path.write_text('type Box(comptime T:Type){value:T}\\n'
                             'fn get(comptime T:Type,b:Box(T))->T{return b.value}\\n'
@@ -115,7 +115,7 @@ class SemanticSessionTests(unittest.TestCase):
     def test_miss_takes_one_private_snapshot_and_hit_takes_one_return_copy(self):
         self.client('''
             from unittest.mock import patch
-            from semantic_session import _Snapshot
+            from crank_lang.incremental.semantic_session import _Snapshot
             path = root / 'main.crk'; path.write_text('fn main()->i32{return 7}')
             session = SemanticSession(max_entries=1)
             init, thaw = _Snapshot.__init__, _Snapshot.thaw
@@ -142,9 +142,9 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_original_miss_and_each_hit_own_disjoint_mutable_graphs(self):
         self.client('''
-            from affine import Affine
-            from frontend import Ty
-            from benchmark_semantic_session import canonical_ir_sha256
+            from crank_lang.semantics.affine import Affine
+            from crank_lang.frontend.frontend import Ty
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
             path = root / 'main.crk'
             path.write_text('type Pair {left:i32,right:i32} '
                             'fn main()->i32 {let pair=Pair{left:7,right:9} return pair.left+pair.right}')
@@ -207,9 +207,9 @@ class SemanticSessionTests(unittest.TestCase):
     def test_failed_miss_copy_or_edited_compile_keeps_prior_entry_at_capacity_one(self):
         self.client('''
             from unittest.mock import patch
-            from frontend import Fault
-            from ir import ProgramIR
-            from semantic_session import _Snapshot
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.ir.ir import ProgramIR
+            from crank_lang.incremental.semantic_session import _Snapshot
             path = root / 'main.crk'; source = 'fn main()->i32{return 7}'
             path.write_text(source)
             session = SemanticSession(max_entries=1)
@@ -247,10 +247,10 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_downstream_emission_and_profile_validation_do_not_mutate_snapshot(self):
         self.client('''
-            from backend import CBackend
-            from direct_wasm import DirectWasmBackend
-            from resource_profile import prepare_freestanding
-            from benchmark_semantic_session import canonical_ir_sha256
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+            from crank_lang.backends.shared.resource_profile import prepare_freestanding
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
             path = root / 'main.crk'; path.write_text('fn main()->i32{return 7}')
             session = SemanticSession(max_entries=1)
             first = session.compile(path)
@@ -268,7 +268,7 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_bounded_lru_clear_close_and_successful_only_publication(self):
         self.client('''
-            from frontend import Fault
+            from crank_lang.frontend.frontend import Fault
             session = SemanticSession(max_entries=2)
             paths = [root / (str(i) + '.crk') for i in range(3)]
             for i, p in enumerate(paths): p.write_text('fn main()->i32{return ' + str(i) + '}')
@@ -296,10 +296,10 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_edit_of_an_imported_constant_rechecks_the_dependent_module(self):
         self.client('''
-            from benchmark_semantic_session import canonical_ir_sha256
-            from frontend import Fault
-            from ir import lower
-            from modules import compile_path
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.ir.ir import lower
+            from crank_lang.frontend.modules import compile_path
             session = SemanticSession()
             entry = root / 'main.crk'; library = root / 'lib.crk'
             entry.write_text('import lib.{BASE}\\nconst LIMIT: i32 = BASE * 2\\nfn main()->i32{return LIMIT}')
@@ -324,7 +324,7 @@ class SemanticSessionTests(unittest.TestCase):
     def test_private_edits_and_semantic_lifetime_generic_failures_after_hit(self):
         self.client('''
             import os
-            from frontend import Fault
+            from crank_lang.frontend.frontend import Fault
             session = SemanticSession()
             entry = root / 'main.crk'; library = root / 'lib.crk'
             entry.write_text('import lib.{value}\\nfn main()->i32{return value()}')
@@ -375,13 +375,13 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_ordinary_import_and_preloaded_compiler_are_rejected(self):
         code = ('import sys; sys.path.insert(0, ' + repr(str(ROOT)) + '); '
-                'from semantic_session import SemanticSession, CompilerDrift; '
+                'from crank_lang.incremental.semantic_session import SemanticSession, CompilerDrift; '
                 'SemanticSession()')
         result = subprocess.run([sys.executable, '-I', '-S', '-c', code], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('strict source bootstrap', result.stderr)
-        code = ('import sys, runpy; sys.path.insert(0, ' + repr(str(ROOT)) + '); import frontend; '
-                'sys.argv=[' + repr(str(ROOT / 'semantic_session.py')) + ',"unused.py"]; '
+        code = ('import sys, runpy; sys.path.insert(0, ' + repr(str(ROOT)) + '); from crank_lang.frontend import frontend; '
+                'sys.argv=[' + repr(str(ROOT / 'crank_lang/incremental/semantic_session.py')) + ',"unused.py"]; '
                 'runpy.run_path(sys.argv[0],run_name="__main__")')
         result = subprocess.run([sys.executable, '-I', '-S', '-c', code], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
@@ -389,7 +389,7 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_lazy_import_ignores_timestamp_valid_stale_bytecode(self):
         compiler = self.compiler_copy()
-        path = compiler / 'origins.py'
+        path = compiler / 'crank_lang/semantics/origins.py'
         source = path.read_bytes()
         path.write_bytes(b'raise RuntimeError("stale bytecode")\n#' + b'x' * (len(source) - 36))
         # Match the original byte length exactly, retaining the stale pyc header.
@@ -401,21 +401,21 @@ class SemanticSessionTests(unittest.TestCase):
         self.client('''
             import sys
             session = SemanticSession()
-            assert 'origins' not in sys.modules
+            assert 'crank_lang.semantics.origins' not in sys.modules
             path = root / 'main.crk'; path.write_text('fn main(){}')
             session.compile(path)
-            import origins
+            from crank_lang.semantics import origins
             assert type(origins.__loader__).__name__ == '_PinnedLoader'
         ''', compiler)
 
     def test_compiler_drift_permanently_invalidates_even_after_restore(self):
         compiler = self.compiler_copy()
         self.client('''
-            import semantic_session
+            from crank_lang.incremental import semantic_session
             session = SemanticSession()
             path = root / 'main.crk'; path.write_text('fn main(){}')
             session.compile(path)
-            implementation = Path(semantic_session.__file__).parent / 'ir.py'
+            implementation = Path(semantic_session.__file__).parents[1] / 'ir/ir.py'
             source = implementation.read_bytes()
             implementation.write_bytes(source + b'\\n# drift\\n')
             try:
@@ -433,8 +433,8 @@ class SemanticSessionTests(unittest.TestCase):
     def test_source_change_during_hit_copy_returns_no_stale_result(self):
         self.client('''
             from unittest.mock import patch
-            from semantic_dependencies import DependencyChanged
-            from semantic_session import _Snapshot
+            from crank_lang.incremental.semantic_dependencies import DependencyChanged
+            from crank_lang.incremental.semantic_session import _Snapshot
             session = SemanticSession(reuse_verified_discovery=False)
             path = root / 'main.crk'; source = 'fn main()->i32{return 1}'
             path.write_text(source); session.compile(path)
@@ -455,9 +455,9 @@ class SemanticSessionTests(unittest.TestCase):
     def test_source_change_during_reused_hit_copy_rediscovers(self):
         self.client('''
             from unittest.mock import patch
-            from modules import compile_path
-            from ir import lower
-            from semantic_session import _Snapshot
+            from crank_lang.frontend.modules import compile_path
+            from crank_lang.ir.ir import lower
+            from crank_lang.incremental.semantic_session import _Snapshot
             session = SemanticSession()
             path = root / 'main.crk'
             path.write_text('fn main()->i32{return 1}'); session.compile(path)
@@ -476,8 +476,8 @@ class SemanticSessionTests(unittest.TestCase):
         self.client('''
             import pickle
             from unittest.mock import patch
-            import semantic_session
-            from frontend import Ty
+            from crank_lang.incremental import semantic_session
+            from crank_lang.frontend.frontend import Ty
             path = root / 'main.crk'
             path.write_text('fn main()->i32{let p = 7 return p}')
             for unpicklable in (False, True):
@@ -509,8 +509,8 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_cached_native_source_restrictions_remain_enforced(self):
         self.client('''
-            from frontend import Fault, reject_foreign_features
-            from resource_profile import prepare_freestanding
+            from crank_lang.frontend.frontend import Fault, reject_foreign_features
+            from crank_lang.backends.shared.resource_profile import prepare_freestanding
             session = SemanticSession()
             path = root / 'main.crk'
             path.write_text('extern "C" fn foreign_value(x:i32)->i32; fn main()->i32{unsafe {return foreign_value(1)}}')

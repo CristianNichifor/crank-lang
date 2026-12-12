@@ -5,7 +5,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-import benchmark_semantic_session as bench
+from tools.bench import benchmark_semantic_session as bench
 
 
 def receipt(config, *, measured=False):

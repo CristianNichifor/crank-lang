@@ -4,23 +4,21 @@ import "core:set"
 
 fn list_changes() -> !void {
     mut items = try owned_list.with_capacity(Buffer(u8), 2)
-    try owned_list.push(Buffer(u8), mut items, try buffer_fill(1, 4 as u8))
-    try owned_list.push(Buffer(u8), mut items, try buffer_fill(1, 5 as u8))
-    let old = owned_list.replace(Buffer(u8), mut items, 0, try buffer_fill(1, 9 as u8))
-    let removed = owned_list.swap_remove(Buffer(u8), mut items, 0)
-    let remaining = try owned_list.pop(Buffer(u8), mut items)
+    try owned_list.push(mut items, try buffer_fill(1, 4 as u8))
+    try owned_list.push(mut items, try buffer_fill(1, 5 as u8))
+    let old = owned_list.replace(mut items, 0, try buffer_fill(1, 9 as u8))
+    let removed = owned_list.swap_remove(mut items, 0)
+    let remaining = try owned_list.pop(mut items)
     print("list old", old[0], "removed", removed[0], "remaining", remaining[0])
-    return
 }
 
 fn map_changes() -> !void {
     mut values = try map.new(Buffer(u8), 1)
     let key = [1]u8 {107} // "k"
-    try map.add(Buffer(u8), mut values, key, try buffer_fill(1, 7 as u8))
-    let old = try map.update(Buffer(u8), mut values, key, try buffer_fill(1, 8 as u8))
-    let taken = try map.take(Buffer(u8), mut values, key)
-    print("map old", old[0], "taken", taken[0], "size", map.len(Buffer(u8), mut values))
-    return
+    try map.add(mut values, key, try buffer_fill(1, 7 as u8))
+    let old = try map.update(mut values, key, try buffer_fill(1, 8 as u8))
+    let taken = try map.take(mut values, key)
+    print("map old", old[0], "taken", taken[0], "size", map.len(mut values))
 }
 
 fn set_changes() -> !void {
@@ -30,7 +28,6 @@ fn set_changes() -> !void {
     let removed = set.remove(mut members, key)
     let again = set.remove(mut members, key)
     print("set removed", removed, "again", again, "size", set.size(mut members))
-    return
 }
 
 fn main() -> !void {
@@ -39,5 +36,4 @@ fn main() -> !void {
     try set_changes()
     assert_eq(live_allocations(), 0)
     print("live", live_allocations())
-    return
 }

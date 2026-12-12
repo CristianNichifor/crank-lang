@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from frontend import Fault
-from ir import lower
-from modules import ModuleLoader, ParseCache
-import semantic_dependencies as dependencies
-from semantic_dependencies import capture_manifest, DependencyChanged
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import ModuleLoader, ParseCache
+from crank_lang.incremental import semantic_dependencies as dependencies
+from crank_lang.incremental.semantic_dependencies import capture_manifest, DependencyChanged
 
 
 class DependencyManifestTests(unittest.TestCase):
@@ -110,7 +110,7 @@ class DependencyManifestTests(unittest.TestCase):
             result = lower(checker)
             self.write('core/text.crk', 'export type Text {value:i32}')
             return result
-        with patch('semantic_dependencies.lower', side_effect=mutate):
+        with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate):
             with self.assertRaises(DependencyChanged):
                 self.capture(entry)
 
@@ -125,8 +125,8 @@ class DependencyManifestTests(unittest.TestCase):
                     if replacement == 'directory':
                         shadow.mkdir()
                     return result
-                with patch('semantic_dependencies.lower', side_effect=mutate), \
-                     patch('semantic_dependencies.DependencyManifest', wraps=dependencies.DependencyManifest) as publish:
+                with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate), \
+                     patch('crank_lang.incremental.semantic_dependencies.DependencyManifest', wraps=dependencies.DependencyManifest) as publish:
                     with self.assertRaises(DependencyChanged):
                         self.capture(entry)
                     publish.assert_not_called()
@@ -148,7 +148,7 @@ class DependencyManifestTests(unittest.TestCase):
             result = lower(checker)
             target.write_text('export type Text {value:i32}')
             return result
-        with patch('semantic_dependencies.lower', side_effect=mutate):
+        with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate):
             with self.assertRaises(DependencyChanged):
                 self.capture(entry)
         after = self.capture(entry)
@@ -219,11 +219,11 @@ class DependencyManifestTests(unittest.TestCase):
 
     def test_every_capture_runs_lowering_and_lifetime_checks(self):
         entry = self.write('main.crk', 'fn main(){}')
-        import ownership
-        import origins
-        with patch('semantic_dependencies.lower', wraps=lower) as lowering, \
-             patch('ownership.check_ownership', wraps=ownership.check_ownership) as ownership_check, \
-             patch('origins.analyze_origins', wraps=origins.analyze_origins) as origins_check:
+        from crank_lang.semantics import ownership
+        from crank_lang.semantics import origins
+        with patch('crank_lang.incremental.semantic_dependencies.lower', wraps=lower) as lowering, \
+             patch('crank_lang.semantics.ownership.check_ownership', wraps=ownership.check_ownership) as ownership_check, \
+             patch('crank_lang.semantics.origins.analyze_origins', wraps=origins.analyze_origins) as origins_check:
             self.capture(entry)
             self.capture(entry)
         self.assertEqual((lowering.call_count, ownership_check.call_count, origins_check.call_count), (2, 2, 2))
@@ -249,7 +249,7 @@ class DependencyManifestTests(unittest.TestCase):
             result = lower(checker)
             library.write_text('export fn value()->i32{return 2}')
             return result
-        with patch('semantic_dependencies.lower', side_effect=mutate):
+        with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate):
             with self.assertRaises(DependencyChanged):
                 self.capture(entry)
 
@@ -257,10 +257,10 @@ class DependencyManifestTests(unittest.TestCase):
         entry = self.write('main.crk', 'fn main(){}')
         before = self.capture(entry)
         changed = replace(before.compiler, python_version='different compiler runtime')
-        with patch('semantic_dependencies._compiler_identity', return_value=changed):
+        with patch('crank_lang.incremental.semantic_dependencies._compiler_identity', return_value=changed):
             after = self.capture(entry)
         self.assertNotEqual(before.key, after.key)
-        with patch('semantic_dependencies._compiler_identity', side_effect=[before.compiler, changed]):
+        with patch('crank_lang.incremental.semantic_dependencies._compiler_identity', side_effect=[before.compiler, changed]):
             with self.assertRaises(DependencyChanged):
                 self.capture(entry)
 
@@ -268,7 +268,7 @@ class DependencyManifestTests(unittest.TestCase):
         executable = Path(sys.executable).resolve(strict=True)
         for strict in (True, False):
             with self.subTest(strict=strict), \
-                 patch('semantic_dependencies.sys.executable', str(executable)):
+                 patch('crank_lang.incremental.semantic_dependencies.sys.executable', str(executable)):
                 identity = dependencies._compiler_identity(verify_executable_hash=strict)
         self.assertEqual(identity.executable, str(executable))
         self.assertEqual(identity.executable_sha256,
@@ -278,7 +278,7 @@ class DependencyManifestTests(unittest.TestCase):
         executable = self.root / 'python-image'
         executable.write_bytes(b'a' * 600_000)
         original_stat = executable.stat()
-        with patch('semantic_dependencies.sys.executable', str(executable)):
+        with patch('crank_lang.incremental.semantic_dependencies.sys.executable', str(executable)):
             before = dependencies._compiler_identity(verify_executable_hash=True)
             with executable.open('r+b') as stream:
                 stream.seek(262_144 + 37)
@@ -309,9 +309,9 @@ class DependencyManifestTests(unittest.TestCase):
         if now is None:
             status = Path(executable).resolve().lstat()
             now = max(status.st_mtime_ns, status.st_ctime_ns) + dependencies._SETTLED_NS + 1_000
-        with patch('semantic_dependencies.sys.executable', str(executable)), \
-             patch('semantic_dependencies.time_ns', lambda: now), \
-             patch('semantic_dependencies.file_digest', wraps=dependencies.file_digest) as digest:
+        with patch('crank_lang.incremental.semantic_dependencies.sys.executable', str(executable)), \
+             patch('crank_lang.incremental.semantic_dependencies.time_ns', lambda: now), \
+             patch('crank_lang.incremental.semantic_dependencies.file_digest', wraps=dependencies.file_digest) as digest:
             identity = dependencies._compiler_identity(verify_executable_hash=strict)
         self.assertEqual(identity.executable_sha256, sha256(executable.read_bytes()).hexdigest())
         return identity.executable_sha256, digest.call_count
@@ -396,7 +396,7 @@ class DependencyManifestTests(unittest.TestCase):
 
     def test_compiler_identity_preserves_missing_executable_error(self):
         executable = self.root / 'missing-python'
-        with patch('semantic_dependencies.sys.executable', str(executable)):
+        with patch('crank_lang.incremental.semantic_dependencies.sys.executable', str(executable)):
             with self.assertRaises(FileNotFoundError):
                 dependencies._compiler_identity()
 

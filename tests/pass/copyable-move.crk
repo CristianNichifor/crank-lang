@@ -41,7 +41,7 @@ type Holder { outer: Outer }
 enum Flag { Yes }
 fn flag(value: Flag) -> i32 { match move value { Flag.Yes { return 1 } } }
 test "a complete copyable unit enum can be moved and stays live" {
-    let f = Flag.Yes()
+    let f = Flag.Yes
     assert_eq(flag(move f), 1)
     assert_eq(flag(f), 1)
     let g = move f

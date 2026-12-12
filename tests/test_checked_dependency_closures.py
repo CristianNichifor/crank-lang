@@ -5,10 +5,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import checked_dependencies as dependencies
-from checked_dependencies import checked_function_dependencies
-from ir import lower
-from modules import ModuleLoader
+from crank_lang.incremental import checked_dependencies as dependencies
+from crank_lang.incremental.checked_dependencies import checked_function_dependencies
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import ModuleLoader
 from tests.test_checked_dependency_walk import _reference_nodes
 
 
@@ -104,7 +104,7 @@ class SummaryEquivalenceTests(unittest.TestCase):
         return actual
 
     def test_connected_workload_matches_reference_summaries(self):
-        import benchmark_scalability as scaling
+        from tools.bench import benchmark_scalability as scaling
         with tempfile.TemporaryDirectory() as directory:
             workload = scaling.generate_workload(Path(directory), 'equivalence', lines=600)
             summaries = self.assert_reference_summaries(workload.source)

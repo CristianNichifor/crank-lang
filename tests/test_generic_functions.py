@@ -3,10 +3,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from frontend import Fault, Node, Ty, compile_source
-from ir import lower
-from modules import compile_path
-from runtime import Interpreter
+from crank_lang.frontend.frontend import Fault, Node, Ty, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.interpreter.runtime import Interpreter
 
 
 BOX = 'type Box(comptime U:Type) { value:U }\n'

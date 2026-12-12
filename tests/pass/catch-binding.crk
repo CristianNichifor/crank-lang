@@ -9,15 +9,15 @@ error LoadError { Unreadable = "cannot read" }
 type Pair { left: i32, right: i64 }
 
 fn digit(c: i32) -> ParseError!i32 {
-    if c == 0 { return fail(ParseError.Empty()) }
-    if c < 48 { return fail(ParseError.BadDigit()) }
-    if c > 57 { return fail(ParseError.TooLong()) }
+    if c == 0 { fail ParseError.Empty }
+    if c < 48 { fail ParseError.BadDigit }
+    if c > 57 { fail ParseError.TooLong }
     return c - 48
 }
 
 fn text(c: i32) -> !i32 {
-    if c == 0 { return fail("zero") }
-    if c < 0 { return fail("negative") }
+    if c == 0 { fail "zero" }
+    if c < 0 { fail "negative" }
     return c
 }
 
@@ -29,7 +29,6 @@ fn pair(c: i32) -> ParseError!Pair {
 fn nothing(c: i32) -> ParseError!void {
     let d = try digit(c)
     assert(d >= 0)
-    return
 }
 
 fn rank(e: ParseError) -> i32 {
@@ -53,14 +52,14 @@ fn classify(c: i32) -> i32 {
 
 fn convert(c: i32) -> LoadError!i32 {
     let d = digit(c) catch |e| {
-        if e == ParseError.Empty() { return 100 }
-        return fail(LoadError.Unreadable())
+        if e == ParseError.Empty { return 100 }
+        fail LoadError.Unreadable
     }
     return d + 1
 }
 
 fn reraise(c: i32) -> !i32 {
-    return digit(c) catch |e| { return fail(error_message(e)) }
+    return digit(c) catch |e| { fail error_message(e) }
 }
 
 fn expect_digit(c: i32) -> i32 {
@@ -74,8 +73,7 @@ fn forward(c: i32) -> i32 {
 }
 
 fn var_check(c: i32) -> ParseError!void {
-    if c == 0 { return fail(ParseError.Empty()) }
-    return
+    if c == 0 { fail ParseError.Empty }
 }
 
 fn bump(calls: mut i32, value: i32) -> i32 {
@@ -139,7 +137,7 @@ test "break and continue leave the enclosing loop" {
     while i < 70 {
         i += 1
         let d = digit(i) catch |e| {
-            if e == ParseError.TooLong() { break }
+            if e == ParseError.TooLong { break }
             continue
         }
         total += d
@@ -149,7 +147,7 @@ test "break and continue leave the enclosing loop" {
     mut seen = 0
     let codes = [4]i32 {52, 0, 7, 53}
     for code in codes {
-        seen += digit(code) catch |e| { continue }
+        seen += digit(code) catch continue
         seen += digit(code) catch |e| rank(e)
     }
     assert_eq(seen, 18)
@@ -161,7 +159,7 @@ test "an aggregate payload and an assignment" {
     let q = pair(99) catch |e| Pair { left: rank(e), right: 0 }
     assert_eq(q.left, 3)
     mut kept = p
-    kept = pair(53) catch |e| { return }
+    kept = pair(53) catch return
     assert_eq(kept.left, 5)
     kept.left = digit(0) catch |e| rank(e)
     assert_eq(kept.left, 1)
@@ -172,10 +170,10 @@ test "conditions, scrutinees and nested names" {
 }
 
 test "messages and names" {
-    assert_eq(error_message(ParseError.Empty()), "empty input")
-    assert_eq(error_message(ParseError.BadDigit()), "ParseError.BadDigit")
-    assert_eq(error_name(ParseError.TooLong()), "ParseError.TooLong")
-    let e = LoadError.Unreadable()
+    assert_eq(error_message(ParseError.Empty), "empty input")
+    assert_eq(error_message(ParseError.BadDigit), "ParseError.BadDigit")
+    assert_eq(error_name(ParseError.TooLong), "ParseError.TooLong")
+    let e = LoadError.Unreadable
     assert_eq(error_name(e), "LoadError.Unreadable")
 }
 

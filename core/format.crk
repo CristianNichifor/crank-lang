@@ -36,7 +36,7 @@ export type Padding {
     fill: u8,
 }
 
-fn buffer_full() -> Error!void { return fail(Error.NoRoom) }
+fn buffer_full() -> Error!void { fail Error.NoRoom }
 
 fn room(w: mut Writer) -> usize { return w.out.len - w.used }
 
@@ -44,14 +44,11 @@ export fn byte(w: mut Writer, value: u8) -> Error!void {
     if w.used >= w.out.len { return buffer_full() }
     w.out[w.used] = value
     w.used += 1
-    return
 }
 
 fn fill_bytes(out: mut []u8, value: u8, count: usize) {
-    mut index: usize = 0
-    while index < count {
+    for index in 0..count {
         out[index] = value
-        index += 1
     }
 }
 
@@ -68,7 +65,6 @@ export fn repeat(w: mut Writer, value: u8, count: usize) -> Error!void {
     let at = w.used
     fill_bytes(mut w.out[at..], value, count)
     w.used = at + count
-    return
 }
 
 export fn bytes(w: mut Writer, data: []u8) -> Error!void {
@@ -76,7 +72,6 @@ export fn bytes(w: mut Writer, data: []u8) -> Error!void {
     let at = w.used
     copy_bytes(mut w.out[at..], data)
     w.used = at + data.len
-    return
 }
 
 // A str is UTF-8 by construction and a Text is validated when it is built,
@@ -94,7 +89,6 @@ export fn owned_text(w: mut Writer, value: ref texts.Text) -> Error!void {
 export fn scalar(w: mut Writer, value: u32) -> Error!void {
     let at = w.used
     w.used = at + try format_digits.scalar_utf8(mut w.out, at, value)
-    return
 }
 
 fn put_true(out: mut []u8) {
@@ -123,47 +117,40 @@ export fn boolean(w: mut Writer, value: bool) -> Error!void {
     if 5 > room(mut w) { return buffer_full() }
     put_false(mut w.out[at..])
     w.used = at + 5
-    return
 }
 
 export fn decimal_u64(w: mut Writer, value: u64) -> Error!void {
     let at = w.used
     w.used = at + try format_digits.decimal_u64(mut w.out, at, value)
-    return
 }
 
 export fn decimal_i64(w: mut Writer, value: i64) -> Error!void {
     let at = w.used
     w.used = at + try format_digits.decimal_i64(mut w.out, at, value)
-    return
 }
 
 // Radix 16, 8 and 2 print the bits with no sign and no prefix.
 export fn hex_lower_u64(w: mut Writer, value: u64) -> Error!void {
     let at = w.used
     w.used = at + try format_digits.hex_lower_u64(mut w.out, at, value)
-    return
 }
 
 export fn hex_upper_u64(w: mut Writer, value: u64) -> Error!void {
     let at = w.used
     w.used = at + try format_digits.hex_upper_u64(mut w.out, at, value)
-    return
 }
 
 export fn octal_u64(w: mut Writer, value: u64) -> Error!void {
     let at = w.used
     w.used = at + try format_digits.octal_u64(mut w.out, at, value)
-    return
 }
 
 export fn binary_u64(w: mut Writer, value: u64) -> Error!void {
     let at = w.used
     w.used = at + try format_digits.binary_u64(mut w.out, at, value)
-    return
 }
 
-fn fill_not_ascii() -> Error!void { return fail(Error.FillNotAscii) }
+fn fill_not_ascii() -> Error!void { fail Error.FillNotAscii }
 
 // Unicode scalar values in UTF-8 bytes: every byte that is not a
 // continuation byte (10xxxxxx).
@@ -195,17 +182,16 @@ export fn padded_text(w: mut Writer, data: []u8, padding: Padding) -> Error!void
     copy_bytes(mut w.out[at + before..], data)
     fill_bytes(mut w.out[at + before + data.len..], padding.fill, pad - before)
     w.used = at + pad + data.len
-    return
 }
 
 export fn padded_u64(w: mut Writer, value: u64, padding: Padding) -> Error!void {
-    mut digits = [20]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    mut digits = [20]u8 { repeat 0 }
     let count = try format_digits.decimal_u64(mut digits, 0, value)
     return padded_text(mut w, digits[0..count], padding)
 }
 
 export fn padded_i64(w: mut Writer, value: i64, padding: Padding) -> Error!void {
-    mut digits = [20]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    mut digits = [20]u8 { repeat 0 }
     let count = try format_digits.decimal_i64(mut digits, 0, value)
     return padded_text(mut w, digits[0..count], padding)
 }
@@ -213,7 +199,7 @@ export fn padded_i64(w: mut Writer, value: i64, padding: Padding) -> Error!void 
 // At least digits decimal digits, with leading zeros; a minus sign comes
 // before the zeros and does not count.
 export fn zero_padded_i64(w: mut Writer, value: i64, digits: usize) -> Error!void {
-    mut scratch = [20]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    mut scratch = [20]u8 { repeat 0 }
     let count = try format_digits.decimal_i64(mut scratch, 0, value)
     mut sign: usize = 0
     if value < 0 { sign = 1 }
@@ -226,7 +212,6 @@ export fn zero_padded_i64(w: mut Writer, value: i64, digits: usize) -> Error!voi
     fill_bytes(mut w.out[at + sign..], 48, zeros)
     copy_bytes(mut w.out[at + sign + zeros..], scratch[sign..count])
     w.used = at + zeros + count
-    return
 }
 
 // Appends the accepted bytes to target and empties the scratch. Growth fails
@@ -234,5 +219,4 @@ export fn zero_padded_i64(w: mut Writer, value: i64, digits: usize) -> Error!voi
 export fn drain_to_bytebuf(w: mut Writer, target: mut ByteBuf) -> mem.Error!void {
     try bytebuf.append_slice(mut target, w.out[0..w.used])
     w.used = 0
-    return
 }

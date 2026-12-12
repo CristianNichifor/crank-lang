@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from frontend import Fault
-from ir import lower
-from modules import compile_path
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 SCALAR = {'OWN': 'own fn(i32) -> i32', 'RET': 'i32', 'ARG': '2',
           'LITERAL': 'fn [copy k](x: i32) -> i32 { return x * k }'}

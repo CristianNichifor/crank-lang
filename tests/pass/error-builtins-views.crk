@@ -17,7 +17,7 @@ error Failure {
 // One message: buffer empty.
 fn rest(text: []u8, stack: mut Buffer(u64)) -> Failure![]u8 {
     let at = try buffer_pop(mut stack)
-    if at as usize > text.len { return fail(Failure.Short()) }
+    if at as usize > text.len { fail Failure.Short }
     return text[at as usize..]
 }
 
@@ -43,7 +43,7 @@ fn maybe(text: []u8, stack: mut Buffer(u64)) -> Failure!option.Option([]u8) {
 
 // The bridge to a string.
 fn bridged(text: []u8, stack: mut Buffer(u64)) -> ![]u8 {
-    return rest(text, mut stack) catch |e| { return fail(error_message(e)) }
+    return rest(text, mut stack) catch |e| { fail error_message(e) }
 }
 
 fn show_next(text: []u8, size: usize) {

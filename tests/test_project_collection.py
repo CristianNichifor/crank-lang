@@ -1,12 +1,12 @@
-"""The implicit project: collection root (docs/COLLECTIONS.md, Named roots)."""
+"""The implicit project: collection root (docs/reference/collections.md, Named roots)."""
 import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
-import modules
-from backend import CBackend
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend import modules
+from crank_lang.backends.c.backend import CBackend
 
 LIBRARY = 'pub fn seven() -> i32 { return 7 }\n'
 NESTED = 'import "project:lib/numbers"\npub fn eight() -> i32 { return numbers.seven() + 1 }\n'

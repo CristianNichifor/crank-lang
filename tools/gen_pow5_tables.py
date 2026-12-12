@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 PATH = Path(__file__).resolve().parents[1] / "core" / "pow5.crk"
-C_PATH = Path(__file__).resolve().parents[1] / "c_pow5_tables.h"
+C_PATH = Path(__file__).resolve().parents[1] / "runtime/c/c_pow5_tables.h"
 MASK = (1 << 64) - 1
 
 

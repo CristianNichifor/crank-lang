@@ -3,8 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import benchmark_config_arena as arena
-import config_arena_counters as counters
+from tools.bench import benchmark_config_arena as arena
+from tools.bench import config_arena_counters as counters
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = '''module probe

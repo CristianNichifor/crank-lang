@@ -3,7 +3,7 @@ fn observe(trace: mut i32, data: []u8) {
     assert(live_allocations() == 1)
     record(mut trace, data[0] as i32)
 }
-fn stop() -> !i32 { return fail("expected") }
+fn stop() -> !i32 { fail "expected" }
 fn exits(mode: i32, trace: mut i32) -> !i32 {
     defer record(mut trace, 9)
     mut iteration = 0
@@ -53,7 +53,6 @@ fn make_deferred_clone(trace: mut i32, fail_last: bool) -> !void {
     assert(live_allocations() == 1)
     bytes[0] = 7
     if fail_last { let ignored = try stop() }
-    return
 }
 test "an owner created by a deferred argument transfers at unwind time" {
     mut trace = 0

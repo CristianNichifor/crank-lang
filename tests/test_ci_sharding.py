@@ -2,7 +2,7 @@
 from pathlib import Path
 import unittest
 
-import conformance
+from tools.checks import conformance
 
 
 ROOT = Path(__file__).resolve().parents[1]

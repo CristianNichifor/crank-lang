@@ -1,13 +1,13 @@
-"""Stored views slice 1 (docs/STORED-VIEWS.md): mutable subslices and
+"""Stored views slice 1 (docs/reference/stored-views.md): mutable subslices and
 view-carrying records, compared across the four backends."""
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
-import fuzz_differential as fuzz
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from tools.checks import fuzz_differential as fuzz
 import test_arena_domains as helpers
 
 REJECTS = Path(__file__).parent / 'reject'

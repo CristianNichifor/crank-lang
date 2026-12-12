@@ -2,8 +2,8 @@
 import unittest
 from unittest.mock import patch
 
-import checked_dependencies as dependencies
-from frontend import Node, Ty
+from crank_lang.incremental import checked_dependencies as dependencies
+from crank_lang.frontend.frontend import Node, Ty
 
 
 def _call(callee, **attrs):
@@ -89,8 +89,8 @@ class CheckedDependencyWalkTests(unittest.TestCase):
 
     def test_compiled_programs_match_reference_walks(self):
         from pathlib import Path
-        from ir import lower
-        from modules import ModuleLoader
+        from crank_lang.ir.ir import lower
+        from crank_lang.frontend.modules import ModuleLoader
         root = Path(__file__).resolve().parents[1]
         for name in ('record-buffer.crk', 'storage-collections.crk', 'views.crk'):
             with self.subTest(name=name):

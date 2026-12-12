@@ -41,12 +41,12 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 25
         run: |
-          python benchmark_programs.py validate --output "$RUNNER_TEMP/bench/programs"
-          python benchmark_programs.py measure --output "$RUNNER_TEMP/bench/programs" --samples 5
+          python tools/bench/benchmark_programs.py validate --output "$RUNNER_TEMP/bench/programs"
+          python tools/bench/benchmark_programs.py measure --output "$RUNNER_TEMP/bench/programs" --samples 5
       - name: Config arena
         if: ${{ !cancelled() }}
         timeout-minutes: 12
-        run: python benchmark_config_arena.py measure --output-dir "$RUNNER_TEMP/bench/arena" --samples 3
+        run: python tools/bench/benchmark_config_arena.py measure --output-dir "$RUNNER_TEMP/bench/arena" --samples 3
       - name: Zig build times
         if: ${{ !cancelled() }}
         timeout-minutes: 14

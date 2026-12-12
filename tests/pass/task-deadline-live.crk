@@ -25,5 +25,4 @@ fn main(host: Host) -> !void {
     print(try bounded(time.monotonic(host), 1000000))
     print(try bounded(time.test_clock(), 0))
     print(try unbounded())
-    return
 }

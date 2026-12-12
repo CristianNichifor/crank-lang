@@ -55,7 +55,7 @@ jobs:
         run: bash scripts/ci_bootstrap.sh
       - name: Run differential fuzzer
         run: >-
-          python fuzz_differential.py --seeds "$SEEDS" --jobs 4 $MODE_FLAG
+          python tools/checks/fuzz_differential.py --seeds "$SEEDS" --jobs 4 $MODE_FLAG
           --report outputs/fuzz/${{ matrix.mode }}.json
       - name: Preserve fuzz report
         if: ${{ !cancelled() }}
@@ -100,7 +100,7 @@ jobs:
         run: bash scripts/ci_bootstrap.sh
       - name: Run elision fuzz campaign
         run: >-
-          python fuzz_differential.py --profile elision --seeds "$SEEDS" --jobs 4 $MODE_FLAG
+          python tools/checks/fuzz_differential.py --profile elision --seeds "$SEEDS" --jobs 4 $MODE_FLAG
           --report outputs/fuzz/elision-${{ matrix.mode }}.json
       - name: Preserve elision fuzz report
         if: ${{ !cancelled() }}

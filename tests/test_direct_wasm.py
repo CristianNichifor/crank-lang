@@ -9,10 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frontend import Fault, compile_source
-from ir import lower
-from modules import compile_path
-from runtime import Interpreter
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.interpreter.runtime import Interpreter
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which('node')
@@ -65,7 +65,7 @@ class DirectWasmTests(unittest.TestCase):
         return checker
 
     def generate(self, checker):
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         data, manifest = DirectWasmBackend(checker).generate()
         self.assertIsInstance(data, bytes)
         self.assertEqual(data[:8], b'\x00asm\x01\x00\x00\x00')
@@ -76,7 +76,7 @@ class DirectWasmTests(unittest.TestCase):
             self.skipTest('Node is not installed')
         result = subprocess.run(
             [NODE, '--input-type=module', '-e', RUNNER,
-             (ROOT / 'wasm-runtime.mjs').as_uri(), str(directory), json.dumps(cases)],
+             (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory), json.dumps(cases)],
             capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -90,7 +90,7 @@ class DirectWasmTests(unittest.TestCase):
             return self.execute(directory, cases)
 
     def differential(self, checker, cases):
-        from backend import build
+        from crank_lang.backends.c.backend import build
         direct = self.direct(checker, cases)
         if not CLANG:
             self.skipTest('Clang is not installed for differential execution')
@@ -116,8 +116,8 @@ class DirectWasmTests(unittest.TestCase):
         self.assertEqual(self.generate(checker), self.generate(typed))
 
     def test_manifest_and_build_without_compiler(self):
-        from backend import CBackend
-        from direct_wasm import build
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import build
         checker = self.checked('export fn same(x: u64) -> u64 { return x } fn main() {} '
                                'test "first" { assert(true) } test "second" { assert_eq(1,1) }')
         data, manifest = self.generate(checker)
@@ -136,10 +136,10 @@ class DirectWasmTests(unittest.TestCase):
     def test_nonzero_main_exit_status(self):
         checker = self.checked('fn main() -> i32 { return 6 }')
         self.assertEqual(self.differential(checker, [('__run', [])]), [{'value': '6'}])
-        from direct_wasm import build
+        from crank_lang.backends.direct_wasm.direct_wasm import build
         with tempfile.TemporaryDirectory() as temp:
             build(checker, temp)
-            result = subprocess.run([NODE, str(ROOT / 'wasm-call.mjs'), temp, '__run'],
+            result = subprocess.run([NODE, str(ROOT / 'runtime/js/wasm-call.mjs'), temp, '__run'],
                                     capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 6, result.stderr)
 
@@ -276,7 +276,7 @@ class DirectWasmTests(unittest.TestCase):
         self.assertEqual(outcomes[-2:], [{'value': None}, {'trap': True}])
 
     def test_generic_validation_follows_concrete_ir(self):
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         template = 'fn template(comptime T: Type, x: T) { let a = [0][1048576][1048576]T {} } '
         checker = self.checked(template + 'export fn answer() -> i32 { return 42 }')
         typed = lower(checker)
@@ -327,7 +327,7 @@ class DirectWasmTests(unittest.TestCase):
             'public capability': 'export fn requires_io() using IO {}',
             'capability main': 'fn main() using IO {}',
         }
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         for label, source in sources.items():
             with self.subTest(feature=label):
                 checker = self.checked(source + '\nexport fn answer() -> i32 { return 42 }')

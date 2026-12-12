@@ -7,12 +7,12 @@ import "core:owned_list"
 // Stage status: 1=lexical/UTF-8/bound, 2=syntax, 3=symbol/arithmetic.
 // Successful digest is offset by 4, keeping errors disjoint.
 fn parse_owned(tokens: owned_list.List(Token)) -> !owned_list.List(Node) {
-    return parse(owned_list.as_slice(Token, tokens))
+    return parse(owned_list.as_slice(tokens))
 }
 fn evaluated(nodes: []Node) -> !u64 { return (try evaluate(nodes)) + 4 }
 fn syntax_stage(tokens: owned_list.List(Token)) -> !u64 {
     let nodes = try parse_owned(move tokens)
-    return evaluated(owned_list.as_slice(Node, nodes)) catch 3
+    return evaluated(owned_list.as_slice(nodes)) catch 3
 }
 fn lexical_stage(data: []u8) -> !u64 {
     let tokens = try tokenize(data)
@@ -85,7 +85,6 @@ export fn fixture(which: usize) -> u64 {
 }
 fn append(data: mut Buffer(u8), bytes: []u8) -> !void {
     for byte in bytes { try buffer_push(mut data, byte) }
-    return
 }
 fn name(data: mut Buffer(u8), index: usize) -> !void {
     try buffer_push(mut data, 118)
@@ -93,13 +92,11 @@ fn name(data: mut Buffer(u8), index: usize) -> !void {
     try buffer_push(mut data, 48 + ((index / 100) % 10) as u8)
     try buffer_push(mut data, 48 + ((index / 10) % 10) as u8)
     try buffer_push(mut data, 48 + (index % 10) as u8)
-    return
 }
 fn generated(count: usize) -> !u64 {
-    if count > 512 { return fail("too many declarations") }
+    if count > 512 { fail "too many declarations" }
     mut data = try buffer_reserve(u8, count * 40)
-    mut i: usize = 0
-    while i < count {
+    for i in 0..count {
         try append(mut data, [4]u8 {108, 101, 116, 32})
         try name(mut data, i)
         try append(mut data, [3]u8 {32, 61, 32})
@@ -109,7 +106,6 @@ fn generated(count: usize) -> !u64 {
             try append(mut data, [8]u8 {32, 43, 32, 49, 32, 42, 32, 50})
         }
         try append(mut data, [2]u8 {59, 10})
-        i += 1
     }
     return pipeline(data.view())
 }
@@ -124,21 +120,17 @@ fn stress_input(which: usize) -> !u64 {
     if which == 0 or which == 1 {
         mut length: usize = 65536
         if which == 1 { length += 1 }
-        mut i: usize = 0
-        while i < length { try buffer_push(mut data, 32); i += 1 }
+        for i in 0..length { try buffer_push(mut data, 32); }
     } else if which == 2 {
         // let x = <8192 zeroes>1;
         try append(mut data, [8]u8 {108, 101, 116, 32, 120, 32, 61, 32})
-        mut i: usize = 0
-        while i < 8192 { try buffer_push(mut data, 48); i += 1 }
+        for i in 0..8192 { try buffer_push(mut data, 48); }
         try append(mut data, [2]u8 {49, 59})
     } else {
         // A single flat expression: let x = 1 + 1 * 2 + ... (512 terms).
         try append(mut data, [9]u8 {108, 101, 116, 32, 120, 32, 61, 32, 49})
-        mut i: usize = 1
-        while i < 512 {
+        for i in 1..512 {
             try append(mut data, [8]u8 {32, 43, 32, 49, 32, 42, 32, 50})
-            i += 1
         }
         try buffer_push(mut data, 59)
     }

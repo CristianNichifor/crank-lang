@@ -9,7 +9,7 @@ and operational contract describe implemented behavior; proposals are not promis
 Use Python 3.10 or newer for the compiler and interpreter. Native builds require
 Clang; Clang Wasm builds also require wasm-ld. Node runs the included Wasm host.
 Wasmtime checks use the separately pinned optional Python environment described
-in docs/PORTABILITY.md. Cross-language benchmark ports have additional toolchain
+in docs/guides/portability.md. Cross-language benchmark ports have additional toolchain
 requirements documented beside each benchmark.
 
 From the repository root:
@@ -32,7 +32,7 @@ conformance fixture when it affects execution, cleanup or diagnostics. Include
 all affected backends and ordinary-error paths. Runtime traps do not unwind
 owners or defers; do not write tests that assume recovery after a trap.
 
-See [correctness CI](docs/CI.md) for phase commands, evidence and rerun rules.
+See [correctness CI](docs/guides/ci.md) for phase commands, evidence and rerun rules.
 
 ## Patches
 

@@ -26,5 +26,4 @@ fn main() -> !void {
     print(stack.items[0] + stack.items[1])
     fill_stack(i64, mut stack, 5)
     print(stack.items[1])
-    return
 }

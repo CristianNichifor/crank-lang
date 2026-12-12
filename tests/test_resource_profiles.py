@@ -10,13 +10,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from backend import build as clang_build
-from direct_wasm import build as direct_build
-from frontend import Fault
-from ir import lower
-from modules import compile_path
-import resource_profile
-from resource_profile import check_base_modules, validate_memory_bound
+from crank_lang.backends.c.backend import build as clang_build
+from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.backends.shared import resource_profile
+from crank_lang.backends.shared.resource_profile import check_base_modules, validate_memory_bound
 
 FIXTURES = ROOT / "tests" / "fixtures"
 PROFILES = FIXTURES / "profiles"
@@ -46,7 +46,7 @@ class ResourceProfiles(unittest.TestCase):
                               timeout=180, cwd=ROOT)
 
     def execute(self, backend, out):
-        command = [out / "program"] if backend == "native" else [NODE, ROOT / "wasm-call.mjs", out, "__run"]
+        command = [out / "program"] if backend == "native" else [NODE, ROOT / "runtime/js/wasm-call.mjs", out, "__run"]
         ran = subprocess.run(command, capture_output=True, text=True, timeout=30)
         return ran.returncode, [line for line in ran.stdout.splitlines() if not line.startswith("[")]
 

@@ -5,11 +5,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build, native_call
-from frontend import Fault, compile_source
-from ir import lower
-from runtime import Cell, Interpreter, Result
-from wasm_binary import Module
+from crank_lang.backends.c.backend import build, native_call
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter, Result
+from crank_lang.backends.direct_wasm.wasm_binary import Module
 import test_direct_wasm as scalar
 
 
@@ -164,7 +164,7 @@ class BufferFoundationTests(unittest.TestCase):
                             raise MemoryError('injected record copy failure')
                     return deepcopy(value)
 
-                with patch('runtime.copy.deepcopy', fail_copy):
+                with patch('crank_lang.interpreter.runtime.copy.deepcopy', fail_copy):
                     self.assertEqual(run(n), Result(error='allocation failed'))
                 self.assertEqual((trace.get(), copies, vm.live), (12, at, 0))
                 self.assertEqual(seeds, [{'mark': 41}])
@@ -207,7 +207,7 @@ class BufferFoundationTests(unittest.TestCase):
                 raise MemoryError('injected clone backing copy failure')
             return deepcopy(value)
 
-        with patch('runtime.copy.deepcopy', fail_clone):
+        with patch('crank_lang.interpreter.runtime.copy.deepcopy', fail_clone):
             self.assertEqual(vm.run('probe'), Result(80))
         self.assertEqual(vm.live, 0)
         self.assertEqual(vm.run('probe'), Result(115))

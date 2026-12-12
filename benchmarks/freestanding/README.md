@@ -7,13 +7,13 @@ seed. The Unified module includes a pure `main` for the conformance suite.
 Run the oracle and artifact checks without recording timings:
 
 ```sh
-python benchmark_freestanding.py verify
+python tools/bench/benchmark_freestanding.py verify
 ```
 
 In the measurement window, run against a new output directory:
 
 ```sh
-python benchmark_freestanding.py measure --output-dir outputs/freestanding-local
+python tools/bench/benchmark_freestanding.py measure --output-dir outputs/freestanding-local
 ```
 
 The harness builds the same Unified source for direct freestanding Wasm,

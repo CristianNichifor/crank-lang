@@ -8,13 +8,13 @@ error High {
 }
 
 fn nothing(n: i32) -> Low!void {
-    if n == 1 { return fail(Low.First) }
-    if n == 2 { return fail(Low.Second) }
+    if n == 1 { fail Low.First }
+    if n == 2 { fail Low.Second }
 }
 
 fn narrow(n: i32) -> High!i32 {
     try nothing(n)
-    if n == 3 { return fail(High.Own) }
+    if n == 3 { fail High.Own }
     return 0 - n
 }
 

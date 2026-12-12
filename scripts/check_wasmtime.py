@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Untimed standalone-runtime checks against Wasmtime; see docs/PORTABILITY.md."""
+"""Untimed standalone-runtime checks against Wasmtime; see docs/guides/portability.md."""
 import argparse
 import hashlib
 import importlib.metadata
@@ -273,8 +273,8 @@ def main():
     root, dest = args.compiler_root.resolve(), args.output_dir.resolve()
     if (dest / 'report.json').exists():
         raise SystemExit(f'{dest} already holds evidence; choose a fresh --output-dir')
-    sources = sorted(root.glob('*.py')) + sorted((root / 'core').glob('*.crk')) + sorted(root.glob('c_*runtime*.h'))
-    sources += [root / 'scripts/check_wasmtime.py', root / 'docs/PORTABILITY.md']
+    sources = sorted(root.glob('crank_lang/**/*.py')) + sorted((root / 'core').glob('*.crk')) + sorted(root.glob('runtime/c/c_*runtime*.h'))
+    sources += [root / 'scripts/check_wasmtime.py', root / 'docs/guides/portability.md']
     sources += [root / name for name, _ in GROWABLE] + [root / name for name, _, _ in BOUNDED]
     sources += [root / name for name, _, _ in FOUNDATIONS]
     sources += [root / name for name, _ in READONLY]
@@ -308,7 +308,7 @@ def main():
         proof = None
         if profile == 'freestanding':
             sys.path.insert(0, str(root))
-            from resource_profile import verify_freestanding_wasm
+            from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm
             proof = verify_freestanding_wasm((out / 'module.wasm').read_bytes(), fixed_memory=True)
             if len(guest.memory_limits) != 1 or guest.memory_limits[0][0] != guest.memory_limits[0][1]:
                 raise AssertionError((backend, source, 'fixed memory', guest.memory_limits))

@@ -10,8 +10,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from call_count_sums import call_count_additions, wrap  # noqa: E402
-from frontend import compile_source  # noqa: E402
+from crank_lang.ir.call_count_sums import call_count_additions, wrap  # noqa: E402
+from crank_lang.frontend.frontend import compile_source  # noqa: E402
 
 SOURCE = """module tests.call_count_sums
 
@@ -97,8 +97,8 @@ def checked(source=SOURCE):
 
 class CallCountAnalysisTests(unittest.TestCase):
     def test_interpreter_and_typed_ir_select_the_same_functions(self):
-        from ir import lower
-        from runtime import Interpreter
+        from crank_lang.ir.ir import lower
+        from crank_lang.interpreter.runtime import Interpreter
         checker, diagnostics = checked()
         self.assertFalse(diagnostics)
         interpreter = Interpreter(checker)
@@ -111,7 +111,7 @@ class CallCountAnalysisTests(unittest.TestCase):
         self.assertEqual({name: source[name] for name in typed}, expected)
 
     def test_a_self_call_is_the_resolved_callee_not_its_name(self):
-        from ir import lower
+        from crank_lang.ir.ir import lower
         checker, _ = checked()
         ir = lower(checker)
         fn = ir.functions['count']
@@ -123,8 +123,8 @@ class CallCountAnalysisTests(unittest.TestCase):
     def test_a_local_cannot_shadow_the_counted_function(self):
         # Calls only ever resolve to module functions, and no local may reuse
         # one's name, so the callee of a counted call cannot be rebound.
-        from ir import lower
-        from runtime import Interpreter
+        from crank_lang.ir.ir import lower
+        from crank_lang.interpreter.runtime import Interpreter
         with TemporaryDirectory() as tmp:
             source = Path(tmp, 'shadow.crk')
             source.write_text(SHADOWED)
@@ -179,7 +179,7 @@ class CallCountBackendTests(unittest.TestCase):
                     self.assertIn('= uni_checked_i32_add(', emitted)
 
     def test_direct_wasm_emits_the_counts_unchecked(self):
-        from direct_wasm import build
+        from crank_lang.backends.direct_wasm.direct_wasm import build
         sizes = []
         with TemporaryDirectory() as tmp:
             for name, patch in (('ruled', None), ('checked', frozenset())):
@@ -187,7 +187,7 @@ class CallCountBackendTests(unittest.TestCase):
                 out = Path(tmp, name)
                 if patch is None: build(checker, out)
                 else:
-                    with mock.patch('direct_wasm.module_call_count_additions', return_value=patch):
+                    with mock.patch('crank_lang.backends.direct_wasm.direct_wasm.module_call_count_additions', return_value=patch):
                         build(checker, out)
                 sizes.append((out / 'module.wasm').stat().st_size)
         self.assertLess(sizes[0], sizes[1])

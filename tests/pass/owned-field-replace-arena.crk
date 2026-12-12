@@ -1,22 +1,19 @@
 type Holder { id: i32, bytes: Buffer(u8) }
 fn fill(a: mut Arena, n: usize) -> !Buffer(u8) {
     mut b = try arena_reserve(mut a, u8, n)
-    mut i: usize = 0
-    while i < n { try buffer_push(mut b, 7 as u8) i += 1 }
+    for i in 0..n { try buffer_push(mut b, 7 as u8) }
     return move b
 }
-fn regrow(h: mut Holder, a: mut Arena, n: usize) -> !void { h.bytes = try fill(mut a, n) return }
+fn regrow(h: mut Holder, a: mut Arena, n: usize) -> !void { h.bytes = try fill(mut a, n) }
 fn run() -> !usize {
     mut a = try arena(4096)
     mut h = Holder {id: 1, bytes: try fill(mut a, 2)}
     let start = live_allocations()
     mut total: usize = 0
-    mut i: usize = 0
-    while i < 4 {
+    for i in 0..4 {
         h.bytes = try fill(mut a, i + 3)
         assert_eq(live_allocations(), start)
         total += h.bytes.len
-        i += 1
     }
     h.bytes = try buffer_reserve(u8, 5)
     assert_eq(live_allocations(), start)

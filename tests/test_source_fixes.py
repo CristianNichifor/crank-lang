@@ -8,10 +8,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import source_fixes  # noqa: E402
-from fix_imports import Refusal  # noqa: E402
-from fix_rules import Place  # noqa: E402
-from source_formatter import format_source  # noqa: E402
+from crank_lang.tooling import source_fixes  # noqa: E402
+from crank_lang.tooling.fix_imports import Refusal  # noqa: E402
+from crank_lang.tooling.fix_rules import Place  # noqa: E402
+from crank_lang.tooling.source_formatter import format_source  # noqa: E402
 
 
 class FixCase(unittest.TestCase):

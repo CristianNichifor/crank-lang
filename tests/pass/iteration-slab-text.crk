@@ -29,7 +29,7 @@ fn points() -> !usize {
         if c == 8364 { continue }
         total = total * 3 + (c as usize)
     }
-    let final = last(code_points.CodePoints, cps, 0 as u32)
+    let final = last(cps, 0 as u32)
     return total * 1000 + count * 10000000000 + final as usize
 }
 fn invalid() -> !usize {
@@ -45,5 +45,4 @@ fn main() -> !void {
     print(try points())
     // Invalid UTF-8 fails once, at the line that makes the Text.
     print(invalid() catch 7)
-    return
 }

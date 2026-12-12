@@ -5,8 +5,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from modules import _compile_path_owned  # noqa: E402
-from backend import include_float_formatter  # noqa: E402
+from crank_lang.frontend.modules import _compile_path_owned  # noqa: E402
+from crank_lang.backends.c.backend import include_float_formatter  # noqa: E402
 
 RECORD = "type P { x: f64, n: i32 }\nfn main() -> i32 {\n    print(P { x: 2.5, n: 3 })\n    return 0\n}\n"
 INTEGER = "fn main() -> i32 {\n    print(15)\n    return 0\n}\n"
@@ -46,7 +46,7 @@ class FloatPrintCostTests(unittest.TestCase):
             self.assertEqual(run.stdout, "0.1\n1e+21 5e-324 0.3\n")
 
     def test_formatter_marker_is_removed_without_float_output(self):
-        header = (ROOT / "c_runtime.h").read_text()
+        header = (ROOT / "runtime/c/c_runtime.h").read_text()
         self.assertNotIn("UNI_FLOAT_FORMATTER", include_float_formatter(header, False))
         self.assertIn("UNI_POW5_SPLIT", include_float_formatter(header, True))
 
@@ -62,7 +62,7 @@ class FloatPrintCostTests(unittest.TestCase):
 
     def test_native_ryu_matches_the_python_mirror_on_random_doubles(self):
         import random, struct
-        from float_text import float_text
+        from crank_lang.interpreter.float_text import float_text
         rng = random.Random(20261210)
         values = []
         while len(values) < 300:

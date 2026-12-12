@@ -1,6 +1,6 @@
 // Escaping closures: an own fn value whose environment is charged to an arena.
 fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
-    return try closure_in(mut space, fn [copy k](x: i32) -> i32 {
+    return try closure_in(mut space, fn [copy k](x) {
             return x + k
     })
 }
@@ -24,5 +24,4 @@ fn exercise() -> !i32 {
 
 fn main() -> !void {
     print("result", try exercise())
-    return
 }

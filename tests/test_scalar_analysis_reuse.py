@@ -17,20 +17,20 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
             script.write_text("from pathlib import Path\nroot = Path(__file__).parent\n" +
                               textwrap.dedent(body))
             result = subprocess.run(
-                [sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"), str(script)],
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
                 capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_scalar_skips_are_exact_across_warm_edit_line_move_and_failure(self):
         self.client(r'''
             from unittest.mock import patch
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-            from frontend import Fault
-            from immutable_ir import freeze_functions
-            from incremental_functions import FunctionReuseSession
-            from origins import Origins
-            import ir as lowering
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.ir.immutable_ir import freeze_functions
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.semantics.origins import Origins
+            from crank_lang.ir import ir as lowering
 
             path = root / 'main.crk'
             original = ('fn alpha(x:i32)->i32 { return x+1 }\n'
@@ -124,11 +124,11 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
     def test_generic_recipe_mode_and_mutable_callers_keep_current_origin_checks(self):
         self.client(r'''
             from unittest.mock import patch
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-            from frontend import Fault
-            from incremental_functions import FunctionReuseSession
-            from origins import Origins
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.semantics.origins import Origins
 
             path = root / 'main.crk'
             source = ('fn identity(comptime T:Type,x:T)->T { return x }\n'
@@ -223,12 +223,12 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
     def test_views_owners_and_native_evidence_are_not_scalar_origin_skips(self):
         self.client(r'''
             from unittest.mock import patch
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-            from frontend import Fault, reject_foreign_features
-            from incremental_functions import FunctionReuseSession
-            from origins import Origins
-            import ir as lowering
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from crank_lang.frontend.frontend import Fault, reject_foreign_features
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.semantics.origins import Origins
+            from crank_lang.ir import ir as lowering
 
             path = root / 'main.crk'
             ordinary = ('fn leaf(x:i32)->i32 { return x+1 }\n'

@@ -1,12 +1,12 @@
 type Row { prefix: u8, large: i64, last: u8 }
 fn tick_count(n: usize, reject: bool, trace: mut i32) -> !usize {
     trace = trace * 10 + 1
-    if reject { return fail("count") }
+    if reject { fail "count" }
     return n
 }
 fn make_seed(reject: bool, trace: mut i32) -> !Row {
     trace = trace * 10 + 2
-    if reject { return fail("seed") }
+    if reject { fail "seed" }
     return Row {prefix: 8, large: 991, last: 2}
 }
 fn measured(n: usize, mode: i32, trace: mut i32) -> !usize {
@@ -25,7 +25,7 @@ fn captured_count() -> !usize {
     assert_eq(trace, 1)
     return rows.len
 }
-fn expected(s: str) -> !usize { return fail(s) }
+fn expected(s: str) -> !usize { fail s }
 fn main() {}
 test "count then seed execute once before allocation and propagation preserves their errors" {
     mut trace = 0

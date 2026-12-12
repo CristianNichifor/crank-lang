@@ -1,4 +1,4 @@
-fn allocation_error() -> !void { return fail("allocation failed") }
+fn allocation_error() -> !void { fail "allocation failed" }
 fn work() -> !i32 {
     mut space = try arena(48)
     mut empty = try arena_reserve(mut space, u8, 0)
@@ -30,7 +30,6 @@ fn fail_with_live_child() -> !void {
     try buffer_push(mut bytes, 5 as u8)
     try buffer_grow(mut bytes, 64)
     assert_eq(bytes[0], 5 as u8)
-    return
 }
 export fn probe() -> i32 {
     let answer = work() catch -1

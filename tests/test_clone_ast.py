@@ -5,11 +5,11 @@ import sys
 import unittest
 from unittest.mock import patch
 
-import affine
-import frontend
-import generic_data
-import ir
-from frontend import Node, Token, Ty, clone_ast
+from crank_lang.semantics import affine
+from crank_lang.frontend import frontend
+from crank_lang.frontend import generic_data
+from crank_lang.ir import ir
+from crank_lang.frontend.frontend import Node, Token, Ty, clone_ast
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ('examples/generic-data.crk', 'selfhost/parser-driver.crk',
@@ -65,7 +65,7 @@ class CloneAstTests(unittest.TestCase):
             roots.append(value)
             return clone_ast(value)
 
-        from modules import compile_path
+        from crank_lang.frontend.modules import compile_path
         with patch.object(ir, 'clone_ast', record), patch.object(generic_data, 'clone_ast', record):
             _, checker, diagnostics, _ = compile_path(ROOT / path)
             self.assertEqual(diagnostics, [])
@@ -81,9 +81,9 @@ class CloneAstTests(unittest.TestCase):
                     assert_same_graph(self, clone_ast(root), copy.deepcopy(root), root)
 
     def test_corpus_ir_and_c_match_deepcopy(self):
-        from backend import CBackend
-        from benchmark_semantic_session import canonical_ir_sha256
-        from modules import compile_path
+        from crank_lang.backends.c.backend import CBackend
+        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from crank_lang.frontend.modules import compile_path
         for path in CORPUS:
             with self.subTest(path=path):
                 outputs = []

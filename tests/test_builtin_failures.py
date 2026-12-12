@@ -17,12 +17,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import direct_wasm_io
-import os_host
-from backend import CBackend
-from direct_wasm_memory import MemoryEmitter
-from error_handlers import BUILTIN_FAILURES
-from runtime import Interpreter
+from crank_lang.backends.direct_wasm import direct_wasm_io
+from crank_lang.backends.c import os_host
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
+from crank_lang.frontend.error_handlers import BUILTIN_FAILURES
+from crank_lang.interpreter.runtime import Interpreter
 
 # The method of each backend that turns a call into its result, by the name.
 DISPATCH = {"interpreter": (Interpreter, "call"), "c": (CBackend, "call"), "direct": (MemoryEmitter, "invoke_call")}
@@ -45,7 +45,7 @@ def tree(function):
 @functools.cache
 def c_functions():
     """Each C runtime function with its body: the headers, the provider's too, and os_host."""
-    text = "\n".join([*(path.read_text() for path in sorted(ROOT.glob("*.h"))),
+    text = "\n".join([*(path.read_text() for path in sorted((ROOT / "runtime/c").glob("*.h"))),
                       *(value for value in vars(os_host).values() if isinstance(value, str))])
     bodies = {}
     for name, body in re.findall(r"^[^\n#/ ][^\n;]*?\b(uni_\w+)\([^;{}]*\)\s*\{(.*?)(?:^\}|\}$)", text, re.M | re.S):
@@ -170,7 +170,7 @@ class Reach:
             own = isinstance(callee.value, ast.Name) and callee.value.id == "self"
             target = getattr(self.owner, callee.attr, None) if own and callee.attr not in OPERANDS else None
         else: target = self.value(callee, env, function)
-        if not inspect.isfunction(target) or Path(target.__code__.co_filename).parent != ROOT: return
+        if not inspect.isfunction(target) or ROOT / "crank_lang" not in Path(target.__code__.co_filename).parents: return
         target = inspect.unwrap(target)
         try: arguments = inspect.signature(target).bind(*([None] if isinstance(callee, ast.Attribute) else []), *node.args,
                                                         **{keyword.arg: keyword.value for keyword in node.keywords if keyword.arg})

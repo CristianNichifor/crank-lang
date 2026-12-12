@@ -56,9 +56,9 @@ fn has_shape(text: []u8, shape: []u8) -> bool {
 }
 
 fn is_error(level: []u8) -> Error!bool {
-    if level == view("ERROR") { return true }
-    if level == view("INFO") or level == view("WARN") or level == view("DEBUG") { return false }
-    return fail(Error.BadLevel())
+    if level == "ERROR" { return true }
+    if level == "INFO" or level == "WARN" or level == "DEBUG" { return false }
+    fail Error.BadLevel
 }
 
 fn is_name(text: []u8) -> bool {
@@ -70,17 +70,17 @@ fn is_name(text: []u8) -> bool {
 pub fn parse_line(line: []u8) -> Error!Entry {
     let time = skip_blanks(line, 0)
     let time_end = field_end(line, time)
-    if !has_shape(line[time..time_end], view("0000-00-00T00:00:00Z")) { return fail(Error.BadTime()) }
+    if !has_shape(line[time..time_end], "0000-00-00T00:00:00Z") { fail Error.BadTime }
     let level = skip_blanks(line, time_end)
     let level_end = field_end(line, level)
     let failed = try is_error(line[level..level_end])
     let service = skip_blanks(line, level_end)
     let service_end = field_end(line, service)
-    if !is_name(line[service..service_end]) { return fail(Error.BadService()) }
+    if !is_name(line[service..service_end]) { fail Error.BadService }
     let duration = skip_blanks(line, service_end)
     let duration_end = field_end(line, duration)
-    if duration == duration_end { return fail(Error.NoDuration()) }
+    if duration == duration_end { fail Error.NoDuration }
     let millis = try parse.value(u32, line[duration..duration_end])
-    if skip_blanks(line, duration_end) == line.len { return fail(Error.NoMessage()) }
-    return Entry { service: line[service..service_end], failed: failed, millis: millis }
+    if skip_blanks(line, duration_end) == line.len { fail Error.NoMessage }
+    return Entry { service: line[service..service_end], failed, millis }
 }

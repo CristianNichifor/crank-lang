@@ -65,7 +65,7 @@ fn either(line: []u8, other: []u8) -> Bad!Entry {
 fn plain(line: []u8) -> ![]u8 {
     return word(line) catch |e| {
         match e {
-            Bad.Short { return fail("short") }
+            Bad.Short { fail "short" }
             Bad.NoSpace { return line }
         }
     }
@@ -145,9 +145,9 @@ test "a held result keeps its views" {
 
 test "generic view records" {
     let words = [3]u64 { 10, 20, 30 }
-    let last = tail(u64, words[0..], 1) catch return
+    let last = tail(words[0..], 1) catch return
     assert_eq(last.items[1], 30)
-    let none = tail(u64, words[0..], 4) catch Window(u64) { items: words[0..], start: 9 }
+    let none = tail(words[0..], 4) catch Window(u64) { items: words[0..], start: 9 }
     assert_eq(none.start, 9)
     assert_eq(none.items.len, 3)
 }

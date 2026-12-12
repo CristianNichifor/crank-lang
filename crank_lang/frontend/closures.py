@@ -1,0 +1,471 @@
+"""Closure literals, slice 1 (docs/design/closures-design.md).
+
+A literal passed to a `ref fn` parameter specialises the callee per literal:
+the literal's body becomes an ordinary function whose leading parameters are
+the captures, the callee is cloned with the `ref fn` parameter replaced by
+those captures, and every `f(x)` in the clone becomes a direct call. The
+environment is therefore the call's own arguments: no allocation, no
+indirect call, and every backend sees only plain functions.
+"""
+import re
+
+from crank_lang.frontend.frontend import (FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, is_function_type,
+                      type_operand)
+
+CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
+
+
+def is_ref_fn_param(param):
+    return bool(param.attrs.get("readonly")) and is_function_type(param.attrs["type"])
+
+
+def _generic_closure_host(fn, templates):
+    """A generic function whose body passes a literal on or calls a template:
+    it is copied per concrete type like a template, so the literal is lifted
+    and the template specialised with real types."""
+    params = fn.attrs["params"]
+    return (any(p.attrs["comptime"] for p in params)
+            and all(p.attrs["type"] == Ty("Type") for p in params if p.attrs["comptime"])
+            and any(node.kind == "closure" or (node.kind == "call" and node.children[0].kind == "name"
+                                               and node.children[0].value in templates)
+                    for node in _nodes(fn.children)))
+
+
+def collect_templates(checker):
+    """Pristine copies of every function with a `ref fn` parameter, and of
+    generic functions that pass a closure literal on."""
+    checker.closure_templates = {}
+    checker.closure_count = 0
+    functions = [n for n in checker.program.children if n.kind == "fn" and not n.attrs.get("foreign")]
+    templates = {n.value for n in functions if any(is_ref_fn_param(p) for p in n.attrs["params"])}
+    grown = True
+    while grown:
+        hosts = {n.value for n in functions if n.value not in templates and _generic_closure_host(n, templates)}
+        grown = bool(hosts)
+        templates |= hosts
+    for n in functions:
+        if n.value in templates:
+            checker.closure_templates[n.value] = clone_ast(n)
+
+
+def must_check(checker, fn):
+    """Bodies that create or call specialisations are never reused: checking
+    them is what emits the specialised functions."""
+    templates = getattr(checker, "closure_templates", None)
+    if not templates:
+        return False
+    return any(node.kind == "closure" or (node.kind == "call" and node.children[0].kind == "name"
+                                          and node.children[0].value in templates)
+               for node in _nodes(fn.children))
+
+
+def drop_templates(checker):
+    """Templates are checked once and then only their specialisations remain."""
+    templates = getattr(checker, "closure_templates", None)
+    if not templates:
+        return
+    checker.program.children = [n for n in checker.program.children
+                                if not (n.kind == "fn" and n.value in templates)]
+    for name in templates:
+        checker.functions.pop(name, None)
+
+
+def _nodes(roots):
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node):
+            continue
+        yield node
+        stack.extend(node.children)
+        stack.extend(node.attrs.get("fields", {}).values())
+        for value in node.attrs.values():
+            if isinstance(value, Node): stack.append(value)
+            elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
+
+
+def bound_names(body):
+    """Every name a literal's body binds: locals, loop variables, pattern fields and match payloads."""
+    names = set()
+    for node in _nodes(body):
+        if node.kind in {"bind", "for"} and isinstance(node.value, str): names.add(node.value)
+        pattern = node.attrs.get("pattern") if node.kind in {"destructure", "arm"} else None
+        if isinstance(pattern, dict): names |= {field.value for field in pattern.values()}
+        if node.kind == "arm" and node.attrs.get("payload_name"): names.add(node.attrs["payload_name"])
+    return names
+
+
+def _free_names(roots):
+    """Names a body reads; a nested literal contributes only its captures,
+    since its own parameters and locals are checked when it is lifted."""
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node):
+            continue
+        if node.kind == "closure":
+            yield from node.attrs["captures"]
+            continue
+        if node.kind == "name":
+            yield node
+        stack.extend(node.children)
+        stack.extend(node.attrs.get("fields", {}).values())
+        for value in node.attrs.values():
+            if isinstance(value, Node): stack.append(value)
+            elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
+
+
+def _in_scope(checker, name):
+    return any(name in scope for scope in checker.scopes)
+
+
+def _by_address(mode, ty):
+    """A ref capture of a scalar passes its value: the borrow already forbids
+    any write to the place while the call runs, so the copy cannot go stale."""
+    return mode == "ref" and not (ty.elem is None and ty.name in FUNCTION_VALUE_SCALARS)
+
+
+def _param(token, name, ty, readonly, mutable=False):
+    attrs = {"type": ty, "mutable": mutable, "comptime": False}
+    if readonly: attrs["readonly"] = True
+    return Node("param", token, name, attrs=attrs)
+
+
+def _argument(token, name, mutable):
+    """A capture forwarded as an argument; a mut capture is an explicit mut borrow.
+
+    The mark keeps every capture a borrow for the overlap rule, also one that
+    _by_address passes as a value: the callee must not write the place."""
+    value = Node("name", token, name, attrs={"capture": True})
+    return Node("prefix", token, "mut", [value]) if mutable else value
+
+
+def _lift(checker, literal, want, number):
+    """Check one literal against `want` and lift its body to a function."""
+    seen, captures = set(), []
+    for capture in literal.attrs["captures"]:
+        mode = capture.attrs["mode"]
+        if capture.value in seen:
+            checker.fail("E235", f"Duplicate capture {capture.value}", capture)
+        seen.add(capture.value)
+        if not _in_scope(checker, capture.value):
+            checker.fail("E235", f"Capture {capture.value} is not a local of the enclosing function", capture,
+                         "Only enclosing locals and parameters can be captured.")
+        if mode == "move":
+            checker.fail("E232", "Capture mode move is not available yet", capture,
+                         "Non-escaping closures capture with ref, copy or mut.")
+        ty = checker.lookup(capture.value, capture).ty
+        if mode == "copy" and checker.owns_value(ty):
+            checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture, "Capture it with ref.")
+        captures.append((capture, ty))
+    complete(literal, want)
+    params = literal.attrs["params"]
+    if (len(params) != len(want.args) or any(p.attrs["type"] != a for p, a in zip(params, want.args))
+            or literal.attrs["return"] != want.elem):
+        checker.fail("E234", f"Closure does not match {want}", literal)
+    if checker.index_sink is not None: checker.index_sink.closure(literal)
+    for p in params:
+        if p.value in seen:
+            checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)
+    declared = seen | {p.value for p in params}
+    body = literal.children
+    declared |= bound_names(body)
+    for n in _free_names(body):
+        if n.value not in declared and _in_scope(checker, n.value):
+            checker.fail("E229", f"Closure uses {n.value} without capturing it", n, capture_hint(literal, n.value))
+    name = f"closure{number}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
+    lifted = Node("fn", literal.token, name, body,
+                  {"params": [_param(c.token, c.value, ty, _by_address(c.attrs["mode"], ty), c.attrs["mode"] == "mut") for c, ty in captures]
+                             + [_param(p.token, p.value, p.attrs["type"], False) for p in params],
+                   "return": literal.attrs["return"], "using": None, "constraints": [], "closure": True})
+    return lifted, captures
+
+
+def untyped(literal):
+    """Whether a literal leaves out the types of its parameters."""
+    return any(p.attrs["type"] is None for p in literal.attrs["params"])
+
+
+def complete(literal, want):
+    """Write what a literal leaves out: the parameter types and result of `want`.
+
+    From here on the short form and the long one are the same tree."""
+    params = literal.attrs["params"]
+    if len(params) == len(want.args):
+        for p, ty in zip(params, want.args):
+            if p.attrs["type"] is None: p.attrs["type"] = ty
+    if literal.attrs["return"] is None: literal.attrs["return"] = want.elem
+
+
+def capture_hint(literal, name):
+    """Where a missing capture goes, shown on the head of the literal itself."""
+    captures = ", ".join([f"{c.attrs['mode']} {c.value}" for c in literal.attrs["captures"]] + [f"copy {name}"])
+    params = ", ".join(p.value for p in literal.attrs["params"])
+    return f"Add it to the capture list, e.g. [copy {name}]: fn [{captures}]({params}) {{ ... }}."
+
+
+def _forwarding_literal(token, target, names, want):
+    """`g(xs, f)` inside a specialisation: f becomes a literal that calls its
+    target with the same captures, so g is specialised in turn."""
+    params = [Node("param", token, f"arg{i}", attrs={"type": ty, "mutable": False, "comptime": False})
+              for i, ty in enumerate(want.args)]
+    call = Node("call", token, children=[Node("name", token, target),
+                                         *(_argument(token, name, mode == "mut") for name, mode in names),
+                                         *(Node("name", token, p.value) for p in params)])
+    body = [Node("expr", token, children=[call]) if want.elem == VOID else Node("return", token, children=[call])]
+    captures = [Node("capture", token, name, attrs={"mode": mode}) for name, mode in names]
+    return Node("closure", token, None, body, {"captures": captures, "params": params, "return": want.elem,
+                                               "forwarded": (target, names, want)})
+
+
+def _check_in_template(checker, template, n):
+    """A call inside a template body: only checked, since the template itself
+    is never emitted; its specialisations are checked again with real targets."""
+    mapping = _type_arguments(checker, template, n.children[1:])
+    for p, arg in zip(template.attrs["params"], n.children[1:]):
+        if p.attrs["comptime"]:
+            continue
+        want = checker.substitute(p.attrs["type"], mapping) if mapping else p.attrs["type"]
+        if is_ref_fn_param(p):
+            if arg.kind == "closure":
+                _lift(checker, arg, want, 0)
+            elif arg.kind == "name" and _in_scope(checker, arg.value):
+                got = checker.lookup(arg.value, arg).ty
+                if got != want:
+                    checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
+            elif arg.kind == "name" and arg.value in checker.functions:
+                got = checker.function_value(Node("name", arg.token, arg.value))
+                # Against abstract type parameters a named function is checked
+                # per concrete copy, where the types are known.
+                if got != want and not _mentions(want, checker.generics):
+                    checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
+            else:
+                checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
+            continue
+        actual = arg.children[0] if arg.kind == "prefix" and arg.value == "mut" else arg
+        checker.expect_type(want, checker.expr(actual), actual)
+    return checker.substitute(template.attrs["return"], mapping) if mapping else template.attrs["return"]
+
+
+_TYPE_KEYS = ("type", "resolved", "return", "enum_type", "instance_type", "key_policy_type")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+def display(checker, message):
+    """Speak of a specialised copy by the user's function name: `each__closure3`
+    reads as `each`, a lifted literal as `closure in main`."""
+    names = getattr(checker, "display_names", None)
+    if not names:
+        return message
+    return _IDENTIFIER.sub(lambda m: names.get(m.group(0), m.group(0)), message)
+
+
+def report(checker, diagnostic):
+    """Record a body diagnostic under user names; a specialised copy repeats
+    its template's mistakes at the same place, which is reported once."""
+    if getattr(checker, "display_names", None):
+        diagnostic = type(diagnostic)(diagnostic.code, display(checker, diagnostic.message),
+                                      diagnostic.token, display(checker, diagnostic.hint))
+        where = (diagnostic.code, diagnostic.message, diagnostic.token.file, diagnostic.token.line, diagnostic.token.col)
+        if any((d.code, d.message, d.token.file, d.token.line, d.token.col) == where for d in checker.diagnostics):
+            return
+        instance = getattr(checker, "current", None) is not None and checker.current.attrs.get("instance")
+        if instance:
+            note = f"In the copy of {_display_name(checker, checker.current.value)} for {instance}."
+            diagnostic.hint = f"{diagnostic.hint} {note}" if diagnostic.hint else note
+    checker.diagnostics.append(diagnostic)
+
+
+def _display_name(checker, name):
+    return getattr(checker, "display_names", {}).get(name, name)
+
+
+def _infer_types(checker, template, n):
+    """Write out the comptime types a call omits, found from its plain arguments
+    as for any generic function, then from the parameters of its literals."""
+    callee, args, params = n.children[0], n.children[1:], template.attrs["params"]
+    pairs = checker.inference_pairs(template, params, args)
+    if pairs is None:
+        checker.fail("E108", f"{callee.value} expects {len(params)} arguments, found {len(args)}", n)
+    unbound, mapping, sources = {p.value for p in params if p.attrs["comptime"]}, {}, {}
+
+    def bind(declared, got, p, arg):
+        checker.infer_comptime(declared, got, mapping, unbound, sources, (p.value, got), callee.value, arg, template)
+
+    for p, arg in pairs:
+        if is_ref_fn_param(p) or _numeric_literal(arg) or _string_literal(arg): continue
+        # The call is checked again with its types, so this look leaves no mark on it.
+        actual = clone_ast(arg.children[0] if arg.kind == "prefix" and arg.value == "mut" else arg)
+        bind(p.attrs["type"], checker.read_through(actual, checker.expr(actual, projection_base=True), owning=True), p, arg)
+    for p, arg in pairs:
+        if unbound and is_ref_fn_param(p) and arg.kind == "closure" and len(arg.attrs["params"]) == len(p.attrs["type"].args):
+            for declared, given in zip(p.attrs["type"].args, arg.attrs["params"]):
+                if given.attrs["type"] is not None: bind(declared, given.attrs["type"], p, arg)
+    for p, arg in pairs:
+        if unbound and is_ref_fn_param(p) and arg.kind == "closure" and untyped(arg):
+            missing = set().union(*(checker.unbound_in(ty, unbound) for ty in p.attrs["type"].args))
+            if missing:
+                written = ", ".join(f"{q.value}: i32" for q in arg.attrs["params"])
+                checker.fail("E360", f"The closure for {p.value} of {checker.function_display(callee.value)} must write its parameter types: "
+                                     f"no other argument gives {min(missing)}", arg,
+                             f"{p.value} is {p.attrs['type']}; write the types, e.g. fn ({written}) {{ ... }}, "
+                             f"or write {min(missing)} in the call.")
+    checker.rewrite_inferred_call(n, callee.value, params, args, mapping, unbound)
+
+
+def _type_arguments(checker, template, args):
+    """The concrete types a call passes to the callee's comptime Type parameters."""
+    params, mapping = template.attrs["params"], {}
+    for p, arg in zip(params, args):
+        if not p.attrs["comptime"]:
+            continue
+        if p.attrs["type"] != Ty("Type"):
+            checker.fail("E233", "A ref fn template cannot take comptime usize parameters yet", arg)
+        ty = checker.resolve_data_type(type_operand(arg), arg)
+        checker.valid_type(ty, arg, allow_slice=True)
+        mapping[p.value] = ty
+        if template.attrs.get("bounds"):
+            from crank_lang.frontend.traits import check_bound
+            check_bound(checker, template, p, ty, arg)
+    return mapping
+
+
+def _mentions(ty, names):
+    if not isinstance(ty, Ty):
+        return False
+    return ty.name in names or _mentions(ty.elem, names) or any(_mentions(a, names) for a in ty.args)
+
+
+def _type_node(token, ty):
+    """The call-shaped type operand that reads back as `ty` (inverse of type_operand)."""
+    if ty.elem is None and ty.size is None and not ty.args:
+        return Node("name", token, ty.name)
+    if ty.size is None and ty.args and ty.elem is None:
+        return Node("call", token, children=[Node("name", token, ty.name), *(_type_node(token, a) for a in ty.args)])
+    if ty.name == "buffer" and ty.elem is not None and not ty.args:
+        return Node("call", token, children=[Node("name", token, "Buffer"), _type_node(token, ty.elem)])
+    return None
+
+
+def _instantiate(checker, spec, mapping):
+    """Replace comptime Type parameters by the call's concrete types, so the
+    copy is an ordinary monomorphic function (one copy per literal and type)."""
+    for node in list(_nodes([spec])):
+        for key in _TYPE_KEYS:
+            if isinstance(node.attrs.get(key), Ty):
+                node.attrs[key] = checker.substitute(node.attrs[key], mapping)
+        for index, child in enumerate(node.children):
+            if isinstance(child, Node) and child.kind == "name" and child.value in mapping:
+                replacement = _type_node(child.token, mapping[child.value])
+                if replacement is None:
+                    checker.fail("E233", f"Type {mapping[child.value]} cannot be passed on from a ref fn template yet", child)
+                node.children[index] = replacement
+
+
+def specialise_call(checker, n):
+    """Rewrite `callee(..., fn [caps](..) {..}, ...)` into a direct call of a clone."""
+    callee = n.children[0]
+    template = checker.closure_templates[callee.value]
+    params, args = template.attrs["params"], n.children[1:]
+    if len(args) != len(params):
+        _infer_types(checker, template, n)
+        args = n.children[1:]
+    if checker.current.kind == "fn" and checker.current.value in checker.closure_templates:
+        return _check_in_template(checker, template, n)
+    mapping = _type_arguments(checker, template, args)
+    if any(_mentions(ty, checker.generics) for ty in mapping.values()):
+        checker.fail("E233", f"A generic function cannot pass its own type parameters to {callee.value} yet", n,
+                     "Call it with a concrete element type.")
+    checker.closure_count += 1
+    number = checker.closure_count
+    targets, extra_params, extra_args, kept, key = {}, [], [], [], [callee.value]
+    if mapping: key.append(tuple((name, str(ty)) for name, ty in mapping.items()))
+    for p, arg in zip(params, args):
+        if p.attrs["comptime"]:
+            continue
+        if not is_ref_fn_param(p):
+            kept.append(arg)
+            continue
+        want = checker.substitute(p.attrs["type"], mapping) if mapping else p.attrs["type"]
+        if arg.kind == "closure" and "forwarded" in arg.attrs:
+            # The captures pass straight through to the original target, and the
+            # shape (target, modes, types) names the specialisation, so a
+            # recursive template reuses its own clone instead of growing.
+            target, outer, given = arg.attrs["forwarded"]
+            if given != want:
+                checker.fail("E234", f"Forwarded closure has type {given}, expected {want}", arg)
+            names, shape = [], []
+            for index, (name, mode) in enumerate(outer):
+                ty = checker.lookup(name, arg).ty
+                hidden = f"{p.value}__{index}"
+                extra_params.append(_param(arg.token, hidden, ty, mode == "ref", mode == "mut"))
+                extra_args.append(_argument(arg.token, name, mode == "mut"))
+                names.append((hidden, mode))
+                shape.append((mode, str(ty)))
+            targets[p.value] = (target, names, want)
+            if key is not None: key.append((p.value, target, tuple(shape)))
+        elif arg.kind == "closure":
+            key = None
+            lifted, captures = _lift(checker, arg, want, number)
+            checker.__dict__.setdefault("display_names", {})[lifted.value] = (
+                f"closure in {_display_name(checker, checker.current.value)}")
+            checker.program.children.append(lifted)
+            checker.functions[lifted.value] = lifted
+            names = []
+            for capture, ty in captures:
+                hidden = f"{p.value}__{capture.value}"
+                mutable = capture.attrs["mode"] == "mut"
+                extra_params.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
+                extra_args.append(_argument(capture.token, capture.value, mutable))
+                mode = "mut" if mutable else "ref" if _by_address(capture.attrs["mode"], ty) else "copy"
+                names.append((hidden, mode))
+            targets[p.value] = (lifted.value, names, want)
+        elif arg.kind == "name" and arg.value in checker.functions and not _in_scope(checker, arg.value):
+            got = checker.function_value(Node("name", arg.token, arg.value))
+            if got != want:
+                checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
+            targets[p.value] = (arg.value, [], want)
+            if key is not None: key.append((p.value, arg.value, ()))
+        else:
+            checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
+    specs = checker.__dict__.setdefault("closure_specs", {})
+    key = tuple(key) if key is not None else None
+    if key is not None and key in specs:
+        n.children = [Node("name", callee.token, specs[key]), *kept, *extra_args]
+        return None
+    counts = checker.__dict__.setdefault("closure_spec_counts", {})
+    counts[callee.value] = counts.get(callee.value, 0) + 1
+    if counts[callee.value] > 256:
+        checker.fail("E183", f"{callee.value} exceeds 256 closure specialisations", n)
+    spec = clone_ast(template)
+    spec.value = f"{callee.value}__closure{number}"
+    if key is not None: specs[key] = spec.value
+    spec.attrs.pop("export", None)
+    checker.__dict__.setdefault("display_names", {})[spec.value] = _display_name(checker, callee.value)
+    spec.attrs["params"] = [q for q in spec.attrs["params"]
+                            if q.value not in targets and not q.attrs["comptime"]] + extra_params
+    if mapping:
+        spec.attrs["instance"] = ", ".join(f"{name} = {ty}" for name, ty in mapping.items())
+        _instantiate(checker, spec, mapping)
+        spec.attrs["return"] = checker.substitute(template.attrs["return"], mapping)
+    callees = set()
+    for node in list(_nodes(spec.children)):
+        if node.kind != "call":
+            continue
+        for index, argument in enumerate(node.children[1:], 1):
+            if argument.kind == "name" and argument.value in targets:
+                node.children[index] = _forwarding_literal(argument.token, *targets[argument.value])
+        if node.children[0].kind == "name" and node.children[0].value in targets:
+            head = node.children[0]
+            target, names, _ = targets[head.value]
+            callees.add(id(head))
+            node.children = [Node("name", head.token, target),
+                             *(_argument(head.token, name, mode == "mut") for name, mode in names), *node.children[1:]]
+            callees.add(id(node.children[0]))
+    for node in _nodes(spec.children):
+        if node.kind == "name" and node.value in targets and id(node) not in callees:
+            checker.fail("E233", f"ref fn parameter {node.value} can only be called", node,
+                         "Non-escaping closures cannot be stored or returned; pass them to another ref fn parameter.")
+    checker.program.children.append(spec)
+    checker.functions[spec.value] = spec
+    n.children = [Node("name", callee.token, spec.value), *kept, *extra_args]

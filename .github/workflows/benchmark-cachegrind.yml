@@ -2,7 +2,7 @@ name: benchmark cachegrind
 # Deterministic native evidence on a shared GitHub-hosted runner: the five
 # benchmark programs (Crank release builds and C ports) under Cachegrind with a
 # fixed simulated cache, base against candidate, plus a paired timing that is
-# direction only. See docs/BENCH-MEASUREMENT.md.
+# direction only. See docs/guides/bench-measurement.md.
 #
 # Gate: the job fails when any Crank release build executes more than 0.1%
 # more instructions than base. C ports, cache misses, branch mispredicts and

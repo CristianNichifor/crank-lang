@@ -1,5 +1,5 @@
 fn divide(a: f64, b: f64) -> !f64 {
-    if b == 0.0 { return fail("division by zero") }
+    if b == 0.0 { fail "division by zero" }
     return a / b
 }
 

@@ -9,11 +9,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend import build
-from conformance import command
-from direct_wasm import build as build_direct
-from ir import lower
-from modules import compile_path
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import command
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 TOOLS = unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Clang and Node required")
 
@@ -180,9 +180,9 @@ class CacheTests(unittest.TestCase):
         script = project.folder / "client.py"
         script.write_text(f'''
 from pathlib import Path
-from semantic_session import SemanticSession
-from ir import lower
-from modules import compile_path
+from crank_lang.incremental.semantic_session import SemanticSession
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 main, library = Path({str(project.main)!r}), Path({str(project.library)!r})
 session = SemanticSession(max_entries=4)
 
@@ -204,7 +204,7 @@ assert names(session.compile(main)) == names(fresh(main))
 assert names(session.compile(library))[1] == ["doubles", "generic"]
 assert names(session.compile(main))[1] == ["root only"]
 ''')
-        run = command([sys.executable, "-I", "-S", ROOT / "semantic_session.py", script], timeout=120)
+        run = command([sys.executable, "-I", "-S", ROOT / "crank_lang/incremental/semantic_session.py", script], timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout.decode() + run.stderr.decode())
 
 

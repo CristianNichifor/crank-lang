@@ -3,8 +3,7 @@ fn main(host: core_host.Host) -> !void {
     with IO = core_host.stdio(host) {
         try write_stdout([3]u8 { 0, 255, 10 })
     }
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "raw bytes main succeeds" { assert(main() == succeeded()) }

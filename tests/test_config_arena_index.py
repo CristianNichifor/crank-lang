@@ -8,10 +8,10 @@ import subprocess
 import tempfile
 import unittest
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Cell, Interpreter
 from test_config_arena import GUEST_RUNNER, REPORT
 from test_config_program import oracle
 import test_direct_wasm as scalar
@@ -248,7 +248,7 @@ class IndexBehaviorTests(unittest.TestCase):
                 else:
                     build(ir, output, target='wasm', optimize=True, wasm_memory_pages=256)
                 result = subprocess.run(['node', '--input-type=module', '-e', GUEST_RUNNER,
-                                         (ROOT/'wasm-runtime.mjs').as_uri(), str(output)],
+                                         (ROOT/'runtime/js/wasm-runtime.mjs').as_uri(), str(output)],
                                         input=json.dumps(encoded), text=True,
                                         capture_output=True, timeout=120)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -290,7 +290,7 @@ class IndexBehaviorTests(unittest.TestCase):
                     calls = [('probe', [budget]) for budget in budgets + [top + 512]]
                     result = subprocess.run(
                         ['node', '--input-type=module', '-e', SWEEP_RUNNER,
-                         (ROOT/'wasm-runtime.mjs').as_uri(), str(output)],
+                         (ROOT/'runtime/js/wasm-runtime.mjs').as_uri(), str(output)],
                         input=json.dumps(calls), capture_output=True, text=True, timeout=120)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     got = json.loads(result.stdout)

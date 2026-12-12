@@ -29,7 +29,7 @@ fn scale_slice(comptime T: Type, items: mut []T, factor: T) {
 
 fn upload(value: f32) -> !u32 using DeviceEnv {
     if value < 0.0 {
-        return fail("negative telemetry")
+        fail "negative telemetry"
     }
     context.uploads += 1
     print("upload", value, "at", context.clock)
@@ -42,7 +42,7 @@ fn process(raw: [4]f32) -> !f32 using DeviceEnv {
     let reading = Reading {
         sensor_id: 42,
         timestamp: context.clock,
-        samples: samples,
+        samples,
     }
     let avg = average(reading)
     let upload_id = try upload(avg)

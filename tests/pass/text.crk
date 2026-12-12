@@ -2,7 +2,7 @@
 // exactly once on failure, accessors never expose the private bytes.
 import "core:text"
 
-fn invalid() -> text.Error!void { return fail(text.Error.InvalidUtf8) }
+fn invalid() -> text.Error!void { fail text.Error.InvalidUtf8 }
 fn status(r: text.Error!text.Text) -> text.Error!void { let t = try move r }
 fn adopt(source: Buffer(u8)) -> text.Error!text.Text { return try text.from_bytes(move source) }
 fn owned(a: u8, b: u8, c: u8) -> !Buffer(u8) {
@@ -56,8 +56,7 @@ fn main() -> !void {
     try buffer_push(mut rows, Named {label: move nc, id: 2})
     let Named {label: first, id: n} = try buffer_pop(mut rows)
     print(n + (rows.len as i32) + (raw[0] as i32) + (text.len(mut bom) as i32) + (text.len(mut empty) as i32))
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "owned validated text" { assert(main() == succeeded()) }

@@ -12,8 +12,8 @@ import random
 import tempfile
 import unittest
 
-from affine import MAX_VALUE
-from modules import compile_path
+from crank_lang.semantics.affine import MAX_VALUE
+from crank_lang.frontend.modules import compile_path
 
 SEEDS = range(400)
 OPS = {"<=": lambda a, b: a <= b, ">=": lambda a, b: a >= b, "<": lambda a, b: a < b,

@@ -33,7 +33,6 @@ fn main(host: core_host.Host) -> !void {
         print("\nInput bytes:", count)
     }
     assert_eq(live_allocations(), 0)
-    return
 }
 test "nested contexts and deferred calls preserve the outer binding" {
     assert_eq(counters(0), 13)

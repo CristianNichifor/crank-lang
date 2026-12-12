@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import benchmark_config
-import benchmark_config_hashed
-import benchmark_config_arena
+from tools.bench import benchmark_config
+from tools.bench import benchmark_config_hashed
+from tools.bench import benchmark_config_arena
 
 
 class ConfigRssTests(unittest.TestCase):

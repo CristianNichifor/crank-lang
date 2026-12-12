@@ -1,0 +1,187 @@
+# Stored views, slices 1 to 6
+
+Status: slices 1 to 3 implemented on `feat/stored-views`, slices 4 to 6 (views
+in results, enum payloads and type arguments) on `feat/views-in-results`. Extends D2 section 4
+(`docs/design/handles-design.md` on `docs/design-handles`), which allowed only
+immutable view-carrying records and left `mut` views, iterators and
+subslice writes open. Unblocks `core:format` `Writer` over caller scratch,
+text code-point iterators and integer formatting into `out[at..]`.
+
+## The rule
+
+**A stored view borrows from a named slice or array binding that outlives the
+record, and that storage is not written except through the record while the
+record is live. A record leaves its function only as a call argument, or as
+the result when all its views borrow read-only slice parameters.**
+
+No lifetime annotations: the binding is the lifetime. A parameter is kept
+alive and untouched by the caller for the whole call (existing `mut`
+parameter exclusivity, SPEC "Mutable parameter exclusivity"). A local is
+pinned by `crank_lang/semantics/origins.py` (slice 2, below).
+
+## Language
+
+- A record field may be a view: `text: []u8` (read-only) or
+  `out: mut []u8` (elements writable). Such a record is *view-carrying*.
+  Views of owning elements and arrays of views keep E120.
+  A generic record may hold `items: []T` (slice 3): each instance is an
+  ordinary record, so the field, origin and escape checks run per instance
+  and `[]T` over an owning `T` is E120 at the instance. Inside a generic
+  body `Cursor(T)` has no instance yet, so its template gives the view
+  fields: `ref Cursor(T)`, `self: ref Cursor(T)` in an impl and every
+  rejection below hold there as for an ordinary record, even when nothing
+  calls the function. Origins (E715, and E713 for a view of a local) are
+  checked in each instance.
+- A view field is initialised from a slice binding `s`, `s[a..b]` or
+  `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
+  name is a value copy, so it is E714). A `[]u8` field also takes a string
+  literal, whose bytes are static and pin nothing. A `mut []T` field needs mutable
+  storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
+  such as call results are E714.
+- A view-carrying record is not stored in another record, array or buffer
+  (E713), in an error union only as a result (slice 4, below) and in an enum
+  only with read-only view fields (slice 5, below). It is
+  a local (`let` or `mut`), a parameter (`it: mut CodePoints` advances an
+  iterator in place), or a result (below).
+- A view field is fixed at construction: assigning it, rebinding the record to
+  one built from other parameters, or writing elements through a read-only
+  view field is rejected (E245, D2's reserved code). Scalar fields change
+  freely.
+- Aliasing: a view-carrying local shares the roots of the parameters it
+  borrows from, so passing it and its source to one call is E112, like any
+  overlapping `mut` argument.
+- Mutable subslices: `mut out[a..b]` and `mut out[a..]` are `mut []T`
+  arguments when `out` is mutable. `x[a..]` means `x[a..x.len]` and needs
+  a side-effect-free base. Two subslices of one root in one call are E112
+  unless proven disjoint (slice 3, below).
+
+## Slice 2: local sources and returned records
+
+- **Origins.** `crank_lang/semantics/origins.py` gives a view-carrying record the origin set of
+  its view fields, like a slice local, and a call returning one the origins
+  of its summarised parameters. While the record is live (liveness, not
+  scope), its origins are pinned: writing or `mut`-passing them other than
+  through the record itself is E715. Two live records over one root cannot
+  both write it, and a read-only record sees no writes behind it.
+- **Taking a record apart.** A view field bound by a destructuring `let` keeps
+  the record's origins, and so does a moved record. An owned or inline field
+  (`Buffer(T)`, `[N]T`, a record) lives in the record: a view of it has the
+  record as an origin too, so it is not returned with the borrowed views. The
+  same holds for `ref found.number`, and for what a call returns from a `ref`
+  argument that could lend such a field or a reference.
+- **Outliving.** A record is a local declared after its sources, so it cannot
+  outlive them; rebinding it to other storage is already E245.
+- **Returning.** `fn skip(text: []u8, n: usize) -> Cursor` may return a
+  record whose views all borrow read-only slice parameters; the result's
+  origins are those arguments at the call site, as for ref- and
+  slice-returning functions. A record built over a local is E713 when
+  returned. A record type with a `mut []T` field is a return type only of a
+  function with exactly one `mut` parameter, a `mut []T` (slice 3): the
+  caller's exclusive argument becomes the record's writable source, pinned
+  (E715) and aliased (E112) at the call site like a local source. Read-only
+  view fields may still borrow read-only slice parameters.
+
+## Slice 3: disjoint subslices
+
+`f(mut a[0..k], mut a[k..])` and `f(mut a[0..2], a[2..4])` pass two ranges of
+one named base together. The proof is syntactic: each bound is an integer
+literal, an immutable name, or `a.len`, so no argument evaluated between them
+can change it, and one range's end is the other's start (the same name, or
+literals in order). Slicing traps unless `start <= end <= len`, so the ranges
+are disjoint whenever both exist. The checker marks the later argument and
+`crank_lang/semantics/origins.py` excludes roots held only by proven subslices from its read and
+write checks for that argument. Mutable bounds, unrelated names and overlapping
+literals stay E112.
+
+## Slice 4: views in fallible results
+
+A function that can fail returns the same views as one that cannot:
+`fn entry(line: []u8) -> Bad!Entry`, `fn word(line: []u8) -> ![]u8`.
+
+**The origins of `E!V` are those of `V`. Taking the value out (`try`,
+`catch value`, `catch |e|` and the short catch forms) passes them on, and a
+fallback adds its own. Nothing else changes about how long a view may live.**
+
+- `V` is `[]T` or a record whose view fields are all read-only. A record with
+  a `mut []T` field in an error union is E713: return the record itself.
+- The return rule is that of `V`: every success path and every fallback
+  borrows from read-only slice or `ref` parameters, else E171 for a slice and
+  E713 for a record. An error path borrows nothing.
+- `E!V` is a result or a `let` (the hidden binding of a `catch |e|` is one).
+  While it is live it pins its origins like `V` does: E172 for a slice, E715
+  for a record. It is not a `mut` local (E170), a parameter, a field, an
+  element, a capture or a context field (E120, E713).
+- A call given a view of a temporary returns a view of a temporary, which no
+  binding may hold (E171), also where the union has not been taken apart yet.
+- A `mut` record local is rebound only to a record over the origins it was
+  built with (E245). `crank_lang/semantics/origins.py` compares origin sets, so a shadowed name, a
+  `try`, a fallback or a generic `mut T` parameter cannot hide another source.
+- The result of a spawned task has no known origin, so a view in it cannot be
+  bound after `task.join` (E171).
+
+## Slice 5: views in enum payloads
+
+`enum Next { Line([]u8), Pair { left: []u8, right: []u8 }, Full(Entry), End }`
+may hold a read-only view, or a record whose view fields are all read-only.
+
+**The origins of an enum value are those of the payload it was built with; a
+variant without a view borrows nothing. A match arm hands them on to the names
+it binds.** The rules of view-carrying records then apply to the enum:
+
+- It is a local, a parameter, a result or the value of an error union. It is
+  not a field, an element, a context field, a capture or the payload of another
+  enum (E713).
+- While it is live, and while a view an arm bound is live, the storage is
+  pinned (E715, E172). An arm may return its view when a record could (E171).
+- A payload is written as a slice, `Next.Line(a[0..])`: an array or a buffer
+  there would be a value (E714). A string literal is static.
+- A `mut` local is rebound only over the origins it was built with, to static
+  bytes or to a variant without a view (E245). `mut found = Next.End` followed
+  by a variant with a view is therefore E245: it has no origin to keep.
+- An enum with a view payload owns nothing in any variant (E713). An inline
+  payload (`Code([2]u8)`) lives in the enum, so a view of it is not returned.
+
+A read-only view record or enum parameter passed by value hands its views back
+like a `[]T` parameter does when everything in it is a view or a number: no
+other part of it could be borrowed instead.
+
+## Slice 6: views as type arguments
+
+`Option([]u8)`, `Option(Entry)` and every other generic record, enum or
+function take `[]T` or a view-carrying type as a type argument, written or
+inferred. **An instance is ordinary code: the checker and `crank_lang/semantics/origins.py` run over
+the concrete copy, so the rules above need no generic counterpart.** A generic
+body that nothing calls has no copy: there the checker substitutes the arguments
+into the template, which settles what may hold a view (E713), what is a `ref`
+parameter and what a view field may do (E245). Origins are checked per copy.
+
+- A copy that would put the view in an array (E120), a buffer (E122), a `mut`
+  local (E170), another enum or a record inside a record (E713) is rejected.
+- `ref T` with `T = []u8` is E172: pass the view itself.
+- `core:option` works over views as it is. The result of `unwrap_or` borrows
+  from both the option and the fallback.
+
+## Lowering and cost
+
+A view field is the existing `(ptr, len)` slice descriptor, already laid out
+in records by every backend. A mutable subslice argument is a fresh
+descriptor passed by value, as `mut []T` parameters already are. Programs
+without view fields or subslice arguments compile to the same code.
+
+## Codes
+
+E245 (D2 block): view field fixed at construction or read-only. D2's other
+codes are taken by slabs, so the escape and source checks use gaps-block
+entries that `feat/gaps-g1` does not use: E713 view-carrying record escapes,
+E714 view field or payload not borrowed from a named slice or array binding, E715
+storage written while a live view-carrying record borrows it. `docs/status/language-gaps.md`
+pencilled E713-E714 for run-time traps; that design must renumber.
+
+## Later slices
+
+Disjointness beyond equal or ordered bounds (affine facts such as
+`a[0..k]`, `a[k + 1..]`), returning mut view records from functions with
+several mutable parameters, and views of views. A `mut []T` field in an error
+union or an enum, a `mut` local whose origins grow (`mut found = None`, then
+`Some(view)`), an enum with both views and owners, a view in another enum's
+payload, and a view from a joined task.

@@ -8,11 +8,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build
-from frontend import Fault
-from ir import lower
-from modules import compile_path
-import native_build
+from crank_lang.backends.c.backend import build
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.backends.c import native_build
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -206,7 +206,7 @@ class NativeArchiveTests(unittest.TestCase):
                 archive.write_bytes(archive.read_bytes() + b'mutated during link')
             return result
 
-        with patch('backend.subprocess.run', side_effect=mutate_during_link):
+        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=mutate_during_link):
             with self.assertRaisesRegex(ValueError, '[Cc]hanged during build'):
                 build(ir, self.output, target='native', native_artifact='exe', foreign_objects=[archive])
         self.assertEqual(self.snapshot(), before)

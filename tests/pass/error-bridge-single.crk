@@ -2,7 +2,7 @@
 error One { Only = "the only one" }
 
 fn pick(n: i32) -> One!i32 {
-    if n == 0 { return fail(One.Only) }
+    if n == 0 { fail One.Only }
     return n
 }
 

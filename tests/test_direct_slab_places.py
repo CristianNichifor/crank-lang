@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import direct_wasm_memory as memory
-from direct_wasm import build as build_direct
-from direct_wasm_memory import MemoryEmitter
+from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
 import test_arena_domains as helpers
 from test_wasm_stable_views import copy_counts
 

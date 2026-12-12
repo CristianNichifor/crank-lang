@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build, native_call
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build, native_call
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Cell, Interpreter
 from test_map import congruent_keys, array
 import test_direct_wasm as scalar
 

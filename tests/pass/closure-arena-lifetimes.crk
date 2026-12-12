@@ -21,7 +21,7 @@ fn overwrite() -> !void {
 fn last_use() -> !void {
     mut space = try arena(128)
     let f = keep(try scaled(mut space, 3))
-    let g = keep_reader(try closure_in(mut space, fn (text: []u8) -> usize { return text.len + 1 }))
+    let g = keep_reader(try closure_in(mut space, fn (text) { return text.len + 1 }))
     try overwrite()
     print("moved", f(2), g("ab"))
 }

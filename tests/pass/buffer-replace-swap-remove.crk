@@ -8,7 +8,7 @@ fn parcel(id: i32) -> !Parcel {
     mut second = try buffer(u8, 1)
     first[0] = id as u8
     second[0] = (id + 1) as u8
-    return Parcel {id: id, parts: [2]Buffer(u8) {move first, move second}}
+    return Parcel {id, parts: [2]Buffer(u8) {move first, move second}}
 }
 fn exchange(comptime T: Type, rows: mut Buffer(T), i: usize, value: T) -> T {
     return buffer_replace(mut rows, i, move value)
@@ -21,8 +21,8 @@ fn owning() -> !i32 {
     try buffer_push(mut rows, try parcel(1))
     try buffer_push(mut rows, try parcel(2))
     try buffer_push(mut rows, try parcel(3))
-    let old = exchange(Parcel, mut rows, 1, try parcel(9))
-    let removed = extract(Parcel, mut rows, 0)
+    let old = exchange(mut rows, 1, try parcel(9))
+    let removed = extract(mut rows, 0)
     assert_eq(rows.len, 2)
     assert_eq(buffer_capacity(rows), 3)
     assert_eq(rows[0].id, 3)
@@ -61,13 +61,12 @@ fn copies() -> !void {
     assert(buffer_replace(mut flags, 0, false))
     assert(!buffer_swap_remove(mut flags, 0))
     assert(flags[0])
-    mut choices = try buffer_fill(2, Choice.None())
-    assert(buffer_replace(mut choices, 1, Choice.Number(71)) == Choice.None())
-    assert(buffer_swap_remove(mut choices, 0) == Choice.None())
+    mut choices = try buffer_fill(2, Choice.None)
+    assert(buffer_replace(mut choices, 1, Choice.Number(71)) == Choice.None)
+    assert(buffer_swap_remove(mut choices, 0) == Choice.None)
     assert(buffer_swap_remove(mut choices, 0) == Choice.Number(71))
-    return
 }
-fn missing() -> !usize { return fail("late operand") }
+fn missing() -> !usize { fail "late operand" }
 fn consume(item: Parcel, count: usize) -> usize { return (item.id as usize) + count }
 fn replace_late(rows: mut Buffer(Parcel)) -> !usize {
     return consume(buffer_replace(mut rows, 0, try parcel(7)), try missing())
@@ -90,12 +89,11 @@ fn unwind() -> !void {
     assert_eq(rows.len, 0)
     try buffer_push(mut rows, try parcel(9))
     assert_eq((try buffer_pop(mut rows)).id, 9)
-    return
 }
 fn owning_enum() -> !void {
     mut rows = try buffer_reserve(Owned, 2)
     try buffer_push(mut rows, Owned.Value(try parcel(12)))
-    try buffer_push(mut rows, Owned.None())
+    try buffer_push(mut rows, Owned.None)
     let prior = buffer_replace(mut rows, 1, Owned.Value(try parcel(13)))
     match move prior { Owned.None {} Owned.Value(p) { assert(false) } }
     let gone = buffer_swap_remove(mut rows, 0)
@@ -103,28 +101,26 @@ fn owning_enum() -> !void {
         Owned.None { assert(false) }
         Owned.Value(p) { assert_eq(p.id, 12) }
     }
-    buffer_replace(mut rows, 0, Owned.None())
+    buffer_replace(mut rows, 0, Owned.None)
     buffer_swap_remove(mut rows, 0)
     assert_eq(rows.len, 0)
-    return
 }
 fn destination(trace: mut i32) -> usize { trace = trace * 10 + 1 return 1 }
 fn position(trace: mut i32, bad: bool) -> !usize {
     trace = trace * 10 + 2
-    if bad { return fail("index operand") }
+    if bad { fail "index operand" }
     return 0
 }
 fn offered(trace: mut i32, bad: bool) -> !Parcel {
     trace = trace * 10 + 3
     let value = try parcel(8)
-    if bad { return fail("item operand") }
+    if bad { fail "item operand" }
     return move value
 }
-fn index_error() -> !void { return fail("index operand") }
-fn item_error() -> !void { return fail("item operand") }
+fn index_error() -> !void { fail "index operand" }
+fn item_error() -> !void { fail "item operand" }
 fn attempt(slots: mut [2]Buffer(Parcel), trace: mut i32, bad_index: bool, bad_item: bool) -> !void {
     buffer_replace(mut slots[destination(mut trace)], try position(mut trace, bad_index), try offered(mut trace, bad_item))
-    return
 }
 fn operand_order() -> !void {
     mut slots = [2]Buffer(Parcel) {try buffer_reserve(Parcel, 0), try buffer_reserve(Parcel, 1)}
@@ -150,7 +146,6 @@ fn operand_order() -> !void {
     assert_eq(live_allocations(), 1)
     assert_eq(slots[1].len, 0)
     assert_eq(buffer_capacity(slots[1]), 1)
-    return
 }
 fn work() -> !i32 {
     assert_eq(try owning(), 249)

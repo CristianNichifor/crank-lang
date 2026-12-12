@@ -4,7 +4,7 @@ import subprocess
 import sys
 import unittest
 
-from frontend import Parser, lex
+from crank_lang.frontend.frontend import Parser, lex
 
 
 ROOT = Path(__file__).resolve().parents[1]

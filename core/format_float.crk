@@ -19,7 +19,6 @@ fn push_bytes(out: mut Buffer(u8), first: u8, second: u8, third: u8) -> !void {
     try buffer_push(mut out, first)
     try buffer_push(mut out, second)
     if third != 0 { try buffer_push(mut out, third) }
-    return
 }
 
 fn push_exponent(out: mut Buffer(u8), exponent: i32) -> !void {
@@ -34,13 +33,11 @@ fn push_exponent(out: mut Buffer(u8), exponent: i32) -> !void {
     if magnitude >= 100 { try buffer_push(mut out, (48 + magnitude / 100) as u8) }
     try buffer_push(mut out, (48 + (magnitude / 10) % 10) as u8)
     try buffer_push(mut out, (48 + magnitude % 10) as u8)
-    return
 }
 
 fn push_zeros(out: mut Buffer(u8), count: i32) -> !void {
     mut n = count
     while n > 0 { try buffer_push(mut out, 48 as u8); n -= 1 }
-    return
 }
 
 fn push_integer(out: mut Buffer(u8), value: u64) -> !void {
@@ -50,7 +47,6 @@ fn push_integer(out: mut Buffer(u8), value: u64) -> !void {
         try buffer_push(mut out, (48 + value / scale % 10) as u8)
         scale = scale / 10
     }
-    return
 }
 
 // Append the shortest round-trip decimal text of the f32 with these IEEE bits.
@@ -71,7 +67,6 @@ export fn append_f32_bits(out: mut Buffer(u8), bits: u32) -> !void {
         return
     }
     try append_f32_finite(mut out, mantissa + 8388608, biased - 152, mantissa != 0 or biased <= 1)
-    return
 }
 
 // Append the shortest round-trip decimal text of the f64 with these IEEE bits.
@@ -92,7 +87,6 @@ export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
         return
     }
     try append_f64_finite(mut out, mantissa + 4503599627370496, biased - 1077, mantissa != 0 or biased <= 1)
-    return
 }
 
 fn pow5_bits(e: i32) -> i32 { return ((e * 1217359) >> 19) + 1 }
@@ -187,7 +181,6 @@ fn append_f64_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) ->
     }
     let output = shortest_digits(vr, vp, vm, even, vm_trailing_zeros, vr_trailing_zeros, 0)
     try append_decimal(mut out, output.value, e10 + output.removed)
-    return
 }
 
 // Append the shortest decimal that rounds back to the f32 m2 * 2^e2.
@@ -248,7 +241,6 @@ fn append_f32_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) ->
     }
     let output = shortest_digits(vr, vp, vm, even, vm_trailing_zeros, vr_trailing_zeros, last_removed)
     try append_decimal(mut out, output.value, e10 + output.removed)
-    return
 }
 
 type Shortest { value: u64, removed: i32 }
@@ -285,7 +277,7 @@ fn shortest_digits(vr0: u64, vp0: u64, vm0: u64, accept_bounds: bool, vm_zeros: 
         if vr_trailing_zeros and last_removed == 5 and vr % 2 == 0 { last_removed = 4 }
         mut value = vr
         if (vr == vm and (!accept_bounds or !vm_trailing_zeros)) or last_removed >= 5 { value += 1 }
-        return Shortest { value: value, removed: removed }
+        return Shortest { value, removed }
     }
     while vp / 10 > vm / 10 {
         last_removed = vr % 10
@@ -296,7 +288,7 @@ fn shortest_digits(vr0: u64, vp0: u64, vm0: u64, accept_bounds: bool, vm_zeros: 
     }
     mut value = vr
     if vr == vm or last_removed >= 5 { value += 1 }
-    return Shortest { value: value, removed: removed }
+    return Shortest { value, removed }
 }
 
 // Lay out value * 10^exponent the way Python repr does.
@@ -321,7 +313,6 @@ fn append_decimal(out: mut Buffer(u8), value: u64, exponent: i32) -> !void {
         try push_digits(mut out, value, scale, 1)
         try push_exponent(mut out, k - 1)
     }
-    return
 }
 
 // Push the digits of value from its leading power of ten scale down, with a
@@ -335,5 +326,4 @@ fn push_digits(out: mut Buffer(u8), value: u64, scale: u64, point_after: i32) ->
         place = place / 10
         i += 1
     }
-    return
 }

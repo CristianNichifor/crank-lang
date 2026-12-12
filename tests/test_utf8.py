@@ -8,10 +8,10 @@ import sys
 import tempfile
 import unittest
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Cell, Interpreter
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -164,6 +164,6 @@ class Utf8Tests(unittest.TestCase):
         for out in (clang,direct):
             with self.subTest(backend=out.name):
                 result = subprocess.run(['node','--input-type=module','-e',script,
-                                         (ROOT/'wasm-runtime.mjs').as_uri(),out],
+                                         (ROOT/'runtime/js/wasm-runtime.mjs').as_uri(),out],
                                         input=json.dumps(cases),text=True,capture_output=True,timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)

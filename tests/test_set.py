@@ -1,4 +1,4 @@
-"""Insert-only core.set over a private Map(bool) (docs/OPERATIONAL-CONTRACT.md
+"""Insert-only core.set over a private Map(bool) (docs/reference/operational-contract.md
 section 16). No removal or iteration in this slice."""
 import ctypes
 import subprocess
@@ -7,11 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from frontend import Fault
-from runtime import Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Interpreter
 from test_map import congruent_keys, array, ascii_key
 import test_direct_wasm as scalar
 
@@ -324,8 +324,8 @@ export fn probe() -> i64 {
         # propagate; the budget test observes allocation failure as an error.
         source = (ROOT / 'core/set.crk').read_text()
         body = source[source.index('export fn insert'):source.index('export fn has')]
-        self.assertIn('fn duplicate() -> map.Error!void { return fail(map.Error.DuplicateKey) }', source)
-        self.assertEqual(body.count('add(bool, mut set.members, key, true)'), 1)
+        self.assertIn('fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }', source)
+        self.assertEqual(body.count('add(mut set.members, key, true)'), 1)
         self.assertIn('if added == duplicate() { return false }', body)
         self.assertIn('try added', body)
         self.assertNotIn('catch', body)

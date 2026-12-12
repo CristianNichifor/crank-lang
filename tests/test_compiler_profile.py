@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from compiler_profile import CompilerProfiler
-from frontend import compile_source
+from crank_lang.tooling.compiler_profile import CompilerProfiler
+from crank_lang.frontend.frontend import compile_source
 
 
 class CompilerProfileTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class CompilerProfileTests(unittest.TestCase):
             first = Path(directory) / "first.json"
             second = Path(directory) / "second.json"
             clock = iter((0, 10, 12, 20))
-            with patch("compiler_profile.time.perf_counter_ns", side_effect=lambda: next(clock)):
+            with patch("crank_lang.tooling.compiler_profile.time.perf_counter_ns", side_effect=lambda: next(clock)):
                 with CompilerProfiler(first) as outer:
                     with outer.scope("outer"):
                         with outer.scope("inner"):
@@ -63,7 +63,7 @@ class CompilerProfileTests(unittest.TestCase):
             self.assertIsNone(events["outer"]["parent_id"])
 
     def test_inert_profiler_does_not_read_clock(self):
-        with patch("compiler_profile.time.perf_counter_ns", side_effect=AssertionError):
+        with patch("crank_lang.tooling.compiler_profile.time.perf_counter_ns", side_effect=AssertionError):
             compile_source(self.SOURCE)
 
     def test_existing_destination_is_refused(self):
@@ -74,7 +74,7 @@ class CompilerProfileTests(unittest.TestCase):
                 CompilerProfiler(destination)
 
     def test_exception_and_nested_recorders_restore_active_state(self):
-        from compiler_profile import active, phase
+        from crank_lang.tooling.compiler_profile import active, phase
         with CompilerProfiler() as outer:
             with phase("outer"):
                 with self.assertRaisesRegex(ValueError, "failure"):
@@ -88,9 +88,9 @@ class CompilerProfileTests(unittest.TestCase):
         self.assertIsNone(active())
 
     def test_profiled_ir_c_and_direct_bytes_are_identical(self):
-        from ir import lower
-        from backend import CBackend
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.ir.ir import lower
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         def compile_all():
             _, _, checker, diagnostics = compile_source(self.SOURCE)
             self.assertEqual(diagnostics, [])

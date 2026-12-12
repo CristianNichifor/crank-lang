@@ -1,0 +1,360 @@
+# Correctness CI
+
+Pull requests and pushes to `dev` run correctness checks on native GitHub-hosted
+x64 and ARM64 runners. A feature-branch push does not start a second copy of the
+pull-request workflow. Manual dispatch remains available.
+
+Each architecture runs ten phase jobs in isolated checkouts: five unittest
+shards, four corpus shards and one complete Wasmtime phase. Both architectures
+run in parallel, for twenty phase jobs total, followed by one same-architecture
+aggregate job per architecture.
+
+- **Units:** all five shards independently perform full unittest discovery, then
+  run selected flattened discovery occurrences by global index modulo five.
+  Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
+  IDs remain distinguishable and the aggregate can prove every discovered
+  occurrence appears exactly once. Existing conditional skips and integration
+  tests remain included.
+- **Corpus:** fixture labels are sorted and assigned by ordinal modulo four.
+  Each fixture and all of its compile/runtime operations stay on one shard. The
+  native sanitizer task and required Direct Wasm coverage task run on shard zero.
+  The aggregate checks the exact task and operation unions and requires all
+  required direct-Wasm coverage.
+- **Wasmtime:** the complete standalone-runtime schedule, including bounded-memory
+  allocation failure and same-instance recovery checks, runs once per architecture.
+
+The required checks remain `correctness (x64)` and `correctness (arm64)`. Each
+aggregate requires all five unit receipts, all four corpus receipts and the one
+Wasmtime receipt to succeed. It validates shard identity and coverage,
+checkout/source identity, architecture and workflow run/attempt across every
+receipt. Missing, duplicate, stale, failed, cancelled or skipped phase evidence
+cannot yield a successful aggregate. Conditional individual unittest skips
+remain recorded; they are not phase skips.
+
+Every job repeats pinned tool setup. This trades more runner work for shorter
+potential elapsed time; queue time and the slowest phase can limit the benefit.
+Do not infer a speedup from the workflow structure alone.
+
+## Docs-only pull requests
+
+A pull request whose merge commit changes only documentation still reports
+every check under its usual name, but skips the heavy steps in seconds.
+`scripts/ci_docs_only.sh` compares the merge commit with its first parent and
+writes `docs-only=true` when every changed path is under `docs/`, ends in
+`.md` (`SPEC.md` included: no test or script reads it), is `LICENSE`, or is
+an issue or pull-request template. Any other path, a push to `dev`, a manual
+dispatch or an unexpected checkout writes `false`, and everything runs.
+
+- `compiler correctness`: a small `detect docs-only change` job passes the
+  result to every phase job (`skip` input of `correctness-phase.yml`),
+  which then runs no steps. `correctness (x64)` and `correctness (arm64)`
+  still require the detection and every phase job to succeed, then skip the
+  receipt aggregation.
+- `benchmark changes` and `benchmark cachegrind` run the detection right
+  after checkout and skip every later step.
+
+Workflow-level `paths-ignore` is not used: a required check that never
+reports blocks the merge.
+
+## Pushes to dev reuse the pull request's run
+
+GitHub tests a pull request on the merge commit of its head and base. When dev
+has not moved since, the squash commit has the same git tree, and running the
+checks again proves nothing new. Each pull-request run therefore uploads a
+small marker artifact, `tested-tree-<tree>`, and on a push to `dev` the
+job `reuse tested tree` (`scripts/ci_reuse_tested_tree.py`) looks for it. The
+phases report success without running only when all of this holds:
+
+- the pushed commit is the merge commit of a pull request into `dev`;
+- a run on that pull request's final head carries the marker of the same tree;
+- `correctness (x64)` and `correctness (arm64)` succeeded in that run;
+- `dev` already has the compiler archive caches. Pull requests read only their
+  own caches and those of their base branch, so a full run must fill them.
+
+Otherwise, and on any API error, everything runs. The job log names the reused
+run or the reason. `kernel K0 checks (x64)` is judged on its own, so it runs
+alone when it had not finished at merge time. `benchmark cachegrind` does the
+same with its own marker, which also names the base commit it compared with.
+A docs-only pull request leaves no marker, since it tested nothing.
+
+The job reads pull requests and Actions data; pull requests skip it, so none of
+their jobs gets those permissions.
+
+## Runner and tool contract
+
+
+The matrix uses `ubuntu-24.04` and `ubuntu-24.04-arm`. GitHub documents the latter
+as a standard ARM64 hosted runner. Availability and billing depend on repository
+visibility and account policy; the owner must check that entitlement. This
+workflow does not silently substitute emulation. The environment check verifies
+`x86_64` or `aarch64` and records the runner image identifiers.
+[GitHub hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+Python 3.14.0 and Node 24.11.1 are exact patch pins for the test environment.
+GitHub's Python manifest includes Ubuntu 24.04 distributions for both
+architectures, and Node publishes both Linux distributions.
+[Python distributions](https://github.com/actions/python-versions/blob/main/versions-manifest.json),
+[Node release](https://nodejs.org/en/blog/release/v24.11.1/)
+
+`scripts/ci_bootstrap.sh` runs only under GitHub Actions on Ubuntu 24.04. It
+installs Clang/LLD/compiler-rt **22** from LLVM's official signed apt repository,
+checking its documented primary signing-key fingerprint before configuring a
+repository-scoped `signed-by` key. LLVM supports amd64 and arm64 packages.
+Clang 18 is insufficient: its Wasm linker lacks `--no-growable-memory`, which
+our default fixed-region build requires. The bootstrap checks that option.
+[LLVM packages and signing key](https://apt.llvm.org/),
+[LLVM 18 linker options](https://github.com/llvm/llvm-project/blob/release/18.x/lld/wasm/Options.td)
+
+The LLVM major is fixed; apt package revisions and hosted VM images can change.
+Their exact versions are recorded, not claimed immutable. The workflow pins each
+external action to a full commit SHA and uses actions with a Node 24 runtime.
+Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
+`scripts/ci_requirements.txt`; pip must refuse source builds or unmatched wheels.
+[Wasmtime release metadata](https://pypi.org/pypi/wasmtime/51.0.0/json)
+
+## Local checks
+
+The full serial command remains:
+
+```sh
+./crank verify
+```
+
+For debugging a specific phase:
+
+```sh
+./crank verify --phase units
+./crank verify --phase corpus
+python3 scripts/check_wasmtime.py --output-dir outputs/wasmtime-local
+```
+
+To reproduce an individual shard locally, pass its zero-based index and fixed
+shard count:
+
+```sh
+./crank verify --phase units --shard-index 0 --shard-count 5
+./crank verify --phase corpus --shard-index 0 --shard-count 4
+```
+
+The default commands above still run the complete unsharded local phase.
+
+Each partial phase or shard writes its evidence to its own directory, such as
+`outputs/conformance/units-shard-0-of-5/`, so phases and shards can run
+concurrently in one checkout. The complete serial gate keeps
+`outputs/conformance/`, and CI passes `--output-dir outputs/conformance` so its
+uploaded artifact paths are unchanged. To run all five unit and four corpus
+shards at once and validate their union with the aggregate's inventory checks:
+
+```sh
+./crank verify --parallel [--phase units|corpus] [--jobs N]
+```
+
+The summary is written to `outputs/conformance/parallel-<phase>.json`; each
+shard's log is `verify.log` in its directory. A successful partial phase is not
+a full-gate pass, and the Wasmtime phase still runs separately. Run sanitizer
+checks outside ptrace.
+
+## Logs and reruns
+
+Outer phase stdout/stderr stream to the console and durable log files, with a
+heartbeat while a nested command is quiet. Unit output is buffered until its
+subprocess finishes and retained in `unit.stdout.log` and `unit.stderr.log`,
+including partial output on timeout. A heartbeat does not mean a test passed.
+
+Artifacts are separated by architecture, phase, shard, workflow run and attempt.
+Download all artifacts from a single attempt when investigating a result. Rerun
+**all jobs** after a failure: the aggregator deliberately rejects mixed-attempt
+evidence from a failed-jobs-only rerun. No fallback to an earlier successful
+artifact is allowed.
+
+Compare workflow/job start and completion times after both architecture checks
+pass. Report queue/setup/phase/aggregation costs separately where available.
+Correctness CI timings are operational observations, not language runtime
+benchmarks. Further sharding should target the measured critical path and retain
+complete module or fixture boundaries and coverage accounting.
+
+## Permissions and limits
+
+Workflows use `contents: read` (plus the read access of `reuse tested tree`),
+GitHub-hosted runners and checkouts without
+persisted credentials. They do not publish packages or deploy the project.
+External actions remain pinned to full commit SHAs. Correctness CI does not
+restore generated Crank artifacts from previous runs.
+
+Each phase job has a 90-minute ceiling. Unit and corpus subprocesses have
+2400-second outer deadlines; Wasmtime has 1200 seconds. CI retains
+`UNI_UNIT_TEST_TIMEOUT_SECONDS=1800`; the local default is 600, and invalid values
+outside 60–3600 remain rejected. Environment validation rejects traced execution
+before running leak checks. Artifacts are retained for 14 days.
+
+The preceding serial workflow passed on both native runner architectures in
+[PR #7's run](https://github.com/CristianNichifor/crank-lang/actions/runs/47809877821).
+That evidence establishes the preceding revision, not this new parallel workflow.
+
+### Compiler session diagnostics
+
+The manual **emitted C benchmark** workflow accepts `mode=profile`. This runs a
+bounded 10,000-line/40-module `cProfile` diagnostic for cold, unchanged, and
+leaf-body-edit requests, with a 300-second execution limit. Each request must
+match a fresh compile's complete IR and emitted C bundle before its profile is
+accepted. Evidence includes source pins, compiler identity, reuse counters, and
+per-function cumulative/self times. The profiler adds overhead: these artifacts
+attribute costs and must not be reported as benchmark timings.
+
+Use the default `mode=benchmark` for the paired timing protocol. Neither mode
+runs automatically on pull requests.
+
+### Competitor benchmarks
+
+`benchmark-competitors.yml` produces fresh, discardable numbers for Unified
+against C, Rust, Go and Zig, and Direct Wasm against Clang Wasm, on a hosted x64
+runner: the programs suite (expressions, packets), the config arena with
+reduced rounds, and Zig build times. Ports build at their release defaults:
+C with Clang `-O3`, Rust with `opt-level=3` and overflow checks, matching
+Unified native `--release` (`-O3`, no fast-math, no FP contraction); Clang
+Wasm and Unified Wasm stay at `-O2`. Push any commit to a `bench/<name>`
+branch (or dispatch the workflow manually), read the run summary, then delete
+the branch:
+
+```sh
+git push origin HEAD:bench/<name>
+gh run watch
+git push origin --delete bench/<name>
+```
+
+Raw JSON reports are kept as an artifact for 7 days; nothing is committed back.
+Shared-runner timings show direction only. The Zig table times ReleaseSafe (the
+harness mode), ReleaseFast and Debug with the self-hosted backend
+(`-fno-llvm -fno-lld`) from cold caches, an identical rerun and a one-line
+source edit. Debug rows are build times only and must not be compared with
+release runtimes.
+
+### Cachegrind instruction gate
+
+`benchmark-cachegrind.yml` builds the five benchmark programs at base and
+candidate and runs both under Cachegrind (see
+[docs/guides/bench-measurement.md](bench-measurement.md)). The job fails when any Crank
+release build executes more than 0.1% more instructions (`Ir`) than base; the
+failure message and the summary list every offending program. C ports are
+controls and are never gated; simulated D1/LL misses, branch mispredicts and
+the paired timing are report only. It runs on same-repository pull requests to
+`dev` (never forks), on pushes to `dev` and `bench/**`, and by hand. It is
+not a required check unless the owner makes it one in repository settings.
+
+The paired timing step reports, per program, the child's CPU time (user+sys
+from `os.wait4` rusage) as the primary figure and monotonic wall time
+(`perf_counter_ns`) as secondary, each as base and candidate medians and the
+median of ABBA per-pair ratios. The earlier wall time came from
+`subprocess.run(..., timeout=600)`, whose wait polls with a sleep that doubles
+from 0.5 ms, so a run was only noticed at 3.5, 7.5, 15.5, 31.5 ms and so on: an
+11 ms binary-trees read as 15.6 or 31.6 ms, a false 2x against C. The child is
+now reaped with a blocking `os.wait4`. GitHub's Hyper-V runners also tick at
+64 Hz (15.625 ms), so a program whose median wall time is under 50 ms is therefore run several times back to back inside each
+sample (the `Runs` column, the same for both arms, at most 64) so one sample
+spans many ticks; times are reported per run. Timing stays informational:
+only the instruction count gates.
+
+### Reference compiler archive cache
+
+Correctness shards cache the pinned Zig, Go, rustc and rust-std download archives,
+keyed by runner OS, architecture and the bootstrap script hash. Only raw archives
+are cached; installed compiler trees are rebuilt in each ephemeral runner. Every
+cache hit is checked against its expected SHA-256 before extraction. Invalid
+entries are discarded, and replacement downloads must pass the same check.
+
+This avoids repeated downloads on warm runs. It does not deduplicate sibling
+misses on a cold run, cache LLVM's apt installation, or bypass tool-version and
+binary-hash metadata checks. Timing savings have not yet been measured.
+
+### Changed-path benchmark gate
+
+`benchmark changes` (`.github/workflows/benchmark-changes.yml`) runs
+`tools/bench/bench_changed.py --max-count-increase 1` on pull requests to `dev`. Executed
+Wasm instruction cost and, for the programs suite, native user-space
+instruction counts gate the check; timings are informational. Native counts
+come from `crank_lang/tooling/native_instruction_profile.py`, which compiles `tools/icount.c` on
+demand and uses `perf_event_open` on the medium input of each program; the C
+ports (-O3) are counted beside them as a native/C ratio, not gated.
+
+`perf_event_open` needs a hardware PMU and `kernel.perf_event_paranoid` of 2
+or lower. GitHub-hosted runners are Azure VMs whose PMU exposure is not
+documented, and the workflow sets nothing for it; when the counter cannot be
+opened a gated run fails, because it would pass with native code unchecked.
+The workflow passes `--no-native-counts` until the counter is shown to work
+there: the report then says `native counts unavailable: <reason>` and those
+rows are skipped. Run the gate locally for native evidence:
+
+```sh
+python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --suites programs --samples 1 --max-count-increase 1
+python3 crank_lang/tooling/native_instruction_profile.py path/to/program --input input.bin --functions
+```
+
+Each programs run also prints a per-function comparison of the native build
+against its C port, report only (never gated): `<workload> medium gap <label>
+native estimate`, `c-port estimate`, `native/c-port` and `native share`.
+`GAP_FUNCTIONS` in `crank_lang/tooling/native_instruction_profile.py` maps C port functions to
+Crank functions (binary-trees: `build` to `build`/`bottom_up`/`make`,
+`check` to `check`/`tree_check`); programs the -O3 port inlines into
+`main` compare the whole program. Samples outside the program go to
+`libraries` (libc, the dynamic loader). Each estimate is the group's sampled
+share times the exact instruction count. Shares come from `perf record -e
+instructions:u` when perf is installed, otherwise from `tools/isample.c`
+(`perf_event_open` instruction-pointer sampling, period about 4M
+instructions or a tenth of a short run, up to 50 runs for about 1000
+samples). Accuracy: the `native share` row carries the binomial standard
+error, about 1.5 percentage points of the total at 1000 samples; the
+`gap sampling` row gives the sample, lost and throttled counts. Kernel
+throttling (`kernel.perf_event_max_sample_rate`) drops some samples on short
+runs, so treat groups under a few percent as noise.
+
+### Compiler throughput gate
+
+The `compiler throughput` job (same workflow, `benchmark-changes.yml`; not a
+required check, the owner's setting) runs
+`tools/bench/bench_changed.py --suites compiler-throughput --max-compiler-increase 2
+--max-compiler-total-increase 5`. It
+counts user-space instructions of the Python compiler for `crank check`, emitting C (no Clang) and emitting Direct
+Wasm, on `examples/numeric.crk` (small),
+`applications/graph_analyzer/main.crk` (largest application on `dev`) and
+`tests/pass/collection-imports.crk` (import-heavy), and divides by the
+non-blank lines of every source the program loads, library included. Base and
+candidate run on the same machine in the same job; no stored numbers.
+
+The counter is chosen once per run (`--counter auto`) and named in the report;
+both trees use it. First `perf_event_open` through
+`native_instruction_profile.count`, which needs `kernel.perf_event_paranoid`
+of 2 or lower (Ubuntu runners ship 4, so the job lowers it to 1 with sudo
+first) and a PMU that reads above zero. Otherwise Valgrind
+(`--tool=cachegrind --cache-sim=no`, the `I refs` line), on the import-heavy
+source only because it runs the compiler 30 to 50 times slower. If neither
+works the job fails; it never passes uncounted.
+
+What is fixed so the count repeats: `PYTHONHASHSEED=0`; address-space
+randomization off (`setarch -R`: with it on, one tree spreads 0.5%, off it
+spreads 0.0003%); both trees copied to one path (the path is in the emitted C
+and in string hashes: 0.5% between two directory names); byte-code cached
+under a fixed prefix after one uncounted run of the same command, so no side
+pays for compiling the compiler's own modules; no compiler cache is read
+(each run parses afresh).
+
+Limits: instructions per line may rise 2% over base in any of the nine
+metrics, and the total of a source 5%. The total is gated too because loading
+more library lowers the figure per line while the build gets slower. A pull
+request whose features justify more adds a line
+`PERCENT% [imports check total] reason` to
+`benchmarks/compiler-throughput/accepted.txt`. The brackets name a source, a
+mode, and `total` or `per-line`; a word left out covers all of them, and a
+line without brackets covers every metric. The job allows the limit plus the
+percent of the lines the pull request adds (lines already on `dev` do not
+count), and the report lists them, so the rise is argued in the diff. Local run, about 45 s:
+
+```sh
+python3 tools/bench/bench_changed.py --base origin/dev --suites compiler-throughput --max-compiler-increase 2
+python3 tools/bench/bench_changed.py --suites compiler-throughput --spread 10   # repeatability
+```
+
+Evidence behind 2%: 10 repeated runs of one tree differ by at most 0.0003%.
+Between the last 10 commits on `dev`, the largest rise of any metric was
++1.31% (trap reports in Direct Wasm), then +0.84% and +0.70%; rises of
+0.4-0.8% in `emit-c` also appear without compiler changes, because the order
+of names in sets moves with the program's identifiers.

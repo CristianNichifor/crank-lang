@@ -21,7 +21,7 @@ fn loops() {
     }
 }
 fn risky(n: i32) -> !i32 {
-    if n > 0 { return fail("no") }
+    if n > 0 { fail "no" }
     return n
 }
 fn propagate(n: i32) -> !i32 {

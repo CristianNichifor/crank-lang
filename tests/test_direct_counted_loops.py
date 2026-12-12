@@ -7,12 +7,12 @@ import json
 import tempfile
 import unittest
 
-from direct_wasm import DirectWasmBackend
-from frontend import Fault
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
-import wasm_instruction_profile as profile
+from tools.profiling import wasm_instruction_profile as profile
 
 SOURCE = """
 fn space(byte: u8) -> bool { return byte == 32 }

@@ -5,9 +5,9 @@ import subprocess
 import tempfile
 import unittest
 
-from frontend import Fault
-from ir import lower
-from runtime import Interpreter, Result
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Interpreter, Result
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,14 +62,14 @@ class WasmErrorTests(unittest.TestCase):
             self.skipTest('Node is not installed')
         result = subprocess.run(
             [scalar.NODE, '--input-type=module', '-e', RUNNER,
-             (ROOT / 'wasm-runtime.mjs').as_uri(), str(directory), json.dumps(cases),
+             (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory), json.dumps(cases),
              'fresh' if fresh else 'reuse'],
             capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
     def differential(self, checker, cases, fresh=False):
-        from backend import build
+        from crank_lang.backends.c.backend import build
         data, manifest = self.generate(checker)
         with tempfile.TemporaryDirectory() as temp:
             direct = Path(temp) / 'direct'
@@ -384,7 +384,7 @@ class WasmErrorTests(unittest.TestCase):
                                   {'value': str(len(message.encode('utf-8'))), 'output': []}])
 
     def test_public_error_exports_rejected(self):
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         sources = [
             'export fn value() -> !i32 { return 1 }',
             'export fn value(x: !i32) -> i32 { return x catch 0 }',

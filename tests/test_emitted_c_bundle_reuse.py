@@ -14,7 +14,7 @@ FIXTURE = ROOT / "tests" / "fixtures" / "session_aggregates"
 
 def bootstrap(script, timeout=300):
     return subprocess.run(
-        [sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"), str(script)],
+        [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
         capture_output=True, text=True, timeout=timeout)
 
 
@@ -23,12 +23,12 @@ from pathlib import Path
 import shutil
 from unittest.mock import patch
 
-from backend import CBackend
-from emitted_c import CEmissionSession
-from frontend import Fault
-from ir import lower
-from modules import ModuleLoader
-import modules
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.emitted_c import CEmissionSession
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import ModuleLoader
+from crank_lang.frontend import modules
 
 root = Path(__file__).parent
 project = root / 'project'
@@ -157,7 +157,7 @@ class BundleReuseTests(unittest.TestCase):
             # A new local file ahead of the builtin changes a negative probe.
             shadow = project / 'core' / 'shapes.crk'
             shadow.parent.mkdir()
-            shadow.write_text((Path(modules.__file__).parent / 'core' / 'shapes.crk')
+            shadow.write_text((Path(modules.__file__).parents[2] / 'core' / 'shapes.crk')
                               .read_text().replace('result += value', 'result += value + 1'))
             miss()
             hit()
@@ -177,7 +177,7 @@ class BundleReuseTests(unittest.TestCase):
             hit()
 
             # Runtime headers the backend reads are inputs, too.
-            import emitted_c
+            from crank_lang.backends.c import emitted_c
             recorded = emitted_c._backend_data()
             with patch.object(emitted_c, '_backend_data',
                               return_value=recorded + (('new.h', ''),)):
@@ -191,7 +191,7 @@ class BundleReuseTests(unittest.TestCase):
             hit()
 
             # A changed compiler closes the session instead of answering.
-            from semantic_session import CompilerDrift
+            from crank_lang.incremental.semantic_session import CompilerDrift
             dependencies = session._functions._guard._runtime.dependencies
             with patch.object(dependencies, '_compiler_identity', return_value=object()):
                 try:
@@ -252,7 +252,7 @@ class BundleReuseTests(unittest.TestCase):
     def test_strict_and_stat_guarded_identity_still_run_on_a_hit(self):
         self.run_client('''
             import os
-            import semantic_dependencies
+            from crank_lang.incremental import semantic_dependencies
             os.environ.pop(semantic_dependencies.STRICT_REHASH_ENV, None)
 
             def digests(session):
@@ -275,7 +275,7 @@ class BundleReuseTests(unittest.TestCase):
     def test_environment_strict_rehash_and_metadata_changes_rehash_on_a_hit(self):
         self.run_client('''
             import os
-            import semantic_dependencies
+            from crank_lang.incremental import semantic_dependencies
             os.environ.pop(semantic_dependencies.STRICT_REHASH_ENV, None)
             session = CEmissionSession()
             session.emit(entry)
@@ -309,9 +309,9 @@ class BundleReuseTests(unittest.TestCase):
 
     def test_backend_data_covers_every_header_the_backend_reads(self):
         import re
-        import emitted_c
-        names = set(re.findall(r'"([\w.]+\.h)"\)\.read_text',
-                               (ROOT / "backend.py").read_text()))
+        from crank_lang.backends.c import emitted_c
+        names = set(re.findall(r'"runtime/c/([\w.]+\.h)"\)\.read_text',
+                               (ROOT / "crank_lang/backends/c/backend.py").read_text()))
         names.discard('module.imports.h')  # generated beside the output, not backend data
         self.assertTrue(names)
         self.assertLessEqual(names, {name for name, _ in emitted_c._backend_data()})

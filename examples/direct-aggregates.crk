@@ -41,8 +41,8 @@ fn read_choice(value: Choice) -> i32 {
 }
 export fn choices() -> i32 {
     mut left = Choice.Item(make_item(88))
-    left = Choice.None()
-    assert(left == Choice.None())
+    left = Choice.None
+    assert(left == Choice.None)
     assert(left != Choice.Number(0))
     assert(Choice.Item(make_item(4)) == Choice.Item(make_item(4)))
     assert(Choice.Item(make_item(4)) != Choice.Item(make_item(5)))
@@ -56,11 +56,9 @@ fn recursive(n: i32) -> [2]i32 {
 }
 export fn repeated(count: i32) -> i32 {
     mut total = 0
-    mut i = 0
-    while i < count {
+    for i in 0..count {
         let values = recursive(8)
         total += values[0] + values[1]
-        i += 1
     }
     return total
 }

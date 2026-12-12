@@ -3,11 +3,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from conformance import checked
-from frontend import Fault
-from backend import build, native_call
-from direct_wasm import build as build_direct
-from runtime import Interpreter
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.backends.c.backend import build, native_call
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
 
 

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from modules import compile_path
+from crank_lang.frontend.modules import compile_path
 
 VARIANTS = 'enum Next { Line { start: usize, end: usize }, Word(i32), End }\nfn main() { let next = NEXT }\n'
 LOOKUP = 'IMPORTfn look(m: ref map.Map(u64)) -> u64 {\n    match map.find(m, view("a")) {\n' \

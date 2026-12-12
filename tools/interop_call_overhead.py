@@ -30,7 +30,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import native_instruction_profile  # noqa: E402
+from crank_lang.tooling import native_instruction_profile  # noqa: E402
 
 COUNTS = (1_000_000, 3_000_000)
 KERNEL_C = '#include <stdint.h>\nint32_t interop_kernel(int32_t a, int32_t b) { return (a ^ b) & 1048575; }\n'
@@ -83,7 +83,7 @@ def programs(work, count):
            for mode in ('thin', 'full')},
     }
     what_if = work / f'lto-what-if-{count}'
-    run(['clang', '-std=c11', '-O3', '-flto', '-fuse-ld=lld', '-I', ROOT,
+    run(['clang', '-std=c11', '-O3', '-flto', '-fuse-ld=lld', '-I', ROOT / 'runtime/c',
          work / f'extern-{count}' / 'module.c', work / 'kernel.c', '-lm', '-o', what_if])
     built['lto-what-if'] = what_if
     return built

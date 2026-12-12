@@ -4,10 +4,10 @@ import subprocess
 import tempfile
 import unittest
 
-from backend import build
-from frontend import Fault
-from ir import lower
-from runtime import Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
 
 
@@ -47,13 +47,13 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             self.skipTest('Node is not installed')
         with tempfile.TemporaryDirectory() as temp:
             if engine == 'direct':
-                from direct_wasm import build as build_direct
+                from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                 build_direct(ir, temp)
             else:
                 build(ir, temp, target='wasm')
             result = subprocess.run(
                 [scalar.NODE, '--input-type=module', '-e', RUNNER,
-                 (scalar.ROOT / 'wasm-runtime.mjs').as_uri(), temp],
+                 (scalar.ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), temp],
                 capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)

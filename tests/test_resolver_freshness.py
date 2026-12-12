@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frontend import Fault
-from ir import lower
-import modules
-from modules import ModuleLoader, ParseCache, compile_path
-import resolver_freshness as freshness
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend import modules
+from crank_lang.frontend.modules import ModuleLoader, ParseCache, compile_path
+from crank_lang.incremental import resolver_freshness as freshness
 
 
 class ResolverFreshnessTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class ResolverFreshnessTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.builtin = self.root / 'compiler'
         self.builtin.mkdir()
-        self.patch = patch.object(modules, '__file__', str(self.builtin / 'modules.py'))
+        self.patch = patch.object(modules, '__file__', str(self.builtin / 'crank_lang/frontend/modules.py'))
         self.patch.start()
         self.addCleanup(self.patch.stop)
 

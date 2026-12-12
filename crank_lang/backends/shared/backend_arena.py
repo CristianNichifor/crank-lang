@@ -1,0 +1,137 @@
+"""Detect the optional hosted Arena runtime without altering domain-free output."""
+from crank_lang.frontend.frontend import Node, Ty, TYPE_OPERAND_POSITIONS
+
+_ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
+_ARENA_CALLS = frozenset({
+    'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
+    'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
+    'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
+_AUTHORITY_CALLS = frozenset({'system_allocator', 'allocator_reserve',
+                              'allocator_bytebuf_with_capacity',
+                              'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
+_AUTHORITY_TYPES = frozenset({'Allocator', 'SystemAllocator', 'NativeAllocator'})
+# Walk categories by exact class, resolved once per class with isinstance.
+_SKIP, _TYPE, _NODE, _DICT, _SEQUENCE = range(5)
+
+
+def _category(cls):
+    if issubclass(cls, Ty):
+        return _TYPE
+    if issubclass(cls, Node):
+        return _NODE
+    if issubclass(cls, dict):
+        return _DICT
+    if issubclass(cls, (list, tuple)):
+        return _SEQUENCE
+    return _SKIP
+
+
+def _signature_uses_arena(ir):
+    """Whether a parameter or return type reaches an arena type.
+
+    Signature types are reachable from their function, so a hit here is a
+    hit of the full walk; a miss proves nothing.
+    """
+    pending = []
+    for function in ir.functions.values():
+        attrs = function.attrs
+        pending.append(attrs.get('return'))
+        for parameter in attrs.get('params', ()):
+            if type(parameter) is Node:
+                pending.append(parameter.attrs.get('type'))
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if type(value) is not Ty or id(value) in seen:
+            continue
+        seen.add(id(value))
+        if value.name in _ARENA_TYPES:
+            return True
+        if value.elem is not None:
+            pending.append(value.elem)
+        pending.extend(value.args)
+    return False
+
+
+def uses_arena(ir):
+    # Arena programs usually pass an arena or allocator through a signature.
+    if _signature_uses_arena(ir):
+        return True
+    # Reachability is order-independent, so each type, node and container
+    # is visited once; scalars are skipped by class.
+    pending = list(ir.functions.values())
+    seen = set()
+    categories = {}
+    while pending:
+        value = pending.pop()
+        cls = type(value)
+        category = categories.get(cls)
+        if category is None:
+            category = categories[cls] = _category(cls)
+        if category is _SKIP:
+            continue
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if category is _TYPE:
+            if value.name in _ARENA_TYPES: return True
+            if value.elem is not None:
+                pending.append(value.elem)
+            pending.extend(value.args)
+        elif category is _NODE:
+            if value.kind == 'call' and value.children[0].value in _ARENA_CALLS:
+                return True
+            pending.extend(value.children)
+            pending.extend(value.attrs.values())
+        elif category is _DICT: pending.extend(value.values())
+        else: pending.extend(value)
+    return False
+
+
+def _region_and_authority(ir, region, authority):
+    """Walk runtime operands once for fixed-region and authority use.
+
+    Each flag keeps its own walk's semantics: once found it is not tested
+    again, and both walks visit the same nodes in the same order.
+    """
+    pending = list(ir.functions.values())
+    while pending and not (region and authority):
+        node = pending.pop()
+        children = node.children
+        if node.kind == 'call':
+            callee = children[0].value
+            if not region and callee in {'arena_from_slice', 'arena_from_address'}:
+                region = True
+            if not authority and callee in _AUTHORITY_CALLS:
+                authority = True
+                if region:
+                    break
+            type_index = 0 if callee == 'native_allocator' else TYPE_OPERAND_POSITIONS.get(callee)
+            children = [child for index, child in enumerate(children[1:]) if index != type_index]
+        attrs = node.attrs
+        if not authority and any(p.attrs['type'].name in _AUTHORITY_TYPES
+                                 for p in attrs.get('params', ())):
+            authority = True
+        pending.extend(children)
+        pending.extend(attrs.get('fields', {}).values())
+        pending.extend(attrs.get('body', ()))
+        pending.extend(attrs.get('else', ()))
+    return region, authority
+
+
+def uses_fixed_regions(ir):
+    """Whether a source constructor needs addressable raw byte backing."""
+    return _region_and_authority(ir, False, True)[0]
+
+
+def uses_allocator_authority(ir):
+    return _region_and_authority(ir, True, False)[1]
+
+
+def uses_regions_and_authority(ir):
+    return _region_and_authority(ir, False, False)
+
+
+def uses_native_providers(ir):
+    """Declarations remain features even when unused; no scalar import needed."""
+    return bool(getattr(ir, 'native_providers', {}))

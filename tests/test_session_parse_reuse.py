@@ -12,11 +12,11 @@ SCRIPT = '''
 from pathlib import Path
 import sys
 sys.path.insert(0, ROOT)
-from backend import CBackend
-from benchmark_edit_reuse import SCENARIOS, prepare, mutate
-from benchmark_semantic_session import _emitted_bundle_sha256, compile_fresh_stable
-from emitted_c import CEmissionSession
-from frontend import Fault
+from crank_lang.backends.c.backend import CBackend
+from tools.bench.benchmark_edit_reuse import SCENARIOS, prepare, mutate
+from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256, compile_fresh_stable
+from crank_lang.backends.c.emitted_c import CEmissionSession
+from crank_lang.frontend.frontend import Fault
 
 work = Path(__file__).parent
 entry = prepare(work / 'workload')
@@ -68,7 +68,7 @@ class SessionParseReuseTests(unittest.TestCase):
             script = Path(tmp) / 'client.py'
             script.write_text(textwrap.dedent(SCRIPT).replace('ROOT', repr(str(ROOT))))
             done = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=600)
             self.assertEqual(done.returncode, 0, done.stderr[-4000:])
             self.assertTrue(done.stdout.startswith('ok'), done.stdout)

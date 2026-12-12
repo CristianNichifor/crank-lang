@@ -4,13 +4,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import CBackend
-from benchmark_semantic_session import canonical_ir_sha256
-from frontend import Fault
-from ir import _lower_owned_fresh
-import liveness
-import liveness_sidecar as pilot
-from modules import ModuleLoader
+from crank_lang.backends.c.backend import CBackend
+from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import _lower_owned_fresh
+from crank_lang.semantics import liveness
+from crank_lang.incremental import liveness_sidecar as pilot
+from crank_lang.frontend.modules import ModuleLoader
 
 
 FILES = {

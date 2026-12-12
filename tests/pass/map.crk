@@ -2,8 +2,8 @@
 // growth through several rehashes, and cleanup of every key and value.
 import "core:map"
 
-fn dup() -> map.Error!void { return fail(map.Error.DuplicateKey) }
-fn missing() -> map.Error!i32 { return fail(map.Error.KeyNotFound) }
+fn dup() -> map.Error!void { fail map.Error.DuplicateKey }
+fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound }
 fn key(i: u32) -> [3]u8 {
     return [3]u8 {107, (48 + i / 10 % 10) as u8, (48 + i % 10) as u8}
 }
@@ -13,24 +13,23 @@ fn main() -> !void {
     mut i: u32 = 0
     while i < 20 {
         let k = key(i)
-        try map.set(i32, mut counts, k, i as i32)
+        try map.set(mut counts, k, i as i32)
         i += 1
     }
     let k3 = key(3)
-    try map.set(i32, mut counts, k3, 4)
-    assert(map.get(i32, mut counts, [2]u8 {120, 121}) == missing())
+    try map.set(mut counts, k3, 4)
+    assert(map.get(mut counts, [2]u8 {120, 121}) == missing())
     mut owned = try map.new(Buffer(u8), 2)
     let name = [4]u8 {110, 97, 109, 101}
-    try map.add(Buffer(u8), mut owned, name, try buffer(u8, 2))
-    assert(map.add(Buffer(u8), mut owned, name, try buffer(u8, 9)) == dup())
+    try map.add(mut owned, name, try buffer(u8, 2))
+    assert(map.add(mut owned, name, try buffer(u8, 9)) == dup())
     let empty = [0]u8 {}
-    try map.add(Buffer(u8), mut owned, empty, try buffer(u8, 0))
-    assert(map.contains(Buffer(u8), mut owned, empty))
-    print(map.len(i32, mut counts) as i32 + (try map.get(i32, mut counts, k3)))
-    print(map.len(Buffer(u8), mut owned))
+    try map.add(mut owned, empty, try buffer(u8, 0))
+    assert(map.contains(mut owned, empty))
+    print(map.len(mut counts) as i32 + (try map.get(mut counts, k3)))
+    print(map.len(mut owned))
     print(live_allocations())
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "map main succeeds" { assert(main() == succeeded()) }

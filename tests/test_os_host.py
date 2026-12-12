@@ -145,7 +145,7 @@ class OsHost(unittest.TestCase):
                 out = self.dir / backend
                 result = build(self.source, out, "--target", "wasm", "--wasm-backend", backend)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                runner = ENV_RUNNER % json.dumps((ROOT / "wasm-runtime.mjs").as_uri())
+                runner = ENV_RUNNER % json.dumps((ROOT / "runtime/js/wasm-runtime.mjs").as_uri())
                 run = subprocess.run(["node", "--input-type=module", "-e", runner, str(out / "module.wasm"),
                                       json.dumps(dict(ENV)), *ARGS], capture_output=True)
                 self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
@@ -153,7 +153,7 @@ class OsHost(unittest.TestCase):
     def test_wasm_host_answer_change_is_resized(self):
         source = self.dir / "race.crk"
         source.write_text(RACE_PROGRAM)
-        runner = RACE_RUNNER % json.dumps((ROOT / "wasm-runtime.mjs").as_uri())
+        runner = RACE_RUNNER % json.dumps((ROOT / "runtime/js/wasm-runtime.mjs").as_uri())
         for backend in ("clang", "direct"):
             out = self.dir / f"race-{backend}"
             result = build(source, out, "--target", "wasm", "--wasm-backend", backend)

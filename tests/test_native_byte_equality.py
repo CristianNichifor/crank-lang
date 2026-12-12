@@ -6,8 +6,8 @@ import sys
 import tempfile
 import unittest
 
-from backend import CBackend
-from conformance import checked
+from crank_lang.backends.c.backend import CBackend
+from tools.checks.conformance import checked
 
 
 FIXTURE = Path(__file__).parent / 'pass/native-byte-equality.crk'

@@ -1,6 +1,6 @@
 """Every diagnostic code the compiler can emit must be in the registry.
 
-The registry is section 3 of docs/DESIGN-ORDER.md. A code is registered when
+The registry is section 3 of docs/design/design-order.md. A code is registered when
 it has a row in a "Code | Meaning" table or falls in a range of the "Assigned"
 column. The "Range" column is a reservation and registers nothing.
 """
@@ -12,7 +12,7 @@ import tokenize
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-REGISTRY = ROOT / 'docs' / 'DESIGN-ORDER.md'
+REGISTRY = ROOT / 'docs' / 'design/design-order.md'
 CODE = re.compile(r'(?<![A-Za-z0-9_-])([EWRP])(\d{3})(?![0-9A-Za-z_])')
 SPAN = re.compile(r'([EWRP])(\d{3})(?:-[EWRP]?(\d{3}))?')
 TEXT_TOKENS = {tokenize.STRING, getattr(tokenize, 'FSTRING_MIDDLE', tokenize.STRING)}

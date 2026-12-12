@@ -32,7 +32,7 @@ export fn total(x: i32) -> i32 {
     let pair = Pair(Point) { second, first }
     let w = pair.first.x
     let h = LIMIT
-    let packet = pack(x) catch |_| { return -1 }
+    let packet = pack(x) catch return -1
     return area(Shape.Rect { w, h: 2 }) * 100 + h + pair.second.x + packet.id + packet.bytes.len as i32
 }
 

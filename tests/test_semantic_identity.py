@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import frontend
-from frontend import Fault
-from ir import lower
-from modules import ModuleLoader, ParseCache, compile_path
-from semantic_identity import build_module_identity
+from crank_lang.frontend import frontend
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import ModuleLoader, ParseCache, compile_path
+from crank_lang.incremental.semantic_identity import build_module_identity
 
 
 class SemanticIdentityTests(unittest.TestCase):
@@ -105,7 +105,7 @@ class SemanticIdentityTests(unittest.TestCase):
         source = path.read_text()
         ast, identity = self.cache.parse_with_identity(path.resolve(), source)
         ast.children.clear()
-        with patch('semantic_identity.build_module_identity', side_effect=AssertionError('identity rebuilt on hit')):
+        with patch('crank_lang.incremental.semantic_identity.build_module_identity', side_effect=AssertionError('identity rebuilt on hit')):
             second_ast, second_identity = self.cache.parse_with_identity(path.resolve(), source)
             third_ast, third_identity = self.cache.parse_with_identity(path.resolve(), source)
         self.assertIs(second_identity, identity)
@@ -145,7 +145,7 @@ class SemanticIdentityTests(unittest.TestCase):
     def test_collection_is_explicit_opt_in(self):
         path = self.write('main.crk', 'fn main()->i32{return 7}')
         cache = ParseCache()
-        with patch('semantic_identity.build_module_identity', side_effect=AssertionError('default collected identity')):
+        with patch('crank_lang.incremental.semantic_identity.build_module_identity', side_effect=AssertionError('default collected identity')):
             loader = ModuleLoader(parse_cache=cache)
             _, _, diagnostics, _ = loader.load(path)
             self.assertEqual(diagnostics, [])
@@ -161,7 +161,7 @@ class SemanticIdentityTests(unittest.TestCase):
         source = path.read_text()
         spy = Mock(wraps=frontend.lex)
         # Both bindings share one spy: this detects helper-side relexing too.
-        with patch('frontend.lex', spy), patch('semantic_identity.lex', spy):
+        with patch('crank_lang.frontend.frontend.lex', spy), patch('crank_lang.incremental.semantic_identity.lex', spy):
             _, identity = self.cache.parse_with_identity(path.resolve(), source)
             self.assertEqual(spy.call_count, 1)
             _, warm_identity = self.cache.parse_with_identity(path.resolve(), source)

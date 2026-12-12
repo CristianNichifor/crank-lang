@@ -1,4 +1,4 @@
-"""Collection imports, slice 2 (docs/COLLECTIONS.md): named roots, qualified
+"""Collection imports, slice 2 (docs/reference/collections.md): named roots, qualified
 enums, records and type operands, pub and pub(package), E806."""
 import subprocess
 import sys
@@ -7,9 +7,9 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
-import modules
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend import modules
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -133,8 +133,8 @@ class CollectionRootTests(unittest.TestCase):
         self.assertEqual(self.code(entry), ('E002', 'The only pub scope is pub(package)'))
 
     def test_pub_and_export_lower_to_the_same_program(self):
-        from backend import CBackend
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
         def emitted():
             ir = checked(self.entry)
@@ -165,8 +165,8 @@ class CollectionRootTests(unittest.TestCase):
         self.write('moved/nested/inner.crk', INNER)
         client = self.write('client.py', textwrap.dedent('''
             from pathlib import Path
-            from semantic_session import SemanticSession
-            from benchmark_semantic_session import canonical_ir_sha256
+            from crank_lang.incremental.semantic_session import SemanticSession
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
             folder = Path(__file__).parent
             entry = folder / 'app/src/main.crk'
             session = SemanticSession(max_entries=4)
@@ -174,7 +174,7 @@ class CollectionRootTests(unittest.TestCase):
             assert canonical_ir_sha256(session.compile(entry)) == first
             assert (session.hits, session.misses) == (1, 1), (session.hits, session.misses)
             import json
-            from conformance import checked
+            from tools.checks.conformance import checked
             spelled = lambda ir: json.dumps(ir.dump(), sort_keys=True, default=str)
             (folder / 'app/crank.toml').write_text('[collections]\\ngeo = "../moved"\\n')
             moved = session.compile(entry)
@@ -207,7 +207,7 @@ class CollectionRootTests(unittest.TestCase):
             assert session._manifests[str(entry)].collections == (
                 ('geo', str(folder / 'third')), ('project', str(folder / 'app')))
         '''))
-        run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(client)],
+        run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(client)],
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 

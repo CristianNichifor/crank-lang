@@ -26,10 +26,8 @@ export fn from_bytes(source: Buffer(u8)) -> utf8.Error!Text {
 export fn from_slice(source: []u8) -> Error!Text {
     try utf8.validate(source)
     mut copy = try buffer(u8, source.len)
-    mut i: usize = 0
-    while i < source.len {
+    for i in 0..source.len {
         copy[i] = source[i]
-        i += 1
     }
     return Text { bytes: move copy }
 }
@@ -40,10 +38,8 @@ export fn from_slice(source: []u8) -> Error!Text {
 // that skipped validation.
 export(core) fn copy_valid(source: []u8) -> mem.Error!Text {
     mut copy = try buffer(u8, source.len)
-    mut i: usize = 0
-    while i < source.len {
+    for i in 0..source.len {
         copy[i] = source[i]
-        i += 1
     }
     return Text { bytes: move copy }
 }
@@ -70,7 +66,7 @@ export fn bytes(s: str) -> []u8 {
 }
 
 export fn byte_at(text: mut Text, index: usize) -> Error!u8 {
-    if index >= text.bytes.len { return fail(Error.IndexOutOfRange) }
+    if index >= text.bytes.len { fail Error.IndexOutOfRange }
     return text.bytes[index]
 }
 

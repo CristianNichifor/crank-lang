@@ -18,11 +18,11 @@ class SessionRetentionTests(unittest.TestCase):
             from unittest.mock import patch
             from weakref import ref
 
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-            from emitted_c import CEmissionSession
-            from frontend import Fault
-            from immutable_ir import freeze_function
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.ir.immutable_ir import freeze_function
 
             path = Path(__file__).with_name('main.crk')
             session = CEmissionSession()
@@ -154,7 +154,7 @@ class SessionRetentionTests(unittest.TestCase):
             path = Path(directory) / 'client.py'
             path.write_text(client)
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(path)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(path)],
                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

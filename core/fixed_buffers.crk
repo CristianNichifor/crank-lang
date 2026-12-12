@@ -12,6 +12,6 @@ export fn filled(comptime T: Type, count: usize, seed: T) -> !FixedBuffer(T) {
 
 // Copy an element out of a fixed buffer. The buffer keeps its storage.
 export fn get(comptime T: Type, buffer_value: mut FixedBuffer(T), index: usize) -> !T {
-    if index >= buffer_value.storage.len { return fail("index out of range") }
+    if index >= buffer_value.storage.len { fail "index out of range" }
     return buffer_value.storage[index]
 }

@@ -24,19 +24,18 @@ impl(comptime T: Type) Iter for Stack(T) {
     fn item(self: ref Stack(T), cursor: usize) -> ref T { return ref self.items[cursor] }
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
-fn twice(comptime U: Type, c: ref U) -> u64 where U: Iter { return length(U, c) * 2 }
+fn twice(comptime U: Type, c: ref U) -> u64 where U: Iter { return length(c) * 2 }
 fn main() -> !void {
     let r = Ring { data: [8]i32 {1, 2, 3, 4, 5, 6, 7, 8}, len: 5 }
-    print(length(Ring, r))
-    print(last(Ring, r, -1))
-    print(twice(Ring, r))
+    print(length(r))
+    print(last(r, -1))
+    print(twice(r))
     mut items = try buffer_reserve(u32, 2)
     try buffer_push(mut items, 7)
     try buffer_push(mut items, 9)
     let s = Stack(u32) { items: move items }
-    print(length(Stack(u32), s))
+    print(length(s))
     mut sum: u32 = 0
     for v in s { sum += v }
     print(sum)
-    return
 }

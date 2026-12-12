@@ -9,20 +9,20 @@ fn parcel(tag: u8) -> !Parcel {
     first[0] = tag
     mut second = try buffer(u8, 1)
     second[0] = tag + 1
-    return Parcel {tag: tag, parts: [2]Buffer(u8) {move first, move second}}
+    return Parcel {tag, parts: [2]Buffer(u8) {move first, move second}}
 }
 
 fn pop_tag(rows: mut Buffer(Parcel)) -> !u8 {
-    let owned = try pop_owned(Parcel, mut rows)
+    let owned = try pop_owned(mut rows)
     assert_eq(owned.parts[0][0], owned.tag)
     assert_eq(owned.parts[1][0], owned.tag + 1)
     return owned.tag
 }
-fn empty() -> !u8 { return fail("buffer empty") }
-fn full() -> !void { return fail("buffer full") }
-fn oom() -> !void { return fail("allocation failed") }
-fn missing() -> !usize { return fail("missing capacity") }
-fn missing_grow() -> !void { return fail("missing capacity") }
+fn empty() -> !u8 { fail "buffer empty" }
+fn full() -> !void { fail "buffer full" }
+fn oom() -> !void { fail "allocation failed" }
+fn missing() -> !usize { fail "missing capacity" }
+fn missing_grow() -> !void { fail "missing capacity" }
 fn capacity(trace: mut i32, fail_now: bool) -> !usize {
     trace = trace * 10 + 2
     if fail_now { return missing() }
@@ -34,7 +34,6 @@ fn index(trace: mut i32) -> usize {
 }
 fn grow_at(pair: mut [2]Buffer(Parcel), trace: mut i32, bad: bool) -> !void {
     try buffer_grow(mut pair[index(mut trace)], try capacity(mut trace, bad))
-    return
 }
 
 fn replay() -> !i32 {

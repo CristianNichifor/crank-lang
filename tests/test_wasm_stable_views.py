@@ -5,11 +5,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from direct_wasm import DirectWasmBackend, build as build_direct
-import direct_wasm_memory as memory
-from direct_wasm_memory import MemoryEmitter, address_taken_bindings, stable_view_bindings
-from frontend import Fault
-from runtime import Interpreter
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build as build_direct
+from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
+from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter, address_taken_bindings, stable_view_bindings
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Interpreter
 import test_arena_domains as helpers
 
 VIEWS = '''
@@ -124,7 +124,7 @@ class StableViewTests(unittest.TestCase):
     def test_conservative_snapshots_produce_identical_results(self):
         for source, expected in ((VIEWS, 17), (LOOKUP, LOOKUP_EXPECTED)):
             ir = self.compile(source)
-            with tempfile.TemporaryDirectory() as temporary, patch('direct_wasm_memory.stable_view_bindings', return_value={}):
+            with tempfile.TemporaryDirectory() as temporary, patch('crank_lang.backends.direct_wasm.direct_wasm_memory.stable_view_bindings', return_value={}):
                 build_direct(ir, temporary)
                 self.assertEqual(self.execute(Path(temporary), [('probe', [])] * 2), [{'value': str(expected)}] * 2)
 
@@ -139,7 +139,7 @@ class StableViewTests(unittest.TestCase):
         ir = self.compile(LOOKUP)
         names = ('digest', 'bucket', 'lookup')
         optimized = copy_counts(ir, names)
-        with patch('direct_wasm_memory.stable_view_bindings', return_value={}):
+        with patch('crank_lang.backends.direct_wasm.direct_wasm_memory.stable_view_bindings', return_value={}):
             conservative = copy_counts(ir, names)
         # Parameter entry copies plus the argument and equality snapshots; the
         # loop-only digest parameter was already read through cached fields.

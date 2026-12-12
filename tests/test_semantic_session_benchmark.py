@@ -8,11 +8,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import benchmark_semantic_session as bench
+from tools.bench import benchmark_semantic_session as bench
 
 class SemanticSessionBenchmarkTests(unittest.TestCase):
     def test_graph_fingerprint_includes_metadata_omitted_from_ir_dump(self):
-        from conformance import checked
+        from tools.checks.conformance import checked
         with tempfile.TemporaryDirectory() as directory:
             entry = Path(directory) / 'main.crk'
             entry.write_text('fn main()->i32 { let n = 7 return n }')
@@ -28,15 +28,15 @@ class SemanticSessionBenchmarkTests(unittest.TestCase):
         self.assertNotEqual(bench.canonical_ir_sha256(changed), fingerprint)
 
     def test_graph_fingerprint_refuses_unsupported_state(self):
-        from ir import ProgramIR
+        from crank_lang.ir.ir import ProgramIR
         ir = ProgramIR()
         ir.future_unknown_state = object()
         with self.assertRaises((TypeError, ValueError)):
             bench.canonical_ir_sha256(ir)
 
     def test_graph_fingerprint_preserves_aliases_and_refuses_cycles(self):
-        from frontend import Node, Token
-        from ir import ProgramIR
+        from crank_lang.frontend.frontend import Node, Token
+        from crank_lang.ir.ir import ProgramIR
         node = Node('literal', Token('number', '7', 0, 1, 1, 1), 7)
         shared = ProgramIR(functions={'a': node, 'b': node})
         fingerprint = bench.canonical_ir_sha256(shared)
@@ -51,9 +51,9 @@ class SemanticSessionBenchmarkTests(unittest.TestCase):
             bench.canonical_ir_sha256(shared)
 
     def test_record_field_evaluation_order_changes_graph_fingerprint(self):
-        from conformance import checked
-        from frontend import expression_children
-        from runtime import Interpreter
+        from tools.checks.conformance import checked
+        from crank_lang.frontend.frontend import expression_children
+        from crank_lang.interpreter.runtime import Interpreter
         with tempfile.TemporaryDirectory() as directory:
             entry = Path(directory) / 'main.crk'
             entry.write_text(

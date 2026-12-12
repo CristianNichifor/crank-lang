@@ -37,5 +37,4 @@ fn main() -> !void {
     print(t.a)
     print(t.b)
     print(p.left[3])
-    return
 }

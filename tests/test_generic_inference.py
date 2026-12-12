@@ -6,10 +6,10 @@ import sys
 import tempfile
 import unittest
 
-import frontend
-from frontend import Fault, compile_source
-from ir import lower
-from modules import compile_path
+from crank_lang.frontend import frontend
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 OMITTED = ROOT / 'tests/pass/generic-inference.crk'
@@ -162,8 +162,10 @@ class GenericInferenceTests(unittest.TestCase):
                 self.assertEqual(got, want)
             stripped += strip.stripped
             programs += bool(strip.stripped)
-        self.assertGreater(stripped, 100)
-        self.assertGreater(programs, 10)
+        # Only the fixtures for the explicit form still spell the arguments out;
+        # crank fix type-arguments proved the rest when it removed theirs.
+        self.assertGreater(stripped, 20)
+        self.assertGreaterEqual(programs, 5)
 
     def test_rules(self):
         box = 'type Box(comptime U:Type) { value:U }\n'

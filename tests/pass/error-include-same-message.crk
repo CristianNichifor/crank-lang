@@ -10,17 +10,17 @@ error StreamError {
 }
 
 fn read(n: i32) -> ReadError!i32 {
-    if n == 1 { return fail(ReadError.Closed()) }
+    if n == 1 { fail ReadError.Closed }
     return n
 }
 
 fn write(n: i32) -> WriteError!i32 {
-    if n == 2 { return fail(WriteError.Broken()) }
+    if n == 2 { fail WriteError.Broken }
     return n
 }
 
 fn copy(n: i32) -> StreamError!i32 {
-    if n == 3 { return fail(StreamError.Gone()) }
+    if n == 3 { fail StreamError.Gone }
     return try read(n) + try write(n)
 }
 

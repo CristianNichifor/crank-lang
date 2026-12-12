@@ -33,7 +33,7 @@ def build(entry, output, mode):
 
 
 def instructions(program, arguments):
-    result = subprocess.run([sys.executable, str(ROOT / "native_instruction_profile.py"), "--json",
+    result = subprocess.run([sys.executable, str(ROOT / "crank_lang/tooling/native_instruction_profile.py"), "--json",
                              str(program), *arguments], check=True, capture_output=True, text=True,
                             timeout=600)
     return json.loads(result.stdout).get("instructions")

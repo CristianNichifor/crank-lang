@@ -8,7 +8,6 @@ fn verify_packets() -> !void {
     let packet = try make_packet()
     assert(packet_tag(move packet) == 9)
     assert(live_allocations() == 0)
-    return
 }
 fn clean_loop() -> !void {
     mut count = 0
@@ -18,17 +17,14 @@ fn clean_loop() -> !void {
         if count == 2 { continue }
         if count == 3 { break }
     }
-    return
 }
 fn discard_result() -> !void {
     try buffer(u8, 5)
-    return
 }
 fn deferred_write(data: mut []u8) { data[0] = 9 }
 fn cleanup_order() -> !void {
     mut data = try buffer(u8, 2)
     defer deferred_write(mut data)
-    return
 }
 fn main() {}
 fn run_checks() -> !i32 {

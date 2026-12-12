@@ -76,13 +76,13 @@ fn deep(n: i32) -> i32 {
 
 fn closure(n: i32) -> i32 {
     let shift = 0
-    passed(fn [copy shift](x: i32) -> Low!void { return low(x + shift) }, n) catch |e| { return low_code(e) }
+    passed(fn [copy shift](x) { return low(x + shift) }, n) catch |e| { return low_code(e) }
     return 0
 }
 
 fn changing(n: i32) -> i32 {
     mut calls = 0
-    tried(fn [mut calls](x: i32) -> High!void {
+    tried(fn [mut calls](x) {
             calls += 1
             try low(x)
             if x == 3 and calls == 2 { fail High.Own }
@@ -92,7 +92,7 @@ fn changing(n: i32) -> i32 {
 
 fn method(n: i32) -> i32 {
     let gate = Gate { limit: 3 }
-    generic(Gate, gate, n) catch |e| { return high_code(e) }
+    generic(gate, n) catch |e| { return high_code(e) }
     return 0
 }
 

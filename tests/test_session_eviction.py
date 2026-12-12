@@ -20,18 +20,18 @@ class SemanticSessionEvictionTests(unittest.TestCase):
         script = self.root / 'client.py'
         script.write_text(
             'from pathlib import Path\n'
-            'from semantic_session import SemanticSession, CompilerDrift\n'
+            'from crank_lang.incremental.semantic_session import SemanticSession, CompilerDrift\n'
             'root = Path(__file__).parent\n' + textwrap.dedent(body)
         )
         result = subprocess.run(
-            [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+            [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
             capture_output=True, text=True, timeout=90,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_many_successful_edits_supersede_prior_snapshot_for_same_invocation(self):
         self.client('''
-            from benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
             path = root / 'main.crk'
             session = SemanticSession(max_entries=4)
             fingerprints = []
@@ -76,8 +76,8 @@ class SemanticSessionEvictionTests(unittest.TestCase):
             import copy
             from collections import OrderedDict
             from unittest.mock import patch
-            from frontend import Fault
-            from ir import ProgramIR
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.ir.ir import ProgramIR
             path = root / 'main.crk'
             original_source = 'fn main()->i32{return 7}'
             path.write_text(original_source)
@@ -100,7 +100,7 @@ class SemanticSessionEvictionTests(unittest.TestCase):
             assert (session.hits, session.misses, session.size) == before
 
             path.write_text('fn main()->i32{return 9}')
-            from semantic_session import _Snapshot
+            from crank_lang.incremental.semantic_session import _Snapshot
             class SnapshotFailure(Exception):
                 pass
             def fail_program_snapshot(self, value, shared):
@@ -140,7 +140,7 @@ class SemanticSessionEvictionTests(unittest.TestCase):
 
     def test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate(self):
         self.client('''
-            from benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
             first = root / 'first.crk'
             second = root / 'second.crk'
             invocation = root / 'entry.crk'

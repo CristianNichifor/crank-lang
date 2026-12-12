@@ -7,7 +7,7 @@ fn ordered(first: u64, second: u64) -> u64 {
 fn failed() -> !void {
     let consumed = identity_token()
     assert(consumed > 0)
-    return fail("expected")
+    fail "expected"
 }
 fn main() {
     let first = identity_token()

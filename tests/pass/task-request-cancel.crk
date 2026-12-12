@@ -8,7 +8,7 @@ fn plain(n: i64) -> i64 {
     return n + 1
 }
 fn fails(n: i64) -> !i64 {
-    if n > 1 { return fail("input too large") }
+    if n > 1 { fail "input too large" }
     return n
 }
 fn joined_all(stop: bool) -> !i64 {
@@ -47,5 +47,4 @@ fn main() -> !void {
     print(try unjoined(false))
     print(unjoined(true) catch -2)
     print(real_error_first() catch -3)
-    return
 }

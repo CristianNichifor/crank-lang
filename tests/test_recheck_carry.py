@@ -10,13 +10,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 PRELUDE = '''
-    from incremental_functions import FunctionReuseSession, _Transaction
-    from modules import ModuleLoader
-    from ir import lower
-    from backend import CBackend
-    from direct_wasm import DirectWasmBackend
-    from frontend import Fault
-    from benchmark_semantic_session import canonical_ir_sha256
+    from crank_lang.incremental.incremental_functions import FunctionReuseSession, _Transaction
+    from crank_lang.frontend.modules import ModuleLoader
+    from crank_lang.ir.ir import lower
+    from crank_lang.backends.c.backend import CBackend
+    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+    from crank_lang.frontend.frontend import Fault
+    from tools.bench.benchmark_semantic_session import canonical_ir_sha256
     from unittest.mock import patch
 
     SHAPES = (
@@ -101,7 +101,7 @@ class RecheckCarryTests(unittest.TestCase):
                               'root = Path(__file__).parent\n'
                               + textwrap.dedent(PRELUDE) + textwrap.dedent(body))
             result = subprocess.run([sys.executable, '-I', '-S',
-                                     str(ROOT / 'semantic_session.py'), str(script)],
+                                     str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                                     capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -127,8 +127,8 @@ class RecheckCarryTests(unittest.TestCase):
         for reuse in (False, True):
             with self.subTest(reuse_unchanged_bundle=reuse):
                 self.client(f'''
-                    from emitted_c import CEmissionSession
-                    from incremental_functions import _Entries
+                    from crank_lang.backends.c.emitted_c import CEmissionSession
+                    from crank_lang.incremental.incremental_functions import _Entries
                     reuse = {reuse}
                     write()
                     session = CEmissionSession(reuse_unchanged_bundle=reuse)
@@ -246,8 +246,8 @@ class RecheckCarryTests(unittest.TestCase):
 
     def test_interface_revision_ignores_only_concrete_function_bodies(self):
         self.client('''
-            from incremental_functions import _interface_revision, _recheck_key
-            from semantic_dependencies import _RecordingLoader
+            from crank_lang.incremental.incremental_functions import _interface_revision, _recheck_key
+            from crank_lang.incremental.semantic_dependencies import _RecordingLoader
 
             def revision():
                 loader = _RecordingLoader(stable_identities=True)

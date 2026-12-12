@@ -40,9 +40,9 @@ import subprocess
 import tempfile
 import unittest
 
-from frontend import Fault, compile_source
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which('node')
@@ -250,8 +250,8 @@ def float_outcome(value, ty):
 
 def execute_differential(source, cases):
     """Build source with both Wasm emitters and run cases; return (typed IR, direct, clang)."""
-    from backend import build as clang_build
-    from direct_wasm import build as direct_build
+    from crank_lang.backends.c.backend import build as clang_build
+    from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
     _, _, checker, diagnostics = compile_source(source)
     if diagnostics:
         raise AssertionError('\n'.join(d.message for d in diagnostics))
@@ -262,7 +262,7 @@ def execute_differential(source, cases):
         clang_build(checker, clang, target='wasm')
         runs = [subprocess.Popen(
             [NODE, '--input-type=module', '-e', RUNNER,
-             (ROOT / 'wasm-runtime.mjs').as_uri(), str(directory)],
+             (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             for directory in (direct, clang)]
         outputs = [run.communicate(calls, timeout=120) for run in runs]

@@ -9,7 +9,6 @@ fn cyclic_fixture() -> !void {
     assert_eq(node_count(graph), 4)
     assert_eq(edge_count(graph), 3)
     assert(try has_cycle(graph))
-    return
 }
 
 fn acyclic_fixture() -> !void {
@@ -17,7 +16,6 @@ fn acyclic_fixture() -> !void {
     assert_eq(node_count(graph), 3)
     assert_eq(edge_count(graph), 2)
     assert(!try has_cycle(graph))
-    return
 }
 
 test "graph analyzer owns and releases cyclic deduplicated graph" {
@@ -35,5 +33,4 @@ fn main() -> !void {
     assert_eq(live_allocations(), 0)
     try acyclic_fixture()
     assert_eq(live_allocations(), 0)
-    return
 }

@@ -6,9 +6,9 @@ import sys
 import tempfile
 import unittest
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / 'examples/expression-evaluator.crk'
@@ -75,13 +75,13 @@ class ExpressionProgramTests(unittest.TestCase):
     def test_clang_wasm(self):
         dest = self.folder / 'clang-wasm'
         build(self.ir, dest, target='wasm', optimize=True)
-        self.verify_protocol(['node', ROOT / 'wasm-call.mjs', dest, '__run'])
+        self.verify_protocol(['node', ROOT / 'runtime/js/wasm-call.mjs', dest, '__run'])
 
     @unittest.skipUnless(shutil.which('node'), 'Node required for direct Wasm')
     def test_direct_wasm(self):
         dest = self.folder / 'direct-wasm'
         build_direct(self.ir, dest)
-        self.verify_protocol(['node', ROOT / 'wasm-call.mjs', dest, '__run'])
+        self.verify_protocol(['node', ROOT / 'runtime/js/wasm-call.mjs', dest, '__run'])
 
     def check_port(self, name, args):
         tool = shutil.which(name)

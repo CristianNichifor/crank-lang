@@ -1,10 +1,10 @@
 import unittest
 
-from backend_layouts import BackendLayouts
-from direct_wasm import DirectWasmBackend
-from direct_wasm_memory import MemoryEmitter, indexed_offset
-from frontend import Ty
-from wasm_binary import OP, const, local_get
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter, indexed_offset
+from crank_lang.frontend.frontend import Ty
+from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get
 
 import test_direct_wasm as direct_tests
 

@@ -48,5 +48,4 @@ fn main() -> !void {
     print(map.keys[2])
     print(map.buckets[0].items.len)
     print(map.buckets[1].items[1].hits)
-    return
 }

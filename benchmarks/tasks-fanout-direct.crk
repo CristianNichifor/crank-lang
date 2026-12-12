@@ -1,16 +1,14 @@
 // The hand-written loop of direct calls that tasks-fanout.crk is measured against.
 fn work(n: u64) -> !u64 {
-    if n == 4000000000 { return fail("unreachable input") }
+    if n == 4000000000 { fail "unreachable input" }
     return n % 1000 + 7
 }
 
 fn fanout(rounds: u64) -> !u64 {
     mut sum: u64 = 0
-    mut round: u64 = 0
-    while round < rounds {
+    for round in 0..rounds {
         sum += try work(round)
         sum += try work(round + 1)
-        round += 1
     }
     return sum
 }

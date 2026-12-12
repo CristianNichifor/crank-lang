@@ -3,8 +3,8 @@ from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 import unittest
 
-from frontend import Ty, VOID
-from backend_cleanup import (CleanupScheduler, Scope, Owner, Deferred, DestructionPlans,
+from crank_lang.frontend.frontend import Ty, VOID
+from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, Scope, Owner, Deferred, DestructionPlans,
                              ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach,
                              ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
 
@@ -223,7 +223,7 @@ class ExitKindOrderTests(unittest.TestCase):
         from pathlib import Path
         if not (shutil.which('node') and shutil.which('clang')):
             self.skipTest('Node and Clang are required')
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         source = (Path(__file__).resolve().parent / 'pass' / 'cleanup-exit-order.crk').read_text()
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute(source, folder)

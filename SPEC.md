@@ -2,7 +2,7 @@
 
 This draft is identified by its Git commit, not a language release number.
 The former “v0.4 foundation contract” heading was a specification milestone,
-not a published Crank release. See [versioning policy](docs/VERSIONING.md).
+not a published Crank release. See [versioning policy](docs/guides/versioning.md).
 
 This specifies the implemented foundational subset. It does not adopt all goals in
 the original proposal or the later v2 suggestions.
@@ -212,12 +212,12 @@ Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
 the call shares its root, except at a field path that diverges from the `mut`
 argument's (disjoint field borrows above) or as a settled read, which is over
-before the callee starts (E112, `Checker.call` in `frontend.py`, including roots
+before the callee starts (E112, `Checker.call` in `crank_lang/frontend/frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,
 pinned while the record is live and returned, also through an error union, only when they borrow read-only
-slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
+slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/reference/stored-views.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
@@ -245,12 +245,12 @@ runs.
   the type.
 - A `--no-trap` build accepts that step without a check (it is not E720) and
   nothing else: the step node carries `step_proof`, set only by
-  `range_loops.py`. An addition the user writes, `i + 1` in the body included,
+  `crank_lang/frontend/range_loops.py`. An addition the user writes, `i + 1` in the body included,
   an end expression that can trap, and an index that is not proven in range stay
   E720. Without `--no-trap` the emitted code does not change.
 
 The checker turns the loop into `mut i = a` and `while i < b { ...; i += 1 }`
-(`range_loops.py`), and `b` is first read into a local unless it is a literal, or
+(`crank_lang/frontend/range_loops.py`), and `b` is first read into a local unless it is a literal, or
 a variable or `.len` that the body cannot change. A body without `continue`,
 `defer` or a local named `i` emits exactly the code of that `while`. Otherwise the
 body is a block of its own before the step; a `continue` jumps to the end of that
@@ -403,7 +403,7 @@ record, and `try` and every form of `catch` keep those origins, a fallback
 adding its own. A fallback may not view a temporary it makes, which ends with
 the fallback (E171). A `let` may hold such a result, which pins its origins while it
 is live (E172, E715); a `mut` local is E170, and parameters, fields and elements
-of these types stay E120 or E713 (docs/STORED-VIEWS.md, slice 4).
+of these types stay E120 or E713 (docs/reference/stored-views.md, slice 4).
 `clone(source)` explicitly allocates an independent owner of copyable elements
 and returns `!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
 `clone(line[2..9])` keeps a part of a longer one; its elements may not own
@@ -419,7 +419,7 @@ is assumed. Allocation checks use the target's padded physical element stride,
 including the sentinels for empty records and zero-length arrays, and compare
 count against the allocation limit divided by stride before multiplication.
 Zero count has no backing allocation. Oversize, overflow and unavailable storage
-return `allocation failed`. See [construction contract](docs/BUFFER-FOUNDATION.md).
+return `allocation failed`. See [construction contract](docs/reference/buffer-foundation.md).
 
 Storage element height is bounded at 64 child edges. Scalars, bool, empty records
 and all-unit enums have height zero; each record field, non-unit enum payload,
@@ -428,7 +428,7 @@ and count their element. The outer queried Buffer is not counted. Exceeding this
 bound reports E183 independently of declaration or query order. The existing
 64-level whole-layout limit for generic data also applies: a maximally deep element
 accepted by `buffer_reserve` may not fit inside the additional `List(T)` wrapper.
-See [nested storage admission](docs/OPERATIONAL-CONTRACT.md#8-nested-storage-admission).
+See [nested storage admission](docs/reference/operational-contract.md#8-nested-storage-admission).
 
 `buffer_reserve(Item, capacity: usize) -> !Buffer(Item)` creates an empty,
 buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
@@ -448,7 +448,7 @@ stores data, length and capacity; slice descriptors remain data and length. Lega
 constructors, clone, input reads and ByteBuf finish publish capacity equal to length.
 ByteBuf finish still transfers its allocation without copying. This is an internal
 layout migration; the public scalar ABI is unchanged. See the
-[owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
+[owning-buffer contract](docs/reference/owning-buffer-test-contract.md).
 
 `buffer_pop(mut items) -> !Item` returns the last initialized element, disarms its
 slot and shrinks length without releasing backing; empty returns `buffer empty`
@@ -516,7 +516,7 @@ cannot move or replace a borrowed owning field. For a deferred call, lexical bin
 identities are retained at registration, but place, index and bounds evaluate at
 cleanup against the current backing. Intervening growth is allowed; moving a root
 with a pending deferred use is rejected. A shortened prefix can therefore trap at
-cleanup. See [operational contract](docs/OPERATIONAL-CONTRACT.md).
+cleanup. See [operational contract](docs/reference/operational-contract.md).
 
 ## Constants and type aliases
 
@@ -562,7 +562,7 @@ identity and is substituted wherever it is named. A cyclic alias is E709.
 ### Distinct types
 
 `distinct type Name = Base` declares a nominal type with the layout of
-`Base` (docs/DISTINCT-TYPES-DESIGN.md). `distinct` is a keyword only
+`Base` (docs/design/distinct-types-design.md). `distinct` is a keyword only
 before `type`. `Name` and `Base` never convert implicitly: a mismatch
 at an argument, return, field, binding, element, `catch` fallback or
 success wrapping is E400, as is a literal given type `Name`, an `as` cast
@@ -678,7 +678,7 @@ was built with borrows, and the names an arm binds borrow the same: while one of
 them is live the storage is not written, moved or released (E172, E715), and it
 is returned only when it borrows read-only slice or `ref` parameters (E171). Such
 an enum owns nothing and is not stored in another value (E713); a `mut` local of
-it is not rebound to other storage (E245) (docs/STORED-VIEWS.md, slice 5).
+it is not rebound to other storage (E245) (docs/reference/stored-views.md, slice 5).
 
 `match borrow PLACE` requires a stable local/parameter or scoped alias, with
 optional field/index projections. Its address and indices evaluate once. Calls,
@@ -696,7 +696,7 @@ an aggregate that is not plain, mutable access and owner transfers through alias
 are rejected. A returned derived view must satisfy the existing origin rule: it may
 originate only in a read-only slice or `ref` parameter, including a projected
 enum payload. Views rooted in callee-local, by-value owned or mutable parameter
-storage cannot escape through a helper or a return. See [borrowed access](docs/BORROWED-ACCESS-CONTRACT.md).
+storage cannot escape through a helper or a return. See [borrowed access](docs/reference/borrowed-access-contract.md).
 
 Read-only `for item in PLACE` over a supported owning-element buffer binds each
 committed element as the same kind of scoped immutable alias. It visits only
@@ -729,7 +729,7 @@ its elements: read-only traversal aliases the original initialized elements,
 and indexed owning projections cannot be copied or moved. Owning-element slices
 cannot grant mutable access or be cloned into new owning storage. Computed slice
 expressions are evaluated once for traversal. Their backing owners and child
-allocation domains remain retained. See [owning slices](docs/OWNING-SLICES.md).
+allocation domains remain retained. See [owning slices](docs/reference/owning-slices.md).
 
 A function may return `[]T` originating only from its read-only slice or `ref`
 parameters. For a ref-backed result to be stored or returned, the caller must supply an
@@ -760,7 +760,7 @@ records, arrays, buffers or arbitrary enum payloads or passed as generic storage
 type arguments. Nested reference wrappers and public reference exports are excluded. A
 mutable result is a place function, `fn f(c: mut C, i: usize) -> mut T { return mut PLACE }`,
 rooted at its one `mut` parameter and used only as `let x = mut f(mut c, i)`
-(E393-E397, docs/ITERATION.md). It may take compile-time type parameters, as a
+(E393-E397, docs/reference/iteration.md). It may take compile-time type parameters, as a
 generic impl's methods do; each call binds them from the borrowed argument's
 type, and an explicit type argument that differs is E103. The sole borrowed error payload is one `!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
@@ -796,7 +796,7 @@ contexts cannot escape through a return. Local views of temporaries or contexts
 are also rejected, and so is a view of an owned or inline field of a temporary record,
 whatever the record's own views borrow. A view is stored in a record only as a view field borrowed from a named
 slice or array binding, pinned while the record is live, including view fields of generic
-records (docs/STORED-VIEWS.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
+records (docs/reference/stored-views.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
 ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, an enum
 payload and the value of an error union; it is stored in no record, array, buffer or view (E713).
 A view value passed to a call, the left operand of any operator, or a view field of a literal keeps
@@ -960,7 +960,7 @@ identical. No observable result, trap or output changes.
 
 A `+`, `-` or `*` of an accumulator update in a bounded `while` loop is
 emitted without its overflow check when interval arithmetic shows it stays
-inside its type for every step the loop can take (`loop_accumulators.py`).
+inside its type for every step the loop can take (`crank_lang/ir/loop_accumulators.py`).
 The check could never fail, so no result, trap or output changes; the
 interpreter keeps it. All three compiled backends ask the same analysis.
 
@@ -1004,7 +1004,7 @@ withdrawn when any statement or later operand *may write* the index or local
 it names (`may_write`: assignment, `mut` lending, address capture), so a
 fact never survives a write it cannot see.
 
-Index proofs (Direct Wasm, `direct_wasm_memory.py`) record `(view, i, k)`,
+Index proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm_memory.py`) record `(view, i, k)`,
 meaning `i + k < view.len` (`k = -1` for `i <= view.len`), for a usize
 local `i` and a cached stable view whose length cannot change in the
 function; `(("limit", L), i, 0)`, meaning `i < L`; or
@@ -1071,8 +1071,8 @@ change, its descriptor cannot.
   it records `(s, x, k)`, so `if count > s.len - at { return }` followed
   by `mut end = at + count` gives `end <= s.len`.
 
-Slab brand proofs (all compiled backends; `origins.py` `Brands`, marked
-`proof="slab-brand"` on the IR index node, checked by `ir_verify.py`) record
+Slab brand proofs (all compiled backends; `crank_lang/semantics/origins.py` `Brands`, marked
+`proof="slab-brand"` on the IR index node, checked by `crank_lang/ir/ir_verify.py`) record
 that the id indexing `s[id]` was minted by the slab place `s`.
 
 - Claim: at every accepted `s[id]`, `id_index(id) < s.len`.
@@ -1110,7 +1110,7 @@ that the id indexing `s[id]` was minted by the slab place `s`.
   interpreter keeps the R004 check. It cannot fire in an accepted program,
   by the claim, so all four backends return the same results and traps.
 
-Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
+Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) compute an inclusive
 `(low, high)` per integer expression from types alone.
 
 - Operand type ranges (`value_range`, `exact`): a value lies inside its type,
@@ -1124,7 +1124,7 @@ Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
   return }` the rest of the block sees `A <= x <= B`, for an immutable local or
   an immutable scalar parameter; control only continues when every
   comparison was false, and nothing can write the local.
-- Bounded steps (native, `bounded_accumulators` in `backend.py`): in a slice
+- Bounded steps (native, `bounded_accumulators` in `crank_lang/backends/c/backend.py`): in a slice
   loop, an unsigned sum whose only uses are `sum += narrow as T` grows by at
   most the narrow maximum per statement and the trip count is fixed at entry.
   One entry test `len <= (max - sum) / step` selects an unchecked copy of the
@@ -1437,7 +1437,7 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   `print` stays capability-free as a diagnostic channel.
 - **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
   records with no host call of their own, and programs that do not import
-  `core.host` compile as before (`bench_changed.py` count gate against
+  `core.host` compile as before (`tools/bench/bench_changed.py` count gate against
   `dev`). A program that takes `Host` runs `mint` and `stdio` once at
   entry.
 
@@ -1643,7 +1643,7 @@ library, never beside the importer; `base:` admits only the freestanding
 modules. Every build, under every profile, checks that no function of
 `base:views`, `base:atomic`, `base:iter` or `base:wrapping` reaches an
 intrinsic backed by the OS, libc or the system heap; a violation is E740 with
-the call chain (`CHECKED_BASE_MODULES` in `resource_profile.py`). `base:pool` and
+the call chain (`CHECKED_BASE_MODULES` in `crank_lang/backends/shared/resource_profile.py`). `base:pool` and
 `base:fixed_buffers` still allocate from the system heap and join the check
 once they take an allocator parameter. Both import forms may appear in one file and name the same module.
 Malformed imports are E290, unknown collections E291, non-base modules E292,
@@ -1656,7 +1656,7 @@ way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
 `pub(package)` limits importers to the declaring file's directory, for a
 constant, type alias or trait too (E204). A selective
 import of a bundled `core.*` module is deprecated (warning E806, shown with
-`--deprecations`). See [collections](docs/COLLECTIONS.md) for the design,
+`--deprecations`). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
 Source files end in `.crk`. An import resolves `name.crk` first and falls
@@ -1980,12 +1980,12 @@ for the whole process, including constructors and interposition. Same-runtime
 reentry, callbacks, longjmp/foreign unwinding and background guest-runtime access
 are unsupported. The public-entry active-call guard is a synchronous diagnostic,
 not a sandbox or concurrency guarantee. See [the full contract and runnable
-example](docs/C-INTEROP.md). Pointer/callback transport and user-defined allocator
+example](docs/reference/c-interop.md). Pointer/callback transport and user-defined allocator
 implementations remain future work.
 
 ### base:c types, pointers and callbacks
 
-`import "base:c"` binds `c` (docs/INTEROP-DESIGN.md section 1). Native only,
+`import "base:c"` binds `c` (docs/design/interop-design.md section 1). Native only,
 like every C form; the types keep the bare spellings already in the tree.
 
 - `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
@@ -2073,7 +2073,7 @@ Capturing closures are a later slice: they need an environment record whose
 ownership and lifetime follow the existing value rules, a two-word value
 (code, environment) and a decision on allocation authority for escaping
 environments; none of that is in this slice. The decisions are in
-[docs/CLOSURES-DESIGN.md](docs/CLOSURES-DESIGN.md).
+[docs/design/closures-design.md](docs/design/closures-design.md).
 
 ## Closures (slice 1: non-escaping literals)
 
@@ -2210,9 +2210,9 @@ Generic functions may use their Type parameters in data applications in signatur
 constructors and match arms. Specializations share the concrete data-instance interner
 with the base program. Existing move rules apply after substitution: `move` on
 copyable T copies without consuming its source, and an owning T requires explicit transfer. See the
-[generic function contract](docs/GENERIC-FUNCTIONS.md).
+[generic function contract](docs/reference/generic-functions.md).
 
-A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/GENERIC-DATA-CONTRACT.md) specifies identity, admission and storage behavior.
+A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/reference/generic-data-contract.md) specifies identity, admission and storage behavior.
 
 ## Slabs and ids
 
@@ -2259,7 +2259,7 @@ value; the layout is not observable, since an id has no cast and no literal.
   A niche enum owns nothing, so no backend clears or destroys one.
 
 Diagnostics use the handles range E240 to E249 of the diagnostic registry
-(docs/DESIGN-ORDER.md section 3, branch `docs/design-order`): E240 wrong
+(docs/design/design-order.md section 3, branch `docs/design-order`): E240 wrong
 index or slab type, id of another slab, or ambiguous brand; E241 stored
 value links outside its own slab; E242 id used after its slab was cleared,
 moved or destroyed; E243 ids or slab storage leaving the slab; E244 exported
@@ -2270,7 +2270,7 @@ element, E247 slab or buffer operand mismatch, E248 `id_index` operand,
 E249 id used as a number.
 
 **Bounds check.** Every `slab[id]` must be proven by the brand rules H1 to
-H7 of docs/HANDLES-DESIGN.md (branch `docs/design-handles`); a program with
+H7 of docs/design/handles-design.md (branch `docs/design-handles`); a program with
 an unproven one is rejected. The compiled backends then omit the bounds
 check and the interpreter keeps it; "Proven check elision" gives the
 soundness argument and the invalidation rules. An id that outlives
@@ -2282,7 +2282,7 @@ a trap.
 `ByteBuf` is an opaque move-only owning type, with ordinary aggregate/error-result
 cleanup but no direct fields, indexing, views, equality or printing. It is excluded
 from generic Type arguments and Buffer element admission in this slice. The
-[ByteBuf contract](docs/BYTEBUF.md) specifies its library and intrinsic operations.
+[ByteBuf contract](docs/reference/bytebuf.md) specifies its library and intrinsic operations.
 Reserve and append use checked additional length, geometric allocation with one
 distinct exact fallback, and unchanged initialized contents on allocation failure.
 Exclusive destination/source overlap is rejected even for empty append. Clear
@@ -2306,12 +2306,12 @@ including truncation, overlong forms, surrogate encodings and values above U+10F
 Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validation
 performs no normalization or BOM removal and reports no byte offset. It does not
 introduce a Text type or guarantee validity after later mutation of the backing.
-See the [library and echo protocol](docs/UTF8.md).
+See the [library and echo protocol](docs/reference/utf8.md).
 
 ## Format writer library
 
 `core.format` writes values as bytes into caller scratch without allocation
-(slice F2 of [text formatting](docs/TEXT-FORMAT-DESIGN.md)). `Writer` is a
+(slice F2 of [text formatting](docs/design/text-format-design.md)). `Writer` is a
 stored-view record `{out: mut []u8, used: usize}` built from a scratch
 parameter, so it cannot outlive or be returned past that scratch. Writes are
 `byte`, `bytes`, `repeat`, `text` (`str`), `owned_text` (`Text`),
@@ -2391,7 +2391,7 @@ without additional language syntax. It validates UTF-8 first, parses a strict
 sectioned quoted-value format, and returns either owned source-order entries or
 a typed diagnostic with original-byte half-open spans. Allocation failures use
 the outer error union. Results retain no borrow of the input. The [format and
-report protocol](docs/CONFIG-FORMAT.md) define syntax, precedence and output;
+report protocol](docs/reports/config-format.md) define syntax, precedence and output;
 this is not a TOML implementation or a persistent validated Text abstraction.
 
 
@@ -2412,7 +2412,7 @@ returned or contained. Helpers may borrow `mut Arena` to allocate and return
 rooted owners through checked typed return/store summaries. Nested records, enums,
 containers and normalized mutable iteration retain component provenance.
 Copies of scalar values can escape normally. Unsupported alias or escape forms
-remain rejected; see docs/ARENA-COLLECTIONS.md.
+remain rejected; see docs/reference/arena-collections.md.
 
 There are eight live arena slots per instance. `live_allocations()` counts both
 backing storage and carved blocks. Releasing a carve does not restore bump space;
@@ -2421,8 +2421,8 @@ all stale pointers after address reuse. Static provenance establishes safety.
 Fixed local byte-array backing is supplied by `arena_from_slice(mut backing)`.
 Its exclusive loan lasts until actual Arena destruction; reset retains the loan.
 Reset/drop scrub the used prefix, preserving the untouched tail. Such arenas
-require no heap-backed storage. See docs/FIXED-REGIONS.md.
-See [Hosted arenas](docs/ARENAS.md) for precise errors and validation limits.
+require no heap-backed storage. See docs/reference/fixed-regions.md.
+See [Hosted arenas](docs/reference/arenas.md) for precise errors and validation limits.
 
 
 ## Borrowed allocator authority
@@ -2436,7 +2436,7 @@ Authorities cannot be copied, returned, cast, compared, stored or deferred.
 Provider resource effects are tracked separately from owner lifetime provenance.
 Freestanding programs must prove all reachable allocations fixed-region-only,
 and emitted Wasm must have zero imports, no memory.grow and fixed memory limits.
-See docs/ALLOCATOR-AUTHORITY.md for the closed-provider boundary.
+See docs/reference/allocator-authority.md for the closed-provider boundary.
 
 ## Nominal copyable-key policies
 
@@ -2446,11 +2446,11 @@ in `core.key_map.Map(K,V,P)` and `core.key_set.Set(K,P)`. Policy intrinsics lowe
 to direct calls; `key_policy_check(P,K)` becomes constant true after validation.
 Invalid registrations/type pairing report E184, forbidden transitive policy
 effects E185. Hash/equality laws remain a documented caller obligation.
-See docs/KEY-POLICIES.md. Owning-key readonly borrowing is not provided yet.
+See docs/reference/key-policies.md. Owning-key readonly borrowing is not provided yet.
 
 ## Structured tasks (slice C1)
 
-Slice C1 of [docs/CONCURRENCY-DESIGN.md](docs/CONCURRENCY-DESIGN.md) runs
+Slice C1 of [docs/design/concurrency-design.md](docs/design/concurrency-design.md) runs
 tasks under the sequential executor (strategy A): a task runs to completion
 at its `spawn`, on the caller's stack.
 
@@ -2485,7 +2485,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
 
-`task_forms.py` rewrites the forms into existing statements before
+`crank_lang/frontend/task_forms.py` rewrites the forms into existing statements before
 checking, so no backend has a task node and a program without the forms
 never loads the module. Limits of this slice, each rejected with E309: the
 executor must be `task.sequential()`; a task is bound with `let` and
@@ -2638,7 +2638,7 @@ for `Buffer(T)` so a buffer satisfies `T: Iter`; `core.map` implements both
 
 A function bounded by `where T: Iter` may name the trait's associated types as
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds
-do not declare is E392. See docs/ITERATION.md.
+do not declare is E392. See docs/reference/iteration.md.
 
 Not provided yet: trait parameters, associated types of a concrete type,
 `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

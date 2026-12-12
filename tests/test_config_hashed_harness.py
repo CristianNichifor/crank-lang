@@ -3,8 +3,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-import benchmark_config as linear
-import benchmark_config_hashed as hashed
+from tools.bench import benchmark_config as linear
+from tools.bench import benchmark_config_hashed as hashed
 
 
 class HashedHarnessTests(unittest.TestCase):

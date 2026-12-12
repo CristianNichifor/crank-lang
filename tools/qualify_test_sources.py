@@ -14,9 +14,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from frontend import Parser  # noqa: E402
-from fix_imports import rewrite_source, Refusal, _significant, receiver_start  # noqa: E402
-from modules import _COLLECTION_IMPORT  # noqa: E402
+from crank_lang.frontend.frontend import Parser  # noqa: E402
+from crank_lang.tooling.fix_imports import rewrite_source, Refusal, _significant, receiver_start  # noqa: E402
+from crank_lang.frontend.modules import _COLLECTION_IMPORT  # noqa: E402
 
 SKIP = {"test_fix_imports.py", "test_collection_deprecations.py", "test_qualify_test_sources.py"}
 # A literal near these words pins a legacy form on purpose and is left alone.
@@ -77,8 +77,8 @@ NEGATIVE = re.compile(r"assertRaises|reject|[Ff]ault|diagnostic|E[0-9]{3}|error|
 
 def outcome(source):
     """'ok' or the first diagnostic code of compiling source as one file."""
-    from frontend import Fault
-    from modules import compile_path
+    from crank_lang.frontend.frontend import Fault
+    from crank_lang.frontend.modules import compile_path
     SCRATCH.write_text(source)
     try:
         _, _, diagnostics, _ = compile_path(SCRATCH)

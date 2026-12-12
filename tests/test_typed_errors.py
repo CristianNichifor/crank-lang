@@ -8,9 +8,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import benchmark_programs
-from backend_layouts import BackendLayouts
-from frontend import Ty
+from tools.bench import benchmark_programs
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.frontend.frontend import Ty
 
 FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
             'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
@@ -238,7 +238,7 @@ def outputs(source, work, data=b'', status=0):
             continue
         out = Path(work) / engine
         crank('build', source, *flags, '-o', out)
-        command = [out / 'program'] if engine == 'native' else ['node', ROOT / 'wasm-call.mjs', out]
+        command = [out / 'program'] if engine == 'native' else ['node', ROOT / 'runtime/js/wasm-call.mjs', out]
         ran = subprocess.run(command, capture_output=True, input=data, timeout=60)
         assert ran.returncode == status, (engine, ran.returncode, ran.stdout, ran.stderr)
         found[engine] = ran.stdout
@@ -369,10 +369,10 @@ class TypedErrors(unittest.TestCase):
             self.agree(Path(root) / 'main.crk', INCLUDING_OUTPUT)
 
     def test_an_included_failure_adds_only_the_offset(self):
-        from backend import CBackend
-        from direct_wasm import DirectWasmBackend
-        from ir import lower
-        from modules import compile_path
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.ir.ir import lower
+        from crank_lang.frontend.modules import compile_path
 
         def emitted(enums, error):
             with tempfile.TemporaryDirectory() as root:
@@ -428,11 +428,11 @@ class TypedErrors(unittest.TestCase):
             client = Path(root) / 'client.py'
             client.write_text(textwrap.dedent('''
                 from pathlib import Path
-                from semantic_session import SemanticSession
-                from backend import CBackend
-                from direct_wasm import DirectWasmBackend
-                from ir import lower
-                from modules import compile_path
+                from crank_lang.incremental.semantic_session import SemanticSession
+                from crank_lang.backends.c.backend import CBackend
+                from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+                from crank_lang.ir.ir import lower
+                from crank_lang.frontend.modules import compile_path
                 root = Path(__file__).parent
                 path = root / 'main.crk'
                 session = SemanticSession(max_entries=2)
@@ -455,7 +455,7 @@ class TypedErrors(unittest.TestCase):
                 path.write_text(path.read_text().replace('print(5)', 'print(7)'))
                 assert bundle(session.compile(path)) == fresh()
             '''))
-            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'semantic_session.py', client],
+            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', client],
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
@@ -466,11 +466,11 @@ class TypedErrors(unittest.TestCase):
             client = Path(root) / 'client.py'
             client.write_text(textwrap.dedent('''
                 from pathlib import Path
-                from semantic_session import SemanticSession
-                from backend import CBackend
-                from direct_wasm import DirectWasmBackend
-                from ir import lower
-                from modules import compile_path
+                from crank_lang.incremental.semantic_session import SemanticSession
+                from crank_lang.backends.c.backend import CBackend
+                from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+                from crank_lang.ir.ir import lower
+                from crank_lang.frontend.modules import compile_path
                 root = Path(__file__).parent
                 path = root / 'main.crk'
                 session = SemanticSession(max_entries=2)
@@ -493,7 +493,7 @@ class TypedErrors(unittest.TestCase):
                 path.write_text(path.read_text().replace('== Error.BadDigit()', '== Error.Empty()'))
                 assert bundle(session.compile(path)) == fresh()
             '''))
-            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'semantic_session.py', client],
+            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', client],
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 

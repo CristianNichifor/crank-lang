@@ -10,9 +10,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from frontend import Fault  # noqa: E402
-from ir import lower  # noqa: E402
-from runtime import Cell, Interpreter  # noqa: E402
+from crank_lang.frontend.frontend import Fault  # noqa: E402
+from crank_lang.ir.ir import lower  # noqa: E402
+from crank_lang.interpreter.runtime import Cell, Interpreter  # noqa: E402
 import test_direct_wasm as scalar  # noqa: E402
 from test_checked_mul64_differential import native_outcomes  # noqa: E402
 from test_direct_index_proof_aliasing import (ARRAY_CASES, ARRAY_EXPORT, CASES, EXPORT,  # noqa: E402
@@ -87,7 +87,7 @@ class NativeIndexProofAliasingTests(unittest.TestCase):
         self.check(ARRAY_CASES, ARRAY_EXPORT)
 
     def check(self, cases_by_name, export):
-        from backend import build
+        from crank_lang.backends.c.backend import build
         for name, source in cases_by_name.items():
             with self.subTest(case=name):
                 checker = scalar.DirectWasmTests.checked(self, source + export)

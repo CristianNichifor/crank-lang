@@ -2,18 +2,18 @@ pub error Bad { Empty }
 
 // A comptime parameter keeps an exported function out of the C and Wasm ABI.
 pub fn first(comptime T: Type, items: []T) -> Bad!T {
-    if items.len == 0 { return fail(Bad.Empty()) }
+    if items.len == 0 { fail Bad.Empty }
     return items[0]
 }
 
 fn main() {
     let items = [2]i32 {4, 5}
-    print(first(i32, view(items)) catch 0)
-    print(first(i32, view(items)[0..0]) catch 7)
+    print(first(view(items)) catch 0)
+    print(first(view(items)[0..0]) catch 7)
 }
 
 test "a generic export may return a typed error" {
     let items = [2]i32 {4, 5}
-    assert_eq(first(i32, view(items)) catch 0, 4)
-    assert_eq(first(i32, view(items)[0..0]) catch 7, 7)
+    assert_eq(first(view(items)) catch 0, 4)
+    assert_eq(first(view(items)[0..0]) catch 7, 7)
 }

@@ -11,13 +11,13 @@ impl Drop for Lock {
 }
 type Session { file: File, n: i32 }
 fn open(id: i32) -> !File {
-    let f = File { id: id, data: try buffer(i32, 1) }
-    if id < 0 { return fail("negative") }
+    let f = File { id, data: try buffer(i32, 1) }
+    if id < 0 { fail "negative" }
     return move f
 }
 fn lock(id: i32) -> OpenError!Lock {
-    let l = Lock { id: id }
-    if id < 0 { return fail(OpenError.Negative()) }
+    let l = Lock { id }
+    if id < 0 { fail OpenError.Negative }
     return move l
 }
 fn start(id: i32) -> !Session {

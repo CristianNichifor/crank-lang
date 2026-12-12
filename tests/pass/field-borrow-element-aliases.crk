@@ -47,5 +47,4 @@ fn main() -> !void {
         add(mut pair.count, pair.left[0])
     }
     print(h.items[0].count)
-    return
 }

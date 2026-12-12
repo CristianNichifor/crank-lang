@@ -4,7 +4,7 @@ fn checksum(n: i64, cancel: task.Cancel) -> !i64 {
     return n * 3
 }
 fn fails(n: i64) -> !i64 {
-    if n > 1 { return fail("input too large") }
+    if n > 1 { fail "input too large" }
     return n
 }
 fn shadowed(input: i64) -> !i64 {
@@ -25,5 +25,4 @@ fn shadowed(input: i64) -> !i64 {
 fn main() -> !void {
     print(try shadowed(1))
     print(shadowed(2) catch -1)
-    return
 }

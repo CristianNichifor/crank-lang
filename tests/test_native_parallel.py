@@ -10,8 +10,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from compiler_profile import CompilerProfiler
-import native_build
+from crank_lang.tooling.compiler_profile import CompilerProfiler
+from crank_lang.backends.c import native_build
 
 
 def emitter(modules, entry="int main(void) { return 0; }\n"):

@@ -21,7 +21,7 @@ fn scoped(trace: mut i32, fail_now: bool) -> !i32 {
     let data = try buffer(u8, 8)
     defer append(mut trace, 2)
     assert_eq(data.len, 8)
-    if fail_now { return fail("requested failure") }
+    if fail_now { fail "requested failure" }
     return 42
 }
 export fn cleanup(fail_now: bool) -> i32 {
@@ -33,10 +33,8 @@ export fn cleanup(fail_now: bool) -> i32 {
 }
 export fn repeated(count: i32) -> i32 {
     mut total = 0
-    mut i = 0
-    while i < count {
+    for i in 0..count {
         total += allocation(16)
-        i += 1
     }
     return total
 }

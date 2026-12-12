@@ -43,7 +43,7 @@ CASES = [
 
 def native_outcomes(directory, cases):
     """Call each export in a forked child, so a trap ends only that child."""
-    from backend import native_call
+    from crank_lang.backends.c.backend import native_call
     outcomes = []
     for name, args in cases:
         read, write = os.pipe()
@@ -67,8 +67,8 @@ def native_outcomes(directory, cases):
 class CheckedMul64DifferentialTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from backend import build as clang_build
-        from direct_wasm import build as direct_build
+        from crank_lang.backends.c.backend import build as clang_build
+        from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
         _, _, checker, diagnostics = compile_source(SOURCE)
         if diagnostics:
             raise AssertionError('\n'.join(d.message for d in diagnostics))
@@ -81,7 +81,7 @@ class CheckedMul64DifferentialTests(unittest.TestCase):
             cls.native = native_outcomes(clang, CASES)
             runs = [subprocess.run(
                 [NODE, '--input-type=module', '-e', RUNNER,
-                 (ROOT / 'wasm-runtime.mjs').as_uri(), str(directory)],
+                 (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory)],
                 input=calls, capture_output=True, text=True, timeout=120, check=True)
                 for directory in (direct, clang)]
         cls.direct, cls.clang = (json.loads(run.stdout) for run in runs)

@@ -1,6 +1,6 @@
 // Correctness-only runner: deliberately contains no performance clocks.
 import {readFile} from 'node:fs/promises';
-import {instantiate} from '../../wasm-runtime.mjs';
+import {instantiate} from '../../runtime/js/wasm-runtime.mjs';
 const [filename,repeatsText]=process.argv.slice(2);
 const chunks=[];
 for await (const chunk of process.stdin) chunks.push(chunk);

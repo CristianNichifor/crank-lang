@@ -5,9 +5,9 @@ import shutil
 import tempfile
 import unittest
 
-from wasm_binary import (Module, OP, BLOCK_VOID, call, const, global_get, global_set, local_get,
+from crank_lang.backends.direct_wasm.wasm_binary import (Module, OP, BLOCK_VOID, call, const, global_get, global_set, local_get,
                          local_set, memory_copy, memory_fill, memory_op, uleb)
-import wasm_instruction_profile as profile
+from tools.profiling import wasm_instruction_profile as profile
 from test_borrowing_workload import SOURCE, expected_digest
 
 NODE = shutil.which('node')

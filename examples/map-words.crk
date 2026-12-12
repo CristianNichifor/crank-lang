@@ -19,25 +19,25 @@ fn grow() -> !i32 {
     mut m = try map.new(i32, 1)
     mut id: usize = 0
     while id < 16 {
-        try map.set(i32, mut m, key(id), (id * 2) as i32)
+        try map.set(mut m, key(id), (id * 2) as i32)
         id += 1
     }
-    assert_eq(map.len(i32, mut m), 16)
-    try map.set(i32, mut m, key(7), 1000)
-    assert_eq(map.len(i32, mut m), 16)
-    assert_eq(try map.get(i32, mut m, key(7)), 1000)
-    assert(!map.contains(i32, mut m, key(500)))
-    assert(map.get(i32, mut m, key(500)) == missing())
+    assert_eq(map.len(mut m), 16)
+    try map.set(mut m, key(7), 1000)
+    assert_eq(map.len(mut m), 16)
+    assert_eq(try map.get(mut m, key(7)), 1000)
+    assert(!map.contains(mut m, key(500)))
+    assert(map.get(mut m, key(500)) == missing())
     mut sum: i32 = 0
     id = 0
     while id < 16 {
-        sum += try map.get(i32, mut m, key(id))
+        sum += try map.get(mut m, key(id))
         id += 1
     }
     return sum
 }
 
-fn missing() -> map.Error!i32 { return fail(map.Error.KeyNotFound) }
+fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound }
 
 fn collisions() -> !i32 {
     mut m = try map.new(i32, 2)
@@ -45,44 +45,41 @@ fn collisions() -> !i32 {
     mut kept: usize = 0
     while kept < 8 {
         id = collider(id)
-        try map.set(i32, mut m, key(id), (kept + 1) as i32)
+        try map.set(mut m, key(id), (kept + 1) as i32)
         id += 1
         kept += 1
     }
-    assert_eq(map.len(i32, mut m), 8)
+    assert_eq(map.len(mut m), 8)
     mut sum: i32 = 0
     id = 0
     kept = 0
     while kept < 8 {
         id = collider(id)
-        sum += try map.get(i32, mut m, key(id))
+        sum += try map.get(mut m, key(id))
         id += 1
         kept += 1
     }
-    assert(!map.contains(i32, mut m, key(collider(id))))
+    assert(!map.contains(mut m, key(collider(id))))
     return sum
 }
 
 fn owning() -> !i32 {
     mut m = try map.new(Buffer(u8), 4)
-    mut id: usize = 0
-    while id < 6 {
-        try map.add(Buffer(u8), mut m, key(id), try buffer_fill(3, id as u8))
-        id += 1
+    for id in 0..6 {
+        try map.add(mut m, key(id), try buffer_fill(3, id as u8))
     }
     let before = live_allocations()
-    map.add(Buffer(u8), mut m, key(3), try buffer_fill(3, 9 as u8)) catch print("duplicate, live same", live_allocations() == before)
+    map.add(mut m, key(3), try buffer_fill(3, 9 as u8)) catch print("duplicate, live same", live_allocations() == before)
     let bad = [2]u8 { 255, 0 }
-    map.add(Buffer(u8), mut m, bad, try buffer_fill(3, 9 as u8)) catch print("invalid key, live same", live_allocations() == before)
-    assert_eq(map.len(Buffer(u8), mut m), 6)
-    assert(map.contains(Buffer(u8), mut m, key(5)))
-    assert(!map.contains(Buffer(u8), mut m, bad))
-    return map.len(Buffer(u8), mut m) as i32
+    map.add(mut m, bad, try buffer_fill(3, 9 as u8)) catch print("invalid key, live same", live_allocations() == before)
+    assert_eq(map.len(mut m), 6)
+    assert(map.contains(mut m, key(5)))
+    assert(!map.contains(mut m, bad))
+    return map.len(mut m) as i32
 }
 
 fn too_large() -> !void {
     let m = try map.new(i32, 2000000)
-    return
 }
 
 fn main() -> !void {
@@ -92,7 +89,6 @@ fn main() -> !void {
     mut stored = try text.from_slice(key(3))
     assert_eq(text.hash_unstable(mut stored), text.hash_bytes_unstable(key(3)))
     mut empty = try map.new(i32, 0)
-    print("empty", map.len(i32, mut empty))
+    print("empty", map.len(mut empty))
     too_large() catch print("too large")
-    return
 }

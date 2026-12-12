@@ -4,13 +4,13 @@ import subprocess
 import tempfile
 import unittest
 
-from backend import build
-from direct_wasm import build as build_direct
-from frontend import Fault, Ty, compile_source
-from ir import lower
-from modules import compile_path
-from ownership import owns
-from runtime import Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault, Ty, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.semantics.ownership import owns
+from crank_lang.interpreter.runtime import Interpreter
 try:
     import test_direct_wasm as scalar
 except ModuleNotFoundError:  # imported as tests.test_generic_data
@@ -55,11 +55,11 @@ class GenericDataTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as temp:
                     out = Path(temp)
                     build_direct(ir, out / 'direct')
-                    commands = [[scalar.NODE, ROOT / 'wasm-call.mjs', out / 'direct', '__run']]
+                    commands = [[scalar.NODE, ROOT / 'runtime/js/wasm-call.mjs', out / 'direct', '__run']]
                     if scalar.CLANG:
                         build(ir, out / 'clang', target='both')
                         commands += [[out / 'clang/program'],
-                                     [scalar.NODE, ROOT / 'wasm-call.mjs', out / 'clang', '__run']]
+                                     [scalar.NODE, ROOT / 'runtime/js/wasm-call.mjs', out / 'clang', '__run']]
                     for cmd in commands:
                         run = subprocess.run(cmd, capture_output=True, timeout=15)
                         self.assertEqual(run.returncode, 0, run.stderr)
@@ -236,7 +236,7 @@ class GenericDataTests(unittest.TestCase):
             if scalar.CLANG:
                 build(ir, path / 'clang', target='both')
                 self.assertEqual(self.execute(path / 'clang', [('result', [])]), [{'value': '85'}])
-                from backend import native_call
+                from crank_lang.backends.c.backend import native_call
                 self.assertEqual(native_call(path / 'clang', 'result', []), 85)
             _, ds = self.load_modules(path, {'main': modules['main'].replace('accept(right())',
                                                                             'accept(left())')})
@@ -328,7 +328,7 @@ class GenericDataTests(unittest.TestCase):
                     self.assertIn('4096', error.message)
 
     def test_pure_nominal_payload_preserves_slice_parameter_origin_and_scalar_abi(self):
-        from resource_profile import verify_freestanding_wasm
+        from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm
         source = """
             type Block(comptime T:Type){ data:[2]T }
             enum Choice(comptime T:Type){ Value(T) }

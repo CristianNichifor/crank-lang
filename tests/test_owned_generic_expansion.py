@@ -8,8 +8,8 @@ class OwnedGenericExpansionTests(unittest.TestCase):
 
     def test_private_stage_avoids_function_root_copies(self):
         self.client('''
-            from generic_data import GenericData
-            import generic_data
+            from crank_lang.frontend.generic_data import GenericData
+            from crank_lang.frontend import generic_data
             from unittest.mock import patch
             path.write_text('type Box(comptime T:Type){value:T}\\n'
                             'fn first(x:Box(i32))->i32{return x.value}\\n'
@@ -44,10 +44,10 @@ class OwnedGenericExpansionTests(unittest.TestCase):
 
     def test_exposed_discovery_and_supplied_graphs_keep_copy_boundaries(self):
         self.client('''
-            from frontend import Parser, RESERVED_DECLARATIONS
-            from generic_data import GenericData
-            from modules import ModuleLoader, ParseCache
-            from semantic_dependencies import _RecordingLoader
+            from crank_lang.frontend.frontend import Parser, RESERVED_DECLARATIONS
+            from crank_lang.frontend.generic_data import GenericData
+            from crank_lang.frontend.modules import ModuleLoader, ParseCache
+            from crank_lang.incremental.semantic_dependencies import _RecordingLoader
             from copy import deepcopy
             source = ('type Box(comptime T:Type){value:T}\\n'
                       'fn first(x:Box(i32))->i32{return x.value}\\n'
@@ -83,7 +83,7 @@ class OwnedGenericExpansionTests(unittest.TestCase):
 
     def test_public_checker_keeps_generic_input_tree_isolated(self):
         self.client('''
-            from frontend import Parser, Checker
+            from crank_lang.frontend.frontend import Parser, Checker
             from copy import deepcopy
             source = ('type Box(comptime T:Type){value:T}\\n'
                       'fn use(x:Box(i32))->i32{return x.value}\\n')

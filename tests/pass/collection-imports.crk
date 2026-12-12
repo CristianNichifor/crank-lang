@@ -1,4 +1,4 @@
-// Collection imports (docs/COLLECTIONS.md): a namespace per module, qualified
+// Collection imports (docs/reference/collections.md): a namespace per module, qualified
 // calls and types, an alias, the base: root and a legacy selective import.
 import "core:text"
 import "core:bytebuf" as bytes
@@ -16,7 +16,7 @@ fn label(a: u8, b: u8) -> !text.Text {
 }
 fn total(values: []i32) -> i32 {
     mut sum = 0
-    for value in views.take(i32, values, 2) { sum += value }
+    for value in views.take(values, 2) { sum += value }
     return sum
 }
 fn main() -> !void {
@@ -31,8 +31,7 @@ fn main() -> !void {
     print(total([3]i32 {40, 2, 100}))
     print(views.trim_ascii([3]u8 {32, 65, 32}).len)
     mut list: lists.List(i32) = try lists.new(i32)
-    try lists.push(i32, mut list, named.id)
-    print(lists.len(i32, mut list))
+    try lists.push(mut list, named.id)
+    print(lists.len(mut list))
     print(live_allocations())
-    return
 }

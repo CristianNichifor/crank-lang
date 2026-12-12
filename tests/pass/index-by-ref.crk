@@ -4,5 +4,5 @@ fn main() {
     let weights = [4]u32 { 7, 1, 9, 3 }
     let at: usize = 2
     let alias = ref at
-    print(weights[alias], pick(alias, fn [ref weights](index: ref usize) -> u32 { return weights[index] }))
+    print(weights[alias], pick(alias, fn [ref weights](index) { return weights[index] }))
 }

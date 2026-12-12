@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import benchmark_config_arena as arena
-import benchmark_optimizations as bench
+from tools.bench import benchmark_config_arena as arena
+from tools.bench import benchmark_optimizations as bench
 
 
 class OptimizationHarnessTests(unittest.TestCase):
@@ -107,10 +107,10 @@ class OptimizationHarnessTests(unittest.TestCase):
 
     def test_current_source_pins_include_reused_hosts_corpus_and_collector(self):
         sources = bench.current_sources()
-        for name in ("benchmark_optimizations.py", "benchmark_config_arena.py", "benchmark_config_hashed.py",
-                     "benchmark_programs_wasm.mjs", "wasm-runtime.mjs", "benchmarks/config-arena/verify_wasm.mjs",
-                     "tests/test_config_program.py", "benchmark_rss.py", "benchmark_rss.c",
-                     "tests/test_optimization_harness.py", "docs/OPTIMIZATION-BENCHMARK.md"):
+        for name in ("tools/bench/benchmark_optimizations.py", "tools/bench/benchmark_config_arena.py", "tools/bench/benchmark_config_hashed.py",
+                     "tools/bench/benchmark_programs_wasm.mjs", "runtime/js/wasm-runtime.mjs", "benchmarks/config-arena/verify_wasm.mjs",
+                     "tests/test_config_program.py", "crank_lang/tooling/benchmark_rss.py", "crank_lang/tooling/benchmark_rss.c",
+                     "tests/test_optimization_harness.py", "docs/reports/optimization-benchmark.md"):
             self.assertEqual(sources[name], arena.sha((bench.ROOT / name).read_bytes()))
 
     def test_paired_statistics_use_matching_rounds_instead_of_independent_medians(self):

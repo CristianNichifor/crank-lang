@@ -18,12 +18,10 @@ fn deferred() -> !void {
         assert(live_allocations() == 1)
         return
     }
-    return
 }
 fn temporary() -> !void {
     inspect(try buffer(i32, 2))
     assert(live_allocations() == 0)
-    return
 }
 fn main() {}
 test "recursive summaries and transitive aliases" {

@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frontend import Fault
-from ir import lower
-from modules import ParseCache, compile_path
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import ParseCache, compile_path
 
 
 class ParseCacheTests(unittest.TestCase):
@@ -120,7 +120,7 @@ class ParseCacheTests(unittest.TestCase):
         path = self.write('main.crk', 'fn main()->i32{return 7}')
         cold = self.checked(path)
         # A cache hit must not expose its private AST if copying fails.
-        with patch('modules.copy.deepcopy', side_effect=RecursionError):
+        with patch('crank_lang.frontend.modules.copy.deepcopy', side_effect=RecursionError):
             ast, _, diagnostics, _ = compile_path(path, parse_cache=self.cache)
             self.assertEqual(diagnostics, [])
             ast.children.clear()

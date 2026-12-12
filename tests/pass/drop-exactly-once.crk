@@ -9,10 +9,10 @@ impl Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
 type Job { lock: Lock, n: i32 }
 enum Slot { Free, Held(File) }
 
-fn open(id: i32) -> !File { return File { id: id, data: try buffer(i32, 1) } }
-fn job(id: i32) -> !Job { return Job { lock: Lock { id: id }, n: id } }
+fn open(id: i32) -> !File { return File { id, data: try buffer(i32, 1) } }
+fn job(id: i32) -> !Job { return Job { lock: Lock { id }, n: id } }
 fn checked(n: i32) -> !i32 {
-    if n < 0 { return fail("negative") }
+    if n < 0 { fail "negative" }
     return n
 }
 fn use(file: File, n: i32) -> i32 { return file.id + n }
@@ -26,7 +26,7 @@ fn elements(n: i32) -> !i32 {
 }
 fn payload(n: i32) -> !i32 {
     let slot = Slot.Held(try open(3))
-    let spare = Slot.Free()
+    let spare = Slot.Free
     defer match_none(spare)
     match move slot {
         Slot.Held(file) { return file.id + try checked(n) }

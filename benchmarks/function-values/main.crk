@@ -1,25 +1,21 @@
 // Call through a function value versus a direct call of the same function.
-// Profile: python3 wasm_instruction_profile.py benchmarks/function-values/main.crk --function <direct|through_value>
+// Profile: python3 tools/profiling/wasm_instruction_profile.py benchmarks/function-values/main.crk --function <direct|through_value>
 fn mix(x: i32) -> i32 {
     return (x * 31 + 7) % 1000003
 }
 
 fn run_direct(rounds: i64) -> i32 {
     mut acc = 1
-    mut i: i64 = 0
-    while i < rounds {
+    for i in 0..rounds {
         acc = mix(acc)
-        i += 1
     }
     return acc
 }
 
 fn run_through(step: fn(i32) -> i32, rounds: i64) -> i32 {
     mut acc = 1
-    mut i: i64 = 0
-    while i < rounds {
+    for i in 0..rounds {
         acc = step(acc)
-        i += 1
     }
     return acc
 }

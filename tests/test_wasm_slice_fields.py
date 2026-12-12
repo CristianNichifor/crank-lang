@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from direct_wasm import build as build_direct
-from direct_wasm_memory import MemoryEmitter
-from frontend import Fault
-from runtime import Interpreter
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Interpreter
 import test_arena_domains as helpers
 
 LOOPS='''
@@ -83,8 +83,8 @@ class SliceFieldTests(unittest.TestCase):
 
     def test_returned_view_writes_descriptor_without_frame_or_copy(self):
         from collections import Counter
-        from direct_wasm import DirectWasmBackend
-        import direct_wasm_memory as memory
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
         ir=self.compile('''
             fn borrow_bytes(input:ref Buffer(u8))->[]u8 {return view(input)}
             fn run()->!i32 {
@@ -118,7 +118,7 @@ class SliceFieldTests(unittest.TestCase):
     def test_loops_short_circuit_evaluation_errors_and_deferred_capture(self):
         self.compare(LOOPS,42)
         ir=self.compile(LOOPS)
-        with tempfile.TemporaryDirectory() as temporary, patch('direct_wasm_memory.loop_slice_bindings',return_value=set()):
+        with tempfile.TemporaryDirectory() as temporary, patch('crank_lang.backends.direct_wasm.direct_wasm_memory.loop_slice_bindings',return_value=set()):
             build_direct(ir,temporary)
             self.assertEqual(self.execute(Path(temporary),[('probe',[])]*3),[{'value':'42'}]*3)
 
@@ -175,8 +175,8 @@ class SliceFieldTests(unittest.TestCase):
         '''
         self.compare(source,6)
         ir=self.compile(source)
-        from direct_wasm import DirectWasmBackend
-        import direct_wasm_memory as memory
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
         original_init=MemoryEmitter.__init__
         original_generate=MemoryEmitter.generate
         original_memory_op=memory.memory_op
@@ -210,13 +210,13 @@ class SliceFieldTests(unittest.TestCase):
         cached=dict(evidence['sum'])
         evidence.clear()
         # Disable both descriptor reuse paths to compare with the snapshot fallback.
-        with patch('direct_wasm_memory.loop_slice_bindings',return_value=set()), patch('direct_wasm_memory.stable_view_bindings',return_value={}), patch.object(memory,'memory_op',count_memory_op), patch.object(memory,'memory_copy',count_memory_copy), patch.object(MemoryEmitter,'__init__',initialize), patch.object(MemoryEmitter,'generate',record):
+        with patch('crank_lang.backends.direct_wasm.direct_wasm_memory.loop_slice_bindings',return_value=set()), patch('crank_lang.backends.direct_wasm.direct_wasm_memory.stable_view_bindings',return_value={}), patch.object(memory,'memory_op',count_memory_op), patch.object(memory,'memory_copy',count_memory_copy), patch.object(MemoryEmitter,'__init__',initialize), patch.object(MemoryEmitter,'generate',record):
             DirectWasmBackend(ir).generate()
         uncached=dict(evidence['sum'])
         self.assertEqual({key:cached.get(key,0) for key in ('i32.load','i64.load','memory_copy')},{'i32.load':1,'i64.load':1,'memory_copy':0})
         self.assertEqual({key:uncached.get(key,0) for key in ('i32.load','i64.load','memory_copy')},{'i32.load':1,'i64.load':2,'memory_copy':1})
         self.assertLess(cached['frame_bytes'],uncached['frame_bytes'])
-        with tempfile.TemporaryDirectory() as temporary, patch('direct_wasm_memory.loop_slice_bindings',return_value=set()):
+        with tempfile.TemporaryDirectory() as temporary, patch('crank_lang.backends.direct_wasm.direct_wasm_memory.loop_slice_bindings',return_value=set()):
             build_direct(ir,temporary)
             self.assertEqual(self.execute(Path(temporary),[('probe',[])]),[{'value':'6'}])
 
@@ -238,7 +238,7 @@ class SliceFieldTests(unittest.TestCase):
             code=generate(emitter)
             observed[emitter.fn.value]=dict(emitter.slice_fields)
             return code
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         with patch.object(MemoryEmitter,'generate',record):
             DirectWasmBackend(ir).generate()
         self.assertTrue(observed['recurse'])
@@ -295,7 +295,7 @@ class SliceFieldTests(unittest.TestCase):
         # Force the existing address-taking proof to withhold promotion. This
         # uses the same checked program and exercises the conservative emitter.
         bindings=set(ir.binding_info)
-        with tempfile.TemporaryDirectory() as temporary, patch('direct_wasm_memory.address_taken_bindings',return_value=bindings), patch.object(MemoryEmitter,'generate',record):
+        with tempfile.TemporaryDirectory() as temporary, patch('crank_lang.backends.direct_wasm.direct_wasm_memory.address_taken_bindings',return_value=bindings), patch.object(MemoryEmitter,'generate',record):
             build_direct(ir,temporary)
             self.assertEqual(self.execute(Path(temporary),[('probe',[])]),[{'value':'42'}])
         self.assertFalse(observed['scan'])

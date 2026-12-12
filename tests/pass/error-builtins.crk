@@ -43,10 +43,8 @@ fn region() -> StackError!usize {
 
 fn nodes(count: u64) -> StackError!usize {
     mut items = try slab_reserve(Node, 2)
-    mut n: u64 = 0
-    while n < count {
+    for n in 0..count {
         let id = try slab_push(mut items, Node { left: n, right: n })
-        n += 1
     }
     return items.len
 }
@@ -55,10 +53,10 @@ fn add(items: mut Slab(Node)) -> mem.SlabError!Id(Node) { return try slab_push(m
 
 fn list() -> StackError!i32 {
     mut items = try owned_list.new(i32)
-    try owned_list.push(i32, mut items, 7)
-    let first = try owned_list.pop(i32, mut items)
+    try owned_list.push(mut items, 7)
+    let first = try owned_list.pop(mut items)
     print(first)
-    return try owned_list.pop(i32, mut items)
+    return try owned_list.pop(mut items)
 }
 
 // Beside a string error the message stays what it was.

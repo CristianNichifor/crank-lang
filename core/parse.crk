@@ -46,10 +46,10 @@ impl Parse for i64 {
 // Exactly true or false, as print writes them.
 impl Parse for bool {
     fn from_text(text: []u8) -> Error!bool {
-        if text.len == 0 { return fail(Error.Empty()) }
-        if same(text, view("true")) { return true }
-        if same(text, view("false")) { return false }
-        return fail(Error.BadCharacter())
+        if text.len == 0 { fail Error.Empty }
+        if same(text, "true") { return true }
+        if same(text, "false") { return false }
+        fail Error.BadCharacter
     }
 }
 
@@ -65,9 +65,9 @@ fn same(left: []u8, right: []u8) -> bool {
 
 // The byte after an optional sign; a sign needs something after it.
 fn after_sign(text: []u8) -> Error!usize {
-    if text.len == 0 { return fail(Error.Empty()) }
+    if text.len == 0 { fail Error.Empty }
     if text[0] != 43 and text[0] != 45 { return 0 }
-    if text.len == 1 { return fail(Error.BadCharacter()) }
+    if text.len == 1 { fail Error.BadCharacter }
     return 1
 }
 
@@ -76,19 +76,19 @@ fn magnitude(text: []u8) -> Error!u64 {
     mut total: u64 = 0
     mut fits = true
     for byte in text {
-        if byte < 48 or byte > 57 { return fail(Error.BadCharacter()) }
+        if byte < 48 or byte > 57 { fail Error.BadCharacter }
         let digit = (byte - 48) as u64
         if total > 1844674407370955161 or (total == 1844674407370955161 and digit > 5) { fits = false }
         if fits { total = total * 10 + digit }
     }
-    if !fits { return fail(Error.OutOfRange()) }
+    if !fits { fail Error.OutOfRange }
     return total
 }
 
 fn unsigned(text: []u8, limit: u64) -> Error!u64 {
     let start = try after_sign(text)
     let total = try magnitude(text[start..])
-    if total > limit or (text[0] == 45 and total != 0) { return fail(Error.OutOfRange()) }
+    if total > limit or (text[0] == 45 and total != 0) { fail Error.OutOfRange }
     return total
 }
 
@@ -97,10 +97,10 @@ fn signed(text: []u8, limit: u64) -> Error!i64 {
     let start = try after_sign(text)
     let total = try magnitude(text[start..])
     if text[0] == 45 and total != 0 {
-        if total - 1 > limit { return fail(Error.OutOfRange()) }
+        if total - 1 > limit { fail Error.OutOfRange }
         return -((total - 1) as i64) - 1
     }
-    if total > limit { return fail(Error.OutOfRange()) }
+    if total > limit { fail Error.OutOfRange }
     return total as i64
 }
 
@@ -124,9 +124,9 @@ fn float(comptime BITS: usize, text: []u8) -> Error!f64 {
     let start = try after_sign(text)
     let body = text[start..]
     let zero: f64 = 0.0
-    if start == 0 and same(body, view("nan")) { return zero / zero }
+    if start == 0 and same(body, "nan") { return zero / zero }
     mut result = zero
-    if same(body, view("inf")) {
+    if same(body, "inf") {
         result = 1.0 / zero
     } else {
         let bits = try magnitude_bits(BITS, body)
@@ -192,10 +192,10 @@ fn scan(body: []u8) -> Error!Decimal {
         let byte = body[index]
         if byte == 101 or byte == 69 { break }
         if byte == 46 {
-            if fraction or index == 0 { return fail(Error.BadCharacter()) }
+            if fraction or index == 0 { fail Error.BadCharacter }
             fraction = true
         } else {
-            if byte < 48 or byte > 57 { return fail(Error.BadCharacter()) }
+            if byte < 48 or byte > 57 { fail Error.BadCharacter }
             let digit = (byte - 48) as u64
             if kept < 19 {
                 digits = digits * 10 + digit
@@ -208,20 +208,20 @@ fn scan(body: []u8) -> Error!Decimal {
         }
         index += 1
     }
-    if index == 0 { return fail(Error.BadCharacter()) }
-    if body[index - 1] == 46 { return fail(Error.BadCharacter()) }
+    if index == 0 { fail Error.BadCharacter }
+    if body[index - 1] == 46 { fail Error.BadCharacter }
     mut written: i64 = 0
     if index < body.len { written = try scan_exponent(body[index + 1..]) }
-    return Decimal { digits: digits, exponent: exponent + written, written: written, truncated: truncated }
+    return Decimal { digits, exponent: exponent + written, written, truncated }
 }
 
 // Stops counting far beyond any exponent a text in memory could make up for.
 fn scan_exponent(text: []u8) -> Error!i64 {
-    if text.len == 0 { return fail(Error.BadCharacter()) }
+    if text.len == 0 { fail Error.BadCharacter }
     let start = try after_sign(text)
     mut total: i64 = 0
     for byte in text[start..] {
-        if byte < 48 or byte > 57 { return fail(Error.BadCharacter()) }
+        if byte < 48 or byte > 57 { fail Error.BadCharacter }
         if total < 100000000000000000 { total = total * 10 + ((byte - 48) as i64) }
     }
     if text[0] == 45 { return -total }
@@ -232,7 +232,7 @@ fn magnitude_bits(comptime BITS: usize, body: []u8) -> Error!u64 {
     let number = try scan(body)
     // Below 10^19 * 10^-343 everything rounds to zero in both types.
     if number.digits == 0 or number.exponent < -342 { return 0 }
-    if number.exponent > 308 { return fail(Error.OutOfRange()) }
+    if number.exponent > 308 { fail Error.OutOfRange }
     mut digits = number.digits
     mut exponent = number.exponent
     mut truncated = number.truncated
@@ -248,7 +248,7 @@ fn magnitude_bits(comptime BITS: usize, body: []u8) -> Error!u64 {
     if range.low != range.high and range.low < infinity_bits(BITS) {
         bits = settle(BITS, body, number.written, range.low)
     }
-    if bits >= infinity_bits(BITS) { return fail(Error.OutOfRange()) }
+    if bits >= infinity_bits(BITS) { fail Error.OutOfRange }
     return bits
 }
 
@@ -287,7 +287,7 @@ fn bracket(comptime BITS: usize, digits: u64, exponent: i64, truncated: bool) ->
     let low = round(BITS, top, middle.value, scale)
     // 5^53 is the last power the table holds exactly.
     if exponent >= 0 and exponent <= 53 and !truncated and lower.low == 0 {
-        return Bracket { low: low, high: low }
+        return Bracket { low, high: low }
     }
     // One unit for the bits dropped from the product, one for the power.
     let widened = int.add_carry(middle.value, 2, false)
@@ -301,7 +301,7 @@ fn bracket(comptime BITS: usize, digits: u64, exponent: i64, truncated: bool) ->
         if sum.carry { top += 1 }
         rest = sum.value
     }
-    return Bracket { low: low, high: round(BITS, top, rest, scale) }
+    return Bracket { low, high: round(BITS, top, rest, scale) }
 }
 
 // The bit length of 5^exponent for 0 <= exponent <= 3528.
@@ -326,11 +326,7 @@ fn round(comptime BITS: usize, high: u64, low: u64, scale: i64) -> u64 {
 
 // Exact integers for the slow path, least limb first. The longest is the
 // smallest midpoint times 5^1104, 2618 bits.
-const ZERO: [48]u64 = [48]u64 {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-}
+const ZERO: [48]u64 = [48]u64 { repeat 0 }
 
 // The value lies between the floats below and below + 1: compares it with
 // their midpoint exactly. A midpoint has at most 768 significant digits, so

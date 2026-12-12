@@ -10,12 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 CLIENT = r'''
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
-from backend import CBackend
-from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-from emitted_c import CEmissionSession
-from frontend import Checker, Fault
-from ir import Lowerer
-import incremental_functions as reuse
+from crank_lang.backends.c.backend import CBackend
+from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+from crank_lang.backends.c.emitted_c import CEmissionSession
+from crank_lang.frontend.frontend import Checker, Fault
+from crank_lang.ir.ir import Lowerer
+from crank_lang.incremental import incremental_functions as reuse
 
 path = root / 'main.crk'
 session = CEmissionSession(reuse_unchanged_bundle=False)
@@ -102,7 +102,7 @@ class GenericCompactParityTests(unittest.TestCase):
             script.write_text('from pathlib import Path\nroot = Path(__file__).parent\n'
                               + CLIENT + textwrap.dedent(body))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

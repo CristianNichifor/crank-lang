@@ -17,12 +17,12 @@ enum Pick(comptime T: Type) {
 type Run { run: own fn(Box(i32)) -> Box(i32) }
 
 fn scaled(space: mut Arena, by: Box(i32)) -> !own fn(Box(i32)) -> Box(i32) {
-    return try closure_in(mut space, fn [copy by](x: Box(i32)) -> Box(i32) { return Box(i32) { value: x.value * by.value } })
+    return try closure_in(mut space, fn [copy by](x) { return Box(i32) { value: x.value * by.value } })
 }
 
 fn next_scaled(space: mut Arena, by: Box(i32)) -> !own fn(Box(i32)) -> i32 {
     let inner = try scaled(mut space, by)
-    return try closure_in(mut space, fn [move inner](x: Box(i32)) -> i32 {
+    return try closure_in(mut space, fn [move inner](x) {
             let product = inner(x)
             return product.value + 1
     })
@@ -30,12 +30,12 @@ fn next_scaled(space: mut Arena, by: Box(i32)) -> !own fn(Box(i32)) -> i32 {
 
 // The closure leaves the type parameter alone, so every copy may share it.
 fn constant(comptime T: Type, space: mut Arena, _unused: T, n: i32) -> !own fn() -> i32 {
-    return try closure_in(mut space, fn [copy n]() -> i32 { return n })
+    return try closure_in(mut space, fn [copy n]() { return n })
 }
 
-fn ask(f: ref own fn(Box(i32)) -> i32, value: i32) -> i32 { return f(Box(i32) { value: value }) }
+fn ask(f: ref own fn(Box(i32)) -> i32, value: i32) -> i32 { return f(Box(i32) { value }) }
 
-fn through(f: ref own fn(Box(i32)) -> Box(i32), value: i32) -> Box(i32) { return f(Box(i32) { value: value }) }
+fn through(f: ref own fn(Box(i32)) -> Box(i32), value: i32) -> Box(i32) { return f(Box(i32) { value }) }
 
 fn copied() -> !void {
     mut space = try arena(4096)
@@ -95,11 +95,11 @@ fn plain(system: mut SystemAllocator) -> !void {
     mut count = Box(Box(i32)) { value: Box(i32) { value: 0 } }
     mut boxes = try allocator_reserve(mut system, Box(i32), 1)
     try buffer_push(mut boxes, Box(i32) { value: 11 })
-    let total = call(fn [copy box, ref nested, ref boxes, mut count]() -> i32 {
+    let total = call(fn [copy box, ref nested, ref boxes, mut count]() {
             count.value.value += 1
             return box.value + nested.a + (nested.b.value as i32) + boxes[0].value
     })
-    let picked = call(fn [ref found]() -> i32 {
+    let picked = call(fn [ref found]() {
             match found {
                 option.Option.Some(v) { return v }
                 option.Option.None { return 0 }

@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frontend import Fault, compile_source
-import ir as ir_module
-from ir import Lowerer, _lower_owned_fresh, lower
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir import ir as ir_module
+from crank_lang.ir.ir import Lowerer, _lower_owned_fresh, lower
 
 
 class OwnedLoweringTests(unittest.TestCase):
@@ -44,8 +44,8 @@ class OwnedLoweringTests(unittest.TestCase):
         self.assertTrue(signatures['forward'].params[0].type.name == 'Type')
 
     def test_forward_recursive_and_multiple_generic_instances_keep_ir_and_c_order(self):
-        from backend import CBackend
-        from benchmark_semantic_session import canonical_ir_sha256
+        from crank_lang.backends.c.backend import CBackend
+        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
 
         source = '''
             fn main()->i32 {
@@ -93,9 +93,9 @@ class OwnedLoweringTests(unittest.TestCase):
         self.assertEqual(diagnostics[0].token.text, '(')
 
     def test_default_and_owned_paths_match_module_ir_and_c_bundle(self):
-        from backend import CBackend
-        from benchmark_semantic_session import canonical_ir_sha256
-        from modules import compile_path
+        from crank_lang.backends.c.backend import CBackend
+        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from crank_lang.frontend.modules import compile_path
 
         helpers = '''
             export fn increment(value:i32)->i32 { return value + 1 }
@@ -171,7 +171,7 @@ class OwnedLoweringTests(unittest.TestCase):
                 self.assertIsNot(owned_ir.functions[name], clone_ir.functions[name])
 
     def test_owned_path_reduces_actual_function_root_deepcopy_calls(self):
-        from modules import compile_path
+        from crank_lang.frontend.modules import compile_path
 
         source = '''
             fn main()->i32 { return scalar(7) + recursive(3,2) }
@@ -230,9 +230,9 @@ class OwnedLoweringTests(unittest.TestCase):
         self.assertEqual(second.dump(), first_dump)
 
     def test_owned_scalar_error_returns_avoid_copy_with_exact_output_parity(self):
-        from backend import CBackend
-        from benchmark_semantic_session import canonical_ir_sha256
-        from runtime import Interpreter
+        from crank_lang.backends.c.backend import CBackend
+        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from crank_lang.interpreter.runtime import Interpreter
 
         source = '''
             fn main()->i32 { return checked(7) catch 99 }
@@ -276,7 +276,7 @@ class OwnedLoweringTests(unittest.TestCase):
 
     def test_owned_transfer_gate_ignores_signature_types_and_retains_fallbacks(self):
         from dataclasses import replace
-        from frontend import Ty
+        from crank_lang.frontend.frontend import Ty
 
         checker = self.checked('''
             fn main()->i32 { return checked(1) catch 0 }
@@ -346,8 +346,8 @@ class OwnedLoweringTests(unittest.TestCase):
             lower(failed_checker)
 
     def test_native_only_source_disables_transfer_but_still_consumes_checker(self):
-        from benchmark_semantic_session import canonical_ir_sha256
-        from frontend import native_only_feature_token
+        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from crank_lang.frontend.frontend import native_only_feature_token
 
         source = '''
             fn main()->i32 { return helper(7) }

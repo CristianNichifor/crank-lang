@@ -21,10 +21,10 @@ fn read(value: Value) -> i32 {
 fn inspect(bytes: []u8) { assert(bytes.len == 3) }
 fn take(packet: Packet) -> !Buffer(u8) {
     match move packet {
-        Packet.Empty { return fail("empty") }
+        Packet.Empty { fail "empty" }
         Packet.Bytes(bytes) { return move bytes }
-        Packet.Pair(pair) { return fail("pair") }
-        Packet.Count(_) { return fail("count") }
+        Packet.Pair(pair) { fail "pair" }
+        Packet.Count(_) { fail "count" }
     }
 }
 fn deferred(packet: Packet) {
@@ -55,7 +55,6 @@ fn owning() -> !void {
 
     deferred(Packet.Bytes(try buffer(u8, 3)))
     assert(live_allocations() == 0)
-    return
 }
 fn loop_cleanup() -> !void {
     mut count = 0
@@ -75,7 +74,6 @@ fn loop_cleanup() -> !void {
     }
     assert(count == 3)
     assert(live_allocations() == 0)
-    return
 }
 fn nested() -> !void {
     let wrapped = Envelope.Inner(Packet.Bytes(try buffer(u8, 3)))
@@ -84,33 +82,31 @@ fn nested() -> !void {
         Envelope.None {}
     }
     assert(live_allocations() == 0)
-    return
 }
 fn compare_owners() -> !void {
     let first = Packet.Bytes(try buffer(u8, 3))
     let second = Packet.Bytes(try buffer(u8, 3))
     assert(first == second)
-    assert(first != Packet.Empty())
+    assert(first != Packet.Empty)
     assert(Packet.Count(5) != second)
     assert(live_allocations() == 0)
-    return
 }
 fn main() {
-    print(Value.Nothing(), Value.Number(7), Value.Text("ok"), Value.List([3]i32 {1, 2, 3}))
+    print(Value.Nothing, Value.Number(7), Value.Text("ok"), Value.List([3]i32 {1, 2, 3}))
     print(Signal.Ready(8))
 }
 
 test "plain enums copy and compare active payloads structurally" {
-    let mode = Mode.On()
+    let mode = Mode.On
     assert(choose(mode) == 1)
     assert(choose(mode) == 1)
     assert(read(Value.Number(17)) == 17)
     assert(read(Value.Text("abc")) == 3)
     assert(read(Value.List([3]i32 {1, 2, 3})) == 2)
     assert(Value.List([3]i32 {1, 2, 3}) == Value.List([3]i32 {1, 2, 3}))
-    assert(Value.Nothing() != Value.List([3]i32 {1, 2, 3}))
+    assert(Value.Nothing != Value.List([3]i32 {1, 2, 3}))
     assert(Holder {value: Value.Number(3)} == Holder {value: Value.Number(3)})
-    let states = [2]Mode {Mode.Off(), Mode.On()}
+    let states = [2]Mode {Mode.Off, Mode.On}
     for state in states { assert(choose(state) >= 0) }
 }
 test "imported enum variants do not collide with function names" {
@@ -140,7 +136,6 @@ fn consume_attempt(value: Attempt) -> !void {
             inspect(bytes)
         }
     }
-    return
 }
 fn arms(comptime N: usize, mode: Mode) -> usize {
     match mode { Mode.Off { return N } Mode.On { return N + 1 } }
@@ -162,13 +157,12 @@ fn shadow() -> !void {
     assert(bytes == 9)
     Packet.Bytes(try buffer(u8, 3))
     assert(live_allocations() == 0)
-    return
 }
 test "matches preserve generic specialization and returned view origins" {
-    assert(arms(3, Mode.On()) == 4)
+    assert(arms(3, Mode.On) == 4)
     mut a = [2]i32 {1, 2}
     let b = [2]i32 {3, 4}
-    let selected = choose_view(Mode.Off(), a, b)
+    let selected = choose_view(Mode.Off, a, b)
     assert(selected == [2]i32 {1, 2})
     a[0] = 9
     assert(a[0] == 9)

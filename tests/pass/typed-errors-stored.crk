@@ -7,16 +7,16 @@ error ParseError {
 type Pair { low: u32, high: u64 }
 
 fn pick(n: u32) -> ParseError {
-    if n == 0 { return ParseError.Empty() }
-    if n == 1 { return ParseError.BadDigit() }
-    return ParseError.TooLong()
+    if n == 0 { return ParseError.Empty }
+    if n == 1 { return ParseError.BadDigit }
+    return ParseError.TooLong
 }
 
 fn raised(n: u32) -> ParseError!u64 {
     let wide: u64 = 1000000000000
     if n > 2 { return wide + n as u64 }
     let kind = pick(n)
-    return fail(kind)
+    fail kind
 }
 
 fn forwarded(n: u32) -> ParseError!u64 {
@@ -25,9 +25,9 @@ fn forwarded(n: u32) -> ParseError!u64 {
 }
 
 fn pair(n: u32) -> ParseError!Pair {
-    if n == 0 { return fail(pick(1)) }
+    if n == 0 { fail pick(1) }
     let high = try forwarded(n)
-    return Pair {low: n, high: high}
+    return Pair {low: n, high}
 }
 
 fn low(n: u32) -> ParseError!u32 {
@@ -37,8 +37,7 @@ fn low(n: u32) -> ParseError!u32 {
 
 fn nothing(n: u32) -> ParseError!void {
     let p = try pair(n)
-    if p.low > 100 { return fail(ParseError.TooLong()) }
-    return
+    if p.low > 100 { fail ParseError.TooLong }
 }
 
 fn code(n: u32) -> i32 {

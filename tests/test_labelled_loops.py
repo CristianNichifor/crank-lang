@@ -7,9 +7,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend import CBackend
-from ir import lower
-from modules import compile_path
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 NESTED = """fn scan(values: []i32) -> i32 {

@@ -7,14 +7,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frontend import Fault
+from crank_lang.frontend.frontend import Fault
 
 ROOT = Path(__file__).resolve().parents[1]
 IMPL = "impl Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }\n"
 
 
 def fault(path):
-    from conformance import checked
+    from tools.checks.conformance import checked
     try: checked(path)
     except Fault as error: return error.diagnostic.code
     return None
@@ -58,7 +58,7 @@ class DropTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_user_trait_spelled_drop_agrees_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         source = ("trait Drop { fn drop(self: mut Self) }\ntype Handle { fd: i32 }\n" + IMPL +
                   "fn main() { mut g = Handle { fd: 4 }\n Drop.drop(mut g)\n print(1) }\n")
         with tempfile.TemporaryDirectory() as folder:
@@ -178,7 +178,7 @@ class DropRunsOnceTests(unittest.TestCase):
         self.check(PRELUDE + FALLIBLE, RUNS_ONCE_FALLIBLE)
 
     def check(self, prelude, cases):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         for name, (body, expected) in cases.items():
             with self.subTest(case=name), tempfile.TemporaryDirectory() as folder:
                 results = fuzz.execute(prelude + body, folder)

@@ -32,7 +32,7 @@ fn main() {
     print(sum)
     print(Meters.unwrap(Meters.wrap(1.25)) * 4.0)
     print(Celsius.unwrap(colder(Celsius.wrap(-3))))
-    let boxed = Box(UserId) { value: same(UserId, UserId.wrap(5)) }
+    let boxed = Box(UserId) { value: same(UserId.wrap(5)) }
     let spot = Spot.wrap(Point { x: 3, y: 4 })
     print(UserId.unwrap(boxed.value) + (Spot.unwrap(spot).x as u64))
 }

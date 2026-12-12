@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import benchmark_config as harness
+from tools.bench import benchmark_config as harness
 from test_config_program import diagnostic, oracle, summary, vectors
 
 

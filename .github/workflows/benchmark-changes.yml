@@ -37,7 +37,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          python bench_changed.py --base "$BASE_SHA" --candidate HEAD --exclude-suites config-arena --list | tee select.txt
+          python tools/bench/bench_changed.py --base "$BASE_SHA" --candidate HEAD --exclude-suites config-arena --list | tee select.txt
           if grep -q 'suites: none' select.txt; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
       - name: Restore pinned reference compiler archive cache
         if: steps.select.outputs.run == 'true'
@@ -49,13 +49,13 @@ jobs:
         if: steps.select.outputs.run == 'true'
         run: bash scripts/ci_bootstrap.sh
       # Executed counts gate the check; paired timings on a shared runner are only reported.
-      # --no-native-counts: the runner has not been shown to open the counter (docs/CI.md).
+      # --no-native-counts: the runner has not been shown to open the counter (docs/guides/ci.md).
       - name: Benchmark base against candidate
         if: steps.select.outputs.run == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: >-
-          python bench_changed.py --base "$BASE_SHA" --candidate HEAD --samples 5
+          python tools/bench/bench_changed.py --base "$BASE_SHA" --candidate HEAD --samples 5
           --exclude-suites config-arena --max-count-increase 1 --no-native-counts
           --markdown "$RUNNER_TEMP/bench.md"
       - name: Add report to workflow summary
@@ -79,7 +79,7 @@ jobs:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
       # Percent the compiler may execute more instructions per source line than
-      # the base commit; see docs/CI.md before changing it.
+      # the base commit; see docs/guides/ci.md before changing it.
       COMPILER_LIMIT_PERCENT: '2'
       # The same for a whole program, so that loading more library cannot hide it.
       COMPILER_TOTAL_LIMIT_PERCENT: '5'
@@ -116,7 +116,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: >-
-          python bench_changed.py --base "$BASE_SHA" --candidate HEAD
+          python tools/bench/bench_changed.py --base "$BASE_SHA" --candidate HEAD
           --suites compiler-throughput --max-compiler-increase "$COMPILER_LIMIT_PERCENT"
           --max-compiler-total-increase "$COMPILER_TOTAL_LIMIT_PERCENT"
           --markdown "$RUNNER_TEMP/compiler-throughput.md"

@@ -24,7 +24,7 @@ fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type) -> mem.Err
 
 export fn new(comptime K: Type, comptime V: Type, comptime P: Type, buckets: usize) -> Error!Map(K, V, P) {
     key_policy_check(P, K)
-    if buckets > 1048576 { return fail(Error.MapTooLarge) }
+    if buckets > 1048576 { fail Error.MapTooLarge }
     mut size: usize = 1
     while size < buckets { size *= 2 }
     mut outer = try buffer_reserve(Bucket(K, V, P), size)
@@ -62,7 +62,7 @@ export fn get(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map
     for mut entry in map.buckets[b].items {
         if key_equal(P, entry.key, key) { return entry.value }
     }
-    return fail(Error.KeyNotFound)
+    fail Error.KeyNotFound
 }
 
 // Shared lookup retains the map; the query key is only borrowed for the call.
@@ -71,7 +71,7 @@ export fn get_ref(comptime K: Type, comptime V: Type, comptime P: Type, map: ref
     for entry in map.buckets[b].items {
         if key_equal(P, entry.key, key) { return ref entry.value }
     }
-    return fail(Error.KeyNotFound)
+    fail Error.KeyNotFound
 }
 
 export fn get_key_ref(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K, V, P), key: ref K) -> Error!ref K {
@@ -79,12 +79,12 @@ export fn get_key_ref(comptime K: Type, comptime V: Type, comptime P: Type, map:
     for entry in map.buckets[b].items {
         if key_equal(P, entry.key, key) { return ref entry.key }
     }
-    return fail(Error.KeyNotFound)
+    fail Error.KeyNotFound
 }
 
 fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P)) -> Error!void {
     let n = map.active
-    if n >= 1048576 { return fail(Error.MapTooLarge) }
+    if n >= 1048576 { fail Error.MapTooLarge }
     let doubled = n * 2
     if map.buckets.len < doubled {
         try buffer_grow(mut map.buckets, doubled)
@@ -123,7 +123,6 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
         i += 1
     }
     map.active = doubled
-    return
 }
 
 fn find(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), b: usize, h: u64, key: ref K) -> usize {
@@ -136,9 +135,9 @@ fn find(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V,
 }
 
 fn append(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), h: u64, key: K, value: V) -> Error!void {
-    if map.count == 18446744073709551615 { return fail(Error.MapTooLarge) }
+    if map.count == 18446744073709551615 { fail Error.MapTooLarge }
     if map.count >= map.active * 2 and map.active < 1048576 {
-        rehash(K, V, P, mut map) catch assert(true)
+        rehash(mut map) catch assert(true)
     }
     let b = slot(map.active, h)
     let length = map.buckets[b].items.len
@@ -146,7 +145,7 @@ fn append(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
     if length == capacity {
         mut target: usize = 4
         if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
-        if length == 18446744073709551615 { return fail(Error.MapTooLarge) }
+        if length == 18446744073709551615 { fail Error.MapTooLarge }
         let exact = length + 1
         if target > exact {
             buffer_grow(mut map.buckets[b].items, target) catch try buffer_grow(mut map.buckets[b].items, exact)
@@ -156,14 +155,13 @@ fn append(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
     }
     buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value }) catch assert(false)
     map.count += 1
-    return
 }
 
 export fn add(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: K, value: V) -> Error!void {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    if find(K, V, P, mut map, b, h, key) < map.buckets[b].items.len { return fail(Error.DuplicateKey) }
-    return append(K, V, P, mut map, h, move key, move value)
+    if find(mut map, b, h, key) < map.buckets[b].items.len { fail Error.DuplicateKey }
+    return append(mut map, h, move key, move value)
 }
 
 // Field assignment drops the old value once, after the new one is in hand.
@@ -174,20 +172,20 @@ fn replace_value(comptime K: Type, comptime V: Type, comptime P: Type, entry: mu
 export fn set(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: K, value: V) -> Error!void {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    let at = find(K, V, P, mut map, b, h, key)
+    let at = find(mut map, b, h, key)
     if at < map.buckets[b].items.len {
-        replace_value(K, V, P, mut map.buckets[b].items[at], move value)
+        replace_value(mut map.buckets[b].items[at], move value)
         return
     } else {
-        return append(K, V, P, mut map, h, move key, move value)
+        return append(mut map, h, move key, move value)
     }
 }
 
 export fn take(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> Error!V {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    let at = find(K, V, P, mut map, b, h, key)
-    if at == map.buckets[b].items.len { return fail(Error.KeyNotFound) }
+    let at = find(mut map, b, h, key)
+    if at == map.buckets[b].items.len { fail Error.KeyNotFound }
     let removed = buffer_swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
     let Entry(K, V, P) { key: stored_key, hash: stored_hash, value: taken } = move removed
@@ -197,8 +195,8 @@ export fn take(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Ma
 export fn update(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K, value: V) -> Error!V {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    let at = find(K, V, P, mut map, b, h, key)
-    if at == map.buckets[b].items.len { return fail(Error.KeyNotFound) }
+    let at = find(mut map, b, h, key)
+    if at == map.buckets[b].items.len { fail Error.KeyNotFound }
     let Entry(K, V, P) { key: stored_key, hash: stored_hash, value: previous } = buffer_swap_remove(mut map.buckets[b].items, at)
     buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move stored_key, hash: stored_hash, value: move value }) catch assert(false)
     return move previous
@@ -207,7 +205,7 @@ export fn update(comptime K: Type, comptime V: Type, comptime P: Type, map: mut 
 export fn remove(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> bool {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    let at = find(K, V, P, mut map, b, h, key)
+    let at = find(mut map, b, h, key)
     if at == map.buckets[b].items.len { return false }
     buffer_swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
@@ -220,7 +218,7 @@ fn empty_bucket_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut 
 
 export fn new_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> Error!Map(K, V, P) {
     key_policy_check(P, K)
-    if buckets > 1048576 { return fail(Error.MapTooLarge) }
+    if buckets > 1048576 { fail Error.MapTooLarge }
     mut size: usize = 1
     while size < buckets { size *= 2 }
     mut outer = try allocator_reserve(mut a, Bucket(K, V, P), size)
@@ -234,7 +232,7 @@ export fn new_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Al
 
 fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P)) -> Error!void {
     let n = map.active
-    if n >= 1048576 { return fail(Error.MapTooLarge) }
+    if n >= 1048576 { fail Error.MapTooLarge }
     let doubled = n * 2
     if map.buckets.len < doubled {
         try buffer_grow(mut map.buckets, doubled)
@@ -273,13 +271,12 @@ fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
         i += 1
     }
     map.active = doubled
-    return
 }
 
 fn append_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), h: u64, key: K, value: V) -> Error!void {
-    if map.count == 18446744073709551615 { return fail(Error.MapTooLarge) }
+    if map.count == 18446744073709551615 { fail Error.MapTooLarge }
     if map.count >= map.active * 2 and map.active < 1048576 {
-        rehash_in(K, V, P, mut a, mut map) catch assert(true)
+        rehash_in(mut a, mut map) catch assert(true)
     }
     let b = slot(map.active, h)
     let length = map.buckets[b].items.len
@@ -287,7 +284,7 @@ fn append_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
     if length == capacity {
         mut target: usize = 4
         if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
-        if length == 18446744073709551615 { return fail(Error.MapTooLarge) }
+        if length == 18446744073709551615 { fail Error.MapTooLarge }
         let exact = length + 1
         if target > exact {
             buffer_grow(mut map.buckets[b].items, target) catch try buffer_grow(mut map.buckets[b].items, exact)
@@ -297,24 +294,23 @@ fn append_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
     }
     buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value }) catch assert(false)
     map.count += 1
-    return
 }
 
 export fn add_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), key: K, value: V) -> Error!void {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    if find(K, V, P, mut map, b, h, key) < map.buckets[b].items.len { return fail(Error.DuplicateKey) }
-    return append_in(K, V, P, mut a, mut map, h, move key, move value)
+    if find(mut map, b, h, key) < map.buckets[b].items.len { fail Error.DuplicateKey }
+    return append_in(mut a, mut map, h, move key, move value)
 }
 
 export fn set_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), key: K, value: V) -> Error!void {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    let at = find(K, V, P, mut map, b, h, key)
+    let at = find(mut map, b, h, key)
     if at < map.buckets[b].items.len {
-        replace_value(K, V, P, mut map.buckets[b].items[at], move value)
+        replace_value(mut map.buckets[b].items[at], move value)
         return
     } else {
-        return append_in(K, V, P, mut a, mut map, h, move key, move value)
+        return append_in(mut a, mut map, h, move key, move value)
     }
 }

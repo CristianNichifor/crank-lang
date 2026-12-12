@@ -33,9 +33,9 @@ fn read(comptime T: Type, text: []u8) -> parse.Error!T where T: parse.Parse {
 fn main() {
     let point = Point { x: 3 }
     let nested = Wrapper(Point) { value: Point { x: 5 } }
-    assert_eq(both(Point, point), 1006)
-    assert_eq(ranked(Point, point), 10)
-    assert_eq(shown.apply(Wrapper(Point), nested), 105)
+    assert_eq(both(point), 1006)
+    assert_eq(ranked(point), 10)
+    assert_eq(shown.apply(nested), 105)
     assert_eq(shown.apply(i32, 4), 5)
-    print(both(Point, point) + ranked(Point, point) + (read(i32, view("42")) catch 0))
+    print(both(point) + ranked(point) + (read(i32, "42") catch 0))
 }

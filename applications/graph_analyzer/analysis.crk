@@ -9,8 +9,7 @@ fn none() -> usize { return 18446744073709551615 }
 // at most once: O(V+E), with an explicit O(V) frame stack.
 export fn has_cycle(graph: ref Graph) -> !bool {
     mut state = try buffer(u8, graph.names.len)
-    mut i: usize = 0
-    while i < state.len { state[i] = 0; i += 1 }
+    for i in 0..state.len { state[i] = 0; }
     mut frames = try buffer_reserve(Frame, graph.names.len)
     mut root: usize = 0
     while root < graph.names.len {

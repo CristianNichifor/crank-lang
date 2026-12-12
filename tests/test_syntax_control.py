@@ -9,11 +9,11 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend import CBackend
-from direct_wasm import DirectWasmBackend
-from frontend import Fault
-from ir import lower
-from modules import compile_path
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 
 def emitted(source):
@@ -186,7 +186,7 @@ class RangeLoopTests(unittest.TestCase):
                 path = Path(folder) / "main.crk"
                 path.write_text(counted(SKIPPING, ranges))
                 for engine in ("clang", "direct"):
-                    run = subprocess.run([sys.executable, str(root / "wasm_instruction_profile.py"), str(path), "--function", "bench",
+                    run = subprocess.run([sys.executable, str(root / "tools/profiling/wasm_instruction_profile.py"), str(path), "--function", "bench",
                                           "--rounds", "2", "4", "--engine", engine, "--json"], capture_output=True, text=True,
                                          timeout=120)
                     self.assertEqual(run.returncode, 0, run.stderr)

@@ -3,10 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
-from modules import _parse_module
-from semantic_identity import build_module_identity
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import _parse_module
+from crank_lang.incremental.semantic_identity import build_module_identity
 
 
 class CoreExportTests(unittest.TestCase):

@@ -20,10 +20,9 @@ fn main() -> !void {
     let message = Message.Bytes(move payload)
     print("length:", describe(move message))
     assert(live_allocations() == 0)
-    return
 }
 
 test "unit and payload variants match exhaustively" {
-    assert(describe(Message.Empty()) == 0)
+    assert(describe(Message.Empty) == 0)
     assert(describe(Message.Count(42)) == 42)
 }

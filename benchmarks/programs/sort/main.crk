@@ -23,49 +23,29 @@ fn parse(data: []u8, values: mut Buffer(u32)) -> !void {
         mut n: u64 = 0
         while pos < data.len and data[pos] != 10 {
             let byte = data[pos]
-            if byte < 48 or byte > 57 or pos - start == 10 { return fail("error") }
+            if byte < 48 or byte > 57 or pos - start == 10 { fail "error" }
             n = n * 10 + ((byte - 48) as u64)
             pos += 1
         }
-        if pos == start or n > 4294967295 { return fail("error") }
+        if pos == start or n > 4294967295 { fail "error" }
         values[at] = n as u32
         at += 1
         pos += 1
     }
-    return
 }
 
 // counts is a fixed array, as in the C twin, so a bucket below 256 needs no
 // bounds check against a run-time length.
 fn radix_pass(source: []u32, target: mut Buffer(u32), shift: u32) {
-    mut counts = [256]usize {
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-    }
+    mut counts = [256]usize { repeat 0 }
     for value in source {
         counts[((value >> shift) & 255) as usize] += 1
     }
     mut total: usize = 0
-    mut digit: usize = 0
-    while digit < 256 {
+    for digit in 0..256 {
         let count = counts[digit]
         counts[digit] = total
         total += count
-        digit += 1
     }
     for value in source {
         let bucket = ((value >> shift) & 255) as usize
@@ -77,14 +57,12 @@ fn radix_pass(source: []u32, target: mut Buffer(u32), shift: u32) {
 fn report(sorted: []u32) {
     mut distinct: u64 = 0
     mut digest: u64 = 0
-    mut i: usize = 0
-    while i < sorted.len {
+    for i in 0..sorted.len {
         let value = sorted[i]
         if i == 0 or value != sorted[i - 1] {
             distinct += 1
             digest = (digest * 31 + (value as u64)) % 1000000007
         }
-        i += 1
     }
     mut low: u32 = 0
     mut high: u32 = 0
@@ -112,7 +90,7 @@ fn run() -> !i32 using IO {
 fn main(host: Host) -> !i32 {
     with IO = stdio(host) {
         let status = run() catch 1
-        if status != 0 { return fail("error") }
+        if status != 0 { fail "error" }
     }
     return 0
 }

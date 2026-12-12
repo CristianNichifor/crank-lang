@@ -23,19 +23,19 @@ test "a good line gives its service, level and duration" {
         assert(false)
         return
     }
-    assert(found.service == view("billing"))
+    assert(found.service == "billing")
     assert(found.failed)
     assert_eq(found.millis, 124)
 }
 
 test "a bad line names its reason" {
-    assert(reason(view("2026-12-12 INFO api 1 x")) == "Error.BadTime")
-    assert(reason(view("2026-12-12T13:37:00Z info api 1 x")) == "Error.BadLevel")
-    assert(reason(view("2026-12-12T13:37:00Z INFO")) == "Error.BadService")
-    assert(reason(view("2026-12-12T13:37:00Z INFO api")) == "Error.NoDuration")
-    assert(reason(view("2026-12-12T13:37:00Z INFO api 1ms x")) == "Error.BadCharacter")
-    assert(reason(view("2026-12-12T13:37:00Z INFO api 4294967296 x")) == "Error.OutOfRange")
-    assert(reason(view("2026-12-12T13:37:00Z INFO api 1 ")) == "Error.NoMessage")
+    assert(reason("2026-12-12 INFO api 1 x") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:00Z info api 1 x") == "Error.BadLevel")
+    assert(reason("2026-12-12T13:37:00Z INFO") == "Error.BadService")
+    assert(reason("2026-12-12T13:37:00Z INFO api") == "Error.NoDuration")
+    assert(reason("2026-12-12T13:37:00Z INFO api 1ms x") == "Error.BadCharacter")
+    assert(reason("2026-12-12T13:37:00Z INFO api 4294967296 x") == "Error.OutOfRange")
+    assert(reason("2026-12-12T13:37:00Z INFO api 1 ") == "Error.NoMessage")
 }
 
 // Hands out step bytes at a time, so a test decides where a line is cut.
@@ -57,7 +57,7 @@ impl lines.Source for Script {
 
 // Writes each line as "|" and its bytes, and a skipped one as "#".
 fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> Failure!void {
-    mut source = Script { text: try texts.from_slice(text), at: 0, step: step }
+    mut source = Script { text: try texts.from_slice(text), at: 0, step }
     mut r = try lines.reader(capacity)
     mut seen = try bytebuf.new()
     while true {
@@ -73,19 +73,15 @@ fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> Failure!void 
     }
     let got = bytebuf.into_bytes(move seen)
     assert_eq(view(got), want)
-    return
 }
 
 fn cut_anywhere() -> Failure!void {
-    mut step: usize = 1
-    while step < 14 {
-        try expect(view("one\n\nthree\nfour"), step, 6, view("|one||three|four"))
-        try expect(view("one\ntoo long\nx\n"), step, 4, view("|one#|x"))
-        try expect(view("one\ntoo long"), step, 4, view("|one#"))
-        step += 1
+    for step in 1..14 {
+        try expect("one\n\nthree\nfour", step, 6, "|one||three|four")
+        try expect("one\ntoo long\nx\n", step, 4, "|one#|x")
+        try expect("one\ntoo long", step, 4, "|one#")
     }
-    try expect(view(""), 1, 4, view(""))
-    return
+    try expect("", 1, 4, "")
 }
 
 test "a line may be cut anywhere and a long one is skipped" {

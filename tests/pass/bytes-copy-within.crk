@@ -12,10 +12,8 @@ fn slow(data: mut [20]u8, start: usize, end: usize, to: usize) {
 
 fn numbered() -> [20]u8 {
     mut data = [20]u8 { repeat 0 }
-    mut at: usize = 0
-    while at < 20 {
+    for at in 0..20 {
         data[at] = at as u8 + 1
-        at += 1
     }
     return data
 }

@@ -1,0 +1,1773 @@
+"""Bounded reference interpreter. Host Python memory management is not language ABI."""
+from __future__ import annotations
+from dataclasses import dataclass
+import copy
+from itertools import islice
+import math
+import struct
+import sys
+import threading
+from crank_lang.frontend.frontend import (
+    BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
+    NUMERIC_INTRINSICS,
+)
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.semantics.ownership import owns
+from crank_lang.ir.call_count_sums import call_count_additions, wrap
+
+@dataclass(frozen=True)
+class FunctionValue:
+    """A non-capturing function value: only the callee's name."""
+    name: str
+
+
+_WRAP_BITS = {"i32": 32, "u32": 32, "u8": 8, "i64": 64, "u64": 64, "usize": 64}
+# Raw pointer traps of the interpreter allocation model (UNSAFE-MODEL-DESIGN section 6).
+RAW_ACCESS_TRAPS = {"R030": "Access through a pointer with no allocation",
+                    "R031": "Pointer offset is outside its allocation",
+                    "R032": "Access after the allocation ended",
+                    "R033": "Misaligned pointer access",
+                    "R034": "Read of unwritten memory",
+                    "R035": "Raw access conflicts with a live loan"}
+# Interpreter addresses start above zero and leave a gap after each
+# allocation, so one past its end never lands inside the next one.
+RAW_FIRST_ADDRESS = 0x10000
+RAW_ALLOCATION_GAP = 16
+
+
+@dataclass
+class RawAllocation:
+    """Storage a ptr.of or ptr.of_mut pointer was derived from (provenance)."""
+    base: int
+    size: int
+    places: list
+    root: object
+    live: bool = True
+    align: int = 1
+    depth: int = 0  # call depth that last derived a pointer to it
+    @property
+    def end(self): return self.base + self.size * len(self.places)
+
+@dataclass(frozen=True)
+class EnvPointer:
+    """An own fn environment word: element 0 of the arena environment buffer."""
+    place: object
+
+def shortest_float_text(value, width):
+    """The text core/format_float prints, from its Python mirror float_text."""
+    from crank_lang.interpreter.float_text import float_text
+    return float_text(value, width)
+
+
+@dataclass
+class Cell:
+    value: object
+    def get(self): return self.value
+    def set(self, value): self.value = value
+
+@dataclass
+class Ref:
+    container: object
+    key: object
+    def get(self): return self.container[self.key]
+    def set(self, value): self.container[self.key] = value
+
+@dataclass
+class InlineRef:
+    """A field or element stored inside another place: replacing that whole place keeps this one valid."""
+    parent: object
+    key: object
+    def get(self): return self.parent.get()[self.key]
+    def set(self, value): self.parent.get()[self.key] = value
+
+@dataclass
+class Result:
+    value: object = None
+    error: str | None = None
+
+@dataclass
+class EnumValue:
+    tag: int
+    value: object = None
+
+@dataclass
+class EnumPayloadRef:
+    enum: EnumValue
+    def get(self): return self.enum.value
+
+
+@dataclass(frozen=True)
+class ReadonlyReference:
+    """An internal borrowed-result handle, never a copy of the pointee owner."""
+    place: object
+    def get(self): return self.place.get()
+    def __deepcopy__(self, memo): return self
+
+class SystemAllocator:
+    """Opaque process-lifetime authority with no owning cleanup."""
+    def __deepcopy__(self, memo): return self
+
+
+@dataclass
+class Arena:
+    budget: int
+    generation: int
+    slot: int
+    backing: list | None = None
+    used: int = 0
+    children: int = 0
+    released: bool = False
+    owner: object = None
+    bound: bool = False
+    # Bytes charged to --memory-limit while this arena owns heap backing.
+    heap_charge: int = 0
+    def __deepcopy__(self, memo): return self
+
+class RegionData:
+    """Typed checking cells in an actual fixed byte region.
+
+    Scalar values write the original byte backing. Aggregate cells preserve
+    Python owner identities; raw representation is inaccessible during a loan,
+    and reset/destruction scrub the entire used prefix of the original array.
+    """
+    FORMATS = {'u8': 'B', 'bool': '?', 'i32': 'i', 'u32': 'I', 'i64': 'q',
+               'u64': 'Q', 'usize': 'Q', 'f32': 'f', 'f64': 'd'}
+
+    def __init__(self, arena, capacity, element, stride):
+        self.arena, self.start, self.capacity = arena, arena.used + 16, capacity
+        self.format, self.stride = self.FORMATS.get(element.name), stride
+        self.cells = [None] * capacity if self.format is None else None
+        # Prepare fresh payloads off-region. A recoverable host allocation error
+        # during copying must not dirty the never-carved backing tail.
+        self.staged = bytearray(capacity * stride) if self.format is not None else None
+        self.published = False
+        self.released = False
+
+    def __len__(self): return 0 if self.released else self.capacity
+    def __iter__(self):
+        for index in range(len(self)): yield self[index]
+    def __getitem__(self, index):
+        if self.released or self.arena.released: raise ValueError('Released region storage')
+        if not 0 <= index < self.capacity: raise IndexError(index)
+        if self.format is None: return self.cells[index]
+        start = index * self.stride
+        data = self.staged if not self.published else self.arena.backing
+        if self.published: start += self.start
+        return struct.unpack('<' + self.format, bytes(data[start:start+self.stride]))[0]
+    def __setitem__(self, index, value):
+        if self.released or self.arena.released: raise ValueError('Released region storage')
+        if not 0 <= index < self.capacity: raise IndexError(index)
+        if self.format is None: self.cells[index] = value
+        else:
+            start = index * self.stride
+            data = self.staged if not self.published else self.arena.backing
+            if self.published: start += self.start
+            data[start:start+self.stride] = struct.pack('<' + self.format, 0 if value is None else value)
+    def publish(self):
+        if self.format is not None:
+            for index, value in enumerate(self.staged): self.arena.backing[self.start+index] = value
+        self.staged = None
+        self.published = True
+    def clear(self):
+        self.cells = None
+        self.released = True
+
+
+@dataclass
+class Buffer:
+    data: list | bytearray | RegionData
+    arena: Arena | None = None
+    owner: object = None
+    released: bool = False
+    bound: bool = False
+    # Reserved buffers keep capacity in data and own only the initialized prefix.
+    element_type: Ty | None = None
+    initialized: int = 0
+    # ByteBuf and the Buffer(u8) produced by into_bytes share a slab.
+    prefix_length: int | None = None
+    # Interpreter-private logical capacity; None means the physical len(data).
+    capacity: int | None = None
+    # Bytes charged to --memory-limit for the heap slab this buffer owns.
+    heap_charge: int = 0
+    def logical_capacity(self): return len(self.data) if self.capacity is None else self.capacity
+    def __deepcopy__(self, memo): return self
+    def __len__(self):
+        if self.prefix_length is not None: return self.prefix_length
+        return len(self.data) if self.element_type is None else self.initialized
+    def __getitem__(self, key):
+        if self.released: raise ValueError("Use of released buffer")
+        if self.prefix_length is not None and not 0 <= key < self.prefix_length:
+            raise IndexError("Index outside the initialized buffer prefix")
+        return self.data[key]
+    def __setitem__(self, key, value):
+        if self.released: raise ValueError("Use of released buffer")
+        if self.prefix_length is not None and not 0 <= key < self.prefix_length:
+            raise IndexError("Index outside the initialized buffer prefix")
+        self.data[key] = value
+    def __iter__(self):
+        if self.prefix_length is not None or self.element_type is not None:
+            return islice(self.data, len(self))
+        return iter(self.data)
+    def __eq__(self, other):
+        if isinstance(other, (Buffer, Slice, list)):
+            return list(self) == list(other)
+        return NotImplemented
+
+class ResourceScope(list):
+    def __init__(self):
+        super().__init__()
+        self.identities = set()
+    def add(self, value):
+        if id(value) not in self.identities:
+            self.identities.add(id(value))
+            self.append(value)
+
+
+@dataclass
+class Slice:
+    storage: object
+    start: int
+    length: int
+    def __deepcopy__(self, memo): return self
+    def __len__(self): return self.length
+    def __getitem__(self, index): return self.storage[self.start + index]
+    def __setitem__(self, index, value): self.storage[self.start + index] = value
+    def __iter__(self):
+        for index in range(self.length): yield self[index]
+    def __eq__(self, other):
+        if isinstance(other, (Buffer, Slice, list)):
+            return len(self) == len(other) and all(a == b for a,b in zip(self,other))
+        return NotImplemented
+
+
+def view_of(value, start=0, end=None):
+    if isinstance(value, str): value = list(value.encode("utf-8"))
+    if end is None: end = len(value)
+    if isinstance(value, Slice): return Slice(value.storage, value.start + start, end - start)
+    return Slice(value, start, end - start)
+
+
+class Return(Exception):
+    def __init__(self, value): self.value = value
+class Propagate(Exception):
+    def __init__(self, result): self.result = result
+class LoopExit(Exception):
+    """Leaves the innermost loop, or the loop whose label is args[0]."""
+    def targets(self, loop): return self.args[0] is None or self.args[0] == loop.attrs.get("label")
+class Break(LoopExit): pass
+class Continue(LoopExit): pass
+
+# Call depth every backend reaches on ordinary functions: a debug Clang Wasm
+# module, the shallowest, has a 64 KiB stack.
+CALL_DEPTH = 1000
+# Calls deeper than this continue on a thread with room for CALL_DEPTH.
+SHALLOW_CALLS = 32
+DEEP_STACK_BYTES = 256 * 1024 * 1024
+DEEP_PYTHON_FRAMES = 200_000
+
+
+class Interpreter:
+    def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None,
+                 native_evidence=None, memory_limit=None):
+        from crank_lang.frontend.frontend import reject_foreign_features
+        reject_foreign_features(checker.program if hasattr(checker, "program") and not hasattr(checker, "exports") else checker,
+                                "interpreter", native_evidence)
+        self.checker = checker
+        self.count_sums, self.count_sum_cache = frozenset(), {}
+        self.layouts = BackendLayouts(checker.records)
+        self.output = output
+        self.input_reader = input_reader
+        self.byte_writer = byte_writer
+        import os as host_os
+        # Host data for os.args / os.env; embedders may replace both before run().
+        self.program_args = ()
+        self.environment = dict(host_os.environb)
+        self.scopes = [{}]
+        self.capabilities = []
+        self.type_maps = [{}]
+        self.steps = 0
+        self.limit = limit
+        self.depth = 0
+        self.on_deep_stack = False
+        self.resource_scopes = []
+        self.drop_owners = []
+        self.drop_temporaries = []
+        # Only programs with a Drop impl pay for tracking Drop owners.
+        from crank_lang.backends.shared.backend_cleanup import DestructionPlans
+        self.drop_plans = (DestructionPlans(self.checker.records)
+                           if any(isinstance(r.attrs.get("drop"), str) for r in self.checker.records.values()) else None)
+        self.return_scopes = []
+        self.return_types = []
+        self.live = 0
+        import time
+        self.monotonic_ns = time.monotonic_ns  # the clock hook of time.monotonic; a test may replace it
+        # Live heap bytes, each block rounded to 16 as in the C runtime: the --memory-limit
+        # bound and the size of a leak in crank test.
+        self.memory_limit = memory_limit
+        self.heap_bytes = 0
+        self.identity_counter = 0
+        self.temporaries = {}
+        self.arena_slots = [None] * 8
+        self.arena_generations = [0] * 8
+    def tick(self, n):
+        self.steps += 1
+        if self.steps > self.limit: raise Fault("R001", f"Execution budget exceeded ({self.limit} steps)", n.token, "Check for an infinite loop or raise --steps.")
+    def resolve(self, ty):
+        if ty is None: return None
+        if ty.name in self.type_maps[-1]: return self.type_maps[-1][ty.name]
+        return Ty(ty.name, self.resolve(ty.elem) if ty.elem else None, ty.size)
+    def coerce(self, value, ty, n):
+        ty = self.resolve(ty)
+        if ty is None: return value
+        if ty.name == "error":
+            if isinstance(value, Result): return value
+            return Result(self.coerce(value, ty.elem, n))
+        if ty.name in NUMBERS:
+            if ty.name.startswith("f"):
+                value = float(value)
+                if ty.name == "f32":
+                    try: value = struct.unpack("f", struct.pack("f", value))[0]
+                    except OverflowError: value = math.copysign(math.inf, value)
+                return value
+            if isinstance(value, float) and not math.isfinite(value): raise Fault("R002", "Cannot convert a non-finite float to an integer", n.token)
+            value = int(value)
+            bits = 64 if ty.name == "usize" else int(ty.name[1:])
+            low = 0 if ty.name.startswith("u") else -(1 << (bits - 1))
+            high = (1 << bits) - 1 if low == 0 else (1 << (bits - 1)) - 1
+            if not low <= value <= high:
+                if "raw_access_trap" in n.attrs:
+                    raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
+                raise Fault("R002", f"Integer overflow for {ty}: {value}", n.token)
+            return value
+        if ty.name == "slice": return view_of(value)
+        if ty.name == "array": return [self.coerce(v, ty.elem, n) for v in value]
+        return value
+    def adapt(self, value, source, target, n):
+        source, target = self.resolve(source), self.resolve(target)
+        if target.name == "error" and source != target:
+            return Result(self.adapt(value, source, target.elem, n))
+        if source.name == target.name == "array" and source != target:
+            return [self.adapt(item, source.elem, target.elem, n) for item in value]
+        return self.coerce(value, target, n)
+    def cell(self, name, n):
+        for scope in reversed(self.scopes):
+            if name in scope: return scope[name]
+        raise Fault("R003", f"No runtime binding for {name}", n.token)
+    def equal_values(self, a, left, b, right, n):
+        left, right = self.resolve(left), self.resolve(right)
+        if left.name == "error" and left != right:
+            b = self.adapt(b, right, left, n)
+        if left.name in {"array", "slice", "buffer"} and right.name in {"array", "slice", "buffer"}:
+            return len(a) == len(b) and all(self.equal_values(x, left.elem, y, right.elem, n)
+                                            for x, y in zip(a, b))
+        return a == b
+    def ref(self, n):
+        if n.kind == "deref":
+            reference = self.expr(n.children[0])
+            if not isinstance(reference, ReadonlyReference):
+                raise Fault("R003", "Expected a borrowed-result reference", n.token)
+            return reference
+        if n.kind == "name": return self.cell(n.value, n)
+        if n.kind == "member": return Ref(self.expr(n.children[0]), n.value)
+        if n.kind == "index":
+            base = n.children[0]
+            # A static table is one shared tuple: indexing reads it in place.
+            items = base.attrs["static_table"].values if base.kind == "static_table" else self.expr(base)
+            i = self.expr(n.children[1])
+            if not 0 <= i < len(items): raise Fault("R004", f"Index {i} is outside 0..{len(items) - 1}", n.token)
+            return Ref(items, i)
+        if n.kind == "enum_borrow":
+            source = self.expr(n.children[0])
+            if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
+            return EnumPayloadRef(source)
+        raise Fault("R003", "Expression is not assignable", n.token)
+    def place(self, n):
+        """The destination of an assignment, as the address the compiled backends take: the value
+        computed next may replace the record or array around it."""
+        base = n.children[0] if n.kind in {"member", "index"} else None
+        if (base is None or base.kind not in {"name", "member", "index"} or base.kind == "name" and base.value == "context"
+                or base.attrs["resolved"].name in {"buffer", "slice", "ref"}):
+            return self.ref(n)
+        parent = self.place(base)
+        if n.kind == "member": return InlineRef(parent, n.value)
+        i, length = self.expr(n.children[1]), len(parent.get())
+        if not 0 <= i < length: raise Fault("R004", f"Index {i} is outside 0..{length - 1}", n.token)
+        return InlineRef(parent, i)
+    def adopt(self, buffer, element):
+        """Give a densely constructed buffer the prefix/capacity model (capacity == length)."""
+        if buffer.element_type is None:
+            length = len(buffer)
+            if buffer.capacity is None: buffer.capacity = length
+            buffer.prefix_length = None
+            buffer.element_type = self.resolve(element)
+            buffer.initialized = length
+    def transfer(self, value, owner):
+        if isinstance(value, (Buffer, Arena)):
+            value.owner = owner
+            if owner is not None: owner.add(value)
+            if not value.bound: self.temporaries[id(value)] = value
+        elif isinstance(value, (Result, EnumValue)): self.transfer(value.value, owner)
+        elif isinstance(value, dict):
+            for v in value.values(): self.transfer(v,owner)
+        elif isinstance(value, list):
+            for v in value: self.transfer(v,owner)
+    def consume(self, value):
+        """An operand whose owner is now a binding, a container or a callee is no temporary any more."""
+        for index in range(len(self.drop_temporaries) - 1, -1, -1):
+            if self.drop_temporaries[index][0] is value:
+                del self.drop_temporaries[index]
+                return
+
+    def release_drop_temporaries(self, mark):
+        while len(self.drop_temporaries) > mark:
+            value, ty = self.drop_temporaries.pop()
+            self.release(value, ty)
+
+    def calls_drop(self, ty):
+        if self.drop_plans is None: return False
+        return self.drop_plans.calls_drop(ty)
+
+    def block(self, body, initial=None, owned_values=(), drop_cells=()):
+        self.scopes.append(initial or {})
+        self.drop_owners.append(list(drop_cells))
+        deferred = []
+        resources = ResourceScope()
+        self.resource_scopes.append(resources)
+        cleanup = False
+        exit_mark = len(self.drop_temporaries)
+        try:
+            for value in owned_values:
+                self.transfer(value,resources)
+                self.mark_bound(value, True)
+            for n in body:
+                if n.kind == "defer":
+                    deferred.append((n.children[0], [scope.copy() for scope in self.scopes],
+                                     self.capabilities.copy()))
+                else: self.stmt(n)
+        except (Return, Propagate, Break, Continue):
+            cleanup = True
+            raise
+        else:
+            cleanup = True
+        finally:
+            try:
+                # Only language control flow unwinds guest owners. Faults and
+                # host aborts abandon them, including when a defer itself traps.
+                if cleanup:
+                    for expr, scopes, capabilities in reversed(deferred):
+                        previous_scopes, previous_capabilities = self.scopes, self.capabilities
+                        self.scopes, self.capabilities = scopes, capabilities
+                        try:
+                            mark = len(self.drop_temporaries)
+                            self.expr(expr)
+                            self.release_drop_temporaries(mark)
+                        finally:
+                            self.scopes, self.capabilities = previous_scopes, previous_capabilities
+                    # Temporaries of a return or try that left from this block end after its defers.
+                    self.release_drop_temporaries(exit_mark)
+                    # Drop owners still live here (not moved, not dropped at last use) end now.
+                    for cell, ty in reversed(self.drop_owners[-1]):
+                        if cell.get() is not None:
+                            value = cell.get(); cell.set(None); self.release(value, ty)
+                    for value in reversed(resources):
+                        if value.owner is resources: self.release(value)
+            finally:
+                self.drop_owners.pop()
+                self.resource_scopes.pop()
+                ended = self.scopes.pop()
+                if self.__dict__.get("_raw_allocations"): self.end_raw_allocations(ended)
+    def resource_owner(self, value):
+        if isinstance(value, (Buffer, Arena)): return value.owner
+        if isinstance(value, (Result, EnumValue)): return self.resource_owner(value.value)
+        children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+        return next((owner for owner in map(self.resource_owner, children) if owner is not None), None)
+    def mark_bound(self, value, bound):
+        if isinstance(value, (Buffer, Arena)):
+            value.bound = bound
+            if bound: self.temporaries.pop(id(value), None)
+            elif not value.released: self.temporaries[id(value)] = value
+        elif isinstance(value, (Result, EnumValue)): self.mark_bound(value.value,bound)
+        elif isinstance(value, dict):
+            for child in value.values(): self.mark_bound(child,bound)
+        elif isinstance(value, list):
+            for child in value: self.mark_bound(child,bound)
+
+    @staticmethod
+    def scrub_region(arena):
+        if arena.backing is not None:
+            for index in range(arena.used): arena.backing[index] = 0
+
+    def region_data(self, arena, capacity, element, stride):
+        return RegionData(arena, capacity, element, stride) if arena.backing is not None else [None] * capacity
+
+    def heap_fits(self, nbytes):
+        """Whether a heap block of nbytes fits the --memory-limit live-byte bound."""
+        return self.memory_limit is None or (nbytes + 15) & ~15 <= self.memory_limit - self.heap_bytes
+
+    def input_slab(self, length):
+        """Replay the compiled read_stdin slab schedule under --memory-limit.
+
+        Compiled code reads into a 4096-byte first slab and doubles it whenever
+        it fills, holding the old slab while it copies, and keeps the last
+        slab; this returns that slab's size, or None when a step would pass the
+        bound. Without a limit nothing is charged."""
+        if self.memory_limit is None: return length
+        capacity = used = 0
+        while True:
+            if used == capacity:
+                following = capacity * 2 if capacity else 4096
+                if following > 64 * 1024 * 1024: return capacity
+                if capacity + following > self.memory_limit - self.heap_bytes: return None
+                capacity = following
+            count = min(capacity - used, length - used)
+            if not count: return capacity
+            used += count
+
+    def heap_take(self, owner, nbytes):
+        owner.heap_charge = (nbytes + 15) & ~15
+        self.heap_bytes += owner.heap_charge
+
+    def heap_return(self, owner):
+        self.heap_bytes -= owner.heap_charge
+        owner.heap_charge = 0
+
+    def call_drop(self, value, ty):
+        """Run the type's Drop body once, on the value itself, before its fields are released."""
+        record = self.checker.records.get(ty.name) if ty is not None else None
+        drop = record.attrs.get("drop") if record is not None else None
+        if isinstance(drop, str):
+            fn = self.checker.functions[drop]
+            self.invoke(fn, {fn.attrs["params"][0].value: Cell(value)})
+
+    def release(self, value, ty=None):
+        if ty is not None and not owns(ty, self.checker.records):
+            return
+        if isinstance(value, Arena):
+            self.temporaries.pop(id(value), None)
+            if not value.released:
+                if value.children: raise ValueError("Arena destroyed with live allocations")
+                self.scrub_region(value)
+                value.released = True
+                self.arena_slots[value.slot] = None
+                if value.backing is None:
+                    self.live -= 1
+                    self.heap_return(value)
+        elif isinstance(value, Buffer):
+            self.temporaries.pop(id(value),None)
+            if not value.released:
+                value.released = True
+                if value.element_type is not None:
+                    for index in range(value.initialized):
+                        self.release(value.data[index], value.element_type)
+                    value.initialized = 0
+                if value.arena is not None:
+                    if value.arena.released: raise ValueError("Released arena")
+                    value.arena.children -= 1
+                    self.live -= 1
+                elif value.data:
+                    self.live -= 1
+                    self.heap_return(value)
+                value.data.clear()
+        elif isinstance(value, EnumValue):
+            self.call_drop(value, ty)
+            if ty is None: self.release(value.value)
+            elif value.tag: self.release(value.value, self.checker.records[ty.name].children[value.tag-1].attrs["type"])
+        elif isinstance(value, Result):
+            if value.error is None: self.release(value.value, ty.elem if ty is not None else None)
+        elif isinstance(value, dict):
+            self.call_drop(value, ty)
+            if ty is None:
+                for child in value.values(): self.release(child)
+            else:
+                for field in reversed(self.checker.records[ty.name].children):
+                    self.release(value[field.value], field.attrs["type"])
+        elif isinstance(value, list):
+            for child in value: self.release(child, ty.elem if ty is not None else None)
+
+    def stmt(self, n):
+        scope = self.resource_scopes[-1]
+        if self.drop_plans is None: self.execute_statement(n)
+        else:
+            mark = len(self.drop_temporaries)
+            # Any exit leaves its temporaries to the enclosing block, which ends
+            # them after its defers, as on the compiled backends.
+            self.execute_statement(n)
+            self.release_drop_temporaries(mark)
+        # Control-flow exits unwind through block(), whose defers must execute
+        # before automatic destruction of pending owning temporaries.
+        for value in list(self.temporaries.values()):
+            if value.owner is scope and not value.bound: self.release(value)
+
+    def loop_condition(self, n):
+        scope = self.resource_scopes[-1]
+        pending = set(self.temporaries)
+        mark = len(self.drop_temporaries)
+        result = self.expr(n)
+        self.release_drop_temporaries(mark)
+        # Propagation skips this boundary and leaves cleanup to block() so defers
+        # still run before pending owners. Normal false evaluations clean here too.
+        for identity, value in list(self.temporaries.items()):
+            if identity not in pending and value.owner is scope and not value.bound:
+                self.release(value)
+        return result
+
+    def execute_statement(self, n):
+        self.tick(n)
+        if n.kind == "bind":
+            child = n.children[0]
+            if n.attrs.get("borrow_alias"):
+                self.scopes[-1][n.value] = self.ref(child)
+                return
+            value = self.expr(child)
+            self.consume(value)
+            value = copy.deepcopy(self.adapt(value, child.attrs["resolved"], n.attrs["resolved"], n))
+            self.scopes[-1][n.value] = Cell(value)
+            if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
+            if self.calls_drop(n.attrs["resolved"]): self.drop_owners[-1].append((self.scopes[-1][n.value], n.attrs["resolved"]))
+        elif n.kind == "destructure":
+            child = n.children[0]
+            record = self.expr(child)
+            self.consume(record)
+            record = self.adapt(record, child.attrs["resolved"], n.attrs["resolved"], n)
+            # No fallible work from here: every field transfers, then the shell is simply dropped.
+            for binding in n.attrs["bindings"]:
+                value = record[binding.attrs["field"]]
+                if n.attrs["owning"]:
+                    self.transfer(value, self.resource_scopes[-1])
+                    self.mark_bound(value, True)
+                else: value = copy.deepcopy(value)
+                self.scopes[-1][binding.value] = Cell(value)
+                if self.calls_drop(binding.attrs["resolved"]):
+                    self.drop_owners[-1].append((self.scopes[-1][binding.value], binding.attrs["resolved"]))
+        elif n.kind == "drop":
+            cell = self.cell(n.value, n)
+            # A moved binding holds None: its Drop body ran where it was moved to.
+            if cell.get() is not None: self.release(cell.get(), n.attrs["type"] if self.calls_drop(n.attrs["type"]) else None)
+            cell.set(None)
+        elif n.kind == "assign" and n.attrs.get("replaces_owner"):
+            incoming = self.snapshot(n.children[1])
+            dest = self.ref(n.children[0])
+            self.consume(incoming)
+            old = dest.get()
+            # The new owner joins the scope that owned the old one: it dies with the record.
+            owner = self.resource_owner(old)
+            self.release(old, n.children[0].attrs["resolved"])
+            dest.set(incoming)
+            self.mark_bound(incoming, True)
+            self.transfer(incoming, owner)
+        elif n.kind == "assign":
+            dest = self.place(n.children[0]); before = copy.deepcopy(dest.get())
+            value = self.expr(n.children[1])
+            if n.value != "=": value = self.binary(n.value[0], before, value, n)
+            dest.set(copy.deepcopy(self.adapt(value, n.children[1].attrs["resolved"], n.children[0].attrs["resolved"], n)))
+        elif n.kind == "return":
+            value = self.expr(n.children[0]) if n.children else None
+            self.consume(value)
+            source = n.children[0].attrs["resolved"] if n.children else VOID
+            value = copy.deepcopy(self.adapt(value, source, self.return_types[-1], n))
+            if n.children and n.children[0].kind == "name" and self.calls_drop(source): self.cell(n.children[0].value, n).set(None)
+            self.transfer(value,self.return_scopes[-1] if self.return_scopes else None)
+            self.mark_bound(value,False)
+            raise Return(value)
+        elif n.kind == "expr": self.expr(n.children[0])
+        elif n.kind == "if" and n.attrs.get("latched"):
+            # A continue of this range loop still runs the step after its body.
+            try: self.block(n.attrs["body"])
+            except Continue as e:
+                if not e.targets(n): raise
+        elif n.kind == "if": self.block(n.attrs["body"] if self.expr(n.children[0]) else n.attrs["else"])
+        elif n.kind == "while":
+            while self.loop_condition(n.children[0]):
+                self.tick(n)
+                try: self.block(n.attrs["body"])
+                except Continue as e:
+                    if e.targets(n): continue
+                    raise
+                except Break as e:
+                    if e.targets(n): break
+                    raise
+        elif n.kind == "for":
+            source = n.children[0]
+            aliases = n.attrs["mutable"] or n.attrs.get("borrow_alias")
+            if source.kind == "static_table" and not aliases:
+                # Scalar elements of the shared tuple need no copy.
+                items = source.attrs["static_table"].values
+            else:
+                items = self.expr(source)
+                if not aliases and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
+            for i in range(len(items)):
+                self.tick(n)
+                element = Ref(items, i) if aliases else Cell(copy.deepcopy(items[i]))
+                try: self.block(n.attrs["body"], {n.value: element})
+                except Continue as e:
+                    if e.targets(n): continue
+                    raise
+                except Break as e:
+                    if e.targets(n): break
+                    raise
+        elif n.kind == "unsafe":
+            self.block(n.attrs["body"])
+        elif n.kind == "with":
+            self.capabilities.append((n.value, copy.deepcopy(self.expr(n.children[0]))))
+            try: self.block(n.attrs["body"])
+            finally: self.capabilities.pop()
+        elif n.kind == "break": raise Break(n.value)
+        elif n.kind == "continue": raise Continue(n.value)
+    def expr(self, n):
+        self.tick(n)
+        value = self._expr(n)
+        ty = n.attrs.get("resolved")
+        if self.drop_plans is not None and ty and (
+                n.kind in {"call", "record", "array", "variant", "enum_take"}
+                or n.kind == "prefix" and n.value in {"move", "try"} or n.kind == "binary" and n.value == "catch") \
+                and self.calls_drop(ty):
+            # A Drop value in flight ends with its statement unless consume() says who took it.
+            self.drop_temporaries.append((value, ty))
+        # Do not copy borrowed aggregates while traversing paths.
+        if ty and self.resolve(ty).name in NUMBERS: return self.coerce(value, ty, n)
+        return value
+    def snapshot(self, n):
+        """Capture a value operand before evaluating later operands with effects.
+
+        Places and borrowed backing retain identity; plain aggregate values copy.
+        Slice.__deepcopy__ preserves the view, and owners remain transfer-tracked.
+        """
+        value = self.expr(n)
+        ty = self.resolve(n.attrs.get("resolved"))
+        return value if ty and owns(ty, self.checker.records) else copy.deepcopy(value)
+    def _expr(self, n):
+        k = n.kind
+        if k == "deref": return self.ref(n).get()
+        if k == "prefix" and n.value == "ref":
+            return ReadonlyReference(self.ref(n.children[0]))
+        if k == "literal": return n.value
+        if k == "function_ref": return FunctionValue(n.value)
+        if k == "static_table": return list(n.attrs["static_table"].values)
+        if k == "name":
+            if n.value == "context": return self.capabilities[-1][1]
+            return self.cell(n.value, n).get()
+        if k == "array":
+            values = [self.snapshot(c) for c in n.children]
+            for value in values: self.consume(value)
+            return [self.adapt(value, c.attrs["resolved"], n.attrs["type"].elem, c) for value, c in zip(values, n.children)]
+        if k == "variant":
+            declaration = self.checker.records[n.attrs["type"].name]
+            payload_type = declaration.children[n.attrs["tag"]-1].attrs["type"]
+            payload = self.expr(n.children[0]) if n.children else None
+            self.consume(payload)
+            if n.children: payload = copy.deepcopy(self.adapt(payload,n.children[0].attrs["resolved"],payload_type,n))
+            return EnumValue(n.attrs["tag"],payload)
+        if k in {"enum_is","enum_take"}:
+            source = self.expr(n.children[0])
+            if type(source) is Result:
+                # A result held by catch |e| (error_handlers).
+                if k == "enum_is": return source.error is not None
+                if n.attrs["tag"] == "error": return copy.deepcopy(source.error)
+                if owns(n.children[0].attrs["resolved"], self.checker.records):
+                    self.ref(n.children[0]).set(None); self.mark_bound(source, False)
+                    return source.value
+                return copy.deepcopy(source.value)
+            if k == "enum_is": return source.tag == n.attrs["tag"]
+            if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
+            value = copy.deepcopy(source.value)
+            if owns(n.children[0].attrs["resolved"],self.checker.records): source.tag=0; source.value=None
+            self.transfer(value,self.resource_scopes[-1]); self.mark_bound(value,False)
+            return value
+        if k == "record":
+            types = {f.value: f.attrs["type"] for f in self.checker.records[n.attrs["resolved"].name].children}
+            operands, fields = [], {}
+            for name, v in n.attrs["fields"].items():
+                operands.append(self.expr(v))
+                fields[name] = copy.deepcopy(self.adapt(operands[-1], v.attrs["resolved"], types[name], v))
+            for value in operands: self.consume(value)
+            return fields
+        if k == "member":
+            obj = self.expr(n.children[0])
+            if n.value == "len" and isinstance(obj, (list, str, Buffer, Slice)): return len(obj.encode("utf-8")) if isinstance(obj,str) else len(obj)
+            return obj[n.value]
+        if k == "slice":
+            source = self.expr(n.children[0])
+            start = self.expr(n.children[1]); end = self.expr(n.children[2])
+            if not 0 <= start <= end <= len(source): raise Fault("R004", "Range is outside its backing storage", n.token)
+            return view_of(source, start, end)
+        if k == "index": return self.ref(n).get()
+        if k == "cast":
+            attrs = n.attrs
+            if "raw_address" in attrs or "raw_read" in attrs:
+                if "raw_source" in attrs: return self.raw_source(n)
+                if "raw_offset" in attrs: return self.raw_offset(n)
+                if "raw_read" in attrs: return self.raw_read(n)
+            return self.coerce(self.expr(n.children[0]), attrs["type"], n)
+        if k == "prefix":
+            if n.value == "move":
+                cell=self.ref(n.children[0]); value=cell.get()
+                if not owns(n.children[0].attrs["resolved"], self.checker.records):
+                    return copy.deepcopy(value)  # plain data is copied; the source stays live
+                cell.set(None)
+                self.mark_bound(value,False)
+                return value
+            if n.value == "-" and n.children[0].kind == "literal":
+                return -n.children[0].value
+            v = self.expr(n.children[0])
+            if n.value == "try":
+                self.consume(v)
+                if v.error is not None:
+                    if "error_code" in n.attrs: v = Result(None, EnumValue(n.attrs["error_code"]))
+                    elif "error_codes" in n.attrs: v = Result(None, EnumValue(dict(n.attrs["error_codes"])[v.error]))
+                    elif "error_runs" in n.attrs:
+                        from crank_lang.frontend.error_handlers import mapped_code
+                        v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag)))
+                    elif len(n.children) > 1:
+                        from crank_lang.frontend.error_handlers import Node, bridge_call
+                        caught = Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)
+                        v = Result(None, self.expr(bridge_call(n, caught)))
+                    raise Propagate(v)
+                return v.value
+            if n.value == "-": return -v
+            if n.value == "!": return not v
+        if k == "binary":
+            if n.value == "!=" and "raw_read" in n.attrs: return bool(self.raw_read(n))
+            a = self.expr(n.children[0])
+            if n.value == "catch":
+                right = n.children[1]
+                self.consume(a)
+                if a.error is None: return a.value
+                mark = len(self.drop_temporaries)
+                value = self.expr(right)
+                self.consume(value)
+                self.release_drop_temporaries(mark)
+                return self.adapt(value, right.attrs["resolved"], n.attrs["resolved"], n)
+            if n.value in {"and", "or"}:
+                if a == (n.value == "or"): return a
+                # Temporaries of an operand that may not run end with it.
+                mark = len(self.drop_temporaries)
+                value = self.expr(n.children[1])
+                self.release_drop_temporaries(mark)
+                return value
+            if not owns(self.resolve(n.children[0].attrs["resolved"]), self.checker.records):
+                a = copy.deepcopy(a)
+            right = n.children[1]
+            b = self.expr(right)
+            if n.value in {"==", "!="}:
+                same = self.equal_values(a, n.children[0].attrs["resolved"], b, right.attrs["resolved"], n)
+                return same if n.value == "==" else not same
+            if n.value == "+" and id(n) in self.count_sums:
+                # Wraps like the compiled backends; unreachable below 2^63 calls.
+                return wrap(a + b, self.resolve(n.attrs["resolved"]).name)
+            return self.binary(n.value, a, b, n)
+        if k == "call":
+            if "raw_write" in n.attrs: return self.raw_write(n)
+            return self.call(n)
+        raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
+    # Raw pointer allocation model (UNSAFE-MODEL-DESIGN sections 5.3 and 7).
+    # The checker lowers every base:ptr operation to address-word arithmetic
+    # that the compiled backends run; the attributes it leaves let the
+    # interpreter give each address its allocation and trap R030-R032.
+    @property
+    def raw_allocations(self):
+        return self.__dict__.setdefault("_raw_allocations", [])
+    def raw_trap(self, code, n):
+        raise Fault(code, RAW_ACCESS_TRAPS[code], n.token)
+    def raw_root(self, place):
+        while place.kind in {"member", "index"}: place = place.children[0]
+        if place.kind != "name": return None
+        cell = self.cell(place.value, place)
+        # Only owned storage ends with its scope; a by-reference parameter
+        # aliases its caller's storage, which outlives the callee.
+        return cell if type(cell) is Cell else None
+    def raw_source(self, n):
+        place_node = n.children[0]
+        place = self.ref(place_node)
+        size = n.attrs["raw_element_size"]
+        if n.attrs["raw_aggregate"]:
+            storage = place.get()
+            places, key = [Ref(storage, i) for i in range(len(storage))], ("elements", id(storage))
+        else:
+            storage = place
+            places = [place]
+            key = ("place", id(place.container), place.key) if type(place) is Ref else ("place", id(place))
+        memo = self.__dict__.setdefault("_raw_by_storage", {})
+        found = memo.get(key)
+        if found is not None and found[0].live:
+            # Taking the address again through a loan makes the pointer that
+            # loan's own (A3), so it no longer conflicts with it (R035).
+            found[0].depth = max(found[0].depth, self.depth)
+            return found[0].base
+        allocations = self.raw_allocations
+        base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
+        base += -base % 16
+        allocation = RawAllocation(base, size, places, self.raw_root(place_node),
+                                   align=n.attrs.get("raw_element_align", size), depth=self.depth)
+        allocations.append(allocation)
+        memo[key] = (allocation, storage)  # storage keeps the id stable
+        return base
+    def end_raw_allocations(self, ended):
+        cells = {id(cell) for cell in ended.values()}
+        for allocation in self.raw_allocations:
+            if allocation.live and id(allocation.root) in cells: allocation.live = False
+    def raw_find(self, address, one_past=False):
+        for allocation in self.raw_allocations:
+            if allocation.base <= address < allocation.end or (one_past and address == allocation.end):
+                return allocation
+        return None
+    @staticmethod
+    def raw_overlaps(loan, place):
+        if loan is place: return True
+        if type(place) is not Ref: return False
+        if type(loan) is Ref and loan.container is place.container and loan.key == place.key: return True
+        # An element of a lent array or field of a lent record.
+        return isinstance(place.container, (list, dict)) and loan.get() is place.container
+    def raw_check_loans(self, allocation, place, write, n):
+        """R035: raw access to storage a live checked loan holds (A1, A2).
+
+        A loan is a mut or ref parameter of a running call. Pointers derived
+        inside that call reach the storage through the loan and do not
+        conflict; older pointers do, for any access under a mut loan and for
+        writes under a read-only one.
+        """
+        for depth, held in self.__dict__.get("_raw_loans", ()):
+            if allocation.depth > depth: continue
+            for loan, mutable in held:
+                if (mutable or write) and self.raw_overlaps(loan, place): self.raw_trap("R035", n)
+    def raw_place(self, address, n, write=False):
+        if address == 0: self.raw_trap("R030", n)
+        allocation = self.raw_find(address)
+        if allocation is None:
+            self.raw_trap("R031" if self.raw_find(address, one_past=True) else "R030", n)
+        if not allocation.live: self.raw_trap("R032", n)
+        # The base is 16-byte aligned, so the address alone decides alignment
+        # (R033); an aligned address inside an element is still outside every
+        # place the allocation holds (R031).
+        if address % allocation.align: self.raw_trap("R033", n)
+        index, between = divmod(address - allocation.base, allocation.size)
+        if between: self.raw_trap("R031", n)
+        place = allocation.places[index]
+        # A fixed region lends its backing to the arena until the arena is destroyed (A1).
+        if type(place) is Ref and any(arena is not None and arena.backing is place.container for arena in self.arena_slots):
+            self.raw_trap("R035", n)
+        if self.__dict__.get("_raw_loans"): self.raw_check_loans(allocation, place, write, n)
+        return place
+    def raw_read(self, n):
+        # cast(T)[1 / address] or (1 / address) != 0 for bool
+        address = self.expr(n.children[0].children[1])
+        value = self.raw_place(address, n).get()
+        # A place that was never given a value is unwritten memory (I1).
+        if value is None: self.raw_trap("R034", n)
+        return value
+    def raw_write(self, n):
+        # assert((value or true) and (1 / address == 0)): strict left to
+        # right, so the pointer, then the value, then the access check.
+        evaluated, checked = n.children[1].children
+        value_node = evaluated.children[0]
+        if "raw_value" in value_node.attrs: value_node = value_node.children[0]
+        address = self.expr(checked.children[0].children[1])
+        value = self.expr(value_node)
+        self.raw_place(address, n, write=True).set(value)
+        return None
+    def raw_offset(self, n):
+        # cast(P)[address + 0 / (1 >> count)]
+        address_node, moved = n.children[0].children
+        count = self.expr(moved.children[1].children[1].children[0])
+        address = self.expr(address_node)
+        size = n.attrs["raw_offset"]
+        if address == 0 or not size:
+            if count: self.raw_trap("R031", n)
+            return address
+        allocation = self.raw_find(address, one_past=True)
+        if allocation is None: self.raw_trap("R030", n)
+        if not allocation.live: self.raw_trap("R032", n)
+        moved_to = address + count * size
+        if not allocation.base <= moved_to <= allocation.end: self.raw_trap("R031", n)
+        return moved_to
+    def binary(self, op, a, b, n):
+        if op in {"/", "%"} and b == 0:
+            if "raw_access_trap" in n.attrs:
+                raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
+            if type(a) is float or type(b) is float:
+                # IEEE 754: Python raises instead of giving an infinity or NaN.
+                if a != a or a == 0: return math.nan
+                return math.copysign(math.inf, a) * math.copysign(1.0, b)
+            raise Fault("R005", "Division by zero", n.token)
+        if op in {"<<", ">>"}:
+            ty = self.resolve(n.children[0].attrs["resolved"])
+            bits = 64 if ty.name == "usize" else int(ty.name[1:])
+            if not 0 <= b < bits:
+                if "raw_access_trap" in n.attrs:
+                    raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
+                raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+        if op == "+": return a + b
+        if op == "-": return a - b
+        if op == "*": return a * b
+        if op == "/":
+            if type(a) is int and type(b) is int: return (abs(a) // abs(b)) * (-1 if (a < 0) != (b < 0) else 1)
+            return a / b
+        if op == "%": return a - self.binary("/", a, b, n) * b
+        if op == "==": return a == b
+        if op == "!=": return a != b
+        if op == "<": return a < b
+        if op == "<=": return a <= b
+        if op == ">": return a > b
+        if op == ">=": return a >= b
+        if op == "&": return a & b
+        if op == "|": return a | b
+        if op == "^": return a ^ b
+        if op == "<<": return a << b
+        if op == ">>": return a >> b
+        raise Fault("R099", f"Unknown operator {op}", n.token)
+    def extend_bytebuf(self, destination, additional, source=None):
+        limit = 64 * 1024 * 1024
+        length = len(destination)
+        if additional > limit - length:
+            return Result(error="allocation failed")
+        needed = length + additional
+        capacity = len(destination.data)
+        if needed <= capacity and (source is None or not additional):
+            return Result()
+        if needed <= capacity:
+            targets = (capacity,)
+        else:
+            geometric = max(8, needed) if capacity == 0 else needed
+            if 0 < capacity <= limit // 2:
+                geometric = max(capacity * 2, needed)
+            targets = (geometric, needed) if geometric != needed else (needed,)
+        for target in targets:
+            try:
+                result = Result()
+                slab = destination.data
+                live = self.live
+                arena = destination.arena
+                charge = 16 + ((target + 15) & ~15)
+                if target != capacity and arena is not None:
+                    if arena.released: raise ValueError("Released arena")
+                    if charge > arena.budget - arena.used: continue
+                if target != capacity and arena is None and not self.heap_fits(target): continue
+                if target != capacity:
+                    slab = self.region_data(arena, target, Ty("u8"), 1) if arena is not None and arena.backing is not None else bytearray(target)
+                    if length:
+                        if isinstance(slab, RegionData):
+                            for index in range(length): slab[index] = destination.data[index]
+                        else: memoryview(slab)[:length] = memoryview(destination.data)[:length]
+                    live += arena is None and capacity == 0
+                # With spare capacity, only the unpublished tail changes.
+                if source is not None:
+                    for index, value in enumerate(source, length):
+                        slab[index] = value
+            except MemoryError:
+                continue
+            if target != capacity and arena is not None:
+                arena.used += charge
+                if isinstance(slab, RegionData): slab.publish()
+            if target != capacity and isinstance(destination.data, RegionData): destination.data.clear()
+            if target != capacity and arena is None:
+                self.heap_return(destination)
+                self.heap_take(destination, target)
+            destination.data = slab
+            self.live = live
+            if source is not None:
+                destination.prefix_length = needed
+            return result
+        return Result(error="allocation failed")
+
+    def allocate_from(self, authority, element, capacity, *, bytebuf=False):
+        arena = authority if isinstance(authority, Arena) else None
+        if arena is not None and arena.released: raise ValueError('Released arena authority')
+        stride = self.layouts.layout(element, 'native64').size
+        if capacity > (64 * 1024 * 1024) // stride: return Result(error='allocation failed')
+        charge = 16 + ((capacity * stride + 15) & ~15)
+        if arena is not None and charge > arena.budget - arena.used: return Result(error='allocation failed')
+        if arena is None and capacity and not self.heap_fits(capacity * stride): return Result(error='allocation failed')
+        try:
+            if arena is not None:
+                data = bytearray(capacity) if bytebuf and arena.backing is None else self.region_data(arena, capacity, element, stride)
+            else: data = bytearray(capacity) if bytebuf else [None] * capacity
+            owner = Buffer(data, arena=arena, prefix_length=0) if bytebuf else Buffer(data, arena=arena, element_type=element)
+            result = Result(owner)
+        except MemoryError: return Result(error='allocation failed')
+        if arena is not None:
+            arena.used += charge
+            if isinstance(data, RegionData): data.publish()
+            arena.children += 1
+            self.live += 1
+        elif capacity:
+            self.live += 1
+            self.heap_take(owner, capacity * stride)
+        self.transfer(owner, self.resource_scopes[-1])
+        return result
+
+    def numeric_intrinsic(self, name, values, type_name, n):
+        """base:int and base:float operations on Python values."""
+        if name == "float.sqrt":
+            x = values[0]
+            root = math.nan if x < 0 or x != x else math.sqrt(x)
+            return struct.unpack("f", struct.pack("f", root))[0] if type_name == "f32" else root
+        bits = int(type_name[1:])
+        mask = (1 << bits) - 1
+        raw = values[0] & mask
+        signed = type_name.startswith("i")
+        low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name in {"int.checked_add", "int.checked_sub", "int.checked_mul"}:
+            a, b = values
+            exact = a + b if name == "int.checked_add" else a - b if name == "int.checked_sub" else a * b
+            return Result(exact) if low <= exact <= high else Result(error="integer overflow")
+        if name in {"int.saturating_add", "int.saturating_sub", "int.saturating_mul"}:
+            a, b = values
+            exact = a + b if name == "int.saturating_add" else a - b if name == "int.saturating_sub" else a * b
+            return min(max(exact, low), high)
+        if name in {"int.floor_div", "int.floor_rem"}:
+            a, b = values
+            if b == 0: raise Fault("R005", "Division by zero", n.token)
+            if name == "int.floor_rem": return a % b
+            if not low <= a // b <= high: raise Fault("R002", f"Integer overflow for {type_name}: {a // b}", n.token)
+            return a // b
+        if name in {"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"}:
+            if name == "int.byte_swap": result = int.from_bytes(raw.to_bytes(bits // 8, "little"), "big")
+            elif name == "int.count_ones": result = raw.bit_count()
+            elif name == "int.leading_zeros": result = bits - raw.bit_length()
+            else: result = bits if raw == 0 else (raw & -raw).bit_length() - 1
+        else:
+            b = values[1]
+            if name in {"int.rotate_left", "int.rotate_right"}:
+                if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
+                count = b if name == "int.rotate_left" else (bits - b) % bits
+                result = ((raw << count) | (raw >> (bits - count))) & mask
+            elif name == "int.wrapping_shift_left":
+                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                result = (raw << b) & mask
+            else:
+                a = values[0]
+                result = (a + b if name == "int.wrapping_add" else a - b if name == "int.wrapping_sub" else a * b) & mask
+        if type_name.startswith("i") and result >> (bits - 1): result -= 1 << bits
+        return result
+
+    def read_all(self, name, args):
+        """The rest of stdin or of an open file in the caller's allocator, or one of two texts."""
+        import os
+        limit = 64*1024*1024; chunks = []; total = 0
+        if name == "allocator_read_file":
+            handle = self.expr(args[1])
+            reader = lambda count: os.read(handle, count)
+        else: reader = self.input_reader
+        if reader is None: return Result(error="input read failed")
+        try:
+            while total <= limit:
+                chunk = reader(limit + 1 - total)
+                if not chunk: break
+                chunks.append(chunk); total += len(chunk)
+                if name == "allocator_read_stdin": break  # one call reads to the end
+        except OSError: return Result(error="input read failed")
+        if total > limit: return Result(error="allocation failed")
+        return self.read_into(args[0], b"".join(chunks))
+
+    def read_into(self, target, raw):
+        """Host input placed in the caller's allocator as one exact block."""
+        authority = self.ref(target.children[0]).get()
+        if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
+        result = self.allocate_from(authority, Ty("u8"), len(raw))
+        if result.error is None:
+            for index, byte in enumerate(raw): result.value.data[index] = byte
+            result.value.initialized = len(raw)
+        return result
+
+    def numeric_intrinsic(self, name, values, type_name, n):
+        """base:int and base:float operations on Python values."""
+        if name == "float.sqrt":
+            x = values[0]
+            root = math.nan if x < 0 or x != x else math.sqrt(x)
+            return struct.unpack("f", struct.pack("f", root))[0] if type_name == "f32" else root
+        bits = int(type_name[1:])
+        mask = (1 << bits) - 1
+        raw = values[0] & mask
+        signed = type_name.startswith("i")
+        low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name == "int.add_carry":
+            total = values[0] + values[1] + int(values[2])
+            return {"value": total & mask, "carry": total > mask}
+        if name == "int.mul_wide":
+            product = values[0] * values[1]
+            return {"low": product & mask, "high": product >> bits}
+        if name in {"int.checked_add", "int.checked_sub", "int.checked_mul"}:
+            a, b = values
+            exact = a + b if name == "int.checked_add" else a - b if name == "int.checked_sub" else a * b
+            return Result(exact) if low <= exact <= high else Result(error="integer overflow")
+        if name in {"int.saturating_add", "int.saturating_sub", "int.saturating_mul"}:
+            a, b = values
+            exact = a + b if name == "int.saturating_add" else a - b if name == "int.saturating_sub" else a * b
+            return min(max(exact, low), high)
+        if name in {"int.floor_div", "int.floor_rem"}:
+            a, b = values
+            if b == 0: raise Fault("R005", "Division by zero", n.token)
+            if name == "int.floor_rem": return a % b
+            if not low <= a // b <= high: raise Fault("R002", f"Integer overflow for {type_name}: {a // b}", n.token)
+            return a // b
+        if name in {"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"}:
+            if name == "int.byte_swap": result = int.from_bytes(raw.to_bytes(bits // 8, "little"), "big")
+            elif name == "int.count_ones": result = raw.bit_count()
+            elif name == "int.leading_zeros": result = bits - raw.bit_length()
+            else: result = bits if raw == 0 else (raw & -raw).bit_length() - 1
+        else:
+            b = values[1]
+            if name in {"int.rotate_left", "int.rotate_right"}:
+                if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
+                count = b if name == "int.rotate_left" else (bits - b) % bits
+                result = ((raw << count) | (raw >> (bits - count))) & mask
+            elif name == "int.wrapping_shift_left":
+                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                result = (raw << b) & mask
+            else:
+                a = values[0]
+                result = (a + b if name == "int.wrapping_add" else a - b if name == "int.wrapping_sub" else a * b) & mask
+        if type_name.startswith("i") and result >> (bits - 1): result -= 1 << bits
+        return result
+
+    def call(self, n):
+        if n.attrs.get("indirect"):
+            fn = self.checker.functions[self.expr(n.children[0]).name]
+            bindings = {p.value: Cell(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg))
+                        for p, arg in zip(fn.attrs["params"], n.children[1:])}
+            return self.invoke(fn, bindings)
+        name, args = self.checker.call_parts(n)
+        if name == "system_allocator": return SystemAllocator()
+        if name in {"allocator_reserve", "allocator_bytebuf_with_capacity"}:
+            authority = self.ref(args[0].children[0]).get()
+            if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
+            bytebuf = name == "allocator_bytebuf_with_capacity"
+            element = Ty("u8") if bytebuf else self.resolve(n.attrs["resolved"].elem.elem)
+            capacity = self.expr(args[1] if bytebuf else args[2])
+            return self.allocate_from(authority, element, capacity, bytebuf=bytebuf)
+        if name == "view": return view_of(self.expr(args[0]))
+        if name in {"allocator_read_stdin", "allocator_read_file"}:
+            result = self.read_all(name, args)
+            if result.error is not None and n.attrs["resolved"].size:
+                return Result(error=self.expr(args[-2 if result.error == "input read failed" else -1]))
+            return result
+        if name == "read_stdin":
+            if self.input_reader is None: return Result(error="input read failed")
+            try: raw=self.input_reader(64*1024*1024+1)
+            except OSError: return Result(error="input read failed")
+            if len(raw)>64*1024*1024: return Result(error="allocation failed")
+            capacity = self.input_slab(len(raw))
+            if capacity is None: return Result(error="allocation failed")
+            result=Buffer(list(raw))
+            if raw:
+                self.live+=1
+                self.heap_take(result, capacity)
+            self.transfer(result,self.resource_scopes[-1])
+            return Result(result)
+        if name in {"os.args", "os.env"}:
+            if name == "os.args":
+                raw = b"".join(bytes(arg) + b"\0" for arg in self.program_args)
+            else:
+                key = self.expr(args[1])
+                raw = self.environment.get(key.encode("utf-8") if isinstance(key, str) else bytes(key))
+                if raw is None: return Result(error="environment variable not set")
+            if len(raw) > 64*1024*1024: return Result(error="allocation failed")
+            return self.read_into(args[0], raw)
+        if name == "write_stdout":
+            import sys
+            data=self.expr(args[0])
+            if self.byte_writer is None: return Result(error="output write failed")
+            try: self.byte_writer(bytes(data))
+            except OSError: return Result(error="output write failed")
+            return Result()
+        if name == "arena_from_address":
+            # The interpreter has no memory at a raw address.
+            return Result(error="allocation failed")
+        if name == "host_file_open":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.open_file(bytes(self.expr(args[0])), self.expr(args[1]))
+        if name == "host_file_read":
+            import os
+            handle = self.expr(args[0]); into = self.expr(args[1].children[0])
+            try: raw = os.read(handle, len(into)) if len(into) else b""
+            except OSError: return -1
+            for index, byte in enumerate(raw): into[index] = byte
+            return len(raw)
+        if name in {"host_dir_open", "host_dir_open_file"}:
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.open_beneath(self.expr(args[0]), bytes(self.expr(args[1])), name == "host_dir_open")
+        if name == "host_dir_list":
+            from crank_lang.interpreter import os_dirs
+            handle = self.expr(args[0]); into = self.expr(args[1].children[0])
+            try: raw = os_dirs.listing(handle)
+            except OSError: return -1
+            for index in range(min(len(raw), len(into))): into[index] = raw[index]
+            return len(raw)
+        if name == "host_stdin_read":
+            into = self.expr(args[0].children[0])
+            if self.input_reader is None: return -1
+            try: raw = self.input_reader(min(len(into), 1 << 30)) if len(into) else b""
+            except OSError: return -1
+            for index, byte in enumerate(raw): into[index] = byte
+            return len(raw)
+        if name == "host_file_write":
+            import os
+            handle = self.expr(args[0]); data = memoryview(bytes(self.expr(args[1])))
+            try:
+                while data: data = data[os.write(handle, data):]
+            except OSError: return -1
+            return 0
+        if name == "host_file_close":
+            import os
+            try: os.close(self.expr(args[0]))
+            except OSError: return -1
+            return 0
+        if name == "write_stderr":
+            import sys
+            data=self.expr(args[0])
+            try:
+                sys.stderr.buffer.write(bytes(data)); sys.stderr.buffer.flush()
+            except OSError: return Result(error="output write failed")
+            return Result()
+        if name in {"arena", "arena_from_slice"}:
+            backing = self.ref(args[0].children[0]).get() if name == "arena_from_slice" else None
+            budget = len(backing) if backing is not None else self.expr(args[0])
+            if not budget: return Result(error="invalid arena size")
+            if budget > 64 * 1024 * 1024: return Result(error="allocation failed")
+            if backing is None and not self.heap_fits(budget): return Result(error="allocation failed")
+            slot = next((i for i in range(8) if self.arena_slots[i] is None
+                         and self.arena_generations[i] < 0x7ffffff), None)
+            if slot is None: return Result(error="allocation failed")
+            self.arena_generations[slot] += 1
+            arena = Arena(budget, self.arena_generations[slot], slot, backing=backing)
+            self.arena_slots[slot] = arena
+            if backing is None:
+                self.live += 1
+                self.heap_take(arena, budget)
+            self.transfer(arena, self.resource_scopes[-1])
+            return Result(arena)
+        if name in {"arena_remaining", "arena_reset", "arena_reserve"}:
+            arena = self.ref(args[0].children[0]).get()
+            if arena.released: raise ValueError("Released arena")
+            if name == "arena_remaining": return arena.budget - arena.used
+            if name == "arena_reset":
+                if arena.children: raise ValueError("Arena reset with live allocations")
+                self.scrub_region(arena)
+                arena.used = 0
+                return None
+            element = self.resolve(n.attrs["resolved"].elem.elem)
+            capacity = self.expr(args[2])
+            stride = self.layouts.layout(element, "native64").size
+            charge = 16 + ((capacity * stride + 15) & ~15)
+            if capacity > (64 * 1024 * 1024) // stride or charge > arena.budget - arena.used:
+                return Result(error="allocation failed")
+            try: buffer = Buffer(self.region_data(arena, capacity, element, stride), arena=arena, element_type=element)
+            except MemoryError: return Result(error="allocation failed")
+            arena.used += charge
+            if isinstance(buffer.data, RegionData): buffer.data.publish()
+            arena.children += 1
+            self.live += 1
+            self.transfer(buffer, self.resource_scopes[-1])
+            return Result(buffer)
+        if name == "identity_token":
+            if self.identity_counter == (1 << 64) - 1:
+                raise Fault("R005", "Identity token space exhausted", n.token)
+            self.identity_counter += 1
+            return self.identity_counter
+        if name == "live_allocations": return self.live
+        if name == "__time_monotonic_ns": return self.monotonic_ns()
+        if name == "bytebuf_with_capacity_in":
+            arena = self.ref(args[0].children[0]).get()
+            if arena.released: raise ValueError("Released arena")
+            capacity = self.expr(args[1])
+            if capacity > 64 * 1024 * 1024:
+                return Result(error="allocation failed")
+            charge = 16 + ((capacity + 15) & ~15)
+            if charge > arena.budget - arena.used:
+                return Result(error="allocation failed")
+            try:
+                data = self.region_data(arena, capacity, Ty("u8"), 1) if arena.backing is not None else bytearray(capacity)
+                buffer = Buffer(data, arena=arena, prefix_length=0)
+            except MemoryError: return Result(error="allocation failed")
+            arena.used += charge
+            if isinstance(buffer.data, RegionData): buffer.data.publish()
+            arena.children += 1
+            self.live += 1
+            self.transfer(buffer, self.resource_scopes[-1])
+            return Result(buffer)
+        if name == "bytebuf_with_capacity":
+            capacity = self.expr(args[0])
+            if capacity > 64 * 1024 * 1024 or not self.heap_fits(capacity):
+                return Result(error="allocation failed")
+            try:
+                result = Result(Buffer(bytearray(capacity), prefix_length=0))
+            except MemoryError:
+                return Result(error="allocation failed")
+            self.transfer(result.value, self.resource_scopes[-1])
+            if capacity:
+                self.live += 1
+                self.heap_take(result.value, capacity)
+            return result
+        if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}:
+            destination = self.ref(args[0].children[0]).get()
+            if name == "bytebuf_clear":
+                destination.prefix_length = 0
+                return None
+            operand = self.expr(args[1])
+            if name == "bytebuf_reserve":
+                return self.extend_bytebuf(destination, operand)
+            source = view_of(operand)
+            return self.extend_bytebuf(destination, len(source), source)
+        if name in {"bytebuf_len", "bytebuf_capacity"}:
+            source = self.expr(args[0])
+            return len(source) if name == "bytebuf_len" else len(source.data)
+        if name == "bytebuf_into_bytes":
+            source = self.expr(args[0])
+            length = len(source)
+            if length or source.arena is not None:
+                result = Buffer(source.data, arena=source.arena, prefix_length=length, capacity=length,
+                                heap_charge=source.heap_charge)
+                source.heap_charge = 0
+                source.arena = None
+                source.data = []
+                source.prefix_length = 0
+            else:
+                result = Buffer([])
+            self.release(source)
+            self.transfer(result, self.resource_scopes[-1])
+            return result
+        if name == "closure_env_address":
+            return EnvPointer(Ref(self.expr(args[0]).data, 0))
+        if name == "closure_env_read":
+            return ReadonlyReference(self.expr(args[0]).place)
+        if name == "buffer_capacity":
+            buffer = self.expr(args[0])
+            # Legacy constructors reserve exactly their logical length.
+            return buffer.logical_capacity() if buffer.element_type is not None else len(buffer)
+        if name in {"slab_push", "slab_clear"}:
+            destination = self.ref(args[0].children[0]).get()
+            if name == "slab_clear":
+                destination.initialized = 0
+                return None
+            item = copy.deepcopy(self.expr(args[1]))
+            slot = destination.initialized
+            if slot == destination.logical_capacity():
+                return Result(error="slab full")
+            destination.data[slot] = item
+            destination.initialized += 1
+            return Result(slot)
+        if name in {"buffer_reserve", "slab_reserve"}:
+            element = self.resolve(n.attrs["resolved"].elem.elem)
+            capacity = self.expr(args[1])
+            stride = self.layouts.layout(element, "native64").size
+            if capacity > (64 * 1024 * 1024) // stride or not self.heap_fits(capacity * stride):
+                return Result(error="allocation failed")
+            try:
+                result = Buffer([None] * capacity, element_type=element)
+            except MemoryError:
+                return Result(error="allocation failed")
+            if capacity:
+                self.live += 1
+                self.heap_take(result, capacity * stride)
+            self.transfer(result, self.resource_scopes[-1])
+            return Result(result)
+        if name in BUFFER_MUTATION_INTRINSICS:
+            place = args[0].children[0]
+            destination = self.ref(place).get()  # place captured once
+            element = place.attrs["resolved"].elem
+            if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
+                index = self.expr(args[1])
+                if name == "buffer_replace":
+                    incoming = self.snapshot(args[2])
+                    self.consume(incoming)
+                other = self.expr(args[2]) if name == "buffer_swap" else index
+                length = len(destination)
+                for position in (index, other):
+                    if not 0 <= position < length:
+                        raise Fault("R004", f"Index {position} is outside 0..{length - 1}", n.token)
+                # Normalize legacy descriptors only after validation. The slot
+                # transfers below cannot fail in the guest or call its code.
+                self.adopt(destination, element)
+                if name == "buffer_swap":
+                    destination.data[index], destination.data[other] = destination.data[other], destination.data[index]
+                    return None
+                old = destination.data[index]
+                if name == "buffer_replace":
+                    destination.data[index] = incoming
+                    self.mark_bound(incoming, True)
+                    self.transfer(incoming, None)
+                else:
+                    last = length - 1
+                    if index != last:
+                        destination.data[index] = destination.data[last]
+                    destination.data[last] = 0 if isinstance(destination.data, bytearray) else None
+                    destination.initialized = last
+                self.transfer(old, self.resource_scopes[-1])
+                self.mark_bound(old, False)
+                return old
+            self.adopt(destination, element)
+        if name == "buffer_push":
+            item = self.expr(args[1])
+            self.consume(item)
+            if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
+            slot = destination.initialized
+            if slot == destination.logical_capacity():
+                self.release(item, destination.element_type)
+                return Result(error="buffer full")
+            destination.data[slot] = item
+            self.mark_bound(item, True)
+            # The destination prefix now controls its nested buffers' lifetimes.
+            self.transfer(item, None)
+            destination.initialized += 1
+            return Result()
+        if name == "buffer_pop":
+            if not destination.initialized:
+                return Result(error="buffer empty")
+            index = destination.initialized - 1
+            item = destination.data[index]
+            result = Result(item)
+            self.transfer(item, self.resource_scopes[-1])
+            self.mark_bound(item, False)
+            # A bytearray slab cannot hold None; the slot is beyond the prefix either way.
+            destination.data[index] = 0 if isinstance(destination.data, bytearray) else None
+            destination.initialized = index
+            return result
+        if name in {"buffer_grow", "buffer_append"}:
+            stride = self.layouts.layout(destination.element_type, "native64").size
+            limit = (64 * 1024 * 1024) // stride
+            if name == "buffer_append":
+                source = view_of(self.expr(args[1]))
+                items = list(source) if destination.element_type.name in NUMBERS | {"bool"} else copy.deepcopy(list(source))
+                length, capacity = destination.initialized, destination.logical_capacity()
+                if len(items) > limit - length:
+                    return Result(error="allocation failed")
+                needed = length + len(items)
+                # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
+                minimum = needed if needed <= capacity or capacity > limit // 2 or capacity * 2 <= needed else capacity * 2
+                if minimum <= capacity:
+                    for index, item in enumerate(items, length):
+                        destination.data[index] = item
+                    destination.initialized = needed
+                    return Result()
+            else:
+                minimum = self.expr(args[1])
+            if minimum <= destination.logical_capacity():
+                return Result()
+            if minimum > limit:
+                return Result(error="allocation failed")
+            arena = destination.arena
+            charge = 16 + ((minimum * stride + 15) & ~15)
+            if arena is not None and (arena.released or charge > arena.budget - arena.used):
+                return Result(error="allocation failed")
+            if arena is None and not self.heap_fits(minimum * stride):
+                return Result(error="allocation failed")
+            try:
+                slots = self.region_data(arena, minimum, destination.element_type, stride) if arena is not None and arena.backing is not None else [None] * minimum
+                for index in range(destination.initialized):
+                    slots[index] = destination.data[index]
+                live = self.live + (arena is None and not destination.data)
+                result = Result()
+            except MemoryError:
+                return Result(error="allocation failed")
+            if arena is not None:
+                arena.used += charge
+                if isinstance(slots, RegionData): slots.publish()
+            if isinstance(destination.data, RegionData): destination.data.clear()
+            destination.data = slots
+            destination.capacity = minimum
+            if arena is None:
+                self.heap_return(destination)
+                self.heap_take(destination, minimum * stride)
+            self.live = live
+            if name == "buffer_append":
+                for index, item in enumerate(items, length):
+                    destination.data[index] = item
+                destination.initialized = needed
+            return result
+        if name in {"buffer", "buffer_fill", "clone"}:
+            element = self.resolve(n.attrs["resolved"].elem.elem)
+            if name == "clone":
+                original = self.expr(args[0])
+                length = len(original)
+            elif name == "buffer_fill":
+                length = self.expr(args[0])
+                seed = self.expr(args[1])
+            else:
+                length = self.expr(args[1])
+                seed = self.coerce(0, element, n)
+            size = self.layouts.layout(element, "native64").size
+            if length > (64*1024*1024)//size or not self.heap_fits(length * size): return Result(error="allocation failed")
+            scalar = element.name in NUMBERS or element.name == "bool"
+            try:
+                if name == "clone":
+                    data = list(original) if scalar else copy.deepcopy(list(original))
+                elif scalar:
+                    data = [seed] * length
+                else:
+                    seed = copy.deepcopy(seed)
+                    data = [copy.deepcopy(seed) for _ in range(length)]
+            except MemoryError: return Result(error="allocation failed")
+            result=Buffer(data)
+            if length:
+                self.live+=1
+                self.heap_take(result, length * size)
+            self.transfer(result,self.resource_scopes[-1])
+            return Result(result)
+        if name == "bytes_move":
+            into = self.expr(args[0].children[0])
+            start, end, to = [self.expr(arg) for arg in args[1:]]
+            if not (start <= end <= len(into) and to <= len(into) - (end - start)):
+                raise Fault("R004", "Range is outside its backing storage", n.token)
+            for index, byte in enumerate([into[at] for at in range(start, end)], to): into[index] = byte
+            return None
+        if name in NUMERIC_INTRINSICS:
+            return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
+        if name in {"wrapping_add", "wrapping_mul"}:
+            a, b = [self.expr(arg) for arg in args]
+            width = _WRAP_BITS.get(self.resolve(n.attrs["resolved"]).name, 64) if name == "wrapping_add" else 64
+            value = (a + b if name == "wrapping_add" else a * b) & ((1 << width) - 1)
+            signed = name == "wrapping_add" and self.resolve(n.attrs["resolved"]).name.startswith("i")
+            return value - (1 << width) if signed and value >> (width - 1) else value
+        if name in {"f64_to_bits", "f32_to_bits"}:
+            fmt = "<d" if name == "f64_to_bits" else "<f"
+            return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
+        if name in {"load_u64_le", "load_u32_le"}:
+            source, at = [self.expr(arg) for arg in args]
+            width = 8 if name == "load_u64_le" else 4
+            if not 0 <= at <= len(source) - width:
+                raise Fault("R004", f"Word at {at} is outside {len(source)} bytes", n.token)
+            return int.from_bytes(bytes(source[at + i] for i in range(width)), "little")
+        if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
+            values = [self.expr(a) for a in args]
+            if name == "print":
+                self.output(" ".join(self.format(v,a.attrs["resolved"]) for v,a in zip(values,args)))
+                return None
+            if name == "assert":
+                if not values[0]: raise Fault("R010", "Assertion failed", n.token)
+                return None
+            if name == "assert_eq":
+                if not self.equal_values(values[0], args[0].attrs["resolved"], values[1], args[1].attrs["resolved"], n):
+                    raise Fault("R010", f"Assertion failed: {values[0]!r} != {values[1]!r}", n.token)
+                return None
+            if name == "fail": return Result(error=values[0])
+            if name == "sqrt":
+                if values[0] < 0: raise Fault("R005", "sqrt requires a nonnegative argument", n.token)
+                return math.sqrt(values[0])
+        fn = self.checker.functions[name]
+        bindings, mapping = {}, {}
+        moved = []
+        for p, arg in zip(fn.attrs["params"], args):
+            if p.attrs["comptime"]:
+                mapping[p.value] = self.resolve(Ty(arg.value)); continue
+            if p.attrs["type"].name == "slice":
+                # Mutability permits backing-element writes, not replacement of
+                # the caller's descriptor or array when this parameter rebinds.
+                source = arg.children[0] if p.attrs["mutable"] else arg
+                bindings[p.value] = Cell(view_of(self.expr(source)))
+            elif p.attrs.get("readonly"):
+                synthetic = (arg.kind == "member" and arg.value == "len"
+                             and self.resolve(arg.children[0].attrs["resolved"]).name in {"array", "slice", "buffer", "str"})
+                bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
+            elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
+            else:
+                moved.append(self.expr(arg))
+                bindings[p.value] = Cell(copy.deepcopy(self.adapt(moved[-1], arg.attrs["resolved"], p.attrs["type"], arg)))
+        # The callee owns its arguments only once every operand succeeded.
+        for value in moved: self.consume(value)
+        if self.__dict__.get("_raw_allocations"):
+            # Raw pointers exist, so record this call's checked loans (R035).
+            loans = [(bindings[p.value], bool(p.attrs["mutable"])) for p in fn.attrs["params"]
+                     if p.value in bindings and p.attrs["type"].name != "slice"
+                     and (p.attrs["mutable"] or p.attrs.get("readonly"))]
+            if loans:
+                stack = self.__dict__.setdefault("_raw_loans", [])
+                stack.append((self.depth, loans))
+                try: return self.invoke(fn, bindings, mapping)
+                finally: stack.pop()
+        return self.invoke(fn, bindings, mapping)
+    def format(self, value, ty):
+        ty=self.resolve(ty)
+        if ty.name=="bool": return "true" if value else "false"
+        if ty.name in {"f32","f64"}: return shortest_float_text(value, 32 if ty.name=="f32" else 64)
+        if ty.name in {"array","slice","buffer"}: return "["+", ".join(self.format(v,ty.elem) for v in value)+"]"
+        if ty.name in self.checker.records and self.checker.records[ty.name].kind == "enum":
+            declaration = self.checker.records[ty.name]
+            variant = declaration.children[value.tag-1]
+            payload = "" if variant.attrs["type"] == VOID else self.format(value.value,variant.attrs["type"])
+            return declaration.attrs.get("display_name", ty.name) + "." + variant.value + "(" + payload + ")"
+        if ty.name in self.checker.records:
+            declaration = self.checker.records[ty.name]
+            return declaration.attrs.get("display_name", ty.name)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"
+        return str(value)
+    def call_count_sums(self, fn):
+        if fn.kind != "fn": return frozenset()
+        return call_count_additions(fn, self.checker.functions, self.checker.call_parts, self.resolve)
+    def invoke_on_deep_stack(self, fn, bindings, mapping):
+        """Run one call, and all it calls, on a thread whose stack fits CALL_DEPTH.
+
+        The main thread's stack and Python's frame limit are sized for shallow
+        programs; those never reach this and stay on the caller's thread."""
+        outcome = []
+        def body():
+            try: outcome.append((self.invoke(fn, bindings, mapping), None))
+            except RecursionError:
+                outcome.append((None, Fault("R011", "Call stack exhausted", fn.token)))
+            except BaseException as error: outcome.append((None, error))
+        frames, stack = sys.getrecursionlimit(), threading.stack_size()
+        sys.setrecursionlimit(max(frames, DEEP_PYTHON_FRAMES))
+        self.on_deep_stack = True
+        try:
+            threading.stack_size(DEEP_STACK_BYTES)
+            worker = threading.Thread(target=body, name="crank-deep-calls", daemon=True)
+            try: worker.start()
+            finally: threading.stack_size(stack)
+            worker.join()
+        except BaseException:
+            self.limit = -1  # an interrupted caller also stops the worker at its next step
+            raise
+        finally:
+            self.on_deep_stack = False
+            sys.setrecursionlimit(frames)
+        result, error = outcome[0]
+        if error is not None: raise error
+        return result
+    def invoke(self, fn, bindings=None, mapping=None):
+        if self.depth == SHALLOW_CALLS and not self.on_deep_stack:
+            return self.invoke_on_deep_stack(fn, bindings, mapping)
+        if self.depth == CALL_DEPTH:
+            raise Fault("R011", f"Call depth exceeded ({CALL_DEPTH})", fn.token)
+        self.depth += 1
+        self.return_scopes.append(self.resource_scopes[-1] if self.resource_scopes else None)
+        self.return_types.append(fn.attrs.get("return", VOID))
+        old_scopes = self.scopes
+        self.scopes = [bindings or {}]
+        self.type_maps.append(mapping or {})
+        old_sums = self.count_sums
+        if mapping: self.count_sums = self.call_count_sums(fn)
+        else:
+            self.count_sums = self.count_sum_cache.get(id(fn))
+            if self.count_sums is None:
+                self.count_sums = self.count_sum_cache[id(fn)] = self.call_count_sums(fn)
+        old_caps = self.capabilities
+        required = fn.attrs.get("using")
+        try:
+            # A using function sees its declared context as context, regardless of nesting.
+            if required:
+                selected = next((c for c in reversed(old_caps) if c[0] == required), None)
+                if selected is None: raise Fault("R006", f"Missing runtime context {required}", fn.token)
+                self.capabilities = [selected]
+            else: self.capabilities = []
+            result = None
+            owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.checker.records)]
+            drop_cells=[(self.scopes[0][p.value], p.attrs["type"]) for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and self.calls_drop(p.attrs["type"])]
+            exit_mark = len(self.drop_temporaries)
+            try: self.block(fn.children,owned_values=owned_values,drop_cells=drop_cells)
+            except Return as r: result = r.value
+            except Propagate as p: result = p.result
+            self.release_drop_temporaries(exit_mark)
+            return self.coerce(copy.deepcopy(result), fn.attrs.get("return", VOID), fn)
+        finally:
+            self.scopes = old_scopes
+            self.type_maps.pop()
+            self.count_sums = old_sums
+            self.capabilities = old_caps
+            self.depth -= 1
+            self.return_scopes.pop()
+            self.return_types.pop()
+    def run(self, name="main"):
+        fn = self.checker.functions.get(name)
+        if not fn: raise ValueError(f"No function named {name!r}")
+        if fn.attrs["params"] or fn.attrs["using"]: raise ValueError("Entry function must have no parameters or using clause; bind capabilities inside it.")
+        return self.invoke(fn)
+    def test(self, node):
+        self.steps = 0
+        self.invoke(node)

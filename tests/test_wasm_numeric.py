@@ -9,9 +9,9 @@ import struct
 import subprocess
 import unittest
 
-from backend_ops import numeric_type
-from wasm_binary import Module
-import wasm_numeric as numeric
+from crank_lang.backends.shared.backend_ops import numeric_type
+from crank_lang.backends.direct_wasm.wasm_binary import Module
+from crank_lang.backends.direct_wasm import wasm_numeric as numeric
 
 
 TYPES = ("i32", "u32", "u8", "i64", "u64", "usize", "f32", "f64")

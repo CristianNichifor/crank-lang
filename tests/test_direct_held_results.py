@@ -27,11 +27,11 @@ class HeldResultTest(unittest.TestCase):
                 built = run(sys.executable, ROOT / "crank", "build", "-o", out, "--target", "wasm",
                             "--wasm-backend", backend, HELD)
                 self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-                done = run("node", ROOT / "wasm-call.mjs", out, "__run")
+                done = run("node", ROOT / "runtime/js/wasm-call.mjs", out, "__run")
                 self.assertEqual((done.returncode, done.stdout + done.stderr), expected, backend)
 
     def test_task_handles_copy_nothing(self):
-        done = run(sys.executable, ROOT / "wasm_instruction_profile.py", "--engine", "direct",
+        done = run(sys.executable, ROOT / "tools/profiling/wasm_instruction_profile.py", "--engine", "direct",
                    "--rounds", "1000", "2000", "--json", FANOUT)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         totals = json.loads(done.stdout)["direct"]["totals"]

@@ -24,5 +24,4 @@ fn main() -> !void {
     let result = exercise()
     assert_eq(live_allocations(), 0)
     print("sum", try result, "live", live_allocations())
-    return
 }

@@ -1,4 +1,4 @@
-"""Scoped mutable aliases (docs/OPERATIONAL-CONTRACT.md section 13).
+"""Scoped mutable aliases (docs/reference/operational-contract.md section 13).
 
 `let a = mut PLACE` binds a write-through alias for the rest of its lexical
 block. While it, or any alias reborrowed from it, is in scope, every ancestor
@@ -11,9 +11,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
-from runtime import Interpreter
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Interpreter
 
 TYPES = """type Inner { v: i32 }
 type Mid { inner: Inner, w: i32 }

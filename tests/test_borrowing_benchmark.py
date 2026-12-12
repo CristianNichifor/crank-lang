@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import benchmark_borrowing as b
-from frontend import Node,Token
+from tools.bench import benchmark_borrowing as b
+from crank_lang.frontend.frontend import Node,Token
 
 
 def ir_fixture():
@@ -128,17 +128,18 @@ class BorrowingHarnessTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('clang') and shutil.which('node') and shutil.which('wasm-ld'), 'Clang/Node required')
     def test_real_native_and_wasm_no_clock_scalar_runners(self):
-        from conformance import checked
-        from backend import build
-        from direct_wasm import build as build_direct
+        from tools.checks.conformance import checked
+        from crank_lang.backends.c.backend import build
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
         ir=checked(b.PROGRAM);b.audit_read_kernel(ir)
         with tempfile.TemporaryDirectory() as temporary:
             dest=Path(temporary);source=dest/'source';source.mkdir()
-            for name in ('borrowing_wasm_runner.mjs','wasm-runtime.mjs'):shutil.copy2(b.ROOT/name,source/name)
+            for name in ('tools/bench/borrowing_wasm_runner.mjs','runtime/js/wasm-runtime.mjs'):
+                (source/name).parent.mkdir(parents=True);shutil.copy2(b.ROOT/name,source/name)
             build(ir,dest/'native',target='native',optimize=True,native_artifact='shared')
             build(ir,dest/'clang',target='wasm',optimize=True)
             build_direct(ir,dest/'direct')
-            subprocess.run([shutil.which('clang'),'-std=c11','-O2','-Wall','-Wextra','-Werror',str(b.ROOT/'borrowing_native_runner.c'),'-ldl','-o',str(dest/'native/runner')],check=True,capture_output=True,timeout=30)
+            subprocess.run([shutil.which('clang'),'-std=c11','-O2','-Wall','-Wextra','-Werror',str(b.ROOT/'tools/bench/borrowing_native_runner.c'),'-ldl','-o',str(dest/'native/runner')],check=True,capture_output=True,timeout=30)
             for engine in b.ENGINES:
                 for function in b.FUNCTIONS:
                     with patch.object(b.time,'perf_counter_ns',side_effect=AssertionError('verification clock')):

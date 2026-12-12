@@ -3,10 +3,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from ir import lower
-from modules import ModuleLoader
-from semantic_identity import build_module_identity
-from frontend import Parser
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import ModuleLoader
+from crank_lang.incremental.semantic_identity import build_module_identity
+from crank_lang.frontend.frontend import Parser
 
 
 class StableFunctionIdentityTests(unittest.TestCase):
@@ -203,16 +203,16 @@ class StableFunctionIdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "main.crk"
             path.write_text(source)
-            from semantic_identity import lex as identity_lex
+            from crank_lang.incremental.semantic_identity import lex as identity_lex
             from unittest.mock import patch
-            with patch("semantic_identity.lex", side_effect=AssertionError("relexed")):
+            with patch("crank_lang.incremental.semantic_identity.lex", side_effect=AssertionError("relexed")):
                 loader = ModuleLoader(stable_identities=True)
                 _, _, diagnostics, _ = loader.load(path)
             self.assertEqual(diagnostics, [])
 
     def test_nested_unresolved_nominal_substitution_fails_closed(self):
-        from frontend import Ty
-        from semantic_identity import canonical_substitution
+        from crank_lang.frontend.frontend import Ty
+        from crank_lang.incremental.semantic_identity import canonical_substitution
 
         self.assertIsNone(canonical_substitution(Ty("Buffer", elem=Ty("unknown_record"))))
         self.assertIsNone(canonical_substitution(Ty("Container", args=(Ty("unknown_record"),))))

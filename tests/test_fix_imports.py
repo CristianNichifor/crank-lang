@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import fix_imports
+from crank_lang.tooling import fix_imports
 
 ROOT = Path(__file__).resolve().parents[1]
 

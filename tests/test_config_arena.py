@@ -6,11 +6,11 @@ import subprocess
 import tempfile
 import unittest
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Interpreter
-import benchmark_config_hashed as oracle_harness
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Interpreter
+from tools.bench import benchmark_config_hashed as oracle_harness
 import test_arena_domains as helpers
 from test_config_program import oracle
 
@@ -116,7 +116,7 @@ class ArenaConfigTests(unittest.TestCase):
                 else:
                     build(ir, output, target='wasm', optimize=True, wasm_memory_pages=3)
                 result = subprocess.run(['node', '--input-type=module', '-e', GUEST_RUNNER,
-                                         (ROOT/'wasm-runtime.mjs').as_uri(), str(output)],
+                                         (ROOT/'runtime/js/wasm-runtime.mjs').as_uri(), str(output)],
                                         input=json.dumps(encoded), text=True,
                                         capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)

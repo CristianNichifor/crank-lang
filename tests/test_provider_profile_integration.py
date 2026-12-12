@@ -8,10 +8,10 @@ import sys
 import tempfile
 import unittest
 
-from backend import CBackend, build
-from compiler_profile import CompilerProfiler
-from ir import lower
-from modules import compile_path
+from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.tooling.compiler_profile import CompilerProfiler
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
@@ -58,7 +58,7 @@ class ProviderProfileIntegrationTests(unittest.TestCase):
             provider = directory / 'provider.c'
             provider.write_text(PROVIDER)
             foreign_object = directory / 'provider.o'
-            subprocess.run([CLANG, '-std=c11', '-fPIC', '-I', str(ROOT),
+            subprocess.run([CLANG, '-std=c11', '-fPIC', '-I', str(ROOT / 'runtime/c'),
                             '-c', str(provider), '-o', str(foreign_object)],
                            check=True, capture_output=True, text=True)
             output = directory / 'out'

@@ -38,5 +38,5 @@ fn main() {
         at += 1
     }
     assert_eq(sum_view(limits.PRIMES), 17 as u64)
-    print(found + (limits.MASK >> 40) + (total(limits.MAX, grid.cells) + third(grid.cells)) as u64)
+    print(found + (limits.MASK >> 40) + (total(grid.cells) + third(grid.cells)) as u64)
 }

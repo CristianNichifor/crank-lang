@@ -8,7 +8,7 @@ export fn factorial(n: i32) -> i32 {
 }
 
 export fn forward(n: i32) -> i32 { return twice(n) }
-fn twice(n: i32) -> i32 { return identity(i32, n) * 2 }
+fn twice(n: i32) -> i32 { return identity(n) * 2 }
 
 export fn nested(n: i32) -> i32 {
     mut total: i32 = 0

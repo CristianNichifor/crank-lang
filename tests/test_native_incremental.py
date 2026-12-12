@@ -8,9 +8,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from backend import CBackend, build
-from modules import compile_path
-import native_build
+from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.frontend.modules import compile_path
+from crank_lang.backends.c import native_build
 
 
 @unittest.skipUnless(shutil.which("clang"), "Clang required")
@@ -31,7 +31,7 @@ class NativeIncrementalTests(unittest.TestCase):
         return checker
 
     def compile(self, target="native", **kwargs):
-        with patch("native_build.run", wraps=subprocess.run) as compiler:
+        with patch("crank_lang.backends.c.native_build.run", wraps=subprocess.run) as compiler:
             build(self.checker(), self.output, target=target, **kwargs)
         self.report = json.loads((self.output / ".native-cache/build.json").read_text())
         return [call.args[0] for call in compiler.call_args_list if "-c" in call.args[0] and "-###" not in call.args[0]]
@@ -69,13 +69,13 @@ class NativeIncrementalTests(unittest.TestCase):
     def test_compiler_identity_and_header_dependencies_invalidate(self):
         self.compile()
         identity = native_build.tool_identity(shutil.which("clang"))
-        with patch("native_build.tool_identity", return_value={**identity, "target": "changed"}):
+        with patch("crank_lang.backends.c.native_build.tool_identity", return_value={**identity, "target": "changed"}):
             self.assertEqual(len(self.compile()), 4)
         self.assertEqual(self.compile(), [])
         real_dependencies = native_build.dependency_identity
         def changed_dependencies(command, header):
             return real_dependencies(command, header) + [("toolchain-header", "changed")]
-        with patch("native_build.dependency_identity", side_effect=changed_dependencies):
+        with patch("crank_lang.backends.c.native_build.dependency_identity", side_effect=changed_dependencies):
             self.assertEqual(len(self.compile()), 4)
 
     def test_tool_identity_overlaps_dependency_scan(self):
@@ -88,8 +88,8 @@ class NativeIncrementalTests(unittest.TestCase):
             # Sequential execution would reach this wait before tool identity starts.
             self.assertTrue(started.wait(timeout=30))
             return real_dependencies(command, header)
-        with patch("native_build.tool_identity", side_effect=identity), \
-                patch("native_build.dependency_identity", side_effect=dependencies):
+        with patch("crank_lang.backends.c.native_build.tool_identity", side_effect=identity), \
+                patch("crank_lang.backends.c.native_build.dependency_identity", side_effect=dependencies):
             self.assertEqual(len(self.compile()), 4)
         self.assertEqual(self.compile(), [])
         self.execute(22)
@@ -100,11 +100,11 @@ class NativeIncrementalTests(unittest.TestCase):
         for failing, expected in ((("dependency", "tool"), "dependency"), (("tool",), "tool")):
             with self.subTest(failing=failing):
                 shutil.rmtree(self.output, ignore_errors=True)
-                patches = [patch("native_build.dependency_identity", side_effect=failed("dependency"))
-                           if "dependency" in failing else patch("native_build.dependency_identity",
+                patches = [patch("crank_lang.backends.c.native_build.dependency_identity", side_effect=failed("dependency"))
+                           if "dependency" in failing else patch("crank_lang.backends.c.native_build.dependency_identity",
                                                                 wraps=native_build.dependency_identity),
-                           patch("native_build.tool_identity", side_effect=failed("tool"))]
-                with patches[0], patches[1], patch("native_build.run", wraps=subprocess.run) as compiler:
+                           patch("crank_lang.backends.c.native_build.tool_identity", side_effect=failed("tool"))]
+                with patches[0], patches[1], patch("crank_lang.backends.c.native_build.run", wraps=subprocess.run) as compiler:
                     with self.assertRaisesRegex(ValueError, f"^{expected}$"):
                         build(self.checker(), self.output, target="native")
                 self.assertFalse([call for call in compiler.call_args_list if "-c" in call.args[0]
@@ -159,7 +159,7 @@ class NativeIncrementalTests(unittest.TestCase):
             if "--target=wasm32" in command:
                 raise subprocess.CalledProcessError(1, command, stderr="injected Wasm failure")
             return real_run(command, **kwargs)
-        with patch("backend.subprocess.run", side_effect=fail_wasm):
+        with patch("crank_lang.backends.c.backend.subprocess.run", side_effect=fail_wasm):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="both")
         self.assertEqual(snapshot(), original)
@@ -178,7 +178,7 @@ class NativeIncrementalTests(unittest.TestCase):
                 Path(command[command.index("-o") + 1]).write_bytes(b"partial object")
                 raise subprocess.CalledProcessError(1, command, stderr="injected compile failure")
             return real_run(command, **kwargs)
-        with patch("native_build.run", side_effect=fail_compile):
+        with patch("crank_lang.backends.c.native_build.run", side_effect=fail_compile):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="native")
         self.assertEqual(set((self.output / ".native-cache").glob("*.json")), previous_receipts)
@@ -221,7 +221,7 @@ class NativeIncrementalTests(unittest.TestCase):
         self.compile()
         self.execute(18)
         # Call in a fresh process: dlopen must use the same runtime state too.
-        script = "from backend import native_call; import sys; assert native_call(sys.argv[1], 'probe', []) == 18"
+        script = "from crank_lang.backends.c.backend import native_call; import sys; assert native_call(sys.argv[1], 'probe', []) == 18"
         import sys
         subprocess.run([sys.executable, "-c", script, str(self.output)], check=True, timeout=10)
         self.assertEqual(self.compile(), [])

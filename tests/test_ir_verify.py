@@ -1,9 +1,9 @@
 """Malformed emission IR fails early; supported value/place forms remain valid."""
 import copy
 import unittest
-from frontend import Node, Ty, compile_source
-from ir import lower
-from ir_verify import IRInvariantError, verify_ir, addressable
+from crank_lang.frontend.frontend import Node, Ty, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.ir.ir_verify import IRInvariantError, verify_ir, addressable
 
 
 class IRVerifyTests(unittest.TestCase):
@@ -99,7 +99,7 @@ class IRVerifyTests(unittest.TestCase):
             }''')
         verify_ir(ir)
         ret = ir.functions['run'].children[-1]
-        from frontend import expression_children
+        from crank_lang.frontend.frontend import expression_children
         members=[]
         def visit(n):
             if n.kind=='member': members.append(n)
@@ -138,8 +138,8 @@ class IRVerifyTests(unittest.TestCase):
         ''')
 
     def test_supplied_ir_is_verified_by_both_emitters(self):
-        from backend import CBackend
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         ir = self.compile('fn main()->i32{return 1}')
         ir.functions['main'].attrs['return'] = Ty('T')
         for emitter in (CBackend, DirectWasmBackend):

@@ -13,7 +13,7 @@ fn at(i: usize) -> usize {
 fn row(n: i32) -> !Row {
     mut cells = try buffer_reserve(u8, 4)
     try buffer_push(mut cells, 0)
-    return Row {cells: move cells, n: n}
+    return Row {cells: move cells, n}
 }
 fn inc(v: mut i32) { v += 1 }
 fn bump(p: mut Point, stop: bool) -> !void {
@@ -21,9 +21,8 @@ fn bump(p: mut Point, stop: bool) -> !void {
     let a = mut p.x
     defer inc(mut a)
     a += 1
-    if stop { return fail("stop") }
+    if stop { fail "stop" }
     a += 10
-    return
 }
 fn fill(s: mut []u8, r: mut Row) {
     if true {
@@ -71,8 +70,7 @@ fn main() -> !void {
     fill(mut other, mut first)
     print(rs[0].n + rs[1].n + o.mid.inner.v + o.z + p.x + (first.cells[0] as i32) + (other[0] as i32))
     print(rs[0].cells.len + rs[1].cells.len)
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "scoped alias main succeeds" { assert(main() == succeeded()) }

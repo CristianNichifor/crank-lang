@@ -7,11 +7,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build
-from frontend import Fault, Ty, compile_source
-from ir import lower
-from modules import compile_path
-from runtime import Buffer, Cell, EnumValue, Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.frontend.frontend import Fault, Ty, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.interpreter.runtime import Buffer, Cell, EnumValue, Interpreter
 import test_direct_wasm as scalar
 
 
@@ -62,8 +62,8 @@ class BorrowedAccessTests(unittest.TestCase):
                         self.assertEqual(self.execute(Path(temp), calls), expected)
 
     def test_resource_profiles_for_pure_and_owning_visitors(self):
-        from direct_wasm import build as build_direct
-        from resource_profile import verify_freestanding_wasm, verify_wasm_memory
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+        from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm, verify_wasm_memory
 
         for backend in ('direct', 'clang'):
             if backend == 'clang' and not scalar.CLANG:
@@ -147,7 +147,7 @@ class BorrowedAccessTests(unittest.TestCase):
 
         vm = Interpreter(ir)
         vm.live = 2
-        with patch('runtime.copy.deepcopy', side_effect=check_copy):
+        with patch('crank_lang.interpreter.runtime.copy.deepcopy', side_effect=check_copy):
             for _ in range(3):
                 self.assertEqual(vm.invoke(ir.functions['visit'], {'e': Cell(owner)}), 17)
                 self.assertEqual((vm.live, owner.tag, rows.initialized), (2, 1, 1))

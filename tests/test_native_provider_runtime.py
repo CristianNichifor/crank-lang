@@ -239,7 +239,7 @@ class NativeProviderRuntimeTests(unittest.TestCase):
     @classmethod
     def build(cls, name, flags):
         binary = Path(cls.temp.name) / name
-        result = subprocess.run([cls.compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT),
+        result = subprocess.run([cls.compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / 'runtime/c'),
                                  *flags, str(cls.source), "-o", str(binary)], capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)

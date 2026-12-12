@@ -19,18 +19,18 @@ fn copy_bytes(input: []u8) -> !Buffer(u8) {
 
 // Each row starts with a one-byte ID and a one-byte payload length.
 fn parse(input: []u8) -> !Batch {
-    if input.len == 0 { return Batch.Empty() }
-    if input.len > 512 { return fail("batch is too large") }
+    if input.len == 0 { return Batch.Empty }
+    if input.len > 512 { fail "batch is too large" }
     mut rows = try buffer_reserve(Row, input.len / 2)
     mut cursor: usize = 0
     while cursor < input.len {
-        if input.len - cursor < 2 { return fail("truncated row header") }
+        if input.len - cursor < 2 { fail "truncated row header" }
         let id = input[cursor]
         let count = input[cursor + 1] as usize
         cursor += 2
-        if count > input.len - cursor { return fail("truncated row payload") }
+        if count > input.len - cursor { fail "truncated row payload" }
         let bytes = try copy_bytes(input[cursor..cursor + count])
-        try buffer_push(mut rows, Row { id: id, bytes: move bytes })
+        try buffer_push(mut rows, Row { id, bytes: move bytes })
         cursor += count
     }
     return Batch.Rows(move rows)
@@ -68,5 +68,4 @@ fn main() -> !void {
     }
     print("consumed rows", consume(move batch))
     assert_eq(live_allocations(), 0)
-    return
 }

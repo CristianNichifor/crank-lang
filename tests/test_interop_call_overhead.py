@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
 
 import interop_call_overhead
-import native_instruction_profile
+from crank_lang.tooling import native_instruction_profile
 
 
 class CallOverheadTests(unittest.TestCase):

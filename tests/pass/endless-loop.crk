@@ -56,7 +56,7 @@ fn handled(n: i32) -> i32 {
     return v
 }
 fn number(n: i32) -> !i32 {
-    if n < 0 { return fail("negative") }
+    if n < 0 { fail "negative" }
     return n
 }
 fn unreached(n: i32) -> i32 {

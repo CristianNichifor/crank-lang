@@ -16,11 +16,11 @@ class IncrementalCallReuseTests(unittest.TestCase):
             script = Path(directory) / 'constraints.py'
             script.write_text('from pathlib import Path\nroot = Path(__file__).parent\n' +
                 textwrap.dedent(r'''
-                from incremental_functions import FunctionReuseSession
-                from modules import ModuleLoader
-                from ir import lower
-                from frontend import Fault
-                from benchmark_semantic_session import canonical_ir_sha256
+                from crank_lang.incremental.incremental_functions import FunctionReuseSession
+                from crank_lang.frontend.modules import ModuleLoader
+                from crank_lang.ir.ir import lower
+                from crank_lang.frontend.frontend import Fault
+                from tools.bench.benchmark_semantic_session import canonical_ir_sha256
                 helper = root / 'helper.crk'
                 source = ('module helper\nexport fn step(comptime N:usize,x:i32)->i32 '
                           'where N<=8 { return x+N as i32 }')
@@ -54,7 +54,7 @@ class IncrementalCallReuseTests(unittest.TestCase):
                 assert session.compile(entry).snapshot('main') is revised.snapshot('main')
             '''))
             result = subprocess.run([sys.executable, '-I', '-S',
-                str(ROOT / 'semantic_session.py'), str(script)],
+                str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -64,15 +64,15 @@ class IncrementalCallReuseTests(unittest.TestCase):
             script.write_text('from pathlib import Path\n'
                               'root = Path(__file__).parent\n' + textwrap.dedent(r'''
                 import copy
-                from benchmark_scalability import generate_workload, mutate
-                from benchmark_semantic_session import canonical_ir_sha256
-                from backend import CBackend
-                from direct_wasm import DirectWasmBackend
-                from frontend import Fault
-                from incremental_functions import FunctionReuseSession
-                from ir import lower
-                import ir as lowering
-                from modules import ModuleLoader, compile_path
+                from tools.bench.benchmark_scalability import generate_workload, mutate
+                from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+                from crank_lang.backends.c.backend import CBackend
+                from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+                from crank_lang.frontend.frontend import Fault
+                from crank_lang.incremental.incremental_functions import FunctionReuseSession
+                from crank_lang.ir.ir import lower
+                from crank_lang.ir import ir as lowering
+                from crank_lang.frontend.modules import ModuleLoader, compile_path
                 from unittest.mock import patch
 
                 def checked_stable(path):
@@ -195,7 +195,7 @@ class IncrementalCallReuseTests(unittest.TestCase):
                 session.close()
             '''))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

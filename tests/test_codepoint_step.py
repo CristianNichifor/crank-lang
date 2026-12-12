@@ -7,8 +7,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wasm_binary import OP, const, local_get, local_set, local_tee, memory_op
-from wasm_code import decode, drop_masked_range_checks, reuse_checked_byte_loads, thread_width_chains
+from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee, memory_op
+from crank_lang.backends.direct_wasm.wasm_code import decode, drop_masked_range_checks, reuse_checked_byte_loads, thread_width_chains
 
 VOID = b"\x40"
 LT_U = b"\x49"

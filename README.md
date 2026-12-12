@@ -7,7 +7,7 @@ borrowing, deterministic cleanup, and native and WebAssembly compilation.
 APIs, artifact formats, and supported targets may change. The compiler is a
 Python bootstrap implementation; it is not self-hosted.
 Development snapshots are identified by their Git commit; specification milestone
-labels are not product versions. See the [versioning policy](docs/VERSIONING.md).
+labels are not product versions. See the [versioning policy](docs/guides/versioning.md).
 
 The command is `crank` (`./crank` from the repository root) and sources end in
 `.crk`. The old `uni.py` command and `.uni` files still work for a grace
@@ -39,7 +39,7 @@ GitHub Actions runs correctness checks on Linux x64 and ARM64, including unit
 and conformance shards, native sanitizers, Direct/Clang Wasm differential checks,
 and standalone Wasmtime checks. Both architectures passed for the merged
 [session-lifetime and aggregate-parity change](https://github.com/CristianNichifor/crank-lang/pull/40).
-See [CI](docs/CI.md) for the matrix and recorded toolchain versions; a passing
+See [CI](docs/guides/ci.md) for the matrix and recorded toolchain versions; a passing
 commit does not establish support for every platform or runtime.
 
 Benchmarks cover parsing, borrowing and compiler iteration workloads. Reports
@@ -80,25 +80,41 @@ it fails through its `!T` result, and on Wasm it also sizes linear memory
 ./crank run examples/telemetry.crk --backend native --memory-limit 64MiB
 ```
 
-See the [quickstart](docs/MVP-QUICKSTART.md) and
-[compiler guide](docs/COMPILER-GUIDE.md) for toolchain details and more examples.
+See the [quickstart](docs/guides/mvp-quickstart.md) and
+[compiler guide](docs/guides/compiler-guide.md) for toolchain details and more examples.
+
+## Repository map
+
+| Path | Contents |
+| --- | --- |
+| `crank`, `crank.py` | The command line; run `./crank` |
+| `crank_lang/` | The compiler: `frontend`, `semantics`, `ir`, `backends` (`c`, `direct_wasm`, `shared`), `incremental`, `interpreter`, `tooling` |
+| `base/`, `core/` | The library: `base:` is freestanding, `core:` needs a host |
+| `runtime/` | What compiled programs run on: C headers in `c`, JavaScript hosts in `js` |
+| `examples/`, `applications/`, `selfhost/` | Programs written in Crank |
+| `tests/` | Unit tests (`test_*.py`) and the program corpus (`pass`, `reject`, `trap`, `exit`) |
+| `tools/` | Developer programs: `bench`, `profiling` and `checks` (conformance, fuzzing) |
+| `benchmarks/` | Benchmark programs, ports to other languages and archived results |
+| `scripts/` | CI and release scripts |
+| `docs/` | Everything else in writing; start at the [index](docs/README.md) |
 
 ## Documentation
 
+- [Index of all documents](docs/README.md)
 - [Language specification](SPEC.md)
-- [Implementation roadmap and evidence](docs/FOUNDATION-EXECUTION.md)
-- [Ownership and cleanup contract](docs/OPERATIONAL-CONTRACT.md)
-- [Native C imports and borrowed byte slices](docs/C-INTEROP.md)
-- [Native allocator providers](docs/NATIVE-PROVIDER-RUNTIME.md)
-- [Generational pools](docs/POOL.md)
-- [Emitted-C reuse and its limits](docs/EMITTED-C-REUSE.md)
-- [Function effect reports](docs/function-effects.md)
+- [Implementation roadmap and evidence](docs/history/foundation-execution.md)
+- [Ownership and cleanup contract](docs/reference/operational-contract.md)
+- [Native C imports and borrowed byte slices](docs/reference/c-interop.md)
+- [Native allocator providers](docs/reference/native-provider-runtime.md)
+- [Generational pools](docs/reference/pool.md)
+- [Emitted-C reuse and its limits](docs/internals/emitted-c-reuse.md)
+- [Function effect reports](docs/reference/function-effects.md)
 - [Graph analyzer application](applications/graph_analyzer/README.md)
 - [Log summary application](applications/log_summary/README.md)
-- [Self-hosted lexer slice](docs/SELFHOST-LEXER.md)
-- [Bounded self-hosted parser](docs/SELFHOST-PARSER.md)
+- [Self-hosted lexer slice](docs/internals/selfhost-lexer.md)
+- [Bounded self-hosted parser](docs/internals/selfhost-parser.md)
 - [Contributing](CONTRIBUTING.md)
-- [Borrowing benchmark and limitations](docs/BORROWING-BENCHMARK.md)
+- [Borrowing benchmark and limitations](docs/reports/borrowing-benchmark.md)
 
 ## License
 

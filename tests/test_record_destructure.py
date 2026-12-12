@@ -1,13 +1,13 @@
-"""Consuming record destructuring (docs/OPERATIONAL-CONTRACT.md section 11)."""
+"""Consuming record destructuring (docs/reference/operational-contract.md section 11)."""
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
-from runtime import Interpreter
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Interpreter
 
 ROOT = Path(__file__).resolve().parents[1]
 

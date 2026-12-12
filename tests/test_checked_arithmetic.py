@@ -5,9 +5,9 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from backend import build
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 from test_numeric_intrinsics import INTEGERS, CTYPE, bounds
 
@@ -77,7 +77,7 @@ class WideMultiplyHelperTests(unittest.TestCase):
     def test_wide_multiply_need_travels_in_the_helper_set(self):
         # Emission reuse caches a body with its helper set, so the __multi3
         # need must live there rather than in a backend flag.
-        from backend import CBackend, WIDE_MULTIPLY
+        from crank_lang.backends.c.backend import CBackend, WIDE_MULTIPLY
         for call in ('try int.checked_mul(a, b)', 'int.saturating_mul(a, b)'):
             source = f'fn mix(a: u64, b: u64) -> !u64 {{ let r = {call} return r }}\nfn main() -> i32 {{ let v = mix(3, 5) catch 0 return 0 }}\n'
             backend = CBackend(lower(scalar.DirectWasmTests.checked(self, source)))
@@ -88,7 +88,7 @@ class WideMultiplyHelperTests(unittest.TestCase):
 
 class ConstantOverflowTests(unittest.TestCase):
     def test_constant_arithmetic_that_overflows_is_rejected(self):
-        from frontend import compile_source
+        from crank_lang.frontend.frontend import compile_source
         for expression in ('2147483647 + 1', '-2147483647 - 2', '65536 * 65536'):
             diagnostics = compile_source(f'fn main() -> i32 {{ let x: i32 = {expression} return x }}')[-1]
             self.assertEqual(diagnostics[0].code, 'E382', expression)
@@ -108,7 +108,7 @@ class ContextTypedConstantTests(unittest.TestCase):
     differential = scalar.DirectWasmTests.differential
 
     def test_wide_constant_overflow_is_rejected(self):
-        from frontend import compile_source
+        from crank_lang.frontend.frontend import compile_source
         for ty, expression in (('i64', '9223372036854775807 + 1'), ('i64', '-9223372036854775807 - 2'),
                                ('i64', '4294967296 * 4294967296'), ('u64', '18446744073709551615 + 1'),
                                ('u64', '0 - 1'), ('u32', '4294967295 + 1')):
@@ -153,10 +153,10 @@ class IntrinsicBodyReuseTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         client = textwrap.dedent('''
             from pathlib import Path
-            from emitted_c import CEmissionSession
-            from modules import ModuleLoader
-            from ir import lower
-            from backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.backends.c.backend import CBackend
             import sys
             path = Path(sys.argv[1])
             def fresh():
@@ -178,7 +178,7 @@ class IntrinsicBodyReuseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'client.py'
             script.write_text(client)
-            result = subprocess.run([sys.executable, '-I', '-S', str(root / 'semantic_session.py'), str(script),
+            result = subprocess.run([sys.executable, '-I', '-S', str(root / 'crank_lang/incremental/semantic_session.py'), str(script),
                                      str(Path(directory) / 'program.crk')], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

@@ -9,13 +9,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build as clang_build
-from direct_wasm import build as direct_build
-from frontend import Fault, compile_source
-from ir import lower
-from modules import compile_path
-from resource_profile import verify_freestanding_wasm
-from wasm_binary import BLOCK_VOID, Module, OP, const
+from crank_lang.backends.c.backend import build as clang_build
+from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm
+from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, Module, OP, const
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,7 +184,7 @@ class FreestandingProfileTests(unittest.TestCase):
                 out = self.directory / engine
                 files, _ = self.build(engine, first, out, profile='freestanding')
                 before = {path: path.read_bytes() for path in files}
-                verifier = ('direct_wasm' if engine == 'direct' else 'backend') + '.verify_freestanding_wasm'
+                verifier = ('crank_lang.backends.direct_wasm.direct_wasm' if engine == 'direct' else 'crank_lang.backends.c.backend') + '.verify_freestanding_wasm'
                 with patch(verifier, side_effect=ValueError('candidate rejected')) as verify:
                     with self.assertRaisesRegex(ValueError, 'candidate rejected'):
                         self.build(engine, next_ir, out, profile='freestanding')

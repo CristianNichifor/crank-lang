@@ -15,10 +15,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend import build
-from ir import lower
-from modules import compile_path
-import native_build
+from crank_lang.backends.c.backend import build
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.backends.c import native_build
 
 CLANG = shutil.which('clang')
 TOOLS = all(shutil.which(tool) for tool in ('clang', 'ld.lld', 'llvm-bcanalyzer'))
@@ -103,7 +103,7 @@ class ForeignBitcodeTests(unittest.TestCase):
         bitcode = self.compile_c('kernel.bc', '-flto=thin')
         actual = native_build.bitcode_identity(bitcode)
         newer = {**actual, 'producer': 'LLVM99.0.0'}
-        with patch('native_build.compiler_bitcode_identity', return_value=newer):
+        with patch('crank_lang.backends.c.native_build.compiler_bitcode_identity', return_value=newer):
             message = self.rejected('E322', foreign_bitcode=[bitcode], native_lto='thin')
         self.assertIn(actual['producer'], message)
         self.assertIn('LLVM99.0.0', message)

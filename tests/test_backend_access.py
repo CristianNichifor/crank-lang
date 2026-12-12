@@ -1,6 +1,6 @@
 import itertools
 import unittest
-from backend_access import plan_index, plan_range
+from crank_lang.backends.shared.backend_access import plan_index, plan_range
 
 
 def accepts(plan, **values):

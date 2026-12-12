@@ -3,9 +3,9 @@ import copy
 from pathlib import Path
 import tempfile
 import unittest
-from frontend import Node, Ty
-from conformance import checked
-from native_callback_effects import (compute_native_callback_effects,
+from crank_lang.frontend.frontend import Node, Ty
+from tools.checks.conformance import checked
+from crank_lang.semantics.native_callback_effects import (compute_native_callback_effects,
     analyze_native_callback_effects, verify_native_callback_effects, FIELD, FLAG)
 
 
@@ -82,7 +82,7 @@ class NativeCallbackEffectsTests(unittest.TestCase):
         # The analysis uses presence, not descriptor code; descriptor validity
         # is independently checked by the main IR verifier.
         ir.native_providers={'fixture':object()}
-        from arena_provenance import ArenaProvenance
+        from crank_lang.semantics.arena_provenance import ArenaProvenance
         ArenaProvenance(ir).run()
         analyze_native_callback_effects(ir)
         verify_native_callback_effects(ir)

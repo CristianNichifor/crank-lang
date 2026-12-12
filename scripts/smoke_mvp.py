@@ -38,7 +38,7 @@ def main():
         if build.returncode:
             raise RuntimeError(build.stderr.decode(errors='replace')+build.stdout.decode(errors='replace'))
         program = directory/('program' if key=='native' else 'module.wasm')
-        command = [str(program)] if key=='native' else ['node',str(ROOT/'wasm-call.mjs'),str(directory)]
+        command = [str(program)] if key=='native' else ['node',str(ROOT/'runtime/js/wasm-call.mjs'),str(directory)]
         for filename,status,expected in cases:
             result=run(command,(ROOT/'examples/config'/filename).read_bytes())
             if (result.returncode,result.stdout)!=(status,expected):

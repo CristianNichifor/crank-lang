@@ -3,9 +3,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from conformance import checked
-from frontend import Node, Ty
-from function_effects import compute_function_effects
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Node, Ty
+from crank_lang.semantics.function_effects import compute_function_effects
 
 
 class FunctionEffectsTests(unittest.TestCase):

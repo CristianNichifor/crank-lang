@@ -6,10 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import frontend
-import key_policies
-import modules
-from frontend import Diagnostic, Fault, NO_SYMBOL, Parser, Token, lex, new_symbol_table
+from crank_lang.frontend import frontend
+from crank_lang.frontend import key_policies
+from crank_lang.frontend import modules
+from crank_lang.frontend.frontend import Diagnostic, Fault, NO_SYMBOL, Parser, Token, lex, new_symbol_table
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -217,7 +217,7 @@ class SymbolTableTests(unittest.TestCase):
         self.assertEqual(parser.t.kind, "eof")
 
     def test_shared_tables_must_extend_the_fixed_spellings(self):
-        from compiler_data import Interner
+        from crank_lang.frontend.compiler_data import Interner
         shared = new_symbol_table()
         first, second = Parser("fn alpha() { }", symbols=shared), Parser("fn beta() { alpha() }", symbols=shared)
         self.assertIs(first.symbols, second.symbols)
@@ -319,9 +319,9 @@ class ArtifactParityTests(unittest.TestCase):
 
     @staticmethod
     def artifacts(path):
-        from backend import CBackend
-        from direct_wasm import DirectWasmBackend
-        from ir import lower
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.ir.ir import lower
 
         def checked():
             program, checker, diagnostics, sources = modules.compile_path(path)
@@ -355,7 +355,7 @@ class ArtifactParityTests(unittest.TestCase):
 
     def test_rejected_programs_render_identical_diagnostics(self):
         def rendered(path):
-            from ir import lower
+            from crank_lang.ir.ir import lower
             try:
                 _, checker, diagnostics, _ = modules.compile_path(path)
                 if not diagnostics:

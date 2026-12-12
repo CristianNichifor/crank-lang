@@ -3,7 +3,7 @@ fn next() -> i32 using Counter { context.count += 1 return context.count }
 fn combine(a: i32, b: i32) -> i32 { return a * 10 + b }
 fn bump(value: mut i32) -> i32 { value = 100 return 1 }
 fn success() -> !i32 { return 7 }
-fn failure() -> !void { return fail("expected") }
+fn failure() -> !void { fail "expected" }
 fn empty() {}
 fn main() { failure() catch print("caught") }
 test "evaluation is left to right and compound assignment snapshots lhs" {

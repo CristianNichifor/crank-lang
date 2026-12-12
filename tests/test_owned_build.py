@@ -4,12 +4,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import generic_data
-import ir
-from backend import CBackend
-from benchmark_semantic_session import canonical_ir_sha256
-from direct_wasm import DirectWasmBackend
-from modules import _compile_path_owned, compile_path
+from crank_lang.frontend import generic_data
+from crank_lang.ir import ir
+from crank_lang.backends.c.backend import CBackend
+from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.frontend.modules import _compile_path_owned, compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ('examples/generic-data.crk', 'examples/generic-functions.crk',
