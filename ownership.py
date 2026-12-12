@@ -128,6 +128,7 @@ def names_used(node):
         if n.kind=="name": found.add(n.value)
         stack.extend(n.children)
         stack.extend(v for v in n.attrs.values() if isinstance(v,(list,Node)))
+        if isinstance(n.attrs.get("fields"),dict): stack.extend(n.attrs["fields"].values())
     return found
 
 class Ownership:
