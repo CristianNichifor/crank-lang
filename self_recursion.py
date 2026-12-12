@@ -88,13 +88,19 @@ def endless_recursion(functions):
 
 def _callees(fn, known):
     found, stack = set(), list(fn.children)
+    pop, push = stack.pop, stack.extend
     while stack:
-        node = stack.pop()
-        callee = node.attrs.get("callee")
-        if node.kind == "call" and callee in known: found.add(callee)
-        stack.extend(node.children)
-        for key in ("body", "else", "arms"): stack.extend(node.attrs.get(key, ()))
-        stack.extend(node.attrs.get("fields", {}).values())
+        node = pop()
+        attrs = node.attrs
+        if node.kind == "call":
+            callee = attrs.get("callee")
+            if callee in known: found.add(callee)
+        push(node.children)
+        # Most nodes carry none of these keys: look each up only when the node has any attribute at all.
+        if attrs:
+            for key in ("body", "else", "arms"):
+                if key in attrs: push(attrs[key])
+            if "fields" in attrs: push(attrs["fields"].values())
     return found
 
 
