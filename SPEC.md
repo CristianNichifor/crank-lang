@@ -275,6 +275,20 @@ and traps unless `at + 4 <= bytes.len`.
 The operands are exactly `u64`, `[]u8` and `usize`; all four backends
 agree on every result and trap.
 
+### Byte search
+
+`core:bytes` works on `[]u8` without allocating:
+
+- `index_of(data, byte)` and `index_of_from(data, byte, from)` give the first
+  position as `Option(usize)`; a `from` past the end gives `None`. The search
+  reads eight bytes at a time and agrees with the byte loop at every length and
+  alignment.
+- `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
+  suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
+- `split(data, separator)` is a value that `for` walks, bound to a name first:
+  each part is a view of `data`, and `n` separators give `n + 1` parts, some
+  of which may be empty.
+
 ## Ownership
 
 Copyable `Buffer(T)` storage admits numeric scalars, bool,

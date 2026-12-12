@@ -1,4 +1,12 @@
 module core.bytes
+// Searching and splitting byte slices; no allocation.
+// Trimming ASCII blanks is trim_ascii in core/views.crk.
+
+import base.iter.{Iter}
+import "core:option"
+
+const LOW_BITS: u64 = 72340172838076673
+const HIGH_BITS: u64 = 9259542123273814144
 
 fn is_digit(value: u8) -> bool {
     return value >= 48 and value <= 57
@@ -24,6 +32,66 @@ export fn inspect(data: []u8) -> Statistics {
         if data[data.len - 1] != 10 { lines += 1 }
     }
     return Statistics { bytes: data.len, lines: lines, digits: digits, checksum: checksum }
+}
+
+// The first position of byte at or after from; data.len when there is none.
+fn scan(data: []u8, byte: u8, from: usize) -> usize {
+    let count = data.len
+    mut at = from
+    // Eight bytes at a time: a byte of hits has its high bit set where the word
+    // holds byte. Bits above the first hit may be false, so the lowest counts.
+    if count >= 8 {
+        let last = count - 8
+        let pattern = byte as u64 * LOW_BITS
+        while at <= last {
+            let word = load_u64_le(data, at) ^ pattern
+            let hits = int.wrapping_sub(word, LOW_BITS) & (word ^ int.max_value(u64)) & HIGH_BITS
+            if hits != 0 { return at + (int.trailing_zeros(hits) >> 3) as usize }
+            at += 8
+        }
+    }
+    while at < count {
+        if data[at] == byte { return at }
+        at += 1
+    }
+    return count
+}
+
+// The first position of byte.
+export fn index_of(data: []u8, byte: u8) -> option.Option(usize) { return index_of_from(data, byte, 0) }
+
+// The first position of byte at or after from; none when from is past the end.
+export fn index_of_from(data: []u8, byte: u8, from: usize) -> option.Option(usize) {
+    let at = scan(data, byte, from)
+    if at >= data.len { return option.Option(usize).None }
+    return option.Option(usize).Some(at)
+}
+
+export fn starts_with(data: []u8, prefix: []u8) -> bool {
+    return data.len >= prefix.len and data[0..prefix.len] == prefix
+}
+
+export fn ends_with(data: []u8, suffix: []u8) -> bool {
+    return data.len >= suffix.len and data[data.len - suffix.len..data.len] == suffix
+}
+
+// The parts of data between separators, in order, as views of data. Always at
+// least one part: n separators give n + 1 parts and any of them may be empty.
+//     let fields = bytes.split(line, ',')
+//     for field in fields { ... }
+export type Split { data: []u8, separator: u8 }
+export type Part { start: usize, end: usize }
+
+export fn split(data: []u8, separator: u8) -> Split { return Split { data: data, separator: separator } }
+
+impl Iter for Split {
+    fn start(self: ref Split) -> Part { return Part { start: 0, end: scan(self.data, self.separator, 0) } }
+    fn has_item(self: ref Split, cursor: Part) -> bool { return cursor.start <= self.data.len }
+    fn item(self: ref Split, cursor: Part) -> []u8 { return self.data[cursor.start..cursor.end] }
+    fn advance(self: ref Split, cursor: Part) -> Part {
+        let start = cursor.end + 1
+        return Part { start: start, end: scan(self.data, self.separator, start) }
+    }
 }
 
 test "byte statistics" {
