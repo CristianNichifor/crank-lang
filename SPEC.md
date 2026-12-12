@@ -2178,7 +2178,8 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
   the caller's obligation, like its validity, and `module.h` says so.
 - A call while this thread is inside a foreign call that Crank made traps. Only
   an `extern "C" fn` with a body and no `export`, a callback, may be called there.
-- `module.h` declares the exports and their records for C and C++.
+- `module.h` declares the exports and their records for C and C++, also beside
+  the object of a freestanding build.
   `--foreign-header` checks them against an existing header (**E213**).
 - For Crank code it is an ordinary function on every backend: `crank test` runs
   the file, and calls need no `unsafe`.

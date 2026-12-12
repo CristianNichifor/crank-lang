@@ -66,6 +66,10 @@ SINGLE_CALL_INLINE_NODES = 120
 # Largest leaf body, in emitted C lines, copied into the shared native header so
 # callers in other units can inline it.
 NATIVE_HEADER_INLINE_LINES = 200
+# What C exports and records need of stddef.h and stdint.h: a freestanding unit includes no header (E721).
+FREESTANDING_C_TYPES = "\n".join([
+    *(f"typedef __{kind}{bits}_TYPE__ {kind.lower()}{bits}_t;" for kind in ("INT", "UINT") for bits in (8, 16, 32, 64)),
+    "typedef __SIZE_TYPE__ size_t;", "#undef offsetof", "#define offsetof __builtin_offsetof"])
 # C spelling of the types an export may use, in module.h.
 PUBLIC_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in LANGUAGE_INTEGERS} | {
     "bool": "uint8_t", "f32": "float", "f64": "double", "void": "void"}
@@ -2419,7 +2423,8 @@ class CBackend(NativeBoundsFacts):
             if not self.foreign_functions: wasm.append(wasm_export_wrapper(fn, self.function_symbols[fn.value], self.ctype, trap))
             self.trap_site = None
         if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
-        return "\n".join(["#include <stddef.h>", "#include <stdint.h>", "#ifndef __wasm__", *native, "#else", *wasm, "#endif"])
+        includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
+        return "\n".join([*includes, "#ifndef __wasm__", *native, "#else", *wasm, "#endif"])
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -2616,6 +2621,8 @@ class CBackend(NativeBoundsFacts):
             prototypes = {import_name(fn): import_declaration(fn) for fn in self.foreign_functions.values()}
             if any("size_t" in line for line in prototypes.values()): header += "#include <stddef.h>\n"
             header += structs + "\n".join(prototypes.values()) + "\n"
+        elif structs and self.profile == "freestanding":
+            header += "\n" + FREESTANDING_C_TYPES + structs.removeprefix("#include <stddef.h>")
         elif structs:
             header += "\n#include <stdint.h>\n" + structs
         if self.provider_enabled:
@@ -2869,8 +2876,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
     if profile == "freestanding" and target == "native":
-        return build_freestanding_native(emitter, source, manifest, compiler, output, optimize,
-                                         no_trap=no_trap), manifest
+        artifacts = build_freestanding_native(emitter, source, manifest, compiler, output, optimize, no_trap=no_trap)
+        if emitter.c_exports:
+            (output / "module.h").write_text(module_header(emitter, manifest))
+            artifacts.append(output / "module.h")
+        return artifacts, manifest
     if foreign or foreign_inputs or bitcode_inputs or libraries or foreign_headers:
         staging_parent = output.parent
         while not staging_parent.is_dir():
@@ -3211,6 +3221,24 @@ class _WasmBuild:
         self.thread.join()
 
 
+def module_header(emitter, manifest, imports_header=""):
+    """module.h: what C and C++ callers of a native build include."""
+    declarations=[]
+    for name,spec in manifest.items():
+        if name.startswith("__") or "c_export" in spec: continue
+        parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
+        declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
+    includes = []
+    if emitter.c_exports:
+        from crank_lang.frontend.c_interop import c_export_header
+        includes, exported = c_export_header([emitter.ir.functions[name] for name in emitter.c_exports],
+                                             emitter.c_records, bool(imports_header), checked=not emitter.no_trap)
+        declarations += exported
+    return "\n".join(["#ifndef UNIFIED_MODULE_H", "#define UNIFIED_MODULE_H", "#include <stdint.h>", *includes,
+                      "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
+                      "#ifdef __cplusplus", "}", "#endif", "#endif", ""])
+
+
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
                      foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
@@ -3219,19 +3247,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
-    declarations=[]
-    for name,spec in manifest.items():
-        if name.startswith("__") or "c_export" in spec: continue
-        parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
-        declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
-    includes = []
-    if emitter.c_exports:
-        from crank_lang.frontend.c_interop import c_export_header
-        includes, exported = c_export_header([emitter.ir.functions[name] for name in emitter.c_exports],
-                                             emitter.c_records, bool(imports_header), checked=not emitter.no_trap)
-        declarations += exported
-    (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n"+"".join(line + "\n" for line in includes)+"#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
+    (output/"module.h").write_text(module_header(emitter, manifest, imports_header))
+
     if imports_header: (output / "module.imports.h").write_text(imports_header)
     if foreign_headers:
         if not emitter.foreign_functions and not emitter.c_exports:

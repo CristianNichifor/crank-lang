@@ -239,6 +239,23 @@ class BorderTests(CExportTestCase):
         done = self.compile_host('#include "module.h"\nint main(void) { return first((const uint8_t *)"\\3", 1, 9) + first(0, 0, 4) - 7; }\n')
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_freestanding_object_and_header(self):
+        source = '''extern "C" type Pair { count: usize, ok: bool }
+
+export extern "C" fn swap(p: Pair, other: []usize) -> Pair {
+    for n in other { return Pair { count: n, ok: p.ok } }
+    return p
+}
+'''
+        for options in ((), ('--no-trap',)):
+            with self.subTest(options=options):
+                self.build(source, '--profile', 'freestanding', '--release', *options)
+                self.source('#include "module.h"\nint main(void) { size_t n = 7; struct Pair p = {1, true};\n'
+                            '    return !(swap(p, &n, 1).count == 7 && swap(p, 0, 0).count == 1 && swap(p, 0, 0).ok); }\n', 'host.c')
+                built = self.run_tool('clang', '-std=c11', '-Wall', '-Werror', f'-I{self.out}', 'host.c', self.out / 'module.o', '-o', 'host')
+                self.assertEqual(built.returncode, 0, built.stderr)
+                self.assertEqual(self.run_tool(self.root / 'host').returncode, 0)
+
     def test_a_null_pointer_with_a_length_traps(self):
         host = '#include "module.h"\nint main(void) { checksum(0, 0); checksum(0, 4); return 0; }\n'
         for options, message in (((), 'error[R012]: data is null but its length is not 0'), (('--release',), '')):
