@@ -437,6 +437,22 @@ class InProcessTests(unittest.TestCase):
             found = server.definition({**at, "position": {"line": unit, "character": lines[unit].index("Info") + 1}})
             self.assertEqual(found[0]["range"]["start"], {"line": 1, "character": lines[1].index("Info")})
 
+    def test_control_forms_beside_short_forms(self):
+        from source_formatter import format_source
+        for name in ("syntax-mix-control", "level-report"):
+            text = (Path(__file__).parent / f"pass/{name}.crk").read_text()
+            self.assertEqual(format_source(text), text)
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                server, uri, output = self.serve_text(directory, text)
+                self.assertIn(b'"diagnostics":[]', output.getvalue().replace(b" ", b""))
+                lines = text.split("\n")
+                row = next(n for n, line in enumerate(lines) if "fail Fault.Odd" in line or "fail LineError.BadLevel" in line)
+                variant = lines[row].split("fail ")[1].split()[0].split(".")[1]
+                found = server.definition({"textDocument": {"uri": uri}, "position": {
+                    "line": row, "character": lines[row].index("." + variant) + 2}})
+                declared = next(n for n, line in enumerate(lines) if variant + " = " in line)
+                self.assertEqual(found[0]["range"]["start"], {"line": declared, "character": lines[declared].index(variant)})
+
     def test_rename_of_a_shorthand_variable_still_refuses_capture(self):
         text = ("type Point { x: i32 }\nfn make(x: i32) -> Point {\n    let z = 1\n    if z == 1 {\n        return Point { x }\n    }\n"
                 "    return Point { x: z }\n}\nfn main() -> void { print(make(1).x) }\n")

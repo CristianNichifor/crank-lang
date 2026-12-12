@@ -1,6 +1,8 @@
 """fail X, catch followed by a leaving statement, and range loops lower to forms every backend already had."""
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -167,7 +169,6 @@ class RangeLoopTests(unittest.TestCase):
 
     def test_a_continue_costs_no_instruction(self):
         import json
-        import subprocess
         root = Path(__file__).resolve().parents[1]
         totals = {}
         with tempfile.TemporaryDirectory() as folder:
@@ -208,6 +209,24 @@ fn main() {}
         checks = [line for line in c.split("\n") if "uni_index(" in line and "static" not in line]
         # values[j] is read under j < i only; values[i + 1] may end outside.
         self.assertEqual(len(checks), 2, checks)
+
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Clang and Node required")
+class LevelReportTests(unittest.TestCase):
+    """The example program of the syntax proposal, as printed there, beside its older spelling."""
+
+    def test_both_versions_print_the_same_report(self):
+        root = Path(__file__).resolve().parents[1]
+        lines = b"INFO 12\nWARN 250\nINFO 30\nBAD 1\nERROR\nERROR x1\nERROR 7\nINFO 99999999999\nWARN 50\nWARN 1"
+        expected = ("skipped: unknown level\nskipped: duration is missing\nskipped: bad character\nskipped: value out of range\n"
+                    "INFO 2 mean 21\nWARN 2 mean 150\nERROR 1 mean 7\n")
+        for backend in ("interpreter", "native", "wasm", "direct-wasm"):
+            for program in ("tests/pass/level-report.crk", "tests/fixtures/level-report-long.crk"):
+                with self.subTest(backend=backend, program=program):
+                    run = subprocess.run([sys.executable, root / "crank", "run", "--backend", backend, root / program],
+                                         input=lines, capture_output=True, timeout=120)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(run.stdout.decode().split("[")[0], expected)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ DIRECT_REQUIRED = {
     "tests/pass/catch-binding.crk", "tests/pass/catch-binding-owned.crk",
     "tests/trap/catch-binding-bounds.crk",
     "tests/pass/fail-statement.crk", "tests/trap/fail-statement-bounds.crk",
-    "tests/pass/syntax-mix-control.crk",
+    "tests/pass/syntax-mix-control.crk", "tests/pass/level-report.crk",
     "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/error-bridge.crk",
     "tests/trap/error-include-bounds.crk",
     "tests/pass/byte-literals.crk", "tests/trap/byte-literal-underflow.crk",

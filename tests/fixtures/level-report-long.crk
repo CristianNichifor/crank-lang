@@ -1,0 +1,94 @@
+import "core:io"
+import "core:parse"
+
+// Reads "LEVEL milliseconds" lines and prints the count and mean per level.
+
+error LineError {
+    include parse.Error,
+    BadLevel = "unknown level",
+    NoDuration = "duration is missing",
+}
+
+enum Level { Info, Warn, Error }
+
+type Entry { level: Level, millis: u32 }
+type Total { count: u64, millis: u64 }
+
+fn level_of(word: []u8) -> LineError!Level {
+    if word == view("INFO") { return Level.Info() }
+    if word == view("WARN") { return Level.Warn() }
+    if word == view("ERROR") { return Level.Error() }
+    return fail(LineError.BadLevel())
+}
+
+fn parse_line(line: []u8) -> LineError!Entry {
+    mut end: usize = 0
+    while end < line.len and line[end] != 32 { end += 1 }
+    let level = try level_of(line[0..end])
+    if end == line.len { return fail(LineError.NoDuration()) }
+    let millis = try parse.value(u32, line[end + 1..line.len])
+    return Entry { level: level, millis: millis }
+}
+
+fn slot(level: Level) -> usize {
+    match level {
+        Level.Info { return 0 }
+        Level.Warn { return 1 }
+        Level.Error { return 2 }
+    }
+}
+
+fn add_line(totals: mut []Total, line: []u8) -> LineError!void {
+    let entry = try parse_line(line)
+    let at = slot(entry.level)
+    totals[at].count += 1
+    totals[at].millis += entry.millis as u64
+    return
+}
+
+fn summarise(totals: mut []Total, text: []u8) {
+    mut start: usize = 0
+    mut at: usize = 0
+    while at < text.len {
+        let end = at
+        at += 1
+        if text[end] != 10 { continue }
+        let line = text[start..end]
+        start = at
+        add_line(mut totals, line) catch |why| {
+            print("skipped:", error_message(why))
+            continue
+        }
+    }
+}
+
+fn report(name: str, total: Total) {
+    if total.count == 0 { return }
+    print(name, total.count, "mean", total.millis / total.count)
+}
+
+fn main(host: Host) -> io.Error!i32 {
+    mut totals = [3]Total {
+        Total { count: 0, millis: 0 },
+        Total { count: 0, millis: 0 },
+        Total { count: 0, millis: 0 },
+    }
+    with IO = stdio(host) {
+        let text = try io.read_all()
+        summarise(mut totals, text)
+    }
+    report("INFO", totals[0])
+    report("WARN", totals[1])
+    report("ERROR", totals[2])
+    return 0
+}
+
+fn check_line() -> LineError!void {
+    let entry = try parse_line(view("WARN 250"))
+    assert_eq(entry.millis, 250)
+    return
+}
+
+test "a good line gives its level and duration" {
+    check_line() catch assert(false)
+}
