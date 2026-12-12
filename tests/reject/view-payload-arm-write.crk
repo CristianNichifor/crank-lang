@@ -1,0 +1,27 @@
+// expect: E172
+type Entry { service: []u8, n: u64 }
+
+enum Next {
+    Line([]u8),
+    Pair { left: []u8, right: []u8 },
+    Full(Entry),
+    Count(u64),
+    End,
+}
+
+fn next(text: []u8) -> Next {
+    if text.len == 0 { return Next.End }
+    if text.len == 2 { return Next.Pair { left: text[0..1], right: text[1..] } }
+    return Next.Line(text)
+}
+
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    match next(a[0..]) {
+        Next.Pair { left, right } {
+            a[1] = 7
+            print(left[0], right[0])
+        }
+        _ {}
+    }
+}

@@ -1,0 +1,3 @@
+// expect: E713
+enum Mixed(comptime T: Type) { View([]T), Own(Buffer(T)) }
+fn main() {}

@@ -1,0 +1,12 @@
+// expect: E171
+enum Part { Text([]u8), Code([2]u8) }
+
+// The code is stored in the parameter itself, unlike the text.
+fn bad(part: Part) -> []u8 {
+    match borrow part {
+        Part.Text(text) { return text }
+        Part.Code(code) { return code[0..] }
+    }
+}
+
+fn main() {}

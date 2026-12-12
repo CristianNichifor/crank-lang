@@ -1,0 +1,10 @@
+// expect: E172
+type Entry { service: []u8, number: u64 }
+
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    let found = Entry { service: a[0..], number: 1 }
+    let Entry { service, number } = found
+    a[0] = 7
+    print(service[0], number)
+}

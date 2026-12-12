@@ -1,0 +1,12 @@
+// expect: E171
+// code lends storage of the record, not the line the record borrows.
+type Entry { service: []u8, number: u64, code: [2]u8 }
+
+fn code(found: ref Entry) -> []u8 { return found.code[0..] }
+
+fn bad(line: []u8) -> []u8 {
+    let found = Entry { service: line, number: 1, code: [2]u8 { 7, 8 } }
+    return code(found)
+}
+
+fn main() {}

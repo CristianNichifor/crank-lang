@@ -1,0 +1,31 @@
+// expect: E172
+type Entry { service: []u8, n: u64 }
+
+enum Next {
+    Line([]u8),
+    Pair { left: []u8, right: []u8 },
+    Full(Entry),
+    Count(u64),
+    End,
+}
+
+fn next(text: []u8) -> Next {
+    if text.len == 0 { return Next.End }
+    if text.len == 2 { return Next.Pair { left: text[0..1], right: text[1..] } }
+    return Next.Line(text)
+}
+
+fn work() -> !void {
+    mut space = try arena(128)
+    mut data = try arena_reserve(mut space, u8, 1)
+    try buffer_push(mut data, 7 as u8)
+    let found = next(view(data))
+    arena_reset(mut space)
+    match found {
+        Next.Line(line) { print(line[0]) }
+        _ {}
+    }
+    return
+}
+
+fn main() { work() catch return }

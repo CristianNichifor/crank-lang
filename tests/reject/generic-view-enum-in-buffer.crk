@@ -1,0 +1,4 @@
+// expect: E713
+enum Step(comptime T: Type) { Items([]T), End }
+fn hold(comptime T: Type, b: ref Buffer(Step(T))) {}
+fn main() {}

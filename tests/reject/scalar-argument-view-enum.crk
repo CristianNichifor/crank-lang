@@ -1,0 +1,13 @@
+// expect: E715
+enum Next { Line([]u8), End }
+fn size(n: ref Next) -> u8 {
+    match n {
+        Next.Line(text) { return text.len as u8 }
+        Next.End { return 0 }
+    }
+}
+fn main() -> !void {
+    mut xs = try buffer_reserve(u8, 4)
+    let next = Next.Line(xs[0..])
+    try buffer_push(mut xs, size(next))
+}

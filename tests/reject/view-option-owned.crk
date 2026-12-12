@@ -1,0 +1,4 @@
+// expect: E713
+enum Either(comptime T: Type, comptime U: Type) { Left(T), Right(U) }
+
+fn main() { let found = Either([]u8, Buffer(u8)).Left("x") }

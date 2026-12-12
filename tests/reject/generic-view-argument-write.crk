@@ -1,0 +1,4 @@
+// expect: E245
+type Pair(comptime A: Type, comptime B: Type) { a: A, b: B }
+fn set(comptime T: Type, p: mut Pair([]T, i32), v: T) { p.a[0] = v }
+fn main() {}

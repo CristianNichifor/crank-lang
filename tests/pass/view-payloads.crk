@@ -1,0 +1,153 @@
+// Enum payloads that are read-only views, or records of them: the enum borrows
+// what its payload does, and an arm hands the view on.
+error Bad { TooLong }
+
+type Entry { service: []u8, number: u64 }
+
+enum Next {
+    Line([]u8),
+    Pair { left: []u8, right: []u8 },
+    Full(Entry),
+    Count(u64),
+    End,
+}
+
+enum Words { Some([]u64), None }
+
+fn next(text: []u8) -> Next {
+    if text.len == 0 { return Next.End }
+    if text.len == 1 { return Next.Line(text) }
+    if text.len == 2 { return Next.Pair { left: text[0..1], right: text[1..] } }
+    if text.len == 3 { return Next.Full(Entry { service: text[1..], number: 5 }) }
+    return Next.Count(text.len as u64)
+}
+
+fn checked(text: []u8) -> Bad!Next {
+    if text.len > 4 { fail Bad.TooLong }
+    return next(text)
+}
+
+// Through the union, the enum and its payload at once.
+fn last(text: []u8) -> Bad![]u8 {
+    match try checked(text) {
+        Next.Line(line) { return line }
+        Next.Pair { left: _, right } { return right }
+        Next.Full(entry) { return entry.service }
+        Next.Count(_) { return "many" }
+        Next.End { return "" }
+    }
+}
+
+// A parameter's views outlive the call, by value and by ref.
+fn line_or(found: Next, other: []u8) -> []u8 {
+    match found {
+        Next.Line(line) { return line }
+        _ { return other }
+    }
+}
+
+fn left_of(found: ref Next) -> []u8 {
+    match borrow found {
+        Next.Pair { left, right: _ } { return left }
+        _ { return "none" }
+    }
+}
+
+fn tail(words: []u64) -> Words {
+    if words.len < 2 { return Words.None }
+    return Words.Some(words[1..])
+}
+
+fn count(text: []u8) -> u64 {
+    mut at: usize = 0
+    mut lines: u64 = 0
+    while at <= text.len {
+        match next(text[at..]) {
+            Next.End { break }
+            Next.Line(line) { lines += line.len as u64 }
+            Next.Pair { left, right } { lines += (left.len + right.len) as u64 * 10 }
+            Next.Full(entry) { lines += entry.number * 100 }
+            Next.Count(n) { lines += n * 1000 }
+        }
+        at += 1
+    }
+    return lines
+}
+
+test "views come out of an arm" {
+    let text = [5]u8 { 1, 2, 3, 4, 5 }
+    assert_eq((last(text[0..1]) catch "x")[0], 1)
+    assert_eq((last(text[0..2]) catch "x")[0], 2)
+    assert_eq((last(text[0..3]) catch "x").len, 2)
+    assert((last(text[0..4]) catch "x") == "many")
+    assert((last(text[0..]) catch "x") == "x")
+    assert_eq((last(text[0..0]) catch "x").len, 0)
+}
+
+test "parameters hand their views back" {
+    mut text = [2]u8 { 1, 2 }
+    let pair = next(text[0..])
+    assert_eq(left_of(pair)[0], 1)
+    assert(line_or(pair, "other") == "other")
+    assert_eq(line_or(next(text[1..]), "other")[0], 2)
+    // Nothing borrows the array any more.
+    text[0] = 9
+    assert_eq(left_of(next(text[0..]))[0], 9)
+}
+
+test "a local may be rebound over the same storage" {
+    let text = [3]u8 { 1, 2, 3 }
+    mut found = next(text[0..])
+    found = next(text[0..1])
+    assert_eq(line_or(found, "x")[0], 1)
+    found = Next.Line("static")
+    assert(line_or(found, "x") == "static")
+    found = Next.End
+    assert(line_or(found, "x") == "x")
+}
+
+// Rebinding writes the local only, so the text may be read meanwhile.
+fn rebound(text: []u8) -> u64 {
+    mut found = next(text[1..])
+    mut sum: u64 = 0
+    for i in 0..2 {
+        if line_or(found, "").len > 0 { sum += line_or(found, "")[0] as u64 }
+        found = next(text[i..])
+    }
+    return sum * 10 + text[0] as u64
+}
+
+test "a local may be rebound while its source is live" {
+    let text = [2]u8 { 3, 4 }
+    assert_eq(rebound(text[0..]), 43)
+}
+
+test "wider elements" {
+    let words = [3]u64 { 10, 20, 30 }
+    match tail(words[0..]) {
+        Words.Some(rest) { assert_eq(rest[1], 30) }
+        Words.None { assert(false) }
+    }
+    match tail(words[2..]) {
+        Words.Some(_) { assert(false) }
+        Words.None {}
+    }
+}
+
+fn owned() -> !u64 {
+    mut data = try buffer_fill(3, 7 as u8)
+    mut score: u64 = 0
+    match next(view(data)) {
+        Next.Full(entry) { score = entry.service[1] as u64 + entry.number }
+        _ {}
+    }
+    data[0] = 1
+    return score + data[0] as u64
+}
+
+fn main() {
+    let text = [6]u8 { 1, 2, 3, 4, 5, 6 }
+    print(count(text[0..]))
+    print(owned() catch 0)
+    assert_eq(live_allocations(), 0)
+}

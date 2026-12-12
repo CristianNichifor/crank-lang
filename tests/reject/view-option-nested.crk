@@ -1,0 +1,4 @@
+// expect: E713
+import "core:option"
+
+fn main() { let found = option.Option(option.Option([]u8)).None }

@@ -1,0 +1,11 @@
+// expect: E170
+fn pick(comptime T: Type, left: T, right: T) -> T {
+    mut found = left
+    found = right
+    return found
+}
+
+fn main() {
+    let a = [2]u8 { 1, 2 }
+    print(pick([]u8, a[0..1], a[1..])[0])
+}

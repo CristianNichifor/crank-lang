@@ -353,7 +353,7 @@ SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
+                                 "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -557,6 +557,8 @@ def type_operand(node, qualified=False):
         args = tuple(type_operand(arg, qualified) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
+        if name == "[]" and len(args) == 1:
+            return Ty("slice", args[0])
         if name == "Slab" and len(args) == 1:
             return slab_type(args[0])
         if name == "Id" and len(args) == 1:
@@ -564,6 +566,21 @@ def type_operand(node, qualified=False):
         if args:
             return Ty(name, args=args)
     raise Fault("E130", "Expected a named type or explicit type application", node.token)
+
+
+def slice_operand(ty, token):
+    """[]T in call-shaped syntax, which type_operand reads back."""
+    def operand(item):
+        if item.name == "slice": return Node("call", token, children=[Node("name", token, "[]"), operand(item.elem)])
+        if item.name == "buffer" and item.size in {None, "slab"}:
+            return Node("call", token, children=[Node("name", token, "Slab" if item.size else "Buffer"), operand(item.elem)])
+        if item.size == "id": return Node("call", token, children=[Node("name", token, "Id"), operand(item.elem)])
+        if item.elem is not None or item.size is not None:
+            raise Fault("E130", f"[]{item} cannot be written as a compile-time argument", token, "Name the element type.")
+        namespace, _, name = item.name.rpartition(".")
+        head = Node("member", token, name, [Node("name", token, namespace)]) if namespace else Node("name", token, name)
+        return Node("call", token, children=[head, *map(operand, item.args)]) if item.args else head
+    return operand(ty)
 
 
 def mentions_arena(ty):
@@ -1847,7 +1864,10 @@ class Parser:
             n = self.expr(); self.expect(")")
         elif text == "[":
             self.pos -= 1
-            ty = self.typ(); self.expect("{")
+            ty = self.typ()
+            # []T written as a compile-time argument: Option([]u8).
+            if ty.name == "slice" and self.t.text in {")", ","}: return slice_operand(ty, t)
+            self.expect("{")
             elems = []
             # Right after the brace "repeat" is this word; before "(" it stays a function name.
             word = self.take() if self.t.text == "repeat" and tokens[self.pos + 1].text != "(" else None
@@ -1965,7 +1985,34 @@ def entry_result(ty):
     """main returns void, i32, or an error union of either."""
     return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
 
-class Checker:
+class ViewTypes:
+    """Which types carry views (docs/STORED-VIEWS.md).
+
+    The checker and GenericData share these answers. Inside a generic body
+    Cursor(T) has no instance yet, so its template answers with the arguments
+    substituted: value_declaration gives the record or enum a type names, and
+    value_fields its (field, type) pairs."""
+    def view_record(self, ty):
+        """A record with a []T field: it borrows from the parameters it was built from."""
+        declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
+        return declaration is not None and declaration.kind == "type" and any(held.name == "slice" for _, held in self.value_fields(ty))
+    def mut_view_record(self, ty):
+        """A view-carrying record with a mut []T field: it cannot be returned."""
+        return self.view_record(ty) and any(held.name == "slice" and field.attrs.get("mutable") for field, held in self.value_fields(ty))
+    def readonly_view_record(self, ty):
+        """A view-carrying record with only read-only views: a ref to it borrows
+        the record for the call, and the views it holds already outlive it."""
+        return self.view_record(ty) and not self.mut_view_record(ty)
+    def view_enum(self, ty):
+        """An enum with a payload that is a read-only view or a record of them."""
+        declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
+        return declaration is not None and declaration.kind == "enum" and any(
+            held.name == "slice" or self.view_record(held) for _, held in self.value_fields(ty))
+    def view_value(self, ty):
+        return self.view_record(ty) or self.view_enum(ty)
+
+
+class Checker(ViewTypes):
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
                  _owned_generic_data=False):
         if _analysis_reuse is not None or _source_body_reuse is not None:
@@ -2076,17 +2123,11 @@ class Checker:
             if t.elem is not None: pending.append(t.elem)
             pending.extend(t.args)
         return found
-    def view_declaration(self, ty):
-        """The declaration of a record with a []T field, else None. Inside a
-        generic body Cursor(T) has no instance yet, so its template answers:
-        no type argument is a view, so every instance has the same view fields."""
-        if not isinstance(ty, Ty): return None
-        decl = self.data.templates.get(ty.name) if ty.args else self.records.get(ty.name)
-        if decl is None or decl.kind != "type": return None
-        return decl if any(f.attrs["type"].name == "slice" for f in decl.children) else None
-    def view_record(self, ty):
-        """A record with a []T field: it borrows from the parameters it was built from."""
-        return self.view_declaration(ty) is not None
+    def value_declaration(self, ty):
+        return self.data.templates.get(ty.name) if ty.args else self.records.get(ty.name)
+    def value_fields(self, ty):
+        if ty.args: return self.data.applied_fields(ty)
+        return [(field, field.attrs["type"]) for field in self.records[ty.name].children]
     def view_source(self, n):
         """The binding a stored view borrows from: s, s[a..b] or s[a..] where s
         is a slice parameter, a slice local or an array local. origins.py pins
@@ -2096,24 +2137,27 @@ class Checker:
         binding = self.lookup(n.value, n)
         if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
         return n.value
-    def readonly_view_record(self, ty):
-        """A view-carrying record with only read-only views: a ref to it borrows
-        the record for the call, and the views it holds already outlive it."""
-        return self.view_record(ty) and not self.mut_view_record(ty)
-    def mut_view_record(self, ty):
-        """A view-carrying record with a mut []T field: it cannot be returned."""
-        return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
-                                            for f in self.view_declaration(ty).children)
+    def view_result(self, ty):
+        """E![]T or E!Record whose record has only read-only view fields: the
+        success value borrows like the bare view or record (docs/STORED-VIEWS.md)."""
+        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and (self.readonly_view_record(ty.elem) or self.view_enum(ty.elem))
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
         if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
         if n.kind == "call":
-            # A returned view-carrying record borrows from the call's arguments.
-            return frozenset().union(*(self.read_roots(a) for a in n.children[1:]))
+            # A returned view-carrying value, or a variant, borrows from its arguments
+            # and from what they borrow. A number lends nothing, and a read-only
+            # view never comes from a mut argument (origins.returned_parameter).
+            readonly = not self.mut_view_record(n.attrs.get("resolved"))
+            def lends(a):
+                ty = a.attrs.get("resolved")
+                return not (ty is not None and (ty.name in NUMBERS or ty == BOOL) or readonly and a.kind == "prefix" and a.value == "mut")
+            return frozenset().union(*(self.shared_roots(a) for a in n.children[1:] if lends(a)))
         if n.kind == "name":
             binding = self.lookup(n.value, n)
             return binding.view_sources if binding.view_sources else frozenset({n.value})
-        if n.kind == "enum_take": return self.view_sources(n.children[0])
+        if n.kind == "enum_take" or n.kind == "prefix" and n.value == "try": return self.view_sources(n.children[0])
+        if n.kind == "binary" and n.value == "catch": return self.view_sources(n.children[0]) | self.view_sources(n.children[1])
         return frozenset()
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
@@ -2311,14 +2355,16 @@ class Checker:
                 self.admitted_pointee(ty, node)
                 return
             self.resolve_data_type(ty, node)
-            inner = self.data.stored_view_record(self.data.applied_fields(ty))
-            if inner is not None:
-                self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", node)
+            self.data.refuse_stored_view(self.data.templates.get(ty.name), self.data.applied_fields(ty), node)
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
-        if ty.name in {"buffer", "slice", "array", "error"} and self.view_record(ty.elem):
-            self.fail("E713", f"View-carrying record {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
+        view_result = allow_fallible_view and self.view_result(ty)
+        if ty.name == "error" and allow_fallible_view and self.mut_view_record(ty.elem):
+            self.fail("E713", f"View-carrying record {ty.elem} has a mut view field and cannot be the value of an error union", node,
+                      "Return the record itself, or give it read-only view fields.")
+        if ty.name in {"buffer", "slice", "array", "error"} and not view_result and self.view_value(ty.elem):
+            self.fail("E713", f"View-carrying {'enum' if self.view_enum(ty.elem) else 'record'} {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
             if self.data.depends(ty.elem, self.generics):
                 self.valid_type(ty.elem, node)
@@ -2334,8 +2380,9 @@ class Checker:
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
-            # ![]T is admitted only as a function result, with the same origins as a []T result.
-            self.valid_type(ty.elem, node, allow_slice=allow_fallible_view and fallible_view(ty))
+            # ![]T and !Record with views are admitted only as a function result or an
+            # immutable local, with the origins of the success value.
+            self.valid_type(ty.elem, node, allow_slice=view_result)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
             if match is not None:
@@ -2721,7 +2768,7 @@ class Checker:
             else:
                 foreign_symbols[symbol] = (signature, fn)
         for ty, node in data_arguments:
-            try: self.valid_type(ty, node)
+            try: self.valid_type(ty, node, allow_slice=True)
             except Fault as error: self.diagnostics.append(error.diagnostic)
         from c_interop import c_layout_records, validate_c_layout
         c_records = c_layout_records(self.records)
@@ -2739,15 +2786,17 @@ class Checker:
                     if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
-                    # Stored views (docs/STORED-VIEWS.md): a record field may be a view.
-                    view_field = (n.kind == "type" and f.attrs["type"].name == "slice"
+                    # Stored views (docs/STORED-VIEWS.md): a record field or a payload may be a view.
+                    view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice"
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.index_sink is not None and n.kind == "type":
                         self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))
-                    if self.view_record(f.attrs["type"]):
+                    if self.mut_view_record(f.attrs["type"]) if n.kind == "enum" else self.view_value(f.attrs["type"]):
                         inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
-                        self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", f)
+                        self.fail("E713", f"View-carrying {'enum' if self.view_enum(f.attrs['type']) else 'record'} {inner} cannot be stored in another value type", f)
+                    if n.kind == "enum" and self.view_enum(f.attrs["type"]):
+                        self.fail("E713", f"View-carrying enum {self.type_name(f.attrs['type'])} cannot be the payload of another enum", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
@@ -2781,6 +2830,12 @@ class Checker:
         for name in self.records:
             try: visit_record(name)
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
+        for name, n in self.records.items():
+            if name not in visited or not self.view_enum(Ty(name)): continue
+            owned = next((v for v in n.children if self.owns_value(v.attrs["type"])), None)
+            if owned is not None:
+                self.diagnostics.append(Diagnostic("E713", f"An enum with a view payload cannot also own storage in {owned.value}", owned.token,
+                                                   "Use one enum for views and another for owned values."))
         from key_policies import validate_declarations
         validate_declarations(self)
         check_exported_pointers(self)
@@ -2859,7 +2914,7 @@ class Checker:
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
                         if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
-                                and not self.readonly_view_record(p.attrs["type"]))):
+                                and not self.readonly_view_record(p.attrs["type"]) and not self.view_enum(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         declared = self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
@@ -3099,8 +3154,8 @@ class Checker:
             base = place.children[0]
             if place.kind == "member" and self.view_record(base.attrs.get("resolved")):
                 # Also the field as a whole: f(mut r.data) and for mut x in r.data write through it.
-                field = next(f for f in self.view_declaration(base.attrs["resolved"]).children if f.value == place.value)
-                if field.attrs["type"].name == "slice" and not field.attrs["mutable"]:
+                field, held = next((f, t) for f, t in self.value_fields(base.attrs["resolved"]) if f.value == place.value)
+                if held.name == "slice" and not field.attrs["mutable"]:
                     self.fail("E245", f"View field {place.value} is read-only; declare it mut []T", n)
             place = base
         root = self.root(n)
@@ -3230,14 +3285,14 @@ class Checker:
                 return
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
-            self.valid_type(want, n, allow_slice=True)
-            if (want.name == "slice" or borrowed_type(want)) and n.attrs["mutable"]:
+            self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
+            if (want.name == "slice" or borrowed_type(want) or self.view_result(want)) and n.attrs["mutable"]:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
-            sources = self.view_sources(init) if self.view_record(want) else frozenset()
+            sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else frozenset()
             bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
             if "loop_index" in n.attrs: bound.loop_index = True
             if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])
@@ -3339,7 +3394,8 @@ class Checker:
                 arm.attrs.update({"tag":tag,"type":payload})
                 scope = {}
                 if binding not in {None,"_"}:
-                    declared = scope[binding] = Binding(payload,False,borrowed)
+                    declared = scope[binding] = Binding(payload,False,borrowed,
+                        view_sources=self.view_sources(n.children[0]) if self.view_record(payload) else frozenset())
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"): self.block(n.attrs["else"])
@@ -4141,7 +4197,11 @@ class Checker:
                 if args and "named_fields" in v.attrs:
                     args[0].value = payload.name
                     if payload.args: args[0].attrs["instance_type"] = payload
-                if args: self.expect_type(payload,self.expr(args[0]),args[0])
+                if args:
+                    got = self.expr(args[0])
+                    if payload.name == "slice" and got.name in {"array", "buffer"}:
+                        self.fail("E714", f"{callee.value} borrows its payload only through a slice", args[0], "Write a[0..] or view(a).")
+                    self.expect_type(payload,got,args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
         if callee.kind == "name" and callee.value == "closure_in" and not any(callee.value in scope for scope in self.scopes):
@@ -4574,6 +4634,7 @@ class Checker:
         if not fn:
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
+            if name == "[]": self.fail("E130", "Type values are only supported as comptime call arguments", n)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if self.index_sink is not None:
             self.index_sink.reference(n.children[0].token, name, fn, None)
@@ -4613,7 +4674,8 @@ class Checker:
                 if mentions_arena(argument_type): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", arg)
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
-                self.valid_type(argument_type, arg)
+                # The concrete copy is checked again, so a view is refused wherever its body would store it.
+                self.valid_type(argument_type, arg, allow_slice=True)
                 if fn.attrs.get("base_atomic") and not self.same_module(fn) \
                         and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics \
                         and argument_type not in self.reported_cell_elements:
@@ -4831,6 +4893,7 @@ class Checker:
         if value.args: head, inner = value.name, value.args
         elif value.name == "buffer" and value.size in (None, "slab"): head, inner = "Slab" if value.size == "slab" else "Buffer", (value.elem,)
         elif value.size == "id": head, inner = "Id", (value.elem,)
+        elif value.name == "slice": head, inner = "[]", (value.elem,)
         else: return None
         children = [self.comptime_argument_node(item, token) for item in inner]
         return None if None in children else Node("call", token, None, [Node("name", token, head), *children])
@@ -4850,7 +4913,7 @@ class Checker:
             if isinstance(value, Ty):
                 if mentions_arena(value): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", n)
                 self.data.check_argument(value, self.generics, n)
-                self.valid_type(value, n)
+                self.valid_type(value, n, allow_slice=True)
                 node.attrs["comptime_type"] = value
             explicit.append(node)
         callee = n.children[0]

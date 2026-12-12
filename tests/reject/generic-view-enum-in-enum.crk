@@ -1,0 +1,5 @@
+// expect: E713
+import "core:option"
+enum Step(comptime T: Type) { Items([]T), End }
+fn hold(comptime T: Type, b: option.Option(Step(T))) {}
+fn main() {}

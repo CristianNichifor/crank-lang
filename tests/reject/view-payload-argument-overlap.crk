@@ -1,0 +1,8 @@
+// expect: E112
+enum Next { Line([]u8), End }
+fn put(out: mut []u8, next: Next) { out[0] = 1 }
+fn run(out: mut []u8) {
+    let next = Next.Line(out[0..])
+    put(mut out, next)
+}
+fn main() {}

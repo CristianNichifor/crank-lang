@@ -1,0 +1,8 @@
+// expect: E172
+fn same(comptime T: Type, value: ref T) -> u8 { return 1 }
+
+fn main() {
+    let a = [1]u8 { 1 }
+    let text = a[0..]
+    print(same([]u8, text))
+}

@@ -1,0 +1,4 @@
+// expect: E130
+fn take(value: u8) {}
+
+fn main() { take([]u8) }

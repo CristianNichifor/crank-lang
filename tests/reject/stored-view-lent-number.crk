@@ -1,0 +1,11 @@
+// expect: E171
+type Entry { service: []u8, number: u64, code: [2]u8 }
+
+fn number(found: ref Entry) -> ref u64 { return ref found.number }
+
+fn bad(line: []u8) -> ref u64 {
+    let found = Entry { service: line, number: 1, code: [2]u8 { 7, 8 } }
+    return number(found)
+}
+
+fn main() {}

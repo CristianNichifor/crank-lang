@@ -19,7 +19,16 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds',
             'stored-view-return-mut-pinned', 'stored-view-return-mut-alias', 'stored-view-return-mut-local',
             'stored-view-generic-owning', 'stored-view-generic-nested', 'stored-view-generic-local-write',
-            'stored-view-generic-field-assign', 'stored-view-generic-enum')
+            'stored-view-generic-field-assign', 'stored-view-generic-enum',
+            'stored-view-destructure-write', 'stored-view-destructure-temporary',
+            'stored-view-owned-field-return', 'stored-view-inline-field-return',
+            'stored-view-moved-write', 'stored-view-lent-inline-field', 'stored-view-lent-owned-field',
+            'stored-view-lent-write', 'stored-view-lent-number', 'stored-view-reference-static',
+            'stored-view-reference-parameter')
+
+# Every way a view inside E![]T, E!Record (slice 4), an enum (slice 5) or a type argument (slice 6) could outlive its storage.
+RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('view-result-*.crk', 'view-payload-*.crk', 'view-option-*.crk', 'view-generic-*.crk')
+                               for path in REJECTS.glob(pattern)))
 
 SUBSLICE = '''
 fn put_digits(out: mut []u8, value: u32) -> usize {
@@ -275,7 +284,8 @@ class StoredViewTests(unittest.TestCase):
     def test_unsound_stored_views_are_rejected(self):
         generic = sorted(path.stem for path in REJECTS.glob('generic-view-*.crk'))
         self.assertTrue(generic)
-        for name in (*FIXTURES, *generic):
+        self.assertGreaterEqual(len(RESULT_FIXTURES), 68)
+        for name in (*FIXTURES, 'fallible-view-temporary', *RESULT_FIXTURES, *generic):
             path = REJECTS / f'{name}.crk'
             want = re.search(r'expect: (E\d+)', path.read_text())[1]
             with self.subTest(name=name), self.assertRaises(Fault) as caught:

@@ -1,0 +1,4 @@
+// expect: E713
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn hold(comptime T: Type, b: !Cursor(T)) {}
+fn main() {}

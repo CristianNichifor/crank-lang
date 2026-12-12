@@ -1,0 +1,7 @@
+// expect: E245
+enum Step(comptime T: Type) { Items([]T), End }
+fn swap(comptime T: Type, a: []T, b: []T) {
+    mut s = Step(T).Items(a)
+    s = Step(T).Items(b)
+}
+fn main() { swap(u8, "a", "b") }

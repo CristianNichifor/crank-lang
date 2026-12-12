@@ -216,7 +216,7 @@ before the callee starts (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,
-pinned while the record is live and returned only when they borrow read-only
+pinned while the record is live and returned, also through an error union, only when they borrow read-only
 slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
@@ -377,11 +377,15 @@ storage, the destruction is a use of every Arena the old owner may come from:
 each local one must still be live at the assignment (E172).
 
 No partial moves, implicit owner duplication, replacement of owning bindings,
-stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
+slices stored in arrays, buffers or contexts, or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
 below. Mutable returned views are not supported. A function result may be a
-fallible view `![]T` (as `!ref T`): its success view follows the origin rules of
-a `[]T` result, and `try`/`catch` keep those origins; `![]T` stays E120 elsewhere.
+fallible view `![]T` (as `!ref T`), or `!Record` or `!Enum` whose views are all
+read-only: the success value follows the origin rules of the bare `[]T` or
+record, and `try` and every form of `catch` keep those origins, a fallback
+adding its own. A `let` may hold such a result, which pins its origins while it
+is live (E172, E715); a `mut` local is E170, and parameters, fields and elements
+of these types stay E120 or E713 (docs/STORED-VIEWS.md, slice 4).
 `clone(source)` explicitly allocates an independent owner of copyable elements
 and returns `!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
 `clone(line[2..9])` keeps a part of a longer one; its elements may not own
@@ -604,8 +608,8 @@ fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
 layout, the emitted code and printing are those of `Rect(Rect)` over a separate
 `type Rect { w: i32, h: i32 }`, but that record has no name in source, so the
 variant is the only way to build it; a diagnostic calls its type `Shape.Rect`,
-or `Slot(i32).Full` for a generic enum. Fields cannot be `private` (E206) or views
-(E713), and a variant without fields is declared without braces (E190).
+or `Slot(i32).Full` for a generic enum. Fields cannot be `private` (E206); they
+may be read-only views (below), and a variant without fields is declared without braces (E190).
 
 A match arm names the fields: `Shape.Rect { w, h: height } { ... }` binds `w`
 and `height`. `field: name` is the pattern of the destructuring `let`, and
@@ -649,6 +653,14 @@ Use `_` to ignore the payload without creating a binding; automatic cleanup stil
 applies to any owner. Direct payload field access is prohibited. A view into an
 arm's local payload cannot escape the function. Return, `try`, break, continue,
 and deferred calls retain the existing cleanup and origin rules.
+
+A payload or a named field may be a read-only view `[]T`, and a payload may be a
+record whose view fields are all read-only. The enum borrows what the payload it
+was built with borrows, and the names an arm binds borrow the same: while one of
+them is live the storage is not written, moved or released (E172, E715), and it
+is returned only when it borrows read-only slice or `ref` parameters (E171). Such
+an enum owns nothing and is not stored in another value (E713); a `mut` local of
+it is not rebound to other storage (E245) (docs/STORED-VIEWS.md, slice 5).
 
 `match borrow PLACE` requires a stable local/parameter or scoped alias, with
 optional field/index projections. Its address and indices evaluate once. Calls,
@@ -2092,7 +2104,7 @@ destruction with live dependent owners) still rejects a dangling environment.
 
 Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
-Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. Arrays and error unions may appear in fields, but raw arrays, errors, slices, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
+Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
 Generic functions may use their Type parameters in data applications in signatures,
 constructors and match arms. Specializations share the concrete data-instance interner
 with the base program. Existing move rules apply after substitution: `move` on
