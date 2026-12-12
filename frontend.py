@@ -4282,10 +4282,14 @@ class Checker:
                 return ty.elem
             return Ty("error", VOID)
         if name == "clone":
-            if len(args) != 1: self.fail("E108", "clone expects one buffer", n)
+            if len(args) != 1: self.fail("E108", "clone expects one buffer or slice", n)
             ty = self.expr(args[0])
-            if ty.name != "buffer": self.fail("E103", "clone requires a Buffer", n)
+            if ty.name not in {"buffer", "slice"}: self.fail("E103", "clone requires a Buffer or a slice", n)
             if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
+            if ty.name == "slice":
+                if self.buffer_element_kind(ty.elem, site=args[0]) not in {"copy", "dependent"}:
+                    self.fail("E122", "clone requires a slice of copyable elements", args[0])
+                ty = Ty("buffer", ty.elem)
             if self.contains_owning_buffer(ty):
                 self.fail("E122", "clone requires a buffer of copyable elements", args[0])
             return Ty("error", ty)

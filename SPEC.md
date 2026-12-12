@@ -308,8 +308,10 @@ Owning-element iteration is limited to the scoped read-only buffer aliases descr
 below. Mutable returned views are not supported. A function result may be a
 fallible view `![]T` (as `!ref T`): its success view follows the origin rules of
 a `[]T` result, and `try`/`catch` keep those origins; `![]T` stays E120 elsewhere.
-`clone(buffer)` explicitly allocates an independent owner of copyable elements
-and returns `!Buffer(T)`.
+`clone(source)` explicitly allocates an independent owner of copyable elements
+and returns `!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
+`clone(line[2..9])` keeps a part of a longer one; its elements may not own
+storage (E122).
 
 `buffer(T, count)` remains a numeric-only zero constructor.
 `buffer_fill(count: usize, value: T) -> !Buffer(T)` infers `T` from its initializer.

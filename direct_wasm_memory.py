@@ -2098,8 +2098,9 @@ class MemoryEmitter(FunctionEmitter):
         width = self.layout(buffer_ty.elem).size
         code = b""
         if name == "clone":
-            code, source = self.capture(self.expr(args[0]), buffer_ty)
-            count = self.length(local_get(source), buffer_ty)
+            source_ty = args[0].attrs["resolved"]
+            code, source = self.capture(self.expr(args[0]), source_ty)
+            count = self.length(local_get(source), source_ty)
         else:
             count = self.expr(args[0] if name == "buffer_fill" else args[1])
         part, length = self.capture(count, Ty("usize"))
@@ -2122,7 +2123,7 @@ class MemoryEmitter(FunctionEmitter):
         if name not in {"buffer_reserve", "slab_reserve"}:
             code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         if name == "clone":
-            code += local_get(pointer) + self.data(local_get(source), buffer_ty) + size + OP["i32.wrap_i64"] + memory_copy()
+            code += local_get(pointer) + self.data(local_get(source), source_ty) + size + OP["i32.wrap_i64"] + memory_copy()
         elif name == "buffer_fill":
             # Allocation succeeded and length > 0. Both addresses fit wasm32.
             cursor = self.local(Ty("u32"))
