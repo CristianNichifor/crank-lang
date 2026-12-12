@@ -1,0 +1,7 @@
+// expect: E223
+import "core:sort"
+type Point { x: i32, y: i32 }
+fn main() {
+    mut points = [2]Point { Point { x: 2, y: 1 }, Point { x: 1, y: 2 } }
+    sort.unstable(Point, mut points)
+}

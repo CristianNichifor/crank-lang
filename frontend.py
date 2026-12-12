@@ -307,7 +307,7 @@ ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reser
 HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
-BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
+BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove", "buffer_swap"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
@@ -346,7 +346,7 @@ FLOAT_INTRINSICS = frozenset({"float.sqrt"})
 NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
 NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
+                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -3552,6 +3552,7 @@ class Checker:
         if k == "index":
             source = n.children[0]
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
+            if idx.name == "ref" and idx.elem.name in _INTEGER_NAMES: idx = self.read_through(n.children[1], idx)
             if self.distinct: self.reject_distinct_operand(base, n, "indexing")
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
             lowered = n.children[1].kind == "cast" and n.children[1].attrs.get("id_index")
@@ -4289,6 +4290,7 @@ class Checker:
                 "buffer_append": (2, "a mutable buffer and a slice of its elements"),
                 "buffer_replace": (3, "a mutable buffer, an index, and an item"),
                 "buffer_swap_remove": (2, "a mutable buffer and an index"),
+                "buffer_swap": (3, "a mutable buffer and two indices"),
             }[name]
             if len(args) != arity:
                 self.fail("E108", f"{name} expects {description}", n)
@@ -4314,19 +4316,31 @@ class Checker:
                 return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_type(expected, self.expr(argument), argument)
+            if name == "buffer_swap":
+                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
+                return VOID
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 if name == "buffer_replace":
                     self.expect_type(ty.elem, self.expr(args[2]), args[2])
                 return ty.elem
             return Ty("error", VOID)
         if name == "clone":
-            if len(args) != 1: self.fail("E108", "clone expects one buffer", n)
+            if len(args) != 1: self.fail("E108", "clone expects one buffer or slice", n)
             ty = self.expr(args[0])
-            if ty.name != "buffer": self.fail("E103", "clone requires a Buffer", n)
+            if ty.name not in {"buffer", "slice"}: self.fail("E103", "clone requires a Buffer or a slice", n)
             if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
+            if ty.name == "slice":
+                if self.buffer_element_kind(ty.elem, site=args[0]) not in {"copy", "dependent"}:
+                    self.fail("E122", "clone requires a slice of copyable elements", args[0])
+                ty = Ty("buffer", ty.elem)
             if self.contains_owning_buffer(ty):
                 self.fail("E122", "clone requires a buffer of copyable elements", args[0])
             return Ty("error", ty)
+        if name == "bytes_move":
+            if len(args) != 4: self.fail("E108", "bytes_move expects a mutable []u8, a start, an end and a destination", n)
+            self.read_into_view(name, args[0])
+            for position in args[1:]: self.expect_type(Ty("usize"), self.expr(position), position)
+            return VOID
         if name == "identity_token":
             if args: self.fail("E108", "identity_token takes no arguments", n)
             return Ty("u64")

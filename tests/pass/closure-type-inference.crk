@@ -1,0 +1,33 @@
+import "core:sort"
+
+type Point { x: i32, y: i32 }
+
+fn each(comptime T: Type, items: []T, f: ref fn(ref T)) {
+    for index in ends(items) { f(ref items[index]) }
+}
+
+fn ends(comptime T: Type, items: []T) -> [2]usize { return [2]usize { 0, items.len - 1 } }
+
+fn put_least_first(comptime T: Type, items: mut []T, before: ref fn(ref T, ref T) -> bool) {
+    mut at: usize = 1
+    while at < items.len {
+        if before(ref items[at], ref items[0]) {
+            let held = items[0]
+            items[0] = items[at]
+            items[at] = held
+        }
+        at += 1
+    }
+}
+
+fn twice(comptime T: Type, f: ref fn(T) -> T, g: ref fn(T) -> T, value: T) -> T { return g(f(value)) }
+
+fn main() {
+    mut points = [3]Point { Point { x: 2, y: 1 }, Point { x: 1, y: 2 }, Point { x: 3, y: 3 } }
+    put_least_first(mut points[0..3], fn [](a: ref Point, b: ref Point) -> bool { return a.x < b.x })
+    each(points[0..3], fn [](point: ref Point) { print(point.x, point.y) })
+    mut numbers = [3]u64 { 3, 1, 2 }
+    sort.unstable(mut numbers[0..3])
+    print(numbers[0], numbers[1], numbers[2])
+    print(twice(fn [](n: i64) -> i64 { return n + 1 }, fn [](n: i64) -> i64 { return n * 2 }, 4))
+}

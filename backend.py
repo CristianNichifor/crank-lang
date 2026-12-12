@@ -1498,6 +1498,15 @@ class CBackend(NativeBoundsFacts):
             return self.take_buffer_slot(ty, args[0].children[0], args[1], args[2])
         if name == "buffer_swap_remove":
             return self.take_buffer_slot(ty, args[0].children[0], args[1])
+        if name == "buffer_swap":
+            return self.swap_buffer_slots(args[0].children[0], args[1], args[2])
+        if name == "bytes_move":
+            view = args[0].children[0]
+            into = self.temporary(self.ty(view), self.expr(view))
+            start, end, to = [self.temporary(Ty("usize"), value) for value in self.eager(args[1:])]
+            self.line(f"if ({end} > {into}.len || {start} > {end} || {to} > {into}.len - ({end} - {start})) {self.trap('R004', 'Range is outside its backing storage')};")
+            self.line(f"uni_move({into}.data + {to}, {into}.data + {start}, {end} - {start});")
+            return "0"
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_append":
@@ -1753,6 +1762,14 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{tail} = ({self.ctype(ty)}){{0}};")
             self.line(f"{buffer}.len = {last};")
         return result
+    def swap_buffer_slots(self, destination, first, second):
+        ty = self.ty(destination)
+        buffer = self.capture_place(self.place(destination), ty, "buffer")
+        a, b = self.eager([first, second])
+        self.line(f"if ({a} >= {buffer}.len || {b} >= {buffer}.len) {self.trap('R004', 'Index is outside its buffer')};")
+        held = self.fresh("held")
+        self.line(f"{{ {self.ctype(ty.elem)} {held} = {buffer}.data[{a}]; {buffer}.data[{a}] = {buffer}.data[{b}]; {buffer}.data[{b}] = {held}; }}")
+        return "0"
     def grow_buffer(self, ty, destination, count):
         buffer_type = self.ty(destination)
         buffer = self.capture_place(self.place(destination), buffer_type, "buffer")

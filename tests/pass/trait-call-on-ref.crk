@@ -1,0 +1,15 @@
+trait Area { fn area(self: ref Self) -> i32 }
+type Square { side: i32 }
+impl Area for Square { fn area(self: ref Square) -> i32 { return self.side * self.side } }
+impl Area for i32 { fn area(self: ref i32) -> i32 { return self } }
+
+fn apply(comptime T: Type, value: ref T, f: ref fn(ref T) -> i32) -> i32 { return f(ref value) }
+fn area_of(comptime T: Type, value: ref T) -> i32 where T: Area {
+    return apply(T, value, fn [](item: ref T) -> i32 { return Area.area(item) })
+}
+
+fn main() {
+    let square = Square { side: 4 }
+    let alias = ref square
+    print(Area.area(alias), area_of(Square, square), area_of(i32, 7))
+}

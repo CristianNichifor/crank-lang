@@ -335,7 +335,7 @@ class Origins:
                 continue
             parameter = function.attrs["params"][index] if function else None
             mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in"} and index == 0
+                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in", "bytes_move"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
             span = argument.attrs.get("subslice_span")

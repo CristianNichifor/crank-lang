@@ -2098,8 +2098,9 @@ class MemoryEmitter(FunctionEmitter):
         width = self.layout(buffer_ty.elem).size
         code = b""
         if name == "clone":
-            code, source = self.capture(self.expr(args[0]), buffer_ty)
-            count = self.length(local_get(source), buffer_ty)
+            source_ty = args[0].attrs["resolved"]
+            code, source = self.capture(self.expr(args[0]), source_ty)
+            count = self.length(local_get(source), source_ty)
         else:
             count = self.expr(args[0] if name == "buffer_fill" else args[1])
         part, length = self.capture(count, Ty("usize"))
@@ -2122,7 +2123,7 @@ class MemoryEmitter(FunctionEmitter):
         if name not in {"buffer_reserve", "slab_reserve"}:
             code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         if name == "clone":
-            code += local_get(pointer) + self.data(local_get(source), buffer_ty) + size + OP["i32.wrap_i64"] + memory_copy()
+            code += local_get(pointer) + self.data(local_get(source), source_ty) + size + OP["i32.wrap_i64"] + memory_copy()
         elif name == "buffer_fill":
             # Allocation succeeded and length > 0. Both addresses fit wasm32.
             cursor = self.local(Ty("u32"))
@@ -2321,6 +2322,47 @@ class MemoryEmitter(FunctionEmitter):
             code += OP["end"] + self.zero(tail, ty)
             code += buffer + last + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         return code + local_get(result)
+
+    def swap_buffer_slots(self, n, destination, first, second):
+        buffer_ty = destination.attrs["resolved"]
+        ty = buffer_ty.elem
+        code, address = self.reuse(self.place(destination), Ty("u32"))
+        buffer, slots = local_get(address), []
+        positions = []
+        for index in (first, second):
+            part, position = self.capture(self.expr(index), Ty("usize"))
+            code += part
+            positions.append(local_get(position))
+        for position in positions:
+            code += trap_if(position + self.length(buffer, buffer_ty) + OP["i64.ge_u"],
+                            self.backend.trap(n, "R004", "Index is outside its buffer"))
+        for position in positions:
+            part, slot = self.capture(self.element(buffer, buffer_ty, position), Ty("u32"))
+            code += part
+            slots.append(local_get(slot))
+        part, held = self.capture(self.read(slots[0], ty), ty)
+        code += part + self.write(slots[0], slots[1] if is_aggregate(ty) else slots[1] + load(ty), ty)
+        return code + self.write(slots[1], local_get(held), ty)
+
+    def move_bytes(self, n, view, positions):
+        ty = view.attrs["resolved"]
+        code, into = self.capture(self.expr(view), ty)
+        bounds = []
+        for position in positions:
+            part, value = self.capture(self.expr(position), Ty("usize"))
+            code += part
+            bounds.append(local_get(value))
+        start, end, to = bounds
+        part, length = self.capture(self.length(local_get(into), ty), Ty("usize"))
+        code, length = code + part, local_get(length)
+        count = end + start + OP["i64.sub"]
+        outside = end + length + OP["i64.gt_u"] + start + end + OP["i64.gt_u"] + OP["i32.or"]
+        outside += to + length + count + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
+        code += trap_if(outside, self.backend.trap(n, "R004", "Range is outside its backing storage"))
+        part, data = self.capture(self.data(local_get(into), ty), Ty("u32"))
+        code, data = code + part, local_get(data)
+        code += data + to + OP["i32.wrap_i64"] + OP["i32.add"] + data + start + OP["i32.wrap_i64"] + OP["i32.add"]
+        return code + count + OP["i32.wrap_i64"] + memory_copy()
 
     def grow_buffer(self, n, destination, count):
         ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
@@ -2656,6 +2698,10 @@ class MemoryEmitter(FunctionEmitter):
             return self.take_buffer_slot(n, args[0].children[0], args[1], args[2])
         if name == "buffer_swap_remove":
             return self.take_buffer_slot(n, args[0].children[0], args[1])
+        if name == "buffer_swap":
+            return self.swap_buffer_slots(n, args[0].children[0], args[1], args[2])
+        if name == "bytes_move":
+            return self.move_bytes(n, args[0].children[0], args[1:])
         if name == "buffer_grow":
             return self.grow_buffer(n, args[0].children[0], args[1])
         if name == "buffer_append":

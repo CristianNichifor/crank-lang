@@ -1442,12 +1442,17 @@ class Interpreter:
                 if name == "buffer_replace":
                     incoming = self.snapshot(args[2])
                     self.consume(incoming)
+                other = self.expr(args[2]) if name == "buffer_swap" else index
                 length = len(destination)
-                if not 0 <= index < length:
-                    raise Fault("R004", f"Index {index} is outside 0..{length - 1}", n.token)
+                for position in (index, other):
+                    if not 0 <= position < length:
+                        raise Fault("R004", f"Index {position} is outside 0..{length - 1}", n.token)
                 # Normalize legacy descriptors only after validation. The slot
                 # transfers below cannot fail in the guest or call its code.
                 self.adopt(destination, element)
+                if name == "buffer_swap":
+                    destination.data[index], destination.data[other] = destination.data[other], destination.data[index]
+                    return None
                 old = destination.data[index]
                 if name == "buffer_replace":
                     destination.data[index] = incoming
@@ -1570,6 +1575,13 @@ class Interpreter:
                 self.heap_take(result, length * size)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
+        if name == "bytes_move":
+            into = self.expr(args[0].children[0])
+            start, end, to = [self.expr(arg) for arg in args[1:]]
+            if not (start <= end <= len(into) and to <= len(into) - (end - start)):
+                raise Fault("R004", "Range is outside its backing storage", n.token)
+            for index, byte in enumerate([into[at] for at in range(start, end)], to): into[index] = byte
+            return None
         if name in NUMERIC_INTRINSICS:
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"wrapping_add", "wrapping_mul"}:

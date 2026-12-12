@@ -1,0 +1,6 @@
+// expect: E234
+import "core:sort_by"
+fn main() {
+    mut items = [2]i32 { 1, 2 }
+    sort_by.unstable(i32, mut items, fn [](a: ref i64, b: ref i64) -> bool { return a > b })
+}

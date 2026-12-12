@@ -308,6 +308,25 @@ and traps unless `at + 4 <= bytes.len`.
 The operands are exactly `u64`, `[]u8` and `usize`; all four backends
 agree on every result and trap.
 
+### Byte search and moves
+
+`core:bytes` works on `[]u8` without allocating:
+
+- `index_of(data, byte)` and `index_of_from(data, byte, from)` give the first
+  position as `Option(usize)`; a `from` past the end gives `None`. The search
+  reads eight bytes at a time and agrees with the byte loop at every length and
+  alignment.
+- `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
+  suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
+- `split(data, separator)` is a value that `for` walks, bound to a name first:
+  each part is a view of `data`, and `n` separators give `n + 1` parts, some
+  of which may be empty.
+- `copy_within(mut data, start, end, to)` copies `data[start..end]` to begin at
+  `to`, as if through a second buffer when the ranges overlap. It traps (R004)
+  unless `start <= end <= data.len` and `to + (end - start) <= data.len`, and
+  then no byte has changed. It is the intrinsic `bytes_move`: `memmove` natively
+  and one `memory.copy` on both Wasm backends.
+
 ## Ownership
 
 Copyable `Buffer(T)` storage admits numeric scalars, bool,
@@ -341,8 +360,10 @@ Owning-element iteration is limited to the scoped read-only buffer aliases descr
 below. Mutable returned views are not supported. A function result may be a
 fallible view `![]T` (as `!ref T`): its success view follows the origin rules of
 a `[]T` result, and `try`/`catch` keep those origins; `![]T` stays E120 elsewhere.
-`clone(buffer)` explicitly allocates an independent owner of copyable elements
-and returns `!Buffer(T)`.
+`clone(source)` explicitly allocates an independent owner of copyable elements
+and returns `!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
+`clone(line[2..9])` keeps a part of a longer one; its elements may not own
+storage (E122).
 
 `buffer(T, count)` remains a numeric-only zero constructor.
 `buffer_fill(count: usize, value: T) -> !Buffer(T)` infers `T` from its initializer.
@@ -411,6 +432,13 @@ disarmed and length decreases by one; capacity is retained. It does not preserve
 order. Both results follow ordinary owner cleanup, including ignored results,
 argument errors and returns. Neither operation creates a hole in the live prefix.
 They use the existing trap mechanism; they do not introduce trap unwinding.
+
+`buffer_swap(mut items, a: usize, b: usize)` exchanges two elements in place.
+It captures the destination, evaluates `a` then `b`, checks both against the
+initialized length (R004) and changes nothing when either is outside. Equal
+indices are allowed. No element is copied, dropped or allocated, so it also
+reorders elements that own storage, which a mutable slice cannot reach (E172).
+
 `buffer_pop` remains the recoverable empty-buffer operation.
 
 `buffer_capacity(items) -> usize` reads the reserved element count of an
@@ -654,6 +682,7 @@ Every possible backing binding remains live while the view is live, including
 through aliases, loops, and deferred calls. Mutation and ownership transfer of any
 of those roots are rejected during that interval. No lifetime annotations are used.
 
+A `ref` to an integer indexes as the integer it names.
 A result/local `ref T` is a nonowning read-only reference to stable storable T.
 `return ref place` captures the place once and transfers no ownership. Existing
 `parameter: ref T` syntax continues to borrow a T for the call. A function may
@@ -1918,6 +1947,8 @@ type: a borrowed callable that the callee may call or pass on to another
 - Unlike thin `fn` values (E711), a `ref fn` type may take and return any
   value type, including records, slices and `!T`, since every call is direct.
 - `try` in the body returns from the closure.
+- A call may omit the comptime types of such a function as of any other: they
+  come from its plain arguments, then from the literal's parameter types.
 - A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
   each specialisation, a literal with the same captures that calls the
   original target, so the next callee is specialised in turn.
@@ -2146,6 +2177,32 @@ What `print` writes for a supported value parses back to that value. Importing
 the module costs the code of the parsed types only: programs that parse no
 float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
 
+## Sorting library
+
+`core:sort` sorts `mut []T` in place in the order of `T: Ord`, without
+allocating and in O(n log n) at worst. `unstable(mut items)` may move equal
+elements; `stable(mut items, mut scratch)` keeps their order and needs a scratch
+slice at least as long.
+
+`core:sort_by` has the same two sorts with the order as a last argument,
+`before: ref fn(ref T, ref T) -> bool`, true when the first sorts before the
+second:
+
+```
+sort_by.unstable(mut points, fn [ref rank](a: ref Point, b: ref Point) -> bool {
+    return rank[a.x] < rank[b.x]
+})
+```
+
+It must be a strict weak ordering; any other gives some permutation of the
+elements, never a lost or repeated one. The closure is specialised into the
+sort, so its calls are direct.
+
+`sort_by.owners(mut items, before)` sorts a `Buffer(T)` whose elements own
+storage. They have no mutable slice and cannot be held in a local while others
+move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
+not stable.
+
 ## Configuration reference library
 
 `core.config.parse(input: []u8) -> !ParseResult` demonstrates library composition
@@ -2318,6 +2375,9 @@ parameter once, so two impls never overlap and lookup needs no solver. Each
 method is a generic function over the impl parameters, specialised per use like
 any other, and an unused impl or bounded function emits no code. A type
 implements the trait only when the impl's own bounds hold for its arguments.
+
+A receiver of type `ref T`, such as the parameter of a closure, calls the method
+of `T`.
 
 Dispatch is static. Each impl method is an ordinary function named
 `Trait__Type__method`, and every trait call is rewritten to a direct call to
