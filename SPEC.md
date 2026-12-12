@@ -1354,14 +1354,25 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 | `BufferFull` | `buffer full` | `buffer_push` |
 
 These builtins still return `!T` with those strings, so a `!T` function and
+A builtin that fails in a way of its own has an enum of its own:
+
+| Enum | Variants and messages | Fails with it |
+| --- | --- | --- |
+| `mem.PopError` | `BufferEmpty` `buffer empty` | `buffer_pop` |
+| `mem.SlabError` | `SlabFull` `slab full` | `slab_push` |
+| `mem.ArenaError` | `mem.Error`, `InvalidArenaSize` `invalid arena size` | `arena`, `arena_from_slice`, `arena_from_address` |
+| `host.Error` of `core:host` | `mem.Error`, `HostQueryFailed` `host query failed`, `VariableNotSet` `environment variable not set` | `os.args`, `os.env` |
+
 `catch |e|` see what they did before. A `try` written directly on such a call in
-a function whose enum is `mem.Error`, or includes it, returns the variant
-instead: the code is a constant on the failure path, no string is built for the
-caller, and the success path is that of the `!T` function. Without the include it is
+a function whose enum is the builtin's, or includes it, returns the variant
+instead: the code is a constant on the failure path, or chosen by the message
+where the builtin has several, no string is built for the caller, and the success
+path is that of the `!T` function. Without the include it is
 E311, and the help names it. The same `try` on a stored result, or on another
 builtin, stays E311. Only the bundled enum counts, not one with equal names.
-Fixtures: `tests/pass/error-memory.crk`, `tests/pass/error-include-diamond.crk`,
-`tests/reject/error-memory-*.crk`.
+Fixtures: `tests/pass/error-memory.crk`, `tests/pass/error-builtins.crk`, `tests/pass/error-include-diamond.crk`,
+`tests/reject/error-memory-*.crk`,
+`tests/reject/error-builtin-not-included.crk`.
 
 The bundled modules that allocate or write into given space fail with few enums:
 
@@ -1987,7 +1998,7 @@ copyable 32-bit index into a slab. Both are compiler-known types. A slab has
 the `Buffer(T)` layout and an id the `u32` layout on every backend.
 
 - `slab_reserve(T, capacity) -> !Slab(T)` allocates;
-  `slab_push(mut slab, value) -> !Id(T)` appends and fails with "slab full"
+  `slab_push(mut slab, value) -> !Id(T)` appends and fails with `slab full` (`mem.SlabError`)
   at capacity, leaving the length and every existing id unchanged.
 - `slab[id]` is a place (read, write, field access); `slab.len` is a
   `usize`; `slab_clear(mut slab)` sets the length to zero.

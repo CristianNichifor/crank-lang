@@ -9,3 +9,17 @@ export error Error {
     // A push into a buffer at its capacity; buffer_push never grows it.
     BufferFull = "buffer full",
 }
+
+// The builtins that fail in one way of their own, or in one more than running
+// out of storage. buffer_pop, and the pop of every collection:
+export error PopError { BufferEmpty = "buffer empty" }
+
+// slab_push: a slab never grows.
+export error SlabError { SlabFull = "slab full" }
+
+// arena, arena_from_slice and arena_from_address.
+export error ArenaError {
+    include Error,
+    // An arena of no bytes.
+    InvalidArenaSize = "invalid arena size",
+}

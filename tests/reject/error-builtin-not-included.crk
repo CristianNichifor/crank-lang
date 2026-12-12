@@ -1,0 +1,7 @@
+// expect: E311
+import "base:mem"
+fn space(bytes: usize) -> mem.Error!usize {
+    mut region = try arena(bytes)
+    return arena_remaining(mut region)
+}
+fn main() {}

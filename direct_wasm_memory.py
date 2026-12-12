@@ -717,10 +717,17 @@ class MemoryEmitter(FunctionEmitter):
             return const(node.attrs["tag"], "i32")
         return self.expr(node) + load(Ty("u32"))
 
-    def included_code(self, node, code):
+    def included_code(self, node, code, message=None):
         """The propagated code: the operand's, plus the offset of its run in an including enum,
-        or the one code a builtin can fail with."""
+        or the code a builtin fails with: the only one, or the one of its message."""
         if "error_code" in node.attrs: return const(node.attrs["error_code"], "i32")
+        if "error_codes" in node.attrs:
+            (_, first), *others = node.attrs["error_codes"]
+            part, start = self.capture(message + load(Ty("u32"), self.layout(Ty("str")).offset("data")) + load(Ty("u8")), Ty("u32"))
+            chosen = const(first, "i32")
+            for text, other in others:
+                chosen = const(other, "i32") + chosen + local_get(start) + const(ord(text[0]), "i32") + OP["i32.eq"] + OP["select"]
+            return part + chosen
         runs = node.attrs.get("error_runs", ((1, 0),))
         offset = const(runs[0][1], "i32")
         if len(runs) == 1: return code + offset + OP["i32.add"] if runs[0][1] else code
@@ -1795,7 +1802,8 @@ class MemoryEmitter(FunctionEmitter):
                 if name == "slab_push" and self.scalar_record_fields(args[1]) is not None:
                     # The full slab propagates straight from the push, so no
                     # result is built for the id to be read back from.
-                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True, full="slab full")
+                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True, full="slab full",
+                                            error_code=n.attrs.get("error_code"))
             if (source.kind == "call" and self.fn.attrs["return"].name == "error"
                     and self.backend.ir.call_parts(source)[0] in INT_CHECKED_INTRINSICS):
                 # The overflow flag branches straight to the propagated failure; no result is built.
@@ -1909,7 +1917,8 @@ class MemoryEmitter(FunctionEmitter):
             code += OP["if"] + BLOCK_VOID
             target = self.fn.attrs["return"]
             if target.size is not None:
-                error = self.included_code(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed")))
+                error = self.included_code(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed")),
+                                           add_offset(local_get(original), self.layout(source_type).offset("error")) if source_type.size is None else None)
                 if self.ires:
                     part, tag = self.capture(error, Ty("u32"))
                     code += part + self.ires_finish(b"", local_get(tag)) + OP["end"]
