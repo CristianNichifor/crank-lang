@@ -566,7 +566,9 @@ class ModuleLoader:
         }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
         exported_constants = program.attrs.get("exported_constants", {})
-        for name in (*exported_constants, *program.attrs.get("exported_aliases", {})):
+        pending_constants = program.attrs.get("pending_constants", {})
+        for name in (*exported_constants, *program.attrs.get("exported_aliases", {}),
+                     *(name for name, node in pending_constants.items() if node.attrs.get("export"))):
             public[name] = f"@constant_{index}_{name}"
         self.exported_constants[path] = exported_constants
         in_core = bundled_core(path)
@@ -642,6 +644,17 @@ class ModuleLoader:
                 elif name in self.exported_aliases.get(resolved_target, {}):
                     alias_imports[name] = self.exported_aliases[resolved_target][name]
                 else: imported[name] = symbols[name]
+        if pending_constants:
+            # Constants that read imported ones: every import is visited now, and an
+            # import cycle was refused before any value could be read through it.
+            from frontend import evaluate_pending_constants
+            known = {**program.attrs.get("local_constants", {}), **constant_imports}
+            folded, faults = evaluate_pending_constants(pending_constants, known)
+            if faults:
+                d = faults[0]
+                self.error(d.code, d.message, d.token, d.hint)
+            constant_imports.update(folded)
+            exported_constants.update({name: value for name, value in folded.items() if pending_constants[name].attrs.get("export")})
         if not in_core:
             # Prelude: Host and stdio need no import. Bound only when the module
             # names them, so modules that do not use them load nothing extra.

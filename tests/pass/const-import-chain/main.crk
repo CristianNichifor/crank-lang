@@ -1,0 +1,18 @@
+// Constants initialised from imported constants, by name and through a namespace.
+import base.{BASE, WIDE}
+import mid.{MID}
+const NEXT: i32 = BASE + 2
+const TOTAL: i64 = WIDE + NEXT + MID
+
+fn sum(values: [NEXT]i32) -> i32 {
+    mut total = 0
+    for value in values { total += value }
+    return total
+}
+
+fn main() {
+    assert_eq(sum([NEXT]i32 {1, 2, 3, 4, 5, 6}), 21)
+    assert_eq(MID, 10)
+    assert_eq(TOTAL, 8589934608)
+    print(NEXT)
+}

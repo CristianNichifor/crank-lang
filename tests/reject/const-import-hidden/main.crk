@@ -1,0 +1,4 @@
+// expect: E705
+import lib.{BASE}
+const X: i32 = BASE + SECRET
+fn main() { print(X) }

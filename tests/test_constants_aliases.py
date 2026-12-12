@@ -10,7 +10,8 @@ from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = (ROOT / "tests/pass/const-alias.crk", ROOT / "tests/pass/const-export/main.crk",
-            ROOT / "tests/pass/const-shadow/main.crk", ROOT / "tests/pass/const-qualified/main.crk")
+            ROOT / "tests/pass/const-shadow/main.crk", ROOT / "tests/pass/const-qualified/main.crk",
+            ROOT / "tests/pass/const-import-chain/main.crk")
 REJECTS = {
     "const-call-initialiser.crk": "E705",
     "const-string-type.crk": "E705",
@@ -46,6 +47,16 @@ class ConstantAliasTests(unittest.TestCase):
         for fixture in FIXTURES:
             with self.subTest(fixture.name):
                 self.check_four_backends(fixture)
+
+    def test_imported_constants_follow_the_local_rules(self):
+        for name, code in {"const-import-hidden": "E705", "const-import-overflow": "E706",
+                           "const-import-cycle": "E707", "const-import-module-cycle": "E201"}.items():
+            with self.subTest(name):
+                checked = run(sys.executable, "crank", "check", ROOT / "tests/reject" / name / "main.crk")
+                self.assertNotEqual(checked.returncode, 0)
+                self.assertIn(f"error[{code}]", checked.stdout + checked.stderr)
+        cycle = run(sys.executable, "crank", "check", ROOT / "tests/reject/const-import-cycle/main.crk")
+        self.assertIn("A -> B -> A", cycle.stdout + cycle.stderr)
 
     def test_private_constant_is_not_importable(self):
         checked = run(sys.executable, "crank", "check", ROOT / "tests/reject/const-private-import/main.crk")

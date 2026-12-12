@@ -1,0 +1,2 @@
+import b.{B}
+export const A: i32 = B + 1
