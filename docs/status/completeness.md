@@ -37,7 +37,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F8 | Distinct types; `core:path` and `DirCap`/`FileCap` with directory listing; `Files` deprecated | Phase 3 file I/O; logic-flaw rows of LANGUAGE-GAPS 3.15 | partial: distinct types #144; `core:path`, `DirCap`, directory listing open; wave 2 W6 |
 | F9 | Capability effects enforced, not only reported | LANGUAGE-GAPS 3.15 (E3) | designed: docs/design/capability-effects-design.md |
 | F10 | `core:fmt` format writer | Every tool prints diagnostics | **met**: `core.format` writer #151 |
-| F11 | Narrow integers (`i8`, `i16`, `u16`); SPEC text for the numeric intrinsics | C layouts; phase 5 entry | partial: the types work on every backend (SPEC.md, "Integer types"); `int.*` on every integer with its SPEC text, byte reads and C calls are slices 2 to 4 of docs/design/small-integers-design.md |
+| F11 | Narrow integers (`i8`, `i16`, `u16`); SPEC text for the numeric intrinsics | C layouts; phase 5 entry | partial: the types work on every backend (SPEC.md, "Integer types"); `int.*` takes every integer (SPEC.md, "Integer functions"); byte reads and C calls are slices 3 and 4 of docs/design/small-integers-design.md |
 | F12 | Stack-overflow trap R011, trap source locations, debug line mapping to `.crk` | A compiler written in Crank must be debuggable | partial: the interpreter reports code and location; native and Wasm report neither, and overflow is a raw SIGSEGV; `feat/debug-lines` has line mapping, unmerged; wave 2 W5 |
 | F13 | Test filter, `traps Rxxx` tests, leak-checked test allocator | Library quality before self-host scale | designed: LANGUAGE-GAPS 4.8 (G6); wave 2 W8 |
 | F14 | Phase 4 exit: structured tasks with cancellation run in parallel natively and are defined on Wasm; thread-safe allocator variant | ROADMAP phase 4 | partial: C1, C2 and deadlines in SPEC.md; `--threads` native only |
@@ -200,7 +200,7 @@ Other statements about those languages are **(general knowledge)**.
 | List a directory; build `core:fs` with `--wasi` | no API; E215 | all have both | W6, later |
 | Parse an integer from text | no function in `core` | all have it | W7 |
 | Expected-trap test, test filter | E002; no flag | Go, Rust and Zig filter; Rust `should_panic` | W8 |
-| `i8`, `i16`, `u16`; `int.*` on them, `u8` and `usize` | types done; `int.*` is E380 | all have them | later |
+| `i8`, `i16`, `u16`; `int.*` on them, `u8` and `usize` | done | all have them | done |
 | `Buffer(str)` | E108 | all have it | later |
 | Sort with a comparator | done: `core:sort_by`, with `unstable_owned` for elements that own storage | all have it | done |
 

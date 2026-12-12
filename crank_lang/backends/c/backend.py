@@ -1313,7 +1313,9 @@ class CBackend(NativeBoundsFacts):
         if name in {"int.leading_zeros", "int.trailing_zeros"}:
             builtin = "__builtin_clz" if name == "int.leading_zeros" else "__builtin_ctz"
             word = self.temporary(Ty(f"u{bits}"), a)
-            return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}) : {bits})")
+            # The builtin counts in 32 bits.
+            padding = f" - {32 - bits}" if bits < 32 and name == "int.leading_zeros" else ""
+            return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}){padding} : {bits})")
         if name == "int.byte_swap": return self.temporary(ty, f"({ctype})__builtin_bswap{bits}({a})")
         maximum = f"({ctype})(({unsigned})~({unsigned})0{' >> 1' if ty.name.startswith('i') else ''})"
         if name.startswith("int.saturating_"):
@@ -1579,6 +1581,8 @@ class CBackend(NativeBoundsFacts):
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name == "int.truncate":
+            return self.temporary(ty, f"({self.ctype(ty)})(uni_u{INTEGER_TYPES[ty.name].bits})({self.expr(args[1])})")
         if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)

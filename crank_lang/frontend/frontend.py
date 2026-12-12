@@ -289,7 +289,7 @@ def _literal_bytes(node):
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
-                          "closure_env_read": 1}
+                          "closure_env_read": 1, "int.truncate": 0}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # Traps that all four backends report, so a test may expect them. The others
 # are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
@@ -336,9 +336,7 @@ INT_COUNT_INTRINSICS = frozenset({"int.rotate_left", "int.rotate_right", "int.wr
 INT_DIVISION_INTRINSICS = frozenset({"int.floor_div", "int.floor_rem"})
 TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
-NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
-# base:int is defined at 32 and 64 bits only, so u8 and usize are E380.
-NUMERIC_INTRINSIC_INTEGERS = frozenset(name for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits >= 32)
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS | {"int.truncate"}
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
@@ -4527,9 +4525,9 @@ class Checker(ViewTypes):
             return Ty("ref", Ty(args[1].value))
         if name in INT_TYPE_INTRINSICS:
             operand = args[0] if len(args) == 1 else None
-            if operand is None or operand.kind != "name" or operand.value not in NUMERIC_INTRINSIC_INTEGERS:
+            if operand is None or operand.kind != "name" or operand.value not in LANGUAGE_INTEGERS:
                 self.fail("E380", f"{name} expects one integer type", operand or n,
-                          f"It accepts {', '.join(sorted(NUMERIC_INTRINSIC_INTEGERS))}.")
+                          f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
             ty = Ty(operand.value)
             low, high = INTEGER_RANGES[ty.name]
             if name == "int.max_value":
@@ -4541,6 +4539,17 @@ class Checker(ViewTypes):
                 n.kind, n.value, n.children = "literal", 0, []
             n.attrs["resolved"] = ty
             return ty
+        if name == "int.truncate":
+            if len(args) != 2: self.fail("E108", f"{name} expects an integer type and a value", n)
+            target = args[0].value if args[0].kind == "name" else None
+            source = self.value_expr(args[1])
+            for ty, at in ((target, args[0]), (source.name, args[1])):
+                if ty not in LANGUAGE_INTEGERS and ty not in self.generics:
+                    self.fail("E380", f"{name} expects an integer type and an integer", at,
+                              f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
+            if {target, source.name} <= LANGUAGE_INTEGERS and INTEGER_TYPES[target].bits > INTEGER_TYPES[source.name].bits:
+                self.fail("E380", f"{name}: {target} is wider than {source}", args[0], "Use `as` to widen a value.")
+            return Ty(target)
         if name in INT_WIDE_INTRINSICS:
             arity = 3 if name == "int.add_carry" else 2
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operands", n)
@@ -4554,10 +4563,12 @@ class Checker(ViewTypes):
             arity = 2 if name in INT_BINARY_INTRINSICS else 1
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
             ty = self.value_expr(args[0])
-            domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else NUMERIC_INTRINSIC_INTEGERS
+            domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else LANGUAGE_INTEGERS
             if ty.name not in domain:
                 self.fail("E380", f"{name} is not defined for {ty}", args[0],
                           f"It accepts {', '.join(sorted(domain))}.")
+            if name == "int.byte_swap" and INTEGER_TYPES[ty.name].bits == 8:
+                self.fail("E380", f"{name} of {ty} would do nothing", args[0], "It swaps the bytes of a type of 16 bits or more.")
             for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
             if name in TRAPPING_NUMERIC_INTRINSICS:
                 operand = args[1]

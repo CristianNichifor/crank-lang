@@ -382,7 +382,7 @@ class DirectWasmBackend:
                 elif name in INT_CHECKED_INTRINSICS:
                     self.intern_string("integer overflow", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
-                                args[1:] if name in BUFFER_TYPE_OPERANDS else
+                                args[1:] if name in BUFFER_TYPE_OPERANDS or name == "int.truncate" else
                                 args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
             else:
@@ -803,6 +803,10 @@ class FunctionEmitter:
             found = self.value_range(n.children[0])
         elif n.kind == "binary" and n.value in self.EXACT_OPS:
             found = self.exact_range(n)
+        elif n.kind == "binary" and n.value == "&":
+            # A side that is never negative clears every bit above its own highest.
+            sides = [side for side in map(self.value_range, n.children) if side is not None and side[0] >= 0]
+            if sides: found = 0, min(high for _, high in sides)
         if found is None: return low, high
         return max(low, found[0]), min(high, found[1])
 
@@ -827,13 +831,16 @@ class FunctionEmitter:
     def checked_arithmetic(self, name, args, ty):
         """The wrapped result in a local and an i32 overflow flag, for int.checked_*."""
         signed = ty.name.startswith("i")
-        carrier = INTEGER_TYPES[ty.name].wasm_value
-        bits = 64 if carrier == "i64" else 32
+        carrier, bits = INTEGER_TYPES[ty.name].wasm_value, INTEGER_TYPES[ty.name].bits
         op = lambda suffix: OP[f"{carrier}.{suffix}"]
         c = lambda value: const(value, carrier)
         operation = name.removeprefix("int.checked_")
         code, (a, b) = self.eager_slots(args)
         r = self.numeric_local("checked", 0, carrier)
+        if bits < 32:
+            # The exact result fits 32 bits; its local is only read when it is in range.
+            code += local_get(a) + local_get(b) + op(operation) + local_set(r)
+            return code, r, wasm_numeric.outside(wasm_numeric.numeric_type(ty.name), r)
         if operation in {"add", "sub"}:
             code += local_get(a) + local_get(b) + op(operation) + local_set(r)
             if not signed:
@@ -904,6 +911,13 @@ class FunctionEmitter:
             code += self.write(add_offset(destination, layout.offset("f_" + field.value)), value, field.attrs["type"])
         return code + destination
 
+    @staticmethod
+    def narrowed(ty):
+        """Code that keeps the low bits of the i32 on the stack as a value of a type below 32 bits."""
+        row = INTEGER_TYPES[ty.name]
+        if row.bits >= 32: return b""
+        return OP[f"i32.extend{row.bits}_s"] if row.signed else const(row.high, "i32") + OP["i32.and"]
+
     def numeric_intrinsic(self, name, args, ty, node):
         """base:int and base:float operations as single Wasm instructions.
 
@@ -913,27 +927,37 @@ class FunctionEmitter:
         if name in INT_WIDE_INTRINSICS: return self.wide_arithmetic(name, args, ty)
         if name in INT_CHECKED_INTRINSICS:
             self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
-        carrier = INTEGER_TYPES[ty.name].wasm_value
-        unary = {"int.count_ones": "popcnt", "int.leading_zeros": "clz", "int.trailing_zeros": "ctz"}
-        if name in unary: return self.eager(args) + OP[f"{carrier}.{unary[name]}"]
-        bits = 64 if carrier == "i64" else 32
+        carrier, bits = INTEGER_TYPES[ty.name].wasm_value, INTEGER_TYPES[ty.name].bits
+        if name == "int.truncate":
+            wide = INTEGER_TYPES[args[1].attrs["resolved"].name].wasm_value == "i64"
+            return self.expr(args[1]) + (OP["i32.wrap_i64"] if wide and carrier == "i32" else b"") + self.narrowed(ty)
         signed = ty.name.startswith("i")
         c = lambda value: const(value, carrier)
         op = lambda suffix: OP[f"{carrier}.{suffix}"]
+        low_bits = c((1 << bits) - 1) + op("and") if signed and bits < 32 else b""
+        if name == "int.trailing_zeros" and bits < 32:
+            return self.eager(args) + c(1 << bits) + op("or") + op("ctz")
+        if name == "int.leading_zeros" and bits < 32:
+            return self.eager(args) + low_bits + op("clz") + c(32 - bits) + op("sub")
+        unary = {"int.count_ones": "popcnt", "int.leading_zeros": "clz", "int.trailing_zeros": "ctz"}
+        if name in unary: return self.eager(args) + low_bits + OP[f"{carrier}.{unary[name]}"]
         if name == "int.byte_swap":
             # Wasm has no byte swap: swap adjacent bytes, then halves, then words.
             code, (x,) = self.eager_slots(args)
+            if bits == 16:
+                return (code + local_get(x) + c(8) + op("shl") + local_get(x) + low_bits + c(8) + op("shr_u")
+                        + op("or") + self.narrowed(ty))
             steps = ((8, 0x00FF00FF00FF00FF), (16, 0x0000FFFF0000FFFF)) if bits == 64 else ((8, 0x00FF00FF),)
             for shift, mask in steps:
                 code += local_get(x) + c(shift) + op("shr_u") + c(mask) + op("and")
                 code += local_get(x) + c(mask) + op("and") + c(shift) + op("shl") + op("or") + local_set(x)
             return code + local_get(x) + c(bits // 2) + op("rotl")
         if name == "int.wrapping_shift_left" and literal_count(args, bits) is not None:
-            return self.eager(args) + op("shl")
+            return self.eager(args) + op("shl") + self.narrowed(ty)
         if name == "int.wrapping_shift_left":
             code, (value, count) = self.eager_slots(args)
             code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + self.shift_count_trap(node, bits) + OP["end"]
-            return code + local_get(value) + local_get(count) + op("shl")
+            return code + local_get(value) + local_get(count) + op("shl") + self.narrowed(ty)
         maximum = (1 << (bits - 1)) - 1 if signed else (1 << bits) - 1
         minimum = -(1 << (bits - 1)) if signed else 0
         if name in {"int.floor_div", "int.floor_rem"}:
@@ -951,13 +975,22 @@ class FunctionEmitter:
             if name == "int.floor_div":
                 code += local_get(a) + local_get(b) + op("div_s")
                 code += local_get(a) + local_get(b) + op("rem_s") + local_set(r) + adjust
-                return code + (OP["i64.extend_i32_u"] if carrier == "i64" else b"") + op("sub")
+                code += (OP["i64.extend_i32_u"] if carrier == "i64" else b"") + op("sub")
+                if bits >= 32: return code
+                # MIN / -1 is one above the range, which the i32 division returns without a trap.
+                return (code + local_tee(r) + c(maximum + 1) + op("eq") + OP["if"] + BLOCK_VOID
+                        + self.backend.trap(node, "R002", f"Integer overflow for {ty.name}") + OP["end"] + local_get(r))
             code += local_get(a) + local_get(b) + op("rem_s") + local_tee(r)
             return code + local_get(b) + c(0) + adjust + OP["select"] + op("add")
         if name.startswith("int.saturating_"):
             code, (a, b) = self.eager_slots(args)
             operation = name.removeprefix("int.saturating_")
             r = self.numeric_local("saturate", 0, carrier)
+            if bits < 32 and (signed or operation != "sub"):
+                # The exact result fits 32 bits; clamp it there.
+                clamp = lambda limit, test: c(limit) + local_get(r) + local_get(r) + c(limit) + op(test) + OP["select"]
+                code += local_get(a) + local_get(b) + op(operation) + local_set(r) + clamp(maximum, "gt_s" if signed else "gt_u")
+                return code + local_set(r) + clamp(minimum, "lt_s") if signed else code
             if operation in {"add", "sub"}:
                 if not signed:
                     clamp = c(maximum) if operation == "add" else c(0)
@@ -989,6 +1022,14 @@ class FunctionEmitter:
             overflow = local_get(b) + c(minimum) + OP["i64.eq"] + general + local_get(a) + c(-1) + OP["i64.eq"] + OP["select"]
             clamp = c(minimum) + c(maximum) + local_get(a) + local_get(b) + OP["i64.xor"] + c(0) + OP["i64.lt_s"] + OP["select"]
             return code + clamp + local_get(r) + overflow + OP["select"]
+        if name in {"int.rotate_left", "int.rotate_right"} and bits < 32:
+            code, (value, count) = self.eager_slots(args)
+            if literal_count(args, bits) is None:
+                code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + self.shift_count_trap(node, bits) + OP["end"]
+            if signed: code += local_get(value) + low_bits + local_set(value)
+            out, back = ("shl", "shr_u") if name == "int.rotate_left" else ("shr_u", "shl")
+            return (code + local_get(value) + local_get(count) + op(out) + local_get(value) + c(bits) + local_get(count)
+                    + op("sub") + op(back) + op("or") + self.narrowed(ty))
         if name in {"int.rotate_left", "int.rotate_right"} and literal_count(args, bits) is not None:
             return self.eager(args) + op("rotl" if name == "int.rotate_left" else "rotr")
         if name in {"int.rotate_left", "int.rotate_right"}:
@@ -997,7 +1038,7 @@ class FunctionEmitter:
             code += OP["if"] + BLOCK_VOID + self.shift_count_trap(node, bits) + OP["end"]
             return code + local_get(value) + local_get(count) + OP[f"{carrier}.{'rotl' if name == 'int.rotate_left' else 'rotr'}"]
         op = {"int.wrapping_add": "add", "int.wrapping_sub": "sub", "int.wrapping_mul": "mul"}[name]
-        return self.eager(args) + OP[f"{carrier}.{op}"]
+        return self.eager(args) + OP[f"{carrier}.{op}"] + self.narrowed(ty)
 
     def eager(self, operands):
         """Evaluate operands once, left to right, leaving them on the stack.
@@ -1112,10 +1153,7 @@ class FunctionEmitter:
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
             if name == "wrapping_add" and INTEGER_TYPES[ty.name].wasm_value == "i32":
-                row = INTEGER_TYPES[ty.name]
-                if row.bits == 32: return code + OP["i32.add"]
-                return code + OP["i32.add"] + (OP[f"i32.extend{row.bits}_s"] if row.signed
-                                               else const(row.high, "i32") + OP["i32.and"])
+                return code + OP["i32.add"] + self.narrowed(ty)
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]

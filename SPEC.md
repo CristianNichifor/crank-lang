@@ -123,9 +123,34 @@ unsigned; `usize` has 64 bits on every target. All follow the same rules:
 - A value is stored in its width, aligned to its width, in records, arrays,
   buffers and enum payloads: `{ i8, i16, u8, u16, i32 }` takes 12 bytes.
 
-Not yet for `i8`, `i16`, `u16`: the `int.*` functions (E380, also for `u8` and
-`usize`), parameters and results of C functions (E210; fields of an
-`extern "C" type` work), and `core:parse` and `core:sort`.
+Not yet for `i8`, `i16`, `u16`: parameters and results of C functions (E210;
+fields of an `extern "C" type` work), and `core:parse` and `core:sort`.
+
+### Integer functions
+
+The `int.*` functions need no import and take every integer type. `T` is the type
+of the operands, which must agree (E103), and N its width in bits.
+
+| Function | Result | Trap |
+| --- | --- | --- |
+| `int.wrapping_add`, `_sub`, `_mul(a, b)` | the low N bits of the exact result | never |
+| `int.wrapping_shift_left(a, count)` | `a << count`, dropping the bits shifted out | R005 unless `0 <= count < N` |
+| `int.saturating_add`, `_sub`, `_mul(a, b)` | the exact result, clamped to the range of `T` | never |
+| `try int.checked_add`, `_sub`, `_mul(a, b)` | `!T`, failing with `integer overflow` | never |
+| `int.floor_div`, `int.floor_rem(a, b)` | rounds down; the remainder has the sign of `b` | R005 for `b == 0`; R002 for the lowest value `floor_div` -1 |
+| `int.rotate_left`, `int.rotate_right(a, count)` | rotation of the N bits | R005 unless `0 <= count < N` |
+| `int.count_ones`, `int.leading_zeros`, `int.trailing_zeros(a)` | a count as a `T`; N zeros for `a == 0` | never |
+| `int.byte_swap(a)` | the bytes reversed; E380 for `i8` and `u8` | never |
+| `int.truncate(To, a)` | the low bits of `a` as a `To` | never |
+| `int.min_value(T)`, `int.max_value(T)` | constants | never |
+| `int.add_carry(a, b, carry)` | `{ value: T, carry: bool }`; `u32` and `u64` only | never |
+| `int.mul_wide(a, b)` | `{ low: T, high: T }`; `u32` and `u64` only | never |
+
+Counts are at the width of the type: `int.leading_zeros` of a `u16` 1 is 15. A
+literal count or divisor that always traps is E382. `int.truncate` is the only
+conversion that drops bits: `int.truncate(u8, word)` of 0x1234 is 0x34, and an
+`i16` -1 truncated to `u16` is 65535. `To` must not be wider than the type of `a`
+(E380), since `as` already widens. Another type is E380.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
@@ -1139,7 +1164,8 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
 
 - Operand type ranges (`value_range`, `exact`): a value lies inside its type,
   a completed checked cast or operation inside its result type, and a literal
-  is its own range. `+`, `-` and `*` whose mathematical range fits the result
+  is its own range. `a & b` lies between 0 and the highest value of a side that
+  is never negative, such as a literal mask. `+`, `-` and `*` whose mathematical range fits the result
   type run without overflow checks; a cast whose source range fits the target
   runs without a check.
 - Immutable locals keep the range of their initializer. A mutable local

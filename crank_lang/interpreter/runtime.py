@@ -1562,6 +1562,10 @@ class Interpreter:
             for index, byte in enumerate([into[at] for at in range(start, end)], to): into[index] = byte
             return None
         if name in NUMERIC_INTRINSICS:
+            if name == "int.truncate":
+                row = INTEGER_TYPES[self.resolve(n.attrs["resolved"]).name]
+                low = self.expr(args[1]) & ((1 << row.bits) - 1)
+                return low - (1 << row.bits) if low > row.high else low
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = [self.expr(arg) for arg in args]

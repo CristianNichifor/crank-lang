@@ -1,7 +1,7 @@
 """Checks ruled out by operand ranges are not emitted; every other check is.
 
 A range comes from types alone: widened operands, literals, immutable locals,
-a guard that returns outside [A, B] and the body of "if x > A". Traps match the interpreter.
+a mask, a guard that returns outside [A, B] and the body of "if x > A". Traps match the interpreter.
 """
 from pathlib import Path
 import json
@@ -56,6 +56,16 @@ fn rewritten(value: i32) -> i32 {
     }
     return 0
 }
+fn masked(value: i32) -> u8 { return (255 & value) as u8 }
+fn mask_sum(value: i32) -> i32 { return (value & 1023) + 1 }
+fn cut(value: i64) -> i16 { return int.truncate(i16, value) }
+fn wide_mask(value: i32) -> u8 { return (value & 256) as u8 }
+fn negative_mask(value: i32) -> i32 { return (value & -2) + 2 }
+export fn masked_at(a: i32, b: i32) -> i32 { return masked(a) as i32 }
+export fn mask_sum_at(a: i32, b: i32) -> i32 { return mask_sum(a) }
+export fn cut_at(a: i32, b: i32) -> i32 { return cut((a as i64) * (b as i64)) as i32 }
+export fn wide_mask_at(a: i32, b: i32) -> i32 { return wide_mask(a) as i32 }
+export fn negative_mask_at(a: i32, b: i32) -> i32 { return negative_mask(a) }
 export fn inside_at(a: i32, b: i32) -> i32 { return inside(a) + inside(b) }
 export fn open_low_at(a: i32, b: i32) -> i32 { return open_low(a) }
 export fn other_arm_at(a: i32, b: i32) -> i32 { return other_arm(a) }
@@ -86,8 +96,9 @@ class ValueRangeTests(unittest.TestCase):
         # rebound and outer cast a value their guard does not bound.
         # inside subtracts under "depth > 0"; open_low has no lower bound,
         # other_arm subtracts in the else arm and rewritten writes its local.
-        expected = {'widened': 0, 'scaled': 0, 'guarded': 0, 'inside': 0}
-        kept = ('narrow', 'half', 'rebound', 'outer', 'open_low', 'other_arm', 'rewritten')
+        # A mask that is not negative bounds its result; int.truncate never fails.
+        expected = {'widened': 0, 'scaled': 0, 'guarded': 0, 'inside': 0, 'masked': 0, 'mask_sum': 0, 'cut': 0}
+        kept = ('narrow', 'half', 'rebound', 'outer', 'open_low', 'other_arm', 'rewritten', 'wide_mask', 'negative_mask')
         found = {name: sum(block['classes']['trap_guard'] for block in blocks
                            if block['function'] == backend.functions[name]) for name in (*expected, *kept)}
         self.assertEqual({name: found[name] for name in expected}, expected)
