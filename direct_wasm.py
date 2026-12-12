@@ -1246,7 +1246,8 @@ class FunctionEmitter:
                 if step.kind == StepKind.MUTABLE_PLACE: destination = self.env[lhs.value]
                 elif step.kind == StepKind.SNAPSHOT: pending.append(local_get(destination))
                 elif step.kind == StepKind.EVALUATE: pending.append(self.expr(rhs))
-                elif step.kind == StepKind.COMBINE and (self.__dict__.get("exact_step") is n or "range_step" in n.attrs):
+                elif step.kind == StepKind.COMBINE and (self.__dict__.get("exact_step") is n or "range_step" in n.attrs
+                                                       or (self.backend.no_trap and "step_proof" in n.attrs)):
                     # A range loop steps only under i < end, so its step cannot overflow either.
                     code += b"".join(pending) + OP[value_type(step.target_type) + ".add"]
                     pending = []

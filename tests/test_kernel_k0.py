@@ -1,6 +1,7 @@
 """Kernel slice K0: native freestanding objects and the no-trap rule."""
 import ctypes
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,160 @@ def mix_checksum(seed, rounds):
     return state
 
 
+RANGE_LOOPS = """module demo.ok
+
+fn sum_all(v: []u8) -> u32 {
+    mut total: u32 = 0
+    for i in 0..v.len {
+        total = total ^ (v[i] as u32)
+    }
+    return total
+}
+
+export fn count_letters() -> u32 {
+    mut n: u32 = 0
+    for c in 'a'..'z' {
+        n = n ^ 1
+    }
+    return n
+}
+
+export fn negative_start() -> i32 {
+    mut n: i32 = 0
+    for i in (-3 as i32)..4 {
+        n = n ^ 1
+    }
+    return n
+}
+
+export fn at_max(m: u8) -> u32 {
+    mut n: u32 = 0
+    for i in m..255 {
+        n = n ^ 1
+    }
+    return n
+}
+
+export fn at_max_i32(m: i32) -> u32 {
+    mut n: u32 = 0
+    for i in m..2147483647 {
+        n = n ^ 1
+    }
+    return n
+}
+
+export fn nested(a: usize, b: usize) -> u32 {
+    mut n: u32 = 0
+    outer: for i in 0..a {
+        for j in 0..b {
+            if j == 3 { continue outer }
+            if i == 7 { break outer }
+            n = n ^ 1
+        }
+    }
+    return n
+}
+
+export fn reversed(a: usize) -> u32 {
+    mut n: u32 = 0
+    for i in a..0 { n = n ^ 1 }
+    for i in 5..5 { n = n ^ 1 }
+    return n
+}
+
+export fn checksum() -> u32 {
+    let a = [4]u8 { 1, 2, 3, 4 }
+    return sum_all(a)
+}
+"""
+
+RANGE_LOOP_REJECTS = {
+    "an addition in the body": ("""module demo.bad
+export fn f(a: usize) -> usize {
+    mut n: usize = 0
+    for i in 0..a {
+        n = i + 1
+    }
+    return n
+}
+""", "case.crk:5:15: error[E720]: checked usize add"),
+    "an end that can trap": ("""module demo.bad
+export fn f(a: usize, b: usize) -> usize {
+    mut n: usize = 0
+    for i in 0..a + b {
+        n = n ^ 1
+    }
+    return n
+}
+""", "case.crk:4:19: error[E720]: checked usize add"),
+    "an index into another slice": ("""module demo.bad
+fn f(v: []u8, w: []u8) -> u8 {
+    mut n: u8 = 0
+    for i in 0..v.len {
+        n = n ^ w[i]
+    }
+    return n
+}
+export fn g() -> u8 {
+    let a = [2]u8 { 1, 2 }
+    return f(a, a)
+}
+""", "case.crk:5:18: error[E720]: index"),
+}
+
+
 class NativeFreestandingTests(unittest.TestCase):
+    def test_range_loop_step_is_proven_on_every_no_trap_target(self):
+        expected = [4, 1, 1, 1, 0, 1, 1, 0]
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "case.crk"
+            source.write_text(RANGE_LOOPS)
+            native = Path(directory) / "native"
+            result = build(source, native, "--no-trap")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            evidence = json.loads((native / "module.freestanding.json").read_text())
+            self.assertEqual(evidence["trap_instructions"], 0)
+            library = native / "module.so"
+            subprocess.run(["clang", "-shared", "-nostdlib", str(native / "module.o"), "-o", str(library)],
+                           check=True, capture_output=True)
+            lib = ctypes.CDLL(str(library))
+            lib.uni_at_max.argtypes, lib.uni_at_max_i32.argtypes = [ctypes.c_uint8], [ctypes.c_int32]
+            lib.uni_nested.argtypes, lib.uni_reversed.argtypes = [ctypes.c_size_t] * 2, [ctypes.c_size_t]
+            lib.uni_negative_start.restype = ctypes.c_int32
+            for name in ("checksum", "count_letters", "at_max", "at_max_i32", "nested", "reversed"):
+                getattr(lib, "uni_" + name).restype = ctypes.c_uint32
+            got = [lib.uni_checksum(), lib.uni_count_letters(), lib.uni_negative_start(), lib.uni_at_max(250),
+                   lib.uni_at_max(255), lib.uni_at_max_i32(2147483640), lib.uni_nested(10, 5), lib.uni_reversed(3)]
+            self.assertEqual(got, expected)
+            for name, extra in (("direct", ("--wasm-backend", "direct")), ("clang", ())):
+                wasm = Path(directory) / name
+                run = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), "-o", str(wasm),
+                                      "--target", "wasm", "--profile", "freestanding", "--no-trap", *extra],
+                                     capture_output=True, text=True, timeout=120)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                if shutil.which("node") is None:
+                    continue
+                script = ("import fs from 'fs';"
+                          "const m=await WebAssembly.instantiate(fs.readFileSync(process.argv[2]),{});"
+                          "const e=m.instance.exports;console.log(JSON.stringify([e.uni_checksum(),e.uni_count_letters(),"
+                          "e.uni_negative_start(),e.uni_at_max(250),e.uni_at_max(255),e.uni_at_max_i32(2147483640),"
+                          "e.uni_nested(10n,5n),e.uni_reversed(3n)].map(Number)))")
+                (wasm / "run.mjs").write_text(script)
+                node = subprocess.run(["node", str(wasm / "run.mjs"), str(wasm / "module.wasm")],
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(node.returncode, 0, node.stderr)
+                self.assertEqual(json.loads(node.stdout), expected)
+
+    def test_range_loop_proof_covers_only_the_step(self):
+        for reason, (text, message) in RANGE_LOOP_REJECTS.items():
+            for target in ("native", "wasm"):
+                with self.subTest(reason=reason, target=target), tempfile.TemporaryDirectory() as directory:
+                    source = Path(directory) / "case.crk"
+                    source.write_text(text)
+                    result = build(source, Path(directory) / "out", "--no-trap", target=target)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(message, result.stderr)
+
     def test_no_trap_object_has_no_libc_symbol_and_no_trap(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
