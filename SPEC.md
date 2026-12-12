@@ -775,7 +775,8 @@ each element out.
 
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
-are also rejected. A view is stored in a record only as a view field borrowed from a named
+are also rejected, and so is a view of an owned or inline field of a temporary record,
+whatever the record's own views borrow. A view is stored in a record only as a view field borrowed from a named
 slice or array binding, pinned while the record is live, including view fields of generic
 records (docs/STORED-VIEWS.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
 ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, an enum

@@ -1,0 +1,12 @@
+// expect: E171
+// The returned view outlives the array it points into.
+type Pair { text: []u8, arr: [4]u8 }
+fn pair(t: []u8) -> Pair { return Pair { text: t, arr: [4]u8 { 1, 2, 3, 4 } } }
+fn array_of(t: []u8) -> []u8 { return view(pair(t).arr) }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    print(array_of("ab"))
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

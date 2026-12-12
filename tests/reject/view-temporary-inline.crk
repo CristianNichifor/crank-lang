@@ -1,0 +1,12 @@
+// expect: E171
+// An inline array of a temporary record is gone as well.
+type Own { text: []u8, data: Buffer(u8), arr: [4]u8 }
+fn own(t: []u8) -> !Own { return Own { text: t, data: try buffer_fill(50, 4 as u8), arr: [4]u8 { 1, 2, 3, 4 } } }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = view((try own("ab")).arr)
+    print(found[0])
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

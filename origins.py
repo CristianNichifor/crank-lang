@@ -83,6 +83,11 @@ class Origins:
             node = node.children[0]
         return node.attrs.get("binding") if node.kind == "name" else None
 
+    def storage_of(self, node):
+        # The binding a stored value lives in, or the temporary a call returned it in.
+        identity = self.place_identity(node)
+        return TEMPORARY if identity is None else identity
+
     def access_path(self, node):
         # The binding and leading field names of a place, up to the first index.
         chain = []
@@ -301,7 +306,7 @@ class Origins:
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
             if self.stored_inside(node):
-                roots = roots | {self.place_identity(node)} - {None}
+                roots = roots | {self.storage_of(node)}
             return roots
         if kind == "prefix":
             roots = self.expression(node.children[0], borrowed, exclusive)
@@ -319,7 +324,7 @@ class Origins:
                 place = node.children[0]
                 while place.kind in {"member", "index", "enum_borrow"}:
                     place = place.children[0]
-                    if self.view_value(place.attrs.get("resolved")): return roots | {self.place_identity(place)} - {None}
+                    if self.view_value(place.attrs.get("resolved")): return roots | {self.storage_of(place)}
                 return roots
             if node.value == "try":
                 self.check_defers(0)
