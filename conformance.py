@@ -47,6 +47,7 @@ DIRECT_REQUIRED = {
     "tests/pass/sort-by.crk",
     "tests/pass/buffer-swap.crk", "tests/trap/buffer-swap.crk", "tests/pass/sort-unstable-owned.crk",
     "tests/pass/generic-view-records.crk", "tests/trap/generic-view-bounds.crk", "tests/pass/generic-view-results.crk", "tests/pass/view-value-arguments.crk",
+    "tests/pass/view-operands.crk",
     "tests/pass/base-collection-imports.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk", "tests/pass/self-recursion.crk",

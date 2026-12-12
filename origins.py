@@ -340,7 +340,9 @@ class Origins:
         if kind == "binary":
             left = self.expression(node.children[0], borrowed, exclusive)
             left_type = node.children[0].attrs["resolved"]
-            keep = left if left_type.name == "slice" or borrowed_type(left_type) or self.view_result(left_type) or owns(left_type,self.ir.records) else set()
+            # An operand that carries a view is read again by the operator, after the right one ran.
+            keep = left if (left_type.name == "slice" or borrowed_type(left_type) or self.view_value(left_type)
+                            or self.view_result(left_type) or owns(left_type, self.ir.records)) else set()
             right = self.expression(node.children[1], borrowed | keep, exclusive)
             if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or self.view_result(left_type)):
                 return left | right

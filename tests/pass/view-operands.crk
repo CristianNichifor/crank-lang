@@ -1,0 +1,22 @@
+// Both sides of an operator may read one buffer, and the right one may grow a buffer the left one does not borrow.
+import "core:option"
+type Rec { text: []u8, n: i32 }
+enum Next { Line([]u8), Full(Rec), End }
+fn next(t: []u8) -> Next { if t.len == 0 { return Next.End } return Next.Line(t) }
+fn rec(t: []u8) -> Rec { return Rec { text: t, n: 1 } }
+fn grown(xs: mut Buffer(u8)) -> Next { buffer_grow(mut xs, 1000) catch print("full") return Next.Line("a") }
+fn growr(xs: mut Buffer(u8)) -> Rec { buffer_grow(mut xs, 1000) catch print("full") return Rec { text: "a", n: 1 } }
+fn grows(xs: mut Buffer(u8)) -> []u8 { buffer_grow(mut xs, 1000) catch print("full") return "a" }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    mut ys = try buffer_fill(2, 'b')
+    print(next(view(xs)) == next(view(xs)), next(view(xs)) != next("aaa"))
+    print(next(view(xs)) == grown(mut ys), rec(view(ys)) == rec("bb"))
+    print(next("a") == grown(mut xs), rec("a") == growr(mut xs))
+    print(grown(mut xs) == next(view(xs)), grown(mut xs) == next("a"))
+    print(option.Option([]u8).Some(view(ys)) == option.Option([]u8).Some(grows(mut xs)))
+    print(xs.len, ys.len)
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }
