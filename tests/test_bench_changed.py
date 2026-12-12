@@ -212,33 +212,70 @@ class CompilerThroughputTests(unittest.TestCase):
                 self.assertEqual(bench_changed.accepted_increase('base', directory), (1.0, ['1% a reason']))
 
     def test_probe_counts_each_mode_per_source_line(self):
-        class Profile:
-            @staticmethod
-            def count(program, args=(), cwd=None, **_):
-                return {'status': 0, 'instructions': 1000}
-
-        def run(profile, tree, work, mode, source, counted):
-            return 1000 if counted else '4'
+        def run(count, tree, work, mode, source):
+            return 1000 if count else '4'
 
         with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(bench_changed, 'native_availability', lambda: (True, '')), \
-                mock.patch.dict(sys.modules, {'native_instruction_profile': Profile}), \
                 mock.patch.object(bench_changed, '_throughput_run', run):
             tree = Path(directory) / 'tree'
             tree.mkdir()
             (tree / 'one.crk').write_text('x')
             with mock.patch.object(bench_changed, 'CACHE', Path(directory) / 'cache'):
                 _, found = bench_changed.probe_compiler_throughput(
-                    tree, tree, (('one', 'one.crk'), ('gone', 'gone.crk')), ('check', 'emit-c'))
-        self.assertEqual(found, {'one source lines': 4, 'one check compiler instructions': 1000,
+                    tree, tree, (('one', 'one.crk'), ('gone', 'gone.crk')), ('check', 'emit-c'),
+                    counter=('test counter', lambda argv, cwd: 0))
+        self.assertEqual(found, {'compiler counter': 'test counter', 'one source lines': 4,
+                                 'one check compiler instructions': 1000,
                                  'one check compiler instructions/line': 250.0,
                                  'one emit-c compiler instructions': 1000,
                                  'one emit-c compiler instructions/line': 250.0})
 
-    def test_unavailable_counter_skips_the_suite(self):
-        with mock.patch.object(bench_changed, 'native_availability', lambda: (False, 'perf refused')):
-            self.assertEqual(bench_changed.probe_compiler_throughput(Path('.'), Path('.'))[1],
-                             {'compiler counts': 'unavailable: perf refused'})
+    RECORDED_VALGRIND_LOG = (
+        "==4242== Cachegrind, a high-precision tracing profiler\n"
+        "==4242== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info\n"
+        "==4242== Command: /usr/bin/python3 crank.py check examples/numeric.crk\n"
+        "==4242== \n"
+        "==4242== \n"
+        "==4242== I   refs:      1,839,552,914\n")
+
+    def test_valgrind_log_is_parsed_and_a_log_without_the_count_is_refused(self):
+        self.assertEqual(bench_changed.parse_cachegrind(self.RECORDED_VALGRIND_LOG), 1839552914)
+        with self.assertRaises(RuntimeError):
+            bench_changed.parse_cachegrind('==1== Command: python\n')
+
+    def test_valgrind_is_run_without_cache_simulation(self):
+        seen = []
+
+        def fake_run(argv, **kwargs):
+            seen.append(argv)
+            log = next(part for part in argv if part.startswith('--log-file=')).split('=', 1)[1]
+            Path(log).write_text(self.RECORDED_VALGRIND_LOG)
+            return mock.Mock(returncode=0, stderr=b'')
+
+        with mock.patch.object(bench_changed.subprocess, 'run', fake_run):
+            self.assertEqual(bench_changed._count_valgrind(['python', 'x.py'], '.'), 1839552914)
+        self.assertEqual(seen[0][:3], ['valgrind', '--tool=cachegrind', '--cache-sim=no'])
+        self.assertEqual(seen[0][-2:], ['python', 'x.py'])
+
+    def test_counter_is_perf_then_valgrind_and_no_counter_fails(self):
+        def choose(perf, valgrind):
+            with mock.patch.dict(bench_changed._COUNTER, clear=True), \
+                    mock.patch.object(bench_changed, 'native_availability', lambda: perf[:2]), \
+                    mock.patch.object(bench_changed, '_count_perf', lambda argv, cwd: perf[2]), \
+                    mock.patch.object(bench_changed.shutil, 'which', lambda name: valgrind):
+                return bench_changed.choose_counter('auto')[0]
+
+        self.assertEqual(choose((True, '', 5), None), 'perf_event_open')
+        self.assertTrue(choose((False, 'denied', 0), '/usr/bin/valgrind').startswith('valgrind'))
+        self.assertTrue(choose((True, '', 0), '/usr/bin/valgrind').startswith('valgrind'))   # a PMU that reads zero
+        for perf in ((False, 'denied', 0), (True, '', 0)):
+            with self.assertRaises(SystemExit) as caught:
+                choose(perf, None)
+            self.assertIn('no instruction counter works', str(caught.exception))
+
+    def test_valgrind_counts_only_the_imports_source(self):
+        labels = [label for label, _ in bench_changed.THROUGHPUT_SOURCES if label in bench_changed.VALGRIND_LABELS]
+        self.assertEqual(labels, ['imports'])
 
 
 if __name__ == '__main__':

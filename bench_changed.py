@@ -73,6 +73,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -588,8 +589,74 @@ else:
 '''
 
 
-def _throughput_run(profile, tree, work, mode, source, counted):
-    """One compiler process under the fixed environment: its stdout, or its counted instructions."""
+def parse_cachegrind(text):
+    """Executed instructions from a Valgrind log: the "I refs" line cachegrind prints without cache simulation."""
+    found = re.search(r'I\s+refs:\s+([\d,]+)', text)
+    if not found:
+        raise RuntimeError('no "I refs" line in the Valgrind log:\n' + text[-1500:])
+    return int(found.group(1).replace(',', ''))
+
+
+def _count_valgrind(argv, cwd):
+    with tempfile.TemporaryDirectory(prefix='valgrind-') as scratch:
+        log = Path(scratch) / 'log'
+        run = subprocess.run(['valgrind', '--tool=cachegrind', '--cache-sim=no', '--trace-children=no',
+                              f'--cachegrind-out-file={scratch}/cachegrind.out', f'--log-file={log}', *argv],
+                             cwd=cwd, capture_output=True, timeout=1800)
+        text = log.read_text() if log.exists() else ''
+    if run.returncode:
+        raise RuntimeError(f'valgrind run failed ({run.returncode}): {text[-1500:]}{run.stderr.decode(errors="replace")[-500:]}')
+    return parse_cachegrind(text)
+
+
+def _count_perf(argv, cwd):
+    sys.path.insert(0, str(ROOT))
+    try:
+        import native_instruction_profile as profile
+    finally:
+        sys.path.pop(0)
+    found = profile.count(argv[0], args=argv[1:], cwd=cwd)
+    if found['status']:
+        raise RuntimeError(f'counted run failed ({found["status"]}): {argv}')
+    return found['instructions']
+
+
+_COUNTER = {}
+COUNTER_REQUEST = 'auto'   # set from --counter
+
+
+def choose_counter(requested=None):
+    """(name, count(argv, cwd)): perf_event_open when it counts, else Valgrind, else the run fails.
+
+    Chosen once per process, so base and candidate always use the same counter.
+    A kernel that opens the counter but reads zero (a VM without a PMU) is refused.
+    """
+    requested = requested or COUNTER_REQUEST
+    if requested in _COUNTER:
+        return _COUNTER[requested]
+    reasons = []
+    if requested in ('auto', 'perf'):
+        ok, reason = native_availability()
+        if ok:
+            try:
+                if _count_perf([sys.executable, '-c', 'pass'], None) > 0:
+                    _COUNTER[requested] = ('perf_event_open', _count_perf)
+                    return _COUNTER[requested]
+                reasons.append('perf_event_open counted 0 instructions')
+            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                reasons.append(f'perf_event_open: {error}')
+        else:
+            reasons.append(f'perf_event_open: {reason}')
+    if requested in ('auto', 'valgrind'):
+        if shutil.which('valgrind'):
+            _COUNTER[requested] = ('valgrind cachegrind (no cache simulation)', _count_valgrind)
+            return _COUNTER[requested]
+        reasons.append('valgrind is not installed')
+    raise SystemExit('compiler-throughput: no instruction counter works (' + '; '.join(reasons) + ')')
+
+
+def _throughput_run(count, tree, work, mode, source):
+    """One compiler process under the fixed environment: its stdout, or with COUNT its executed instructions."""
     saved = {name: os.environ.get(name) for name in (*THROUGHPUT_ENV, 'PYTHONPYCACHEPREFIX')}
     for name, value in {**THROUGHPUT_ENV, 'PYTHONPYCACHEPREFIX': str(work / 'pyc')}.items():
         if value is None:
@@ -602,18 +669,14 @@ def _throughput_run(profile, tree, work, mode, source, counted):
         else:
             command = [work / 'throughput_helper.py', tree, mode, _source(tree, source), work / 'throughput-out']
         command = [str(part) for part in command]
-        if not counted:
+        if count is None:
             return _run([sys.executable, *command], tree).stdout
         # Address-space randomization changes which object hashes collide, which
         # moves the count by up to 0.5%; without it the count repeats to 1e-6.
         setarch = shutil.which('setarch')
-        if setarch and subprocess.run([setarch, platform.machine(), '-R', 'true']).returncode == 0:
-            found = profile.count(setarch, args=[platform.machine(), '-R', sys.executable, *command], cwd=tree)
-        else:
-            found = profile.count(sys.executable, args=command, cwd=tree)
-        if found['status']:
-            raise RuntimeError(f'{mode} {source} failed ({found["status"]}) in {tree}')
-        return found['instructions']
+        prefix = [setarch, platform.machine(), '-R'] if setarch and subprocess.run(
+            [setarch, platform.machine(), '-R', 'true']).returncode == 0 else []
+        return count([*prefix, sys.executable, *command], tree)
     finally:
         for name, value in saved.items():
             if value is None:
@@ -622,17 +685,17 @@ def _throughput_run(profile, tree, work, mode, source, counted):
                 os.environ[name] = value
 
 
-def probe_compiler_throughput(tree, work, sources=THROUGHPUT_SOURCES, modes=THROUGHPUT_MODES):
-    """Instructions per source line of the Python compiler; an unavailable counter skips the suite."""
-    ok, reason = native_availability()
-    if not ok:
-        print(f'compiler counts unavailable: {reason}', flush=True)
-        return {}, {'compiler counts': f'unavailable: {reason}'}
-    sys.path.insert(0, str(ROOT))
-    try:
-        import native_instruction_profile as profile
-    finally:
-        sys.path.pop(0)
+# Valgrind runs the compiler about 30 to 50 times slower than the processor, so
+# it counts one source (all three modes) to keep the job short.
+VALGRIND_LABELS = ('imports',)
+
+
+def probe_compiler_throughput(tree, work, sources=None, modes=THROUGHPUT_MODES, counter=None):
+    """Instructions per source line of the Python compiler, with the counter named in the evidence."""
+    name, count = counter or choose_counter()
+    if sources is None:
+        sources = [item for item in THROUGHPUT_SOURCES if name.startswith('perf') or item[0] in VALGRIND_LABELS]
+    print(f'compiler counter: {name}', flush=True)
     # Both arms run from one path: the count moves by up to 0.5% with the length
     # and spelling of the directory (string hashes decide dict and set layouts).
     probe = CACHE / 'compiler-probe'
@@ -642,15 +705,15 @@ def probe_compiler_throughput(tree, work, sources=THROUGHPUT_SOURCES, modes=THRO
         '.git', '.worktrees', 'outputs', '__pycache__', 'node_modules', '.pytest_cache', 'docs', 'selfhost'))
     tree, work = probe / 'tree', probe
     (work / 'throughput_helper.py').write_text(THROUGHPUT_HELPER)
-    found = {}
+    found = {'compiler counter': name}
     for label, source in sources:
         if not (Path(tree) / _source(tree, source)).exists():
             continue
-        lines = int(_throughput_run(profile, tree, work, 'lines', source, False))
+        lines = int(_throughput_run(None, tree, work, 'lines', source))
         found[f'{label} source lines'] = lines
         for mode in modes:
-            _throughput_run(profile, tree, work, mode, source, False)   # warm the byte-code cache
-            instructions = _throughput_run(profile, tree, work, mode, source, True)
+            _throughput_run(None, tree, work, mode, source)   # warm the byte-code cache
+            instructions = _throughput_run(count, tree, work, mode, source)
             found[f'{label} {mode} compiler instructions'] = instructions
             found[f'{label} {mode} compiler instructions/line'] = round(instructions / lines, 1)
     return {}, found
@@ -856,6 +919,9 @@ def main(argv=None):
     parser.add_argument('--max-compiler-increase', type=float, metavar='PCT',
                         help='fail when compiler instructions per source line rise by more than PCT percent '
                              f'(plus the percent the change adds to {ACCEPTED})')
+    parser.add_argument('--counter', choices=('auto', 'perf', 'valgrind'), default='auto',
+                        help='instruction counter of the compiler-throughput suite: perf_event_open, '
+                             'Valgrind, or auto (perf when it counts, else Valgrind, else fail)')
     parser.add_argument('--spread', type=int, metavar='N',
                         help='run the compiler-throughput probe N times on the candidate tree, print the spread and exit')
     parser.add_argument('--cached-base', action='store_true',
@@ -880,6 +946,10 @@ def main(argv=None):
         for name in SUITES:
             print(f"  {'*' if name in names else ' '} {name:<13} {SUITES[name].about}")
         return 0
+    global COUNTER_REQUEST
+    COUNTER_REQUEST = args.counter
+    if args.spread or 'compiler-throughput' in names:
+        choose_counter()   # fail before any work when no counter works
     base_tree = export(base_commit)
     cand_tree = export(candidate_commit) if candidate_commit else candidate_dir
     if args.spread:
