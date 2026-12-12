@@ -19,4 +19,4 @@ try {
       : spec.return === 'u32' ? result >>> 0 : result;
     console.log(String(value));
   }
-} catch(e) { console.error(`Wasm execution failed: ${e.message}`); process.exitCode = 1; }
+} catch(e) { console.error(e.trapReport ?? `Wasm execution failed: ${e.message}`); process.exitCode = 1; }

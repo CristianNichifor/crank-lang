@@ -1,0 +1,22 @@
+// expect: R004
+error A { X, Y }
+error B { First, include A }
+
+fn f(n: i32) -> A!i32 {
+    if n == 0 { return fail(A.Y()) }
+    return n
+}
+
+fn g(n: i32) -> B!i32 { return try f(n) }
+
+fn bridged(n: i32) -> !i32 { return try g(n) }
+
+fn main() {
+    let values = [3]i32 {7, 8, 9}
+    let name = bridged(0) catch |e| {
+        // The message is "A.Y", so this reads one past the end.
+        print(values[e.len])
+        return
+    }
+    print(name)
+}

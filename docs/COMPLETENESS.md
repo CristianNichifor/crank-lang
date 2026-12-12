@@ -28,7 +28,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | # | Criterion | Reason | Status |
 | --- | --- | --- | --- |
 | F1 | Typed errors (slice T1) merged; `core:fs` and `core:io` return error enums | Fixes the error table before more library signatures (DESIGN-ORDER row 11) | partial: slice T1 (#145). A caught error cannot be bound or matched yet, and `core:fs`/`core:io` still return string errors; wave 2 W1, W2, W7 |
-| F2 | `core:option` `Option(T)`, used by map lookups | One optional shape instead of one per library (STDLIB-DESIGN X-2) | decided only (STDLIB-DESIGN X-2, no written design); generic enums work today, so it is a library type plus shorter patterns; wave 2 W3 |
+| F2 | `core:option` `Option(T)`, used by map lookups | One optional shape instead of one per library (STDLIB-DESIGN X-2) | done in wave 2 W3: `core:option`, `map.find`, and arms that omit type arguments; `Option(ref T)` is open |
 | F3 | Enum variants with named fields, and destructuring in match arms | AST and diagnostic payloads for a compiler | designed: LANGUAGE-GAPS 4.3 (G3); wave 2 W4 |
 | F4 | Labelled `break`/`continue`; call-site inference of comptime arguments | Parser and checker loops; generic calls without repeated type arguments | **met**: labels #146, inference #148 |
 | F5 | `Drop` and `MustConsume`; a token whose close can fail can be closed | Phase 2 exit rule (LANGUAGE-GAPS section 8) | partial: `Drop`, `MustConsume` #150; `core.fs` `File` uses neither, so an unclosed file compiles and leaks its handle; wave 2 W6 |
@@ -216,7 +216,7 @@ reviewed one at a time, in the order listed.
 | W1 bind errors (T3) | `catch \|e\|` for `E!T` (enum value) and `!T` (`str`); `error_message`, `error_name`; E314 | the probe passes on four backends; existing Direct Wasm output byte-identical | yes | M | none |
 | W2 compose errors (T4 and the T6 bridge) | `include`; `try` of `E!U` in a `!T` function with W311 | same-type `try` count unchanged; failure path adds one add | yes | M | W1 |
 | W3 `Option(T)` | `core:option`; arms may omit type arguments when the scrutinee type is known; `map.find` for copyable values; `map.set` drops the old owning value | word-count and group-by counts do not rise | yes | M | none |
-| W4 named-field variants (G3) | declaration, construction, destructuring in arms; E710-E712 | layout JSON identical to the single-record form | yes | M | none |
+| W4 named-field variants (G3) | declaration, construction, destructuring in arms; E752-E754 | layout JSON identical to the single-record form | yes | M | none |
 | W5 traps | debug builds print code and `.crk` line on native and Wasm; R011 on four backends; interpreter depth limit raised to agree with the compiled backends; redo `feat/debug-lines` (conflicts in `backend.py`) | every `tests/trap` fixture reports the same code on four backends; release builds unchanged in size and count | no | M | none |
 | W6 paths and directories | `core:path`, `DirCap`, `FileCap`, `entries`, `open_read` beneath a directory; an unclosed `File` is an error | escape attempts (`..`, absolute, symlink, NUL) fail on every backend with file support | small: let `MustConsume` accept host tokens (E334 today) | L, two PRs | none |
 | W7 typed library | `fs.Error`, `io.Error`; new `core:parse` for integers and bool | program output byte-identical | no | M | W2, W6 |

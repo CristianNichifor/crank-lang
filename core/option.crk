@@ -1,0 +1,20 @@
+module core.option
+
+// One shared optional value. Match it with Option.None and Option.Some(v); the
+// arms take the type argument from the matched value.
+export enum Option(comptime T: Type) { None, Some(T) }
+
+export fn is_some(comptime T: Type, value: ref Option(T)) -> bool {
+    match borrow value {
+        Option.None { return false }
+        Option.Some(_) { return true }
+    }
+}
+
+// The payload, or fallback when there is none. The one not returned is dropped.
+export fn unwrap_or(comptime T: Type, value: Option(T), fallback: T) -> T {
+    match move value {
+        Option.None { return move fallback }
+        Option.Some(inner) { return move inner }
+    }
+}

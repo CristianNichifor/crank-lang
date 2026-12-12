@@ -191,6 +191,29 @@ export function decodeOutput(bytes) {
   return '\uFEFF'.repeat(start / 3) + utf8.decode(bytes.subarray(start));
 }
 
+// What a trap reports (HOST-ABI.md, "Trap reports"). A debug module leaves the
+// line for a failed check in its memory; running out of engine stack has no
+// check, so its engine error becomes the trap R011. Other errors pass through.
+function reportedTrap(error, exports) {
+  if (error instanceof WebAssembly.RuntimeError) {
+    let report = '';
+    try {
+      const start = exports.trap_report?.() >>> 0;
+      if (start) {
+        const bytes = new Uint8Array(exports.memory.buffer, start);
+        report = utf8.decode(bytes.slice(0, bytes.indexOf(0))).trimEnd();
+      }
+    } catch { /* keep the engine's own error */ }
+    if (report) error.message = error.trapReport = report;
+    return error;
+  }
+  // V8 and JavaScriptCore throw a RangeError, SpiderMonkey an InternalError.
+  if (!/call stack size exceeded|too much recursion/i.test(error?.message)) return error;
+  const trap = new WebAssembly.RuntimeError('error[R011]: Stack overflow', {cause: error});
+  trap.trapReport = trap.message;
+  return trap;
+}
+
 export async function instantiate(bytes, write = text => console.log(text), io = {}) {
   let memory;
   const view = (ptr, len) => new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
@@ -271,6 +294,7 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       if (active) throw new WebAssembly.RuntimeError('Reentrant Wasm invocation');
       active = true;
       try { return value(...args); }
+      catch (error) { throw reportedTrap(error, instance.exports); }
       finally { active = false; }
     };
   }

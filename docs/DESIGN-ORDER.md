@@ -159,11 +159,12 @@ overlap. A design takes new codes only from its own range.
 | E370-E379, W370-W379 | unsafe model (`docs/unsafe-model-design`) | E370-E378, W370 | new |
 | E380-E389, W380-W389 | numerics (`docs/numerics-design`) | E380-E388, W380 | new |
 | E390-E399 | iteration | none yet | reserved |
-| E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E712, E715-E719, W700 | new; E713 and E714 are stored views (D2, `feat/stored-views`) |
+| E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E711, E715-E719, W700 | new; E710 and E711 are function values (SPEC.md); E713 and E714 are stored views (D2, `feat/stored-views`) |
 | E713-E714 | stored views (D2, `feat/stored-views`) | E713, E714 | new; with E245 |
 | E720-E739 | kernel suitability (`docs/kernel-suitability`) | E720-E730 | new |
 | E740-E749 | resource profiles | E740 | new; E740 is a `base:` module reaching a hosted intrinsic |
 | E750-E751 | trap handler (`docs/language-gaps` 4.6) | E750, E751 | new; moved from E713-E714 |
+| E752-E754 | field patterns (`docs/language-gaps` 4.3) | E752-E754 | new; E752 unknown or missing field, E753 field bound twice, E754 fields taken out of a borrowed value |
 | E760-E769 | atomics (`docs/atomics-design`) | E760-E768 | new |
 | E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E800, E802, E805-E818 | E801, E803 and E804 released to the free pool; E806-E808 take the `crank fix` warnings from E297-E299; E818 warns on a `.uni` source during the `.crk` grace period |
 | E900-E909 | self-hosted compiler limits | E900 | none |
@@ -265,6 +266,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E403 | operation not exportable from a distinct type, or listed twice |
 | E404 | operator, indexing, iteration or `match` on a distinct type |
 | E405 | builtin applied to a value of a distinct type |
+| E717 | expected trap of a `test` is missing or is not a code every backend reports |
 | P001 | freestanding profile violation in a reachable function |
 | R001 | interpreter resource limit exceeded: steps, call depth or output (64 KiB) |
 | R002 | integer overflow, or non-finite float converted to an integer |

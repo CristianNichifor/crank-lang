@@ -1,4 +1,4 @@
-"""Native debug builds name the trap code and source line; release text is unchanged."""
+"""Debug builds name the trap code and source line on every backend; release text is unchanged."""
 from pathlib import Path
 import re
 import shutil
@@ -12,9 +12,11 @@ sys.path.insert(0, str(ROOT))
 
 from backend import build
 from conformance import checked, command
+from direct_wasm import build as build_direct
 from frontend import Fault
 from runtime import CALL_DEPTH, Interpreter
 
+WASM_CALL = ["node", ROOT / "wasm-call.mjs"]
 REPORT = re.compile(r"^(.*:\d+:\d+): error\[(R\d+)\]: (.*)$", re.M)
 
 RECURSION = """fn down(n: i32) -> i32 {
@@ -72,13 +74,119 @@ class TrapReportTests(unittest.TestCase):
         token = raised.exception.diagnostic.token
         return f"{token.file}:{token.line}:{token.col}", raised.exception.diagnostic.code
 
+    def wasm_modules(self, source, **options):
+        """(backend, directory) of a debug build on each Wasm backend."""
+        clang, direct = (self.directory / Path(source).stem / name for name in ("clang", "direct"))
+        build(checked(source), clang, target="wasm", **options)
+        build_direct(checked(source), direct, trap_reports=True, **options)
+        return [("clang", clang), ("direct", direct)]
+
     def test_every_trap_fixture_reports_the_interpreter_site(self):
         for source in sorted((ROOT / "tests" / "trap").glob("*.crk")):
-            with self.subTest(source=source.name):
+            expected = [self.interpreted(source)]
+            with self.subTest(source=source.name, backend="native"):
                 run = command([self.build(source) / "program"])
                 self.assertLess(run.returncode, 0)
                 reports = REPORT.findall(run.stderr.decode())
-                self.assertEqual([report[:2] for report in reports], [self.interpreted(source)], run.stderr)
+                self.assertEqual([report[:2] for report in reports], expected, run.stderr)
+            if not shutil.which("node"): continue
+            for backend, directory in self.wasm_modules(source):
+                with self.subTest(source=source.name, backend=backend):
+                    run = command([*WASM_CALL, directory, "__run"])
+                    self.assertEqual(run.returncode, 1)
+                    reports = REPORT.findall(run.stderr.decode())
+                    self.assertEqual([report[:2] for report in reports], expected, run.stderr)
+                    self.assertNotIn(b"unreachable", run.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_wasm_stack_overflow_is_r011(self):
+        source = self.directory / "deep.crk"
+        source.write_text(RECURSION.replace("DEPTH", "100000000"))
+        for backend, directory in self.wasm_modules(source):
+            with self.subTest(backend=backend):
+                run = command([*WASM_CALL, directory, "__run"])
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (1, b"start\n", b"error[R011]: Stack overflow\n"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_engine_stack_exhaustion_is_r011(self):
+        # No frame in linear memory: only the engine's own stack can run out.
+        from wasm_binary import Module, call
+        module = Module()
+        index = module.declare_function((), None, export="uni_run")
+        module.define_function(index, (), call(index))
+        (self.directory / "module.wasm").write_bytes(module.encode())
+        (self.directory / "module.json").write_text(
+            '{"__run": {"symbol": "uni_run", "params": [], "return": "i32"}}')
+        run = command([*WASM_CALL, self.directory, "__run"])
+        self.assertEqual((run.returncode, run.stderr), (1, b"error[R011]: Stack overflow\n"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_reports_are_taken_once_and_need_no_import(self):
+        source = self.directory / "twice.crk"
+        source.write_text("export fn trap_report() -> i32 { return 3 }\n"
+                          "export fn at(i: i32) -> i32 {\n    let values = [2]i32 { 7, 8 }\n    return values[i]\n}\n"
+                          "export fn half(n: i32) -> i32 { return 8 / n }\n")
+        script = """
+import {readFile} from 'node:fs/promises';
+const {instantiate} = await import(process.argv[1]);
+const bytes = await readFile(process.argv[2]);
+const plain = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+const {exports} = await instantiate(bytes);
+const lines = [];
+for (const [name, value] of [['uni_at', 5], ['uni_half', 0]])
+  try { exports[name](value); } catch (error) { lines.push(error.message, error instanceof WebAssembly.RuntimeError); }
+console.log(JSON.stringify([lines, exports.uni_trap_report(), exports.uni_at(1), exports.trap_report(), plain.uni_at(0)]));
+"""
+        import json
+        for backend, directory in self.wasm_modules(source):
+            with self.subTest(backend=backend):
+                run = command(["node", "--input-type=module", "-e", script,
+                               (ROOT / "wasm-runtime.mjs").as_uri(), directory / "module.wasm"])
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(run.stdout), [
+                    [f"{source}:4:18: error[R004]: Index is outside its bounds", True,
+                     f"{source}:6:42: error[R005]: Division by zero", True], 3, 8, 0, 7])
+
+    def test_wasi_modules_write_the_report_to_stderr(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from check_wasi import wasi_command
+        source = ROOT / "tests" / "trap" / "zero-division.crk"
+        place, code = self.interpreted(source)
+        for backend, directory in self.wasm_modules(source, wasi=True):
+            with self.subTest(backend=backend):
+                run = command(wasi_command(directory / "module.wasm"))
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(f"{place}: error[{code}]: Division by zero\n", run.stderr.decode())
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_run_and_test_commands_show_the_report(self):
+        source = self.directory / "commands.crk"
+        source.write_text('fn main() {\n    assert(1 > 2)\n}\n\ntest "fails" {\n    assert_eq(1, 2)\n}\n')
+        for backend in ("wasm", "direct-wasm"):
+            with self.subTest(backend=backend):
+                crank = [sys.executable, ROOT / "crank"]
+                run = command([*crank, "run", "--backend", backend, source])
+                self.assertIn(f"{source}:2:11: error[R010]: Assertion failed", run.stderr.decode())
+                run = command([*crank, "test", "--backend", backend, source])
+                self.assertEqual(run.returncode, 1)
+                self.assertIn(f"{source}:6:14: error[R010]: Assertion failed", run.stderr.decode())
+                self.assertNotIn(b"unreachable", run.stderr)
+
+    def test_release_and_freestanding_wasm_have_no_report(self):
+        source = self.directory / "quiet.crk"
+        source.write_text("export fn half(n: i32) -> i32 { return 8 / n }\n")
+        output = self.directory / "quiet"
+        for options in ({"optimize": True}, {"profile": "freestanding"}):
+            with self.subTest(backend="clang", **options):
+                build(checked(source), output, target="wasm", **options)
+                self.assertNotIn(b"trap_report", (output / "module.wasm").read_bytes())
+        for options in ({}, {"profile": "freestanding", "trap_reports": True}):
+            with self.subTest(backend="direct", **options):
+                build_direct(checked(source), output, **options)
+                binary = (output / "module.wasm").read_bytes()
+                self.assertNotIn(b"trap_report", binary)
+                self.assertNotIn(b"quiet.crk", binary)
 
     def test_output_before_the_trap_comes_out(self):
         output = self.program("fn main() {\n    let values = [3]i32 { 1, 2, 3 }\n    print(\"before\")\n"

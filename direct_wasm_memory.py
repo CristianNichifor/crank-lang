@@ -112,8 +112,8 @@ def enum_payload(layout, tag):
     return layout.offset("error" if any(f.name == "error" for f in layout.fields) else "failed")
 
 
-def trap_if(condition):
-    return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+def trap_if(condition, trap=OP["unreachable"]):
+    return condition + OP["if"] + BLOCK_VOID + trap + OP["end"]
 
 
 RAW_POINTER_ATTRS = frozenset(("raw_source", "raw_read", "raw_write", "raw_offset"))
@@ -716,6 +716,26 @@ class MemoryEmitter(FunctionEmitter):
             return const(node.attrs["tag"], "i32")
         return self.expr(node) + load(Ty("u32"))
 
+    def included_code(self, node, code):
+        """The propagated code: the operand's, plus the offset of its block in an including enum."""
+        offset = node.attrs.get("error_offset")
+        return code + const(offset, "i32") + OP["i32.add"] if offset else code
+
+    def propagate_message(self, node, code):
+        """Return from a !T function with the message of a typed error's code (W311)."""
+        from error_handlers import Node, bridge_call
+        caught = node.children[1].children[1]
+        part, tag = self.capture(code, Ty("u32"))
+        slot = self.slot(caught.attrs["resolved"])
+        part += slot + local_get(tag) + store(Ty("u32"))
+        self.env["@failure"] = slot
+        message = self.expr(bridge_call(node, Node("name", node.token, "@failure", attrs=caught.attrs)))
+        if self.ires:
+            text, publish = self.ires_message(message)
+            return part + text + self.ires_finish(publish, const(1, "i32"))
+        return (part + self.write_returned_error(self.fn.attrs["return"], message)
+                + self.emit_unwind(0) + self.epilogue() + OP["return"])
+
     def code_value(self, ty, code):
         result = self.slot(ty)
         return self.write_code(result, ty, code) + result
@@ -849,6 +869,18 @@ class MemoryEmitter(FunctionEmitter):
 
     BYTE_SEQUENCES = {"array", "slice", "buffer"}
 
+    def range_trap(self, node):
+        return self.backend.trap(node, "R004", "Range is outside its backing storage")
+
+    def index_trap(self, node):
+        return self.backend.trap(node, "R004", "Index is outside its bounds")
+
+    def payload_trap(self, node):
+        return self.backend.trap(node, "R006", "Invalid enum payload access")
+
+    def null_trap(self, node):
+        return self.backend.trap(node, "R030", "Access through a pointer with no allocation")
+
     def byte_view(self, node):
         """(code, data, length): a u8 sequence operand as pointer and length.
 
@@ -867,9 +899,10 @@ class MemoryEmitter(FunctionEmitter):
             code, base = self.capture(base_code, Ty("u32"))
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
             part, last = self.capture(self.index_value(end), Ty("i64")); code += part
-            code += trap_if(local_get(first) + const(0, "i64") + OP["i64.lt_s"])
-            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_s"])
-            code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"])
+            failed = self.range_trap(node)
+            code += trap_if(local_get(first) + const(0, "i64") + OP["i64.lt_s"], failed)
+            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_s"], failed)
+            code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"], failed)
             part, data = self.capture(self.element(local_get(base), source_type, local_get(first)), Ty("u32"))
             code += part
             part, length = self.capture(local_get(last) + local_get(first) + OP["i64.sub"], Ty("usize"))
@@ -1014,17 +1047,18 @@ class MemoryEmitter(FunctionEmitter):
         if size >= 1 << 32:
             self.backend.fail(self.fn, "aligned function frame exceeds wasm32 address space")
         prologue = global_get(self.backend.stack_global) + local_tee(self.saved_sp)
+        overflow = self.backend.trap(None, "R011", "Stack overflow")
         if size <= STACK_TOP - STACK_BOTTOM:
             # Every writer of the stack pointer keeps it in
             # [STACK_BOTTOM, STACK_TOP]: entries reset it to STACK_TOP, a frame
             # is only taken after this guard, and epilogues restore the value
             # read here. So one comparison against a constant that cannot wrap
             # decides the overflow trap.
-            prologue += trap_if(const(STACK_BOTTOM + size, "i32") + OP["i32.lt_u"])
+            prologue += trap_if(const(STACK_BOTTOM + size, "i32") + OP["i32.lt_u"], overflow)
         else:
-            prologue += trap_if(const(STACK_BOTTOM, "i32") + OP["i32.lt_u"])
+            prologue += trap_if(const(STACK_BOTTOM, "i32") + OP["i32.lt_u"], overflow)
             prologue += trap_if(local_get(self.saved_sp) + const(STACK_BOTTOM, "i32")
-                                + OP["i32.sub"] + const(size, "i32") + OP["i32.lt_u"])
+                                + OP["i32.sub"] + const(size, "i32") + OP["i32.lt_u"], overflow)
         prologue += local_get(self.saved_sp) + const(size, "i32") + OP["i32.sub"]
         if self.frame_used:
             # An unused frame only bounds recursion, so nothing reads its base.
@@ -1321,7 +1355,7 @@ class MemoryEmitter(FunctionEmitter):
                 return add_offset(self.place(source), self.layout(source_type).offset("payload", f"v_{tag}"))
             code, base = self.tee(self.place(source), source_type)
             address = local_get(base)
-            code += trap_if(tag_is(self.backend.ir.records, source_type, tag) + OP["i32.eqz"])
+            code += trap_if(tag_is(self.backend.ir.records, source_type, tag) + OP["i32.eqz"], self.payload_trap(n))
             offset = self.layout(source_type).offset("payload", f"v_{tag}")
             return code + add_offset(address, offset)
         if n.kind == "index":
@@ -1342,7 +1376,7 @@ class MemoryEmitter(FunctionEmitter):
                 return self.cached_element(fields, source_type, proven)
             if fields is not None:
                 code, idx = self.tee(self.index_value(index), Ty("i64"))
-                code += trap_if(local_get(fields[1]) + OP["i64.ge_u"])
+                code += trap_if(local_get(fields[1]) + OP["i64.ge_u"], self.index_trap(n))
                 if id(n) in self.__dict__.get("sure_indexes", ()):
                     # The check passed and the statement cannot write the
                     # index, so later reads need no second check.
@@ -1362,7 +1396,7 @@ class MemoryEmitter(FunctionEmitter):
             length = self.length(local_get(base), source_type)
             # A length never reaches 2**63, so the unsigned comparison also
             # rejects every negative index. The teed index is its left operand.
-            code += trap_if(length + OP["i64.ge_u"])
+            code += trap_if(length + OP["i64.ge_u"], self.index_trap(n))
             return code + self.element(local_get(base), source_type, local_get(idx))
         self.backend.fail(n, "expression has no addressable storage")
 
@@ -1454,7 +1488,7 @@ class MemoryEmitter(FunctionEmitter):
             ty = BOOL if n.kind == "binary" else attrs["resolved"]
             at = self.local(Ty("usize"))
             code = self.expr(n.children[0].children[1]) + local_set(at)
-            code += trap_if(local_get(at) + OP["i64.eqz"])
+            code += trap_if(local_get(at) + OP["i64.eqz"], self.null_trap(n))
             return code + self.read(local_get(at) + wrap, ty)
         if n.kind == "call" and "raw_write" in attrs:
             evaluated, checked = n.children[1].children
@@ -1464,7 +1498,7 @@ class MemoryEmitter(FunctionEmitter):
             at, value = self.local(Ty("usize")), self.local(ty)
             code = self.expr(checked.children[0].children[1]) + local_set(at)
             code += self.expr(value_node) + local_set(value)
-            code += trap_if(local_get(at) + OP["i64.eqz"])
+            code += trap_if(local_get(at) + OP["i64.eqz"], self.null_trap(n))
             return code + self.write(local_get(at) + wrap, local_get(value), ty)
         if n.kind == "cast" and attrs.get("raw_offset"):
             address_node, moved = n.children[0].children
@@ -1474,7 +1508,8 @@ class MemoryEmitter(FunctionEmitter):
             code = self.index_value(count_node) + local_set(count)
             code += self.expr(address_node) + local_set(at)
             code += trap_if(local_get(at) + OP["i64.eqz"] + local_get(count) + const(0, "i64")
-                            + OP["i64.ne"] + OP["i32.and"])
+                            + OP["i64.ne"] + OP["i32.and"],
+                            self.backend.trap(n, "R031", "Pointer offset is outside its allocation"))
             return (code + local_get(at) + local_get(count) + const(attrs["raw_offset"], "i64")
                     + OP["i64.mul"] + OP["i64.add"])
         return None
@@ -1641,7 +1676,7 @@ class MemoryEmitter(FunctionEmitter):
                 code, base = self.capture(self.base_place(source), source_type)
                 if not self.tag_known(n):
                     test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
-                    code += trap_if(test + OP["i32.eqz"])
+                    code += trap_if(test + OP["i32.eqz"], self.payload_trap(n))
                 offset = enum_payload(self.layout(source_type), n.attrs["tag"])
                 if n.attrs["tag"] == "error":
                     return code + self.write(destination, add_offset(local_get(base), offset), ty)
@@ -1747,21 +1782,27 @@ class MemoryEmitter(FunctionEmitter):
                 data, size = self.backend.failure_globals
                 target = self.fn.attrs["return"]
                 if internal:
-                    self.raw_call = source
+                    # An argument may hold another try, which takes its own raw call.
+                    outer, self.raw_call = self.raw_call, source
                     code = self.invoke(source)
-                    if self.raw_call is not None:
+                    if self.raw_call is source:
                         self.backend.fail(source, "internal result call was not lowered")
+                    self.raw_call = outer
                 if target.size is not None:
                     # Typed: the flag is the error code and no message travels.
                     # Typed results are never held (held_in_locals), so this is a call.
                     code, flag = self.capture(code, Ty("i32"))
                     code += local_get(flag) + OP["if"] + BLOCK_VOID
                     if self.ires:
-                        code += self.emit_unwind(0) + self.epilogue() + local_get(flag) + OP["return"]
+                        code += self.emit_unwind(0) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
                     else:
-                        code += self.write(local_get(0), self.code_value(target, local_get(flag)), target)
+                        code += self.write(local_get(0), self.code_value(target, self.included_code(n, local_get(flag))), target)
                         code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                     code += OP["end"]
+                    return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
+                if len(n.children) > 1:
+                    code, flag = self.capture(code, Ty("u32"))
+                    code += local_get(flag) + OP["if"] + BLOCK_VOID + self.propagate_message(n, local_get(flag)) + OP["end"]
                     return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
                 if internal:
                     code += OP["if"] + BLOCK_VOID
@@ -1817,13 +1858,17 @@ class MemoryEmitter(FunctionEmitter):
             code += OP["if"] + BLOCK_VOID
             target = self.fn.attrs["return"]
             if target.size is not None:
-                error = local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))
+                error = self.included_code(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed")))
                 if self.ires:
                     part, tag = self.capture(error, Ty("u32"))
                     code += part + self.ires_finish(b"", local_get(tag)) + OP["end"]
                 else:
                     code += self.write(local_get(0), self.code_value(target, error), target)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
+                return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
+                        + self.clear(local_get(original), source_type, source))
+            if len(n.children) > 1:
+                code += self.propagate_message(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))) + OP["end"]
                 return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
                         + self.clear(local_get(original), source_type, source))
             message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
@@ -1971,9 +2016,10 @@ class MemoryEmitter(FunctionEmitter):
             code, base = self.capture(self.borrow(source), source_type)
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
             part, last = self.capture(self.index_value(end), Ty("i64")); code += part
-            code += trap_if(local_get(first) + const(0, "i64") + OP["i64.lt_s"])
-            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_s"])
-            code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"])
+            failed = self.range_trap(n)
+            code += trap_if(local_get(first) + const(0, "i64") + OP["i64.lt_s"], failed)
+            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_s"], failed)
+            code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"], failed)
             result = self.slot(ty)
             code += result + self.element(local_get(base), source_type, local_get(first)) + memory_op("i32.store")
             code += (result + local_get(last) + local_get(first) + OP["i64.sub"]
@@ -1993,7 +2039,7 @@ class MemoryEmitter(FunctionEmitter):
             if k == "enum_is":
                 return code + test
             if not self.tag_known(n):
-                code += trap_if(test + OP["i32.eqz"])
+                code += trap_if(test + OP["i32.eqz"], self.payload_trap(n))
             payload = add_offset(local_get(base), self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"])))
             return code + self.read(payload, ty) + self.clear(local_get(base), source_type, source)
         if k == "binary" and n.value in {"==", "!="} and is_aggregate(n.children[0].attrs["resolved"]):
@@ -2216,7 +2262,8 @@ class MemoryEmitter(FunctionEmitter):
         code += part
         length = local_get(count)
         # Check the initialized prefix at full width before narrowing for addressing.
-        code += trap_if(position + length + OP["i64.ge_u"])
+        code += trap_if(position + length + OP["i64.ge_u"],
+                        self.backend.trap(n, "R004", "Index is outside its buffer"))
         part, slot = self.capture(self.element(buffer, buffer_ty, position), Ty("u32"))
         code += part
         slot = local_get(slot)
@@ -2579,7 +2626,7 @@ class MemoryEmitter(FunctionEmitter):
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)
-                return code + trap_if(OP["i32.eqz"])
+                return code + trap_if(OP["i32.eqz"], self.backend.trap(n, "R010", "Assertion failed"))
             return super().expr(n)
         fn = self.backend.ir.functions[name]
         params = [Parameter(p.attrs["type"], p.attrs["mutable"], p.attrs.get("readonly", False)) for p in fn.attrs["params"]]
@@ -2989,7 +3036,8 @@ class MemoryEmitter(FunctionEmitter):
                 source_type = source.attrs["resolved"]
                 code, base = self.capture(self.base_place(source), source_type)
                 if not self.tag_known(init):
-                    code += trap_if(local_get(base) + tag_is(self.backend.ir.records, source_type, init.attrs["tag"]) + OP["i32.eqz"])
+                    code += trap_if(local_get(base) + tag_is(self.backend.ir.records, source_type, init.attrs["tag"]) + OP["i32.eqz"],
+                                    self.payload_trap(init))
                 offset = enum_payload(self.layout(source_type), init.attrs["tag"])
                 part, pointer = self.capture(add_offset(local_get(base), offset), Ty("u32"))
                 self.env[n.value] = local_get(pointer)

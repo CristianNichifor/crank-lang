@@ -19,7 +19,7 @@ class DirectBoundsFactsTests(unittest.TestCase):
             run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', 'direct-wasm',
                                   str(source)], capture_output=True, timeout=120, cwd=tmp)
             self.assertTrue(run.stdout.startswith(EXPECTED), run.stdout + run.stderr)
-            self.assertIn(b'unreachable', run.stdout + run.stderr)
+            self.assertIn(b'error[R004]', run.stdout + run.stderr)
 
 
     def test_loop_condition_facts_end_with_the_loop(self):
@@ -44,7 +44,7 @@ fn main(host: Host) -> !i32 {
             run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', 'direct-wasm',
                                   str(source)], capture_output=True, timeout=120, cwd=tmp)
             self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn(b'unreachable', run.stdout + run.stderr)
+            self.assertIn(b'error[R004]', run.stdout + run.stderr)
 
 
     def test_loop_invariant_bounds_hold_only_for_unit_steps(self):

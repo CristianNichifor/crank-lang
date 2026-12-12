@@ -66,10 +66,10 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No optional type; each library invents one | No `Option` in SPEC.md; DESIGN-ORDER.md section 4 row 10 records three competing shapes | `docs/design-stdlib` (one `Option(T)`, stage 1) | E3 |
+| `Option(ref T)` is rejected | `core:option` gives one `Option(T)` for copyable and owning `T`, and `map.find` returns it; a borrowed payload is E130 | **NONE** | E3 |
 | No recursive or linked data in safe code | "Value-recursive record and enum layouts are rejected" (SPEC.md:65) | `docs/design-handles` (`Slab`/`Id`, `Pool`/`Handle`, `Box`); `feat/slab-ids`, `feat/slab-language` | X3 (binary-trees, ROADMAP.md:51-52) |
 | Views are stored only in records that borrow from named bindings; not in mutable bindings, buffers, enum or error payloads | Addressed in part by #122 (stored views slices 1-2) and #129: view fields borrowed from named slice or array bindings and pinned while the record lives (SPEC.md:118-121, docs/STORED-VIEWS.md), disjoint subslices of one root in one call, mut view records tied to one `mut []T` parameter, view fields in generic records, and `![]T` results rooted at a parameter (SPEC.md:180-182). Still rejected: mutable bindings (E170), stored slices in buffers, enum payloads and error payloads (SPEC.md:178, 479) | `docs/STORED-VIEWS.md`; `docs/design-handles` section 4; `feat/stored-views` | X3 for the remainder |
-| Enum variants carry at most one payload type | `variant = identifier ["(" type ")"]` (SPEC.md:19) | **NONE** (4.3) | X3 |
+| Enum variants with named fields | met: `Rect { w: i32, h: i32 }`, field patterns in arms (SPEC.md "Named fields", `tests/pass/variant-fields.crk`) | 4.3 rules 2-3 | X3 |
 | No tuples, no multiple return values | `type` production has no tuple form (SPEC.md:32-33) | **NONE** (4.3) | X3 |
 | Type aliases exist; no distinct (newtype) types | `type Name = Existing` is a transparent alias (#141 and earlier; SPEC.md "Constants and type aliases", E709; `tests/pass/const-alias.crk`). Distinct types are still records with one private field; `keypolicy` is the one nominal wrapper | aliases: 4.4 (met). Distinct types: `docs/DISTINCT-TYPES-DESIGN.md` (proposal) | aliases met; distinct types E3 (3.15) |
 | No narrow integers | `NUMBERS = {i32, i64, u8, u32, u64, usize, f32, f64}` (frontend.py:233): no `i8`, `i16`, `u16` | *in flight* (numerics) | X5 (C layouts need them) |
@@ -191,7 +191,8 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | `test "name" { }` blocks exist with `crank test --backend all` | SPEC.md:31; crank.py:203-209. #130 added test blocks to every `tests/pass` fixture and `crank` now reports `no tests: <file> declares no test blocks` instead of 0/0 (`crank.py:100-101`) | exists | not a gap |
-| No test selection, no expected-failure or expected-trap test, no per-test allocator or capability injection | none in crank.py:203-209 | **NONE** (4.8) | X3 |
+| Test selection and expected-trap tests exist | `crank test --filter TEXT` and `test "name" traps R004 { }` on four backends (SPEC.md "Tests"; E717; `run_tests.py`, `tests/test_test_runner.py`) | 4.8 rules 1-2 | met |
+| No per-test allocator with a leak check; the only capability a test receives is `(host: Host)` | SPEC.md "Host capability tokens" | 4.8 rules 3-4 | X3 |
 | No fuzzing or benchmarks for user code | `fuzz_differential.py` fuzzes the compiler, not user programs (fuzz_differential.py:1-9) | **NONE** (4.8) | R |
 | No coverage | none | **NONE** (4.8) | L |
 | Interpreter step budget is the only runaway guard | R001 (runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
@@ -309,7 +310,7 @@ Codes: E705 initialiser is not a constant expression; E706 constant
 evaluation overflows or divides by zero; E707 constant cycle; E708 owning or
 capability type in a constant; E709 reserved.
 
-### 4.3 Tuples and multi-payload variants (E710-E712)
+### 4.3 Tuples and multi-payload variants (E752-E754)
 
 1. No anonymous tuple type. A function that returns two values returns a
    named record; naming must be clear with no hidden intent, and `.0` hides
@@ -323,8 +324,8 @@ capability type in a constant; E709 reserved.
    (`let Point { x, y } = p`). Ownership follows the existing whole-value
    move rules field by field.
 
-Codes: E710 unknown or missing field in a destructuring pattern; E711 field
-bound twice; E712 destructuring would move out of a borrowed value.
+Codes: E752 unknown or missing field in a destructuring pattern; E753 field
+bound twice; E754 destructuring would move out of a borrowed value.
 
 ### 4.4 Type aliases and distinct types
 
@@ -497,7 +498,7 @@ per-module objects (docs/native-incremental.md:21-25).
 | Patterns (4.1) | lowered before execution to scoped bindings and branches, as matches are today (SPEC.md:557) | same IR; dense literal arms become a C `switch` | same C | `br_table` for dense arms, compare chain otherwise |
 | Constants (4.2) | folded in typed IR; aggregates become immutable values | scalars inline; aggregates `static const` | same C, data segment | scalars as `i32.const`/`i64.const`; aggregates in a passive-free data segment, read-only by construction |
 | Named-field variants, destructuring (4.3) | desugared to the existing single-record payload | unchanged layouts (SPEC.md:559) | unchanged | unchanged |
-| Trap location and R011 (4.6) | frame counter raises R011; location already known (runtime.py:225) | guard page plus `SIGSEGV` on an alternate stack mapped to R011; location table in a non-allocated section | engine stack exhaustion mapped by the host in `wasm-runtime.mjs`; custom section | same host mapping; custom section written by `wasm_binary.py` |
+| Trap location and R011 (4.6) | frame counter raises R011; location already known (runtime.py:225) | guard page plus `SIGSEGV` on an alternate stack mapped to R011; location table in a non-allocated section | debug builds met: the `trap_report` export and the host's R011 mapping (HOST-ABI.md "Trap reports"); release location table open | same; texts in a passive data segment |
 | File variants (4.7) | resolver only; interpreter takes the host target or `--target` | resolver only | resolver only | resolver only |
 | Tests with parameters (4.8) | runner constructs tokens | generated `main` per test binary; trap tests in a child process | one instance per trap test | same |
 | `deprecated` (4.9) | checker only | none | none | none |
@@ -551,7 +552,7 @@ existing benchmark set.
 | G0 | Registry to `docs/DIAGNOSTICS.md` plus the test in 4.9 rule 1 | test fails when a code is removed from the registry; no count change |
 | G1 | Wildcard arm (4.1 rule 1) | `selfhost/parser.crk` compiles with at least one exhaustive match rewritten to `_` and identical output on four backends; E700 reject tests; no count change |
 | G2 | Literal and range arms (4.1 rule 2) | `selfhost/lexer.crk` character classification rewritten as one `match`; Direct Wasm instruction count for the lexer benchmark not above the `if` chain it replaces |
-| G3 | Named-field variants and destructuring (4.3) | layouts JSON for a converted enum byte-identical to the single-record form; E710-E712 reject tests |
+| G3 | Named-field variants and destructuring (4.3) | layouts JSON for a converted enum byte-identical to the single-record form; E752-E754 reject tests |
 | G4 | `const` (4.2) | constants usable as array lengths; emitted C and Wasm contain no initialiser code (zero instructions executed before `main`); E705-E708 reject tests |
 | G5 | Trap locations and R011 (4.6 rules 2-4) | every trap test under `tests/trap` reports the same code and line on four backends; a recursion test traps R011 on all four; release binary's loaded segments unchanged in size |
 | G6 | Test filter, trap tests, test parameters, leak check (4.8 rules 1-5) | a deliberately leaking test fails on four backends; a `traps R004` test passes on four; `crank test` wall time on the existing corpus within 5% (estimate target, to be measured in the slice) |
@@ -586,16 +587,17 @@ E350-E359 is free.
 A gap in section 3 that an in-flight design covers takes its codes from
 that design's block above, not from this document. For the gaps no design
 covers (section 4) this document takes **E700-E719 and W700**, except
-E713 and E714, which stored views use (`feat/stored-views`). The trap
-handler takes E750-E751 instead, outside every assigned block:
+E710 and E711, which function values use, and E713 and E714, which stored
+views use (`feat/stored-views`). The trap handler takes E750-E751 and
+destructuring E752-E754 instead, outside every assigned block:
 
 
 | Code | Rule |
 | --- | --- |
 | E700-E704 | patterns (4.1) |
 | E705-E709 | constants and aliases (4.2, 4.4) |
-| E710-E712 | destructuring (4.3) |
 | E750-E751 | trap handler (4.6) |
+| E752-E754 | destructuring (4.3) |
 | E715-E716 | target file variants (4.7) |
 | E717-E718 | tests (4.8) |
 | E719, W700 | deprecation (4.9) |

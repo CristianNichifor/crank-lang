@@ -161,6 +161,12 @@ class Ownership:
         for c in expression_children(n): roots |= self.roots(c)
         return roots
     def fail(self,n,msg): raise Fault("E160",msg,n.token)
+    def borrowed_take(self,n):
+        """E754: a field pattern takes its source apart, so the source must be owned here."""
+        source=n.children[0] if n.kind=="prefix" and n.value=="move" else n
+        if source.kind=="name" and source.value in self.env and self.env[source.value][2] and affine(self.env[source.value][0],self.ir.records):
+            raise Fault("E754",f"Destructuring would move fields out of {source.value}, which is only borrowed",n.token,
+                        "Match it with match borrow, or read its fields by name.")
     def field_place(self,n):
         # A field path, possibly through elements, of a live local, mut parameter
         # or mut alias. The checker already refused read-only and view roots.
@@ -172,7 +178,8 @@ class Ownership:
         for name in sorted(names-self.discharged):
             ty,live,borrowed=self.env[name]
             if live and not borrowed and self.must_consume(ty):
-                raise Fault("E331",f"{name!r} must be consumed, but it is destroyed implicitly at {where}; "
+                shown=f"The ignored field {name.split('@')[1]}" if name.startswith("_@") else repr(name)
+                raise Fault("E331",f"{shown} must be consumed, but it is destroyed implicitly at {where}; "
                             "move it into its consuming function, to the caller or into a container",
                             self.declared.get(name,n).token)
     def abandoned(self,n,where):
@@ -315,6 +322,7 @@ class Ownership:
                     self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Drop impl and is never used after its initialiser, "
                         "so it is destroyed at once", n.token,
                         "to keep it until the end of the block, end it with a defer that uses it"))
+                if n.attrs.get("field_pattern"): self.borrowed_take(n.children[0])
                 self.expr(n.children[0], not borrowed and affine(n.attrs["resolved"],self.ir.records))
                 if n.value in self.env and affine(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
@@ -333,6 +341,7 @@ class Ownership:
                 # A record that owns only through a Drop field is known to own only now.
                 if not n.attrs["owning"] and self.has_drop is not None and self.has_drop(n.attrs["resolved"]):
                     n.attrs["owning"] = True
+                self.borrowed_take(n.children[0])
                 # A host token owns no storage, so it is copied out, but it still ends here.
                 self.expr(n.children[0], n.attrs["owning"] or self.owned(n.children[0]))
                 for binding in n.attrs["bindings"]:

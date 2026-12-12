@@ -1,0 +1,54 @@
+// Messages are text: included ones may equal each other and the enum's own.
+error ReadError { Closed = "stream closed", Short }
+
+error WriteError { Broken = "stream closed" }
+
+error StreamError {
+    include ReadError
+    include WriteError
+    Gone = "stream closed"
+}
+
+fn read(n: i32) -> ReadError!i32 {
+    if n == 1 { return fail(ReadError.Closed()) }
+    return n
+}
+
+fn write(n: i32) -> WriteError!i32 {
+    if n == 2 { return fail(WriteError.Broken()) }
+    return n
+}
+
+fn copy(n: i32) -> StreamError!i32 {
+    if n == 3 { return fail(StreamError.Gone()) }
+    return try read(n) + try write(n)
+}
+
+fn kind(e: StreamError) -> i32 {
+    match e {
+        StreamError.Closed { return 1 }
+        StreamError.Short { return 2 }
+        StreamError.Broken { return 3 }
+        StreamError.Gone { return 4 }
+    }
+}
+
+test "variants with one message stay distinct" {
+    assert_eq(copy(1) catch |e| -kind(e), -1)
+    assert_eq(copy(2) catch |e| -kind(e), -3)
+    assert_eq(copy(3) catch |e| -kind(e), -4)
+    assert_eq(copy(4) catch |e| -kind(e), 8)
+}
+
+fn main() {
+    mut n = 1
+    while n < 5 {
+        let value = copy(n) catch |e| {
+            print(kind(e), error_name(e), error_message(e))
+            n += 1
+            continue
+        }
+        print(value)
+        n += 1
+    }
+}

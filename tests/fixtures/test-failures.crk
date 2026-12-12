@@ -1,0 +1,20 @@
+// Four of these six tests fail on purpose.
+fn at(index: usize) -> i32 {
+    let values = [2]i32 {1, 2}
+    return values[index]
+}
+
+test "first passes" { assert_eq(at(0), 1) }
+
+test "plain trap" { assert_eq(at(2), 0) }
+
+test "plain assertion" {
+    print("output before the failure")
+    assert_eq(at(1), 1)
+}
+
+test "no trap" traps R004 { assert_eq(at(1), 2) }
+
+test "other trap" traps R004 { assert_eq(at(1), 1) }
+
+test "last passes" traps R004 { assert_eq(at(9), 0) }

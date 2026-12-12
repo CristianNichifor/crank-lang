@@ -585,7 +585,7 @@ def build_commands(workload, dest, tools):
         'unified-debug': [*uni, '--target', 'native'],
         'unified-release': [*uni, '--target', 'native', '--release'],
         'clang-wasm': [*uni, '--target', 'wasm', '--release'],
-        'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct'],
+        'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct', '--release'],
     }
     for key in commands:
         commands[key] += ['-o', str(dest / key)]

@@ -46,7 +46,7 @@ def build_commands(dest, tools):
         raise RuntimeError('Arena benchmark ports are not complete: '+', '.join(missing))
     result = {
         'unified-native': [*uni, '--target', 'native', '--release', '--native-artifact', 'exe'],
-        'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct'],
+        'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct', '--release'],
         'clang-wasm': [*uni, '--target', 'wasm', '--release'],
     }
     for key in result:

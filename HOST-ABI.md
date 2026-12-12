@@ -105,6 +105,38 @@ does not run on these aborts; discard the instance if abandoned heap allocations
 must be reclaimed. The adapter is a host programming contract, not isolation from
 an embedding application that already has access to guest memory.
 
+## Trap reports
+
+A failed check traps with `unreachable`, which says neither what failed nor
+where. A hosted module built without `--release` therefore also exports
+
+    trap_report: () -> i32
+
+which returns the address of a NUL-terminated UTF-8 line in `memory`, or 0. The
+line is `file:line:col: error[CODE]: message` and a newline, with the code and
+position the interpreter gives the same fault, cut at 999 bytes. Call it after a
+trap; it returns each line once. Nothing is imported, so a host that ignores the
+export runs the module as before and sees a plain `unreachable`. The export is
+not in `module.json`. A program's own exports start with `uni_`, so the names
+cannot meet.
+
+An exhausted stack is the trap R011, `error[R011]: Stack overflow`, without a
+position. For the C or Direct Wasm stack in linear memory, `trap_report` returns
+that line. The engine's own call stack has no check in the module: the host maps
+the engine's error (`RangeError` in V8, `TrapCode.STACK_OVERFLOW` in Wasmtime)
+to R011.
+
+`instantiate` in `wasm-runtime.mjs` does both. A call into the module throws a
+`WebAssembly.RuntimeError` whose `message` and `trapReport` are the line without
+its newline; a trap with no report keeps the engine's message and has no
+`trapReport`. A `--wasi` module also writes the line to file descriptor 2 before
+it traps, so any WASI host shows it.
+
+Release modules, freestanding modules and `--no-trap` builds have neither the
+export nor any source path. `--wasm-backend direct` accepts `--release` for this:
+it selects no other optimization. A driver that calls `direct_wasm.build` gets
+reports only with `trap_reports=True`.
+
 ## Input ownership and resource limits
 
 `read_stdin` accumulates input in guest-owned storage, growing capacity from 4096
@@ -132,7 +164,8 @@ limits, not language-level memory quotas or async semantics.
 hosted intrinsics map onto `wasi_snapshot_preview1` with no copy: `print` and
 `write_stdout` call `fd_write(1, ...)` until every byte is accepted, `read_stdin`
 calls `fd_read(0, ...)`, and the exported `_start` calls `uni_run` and passes its
-status to `proc_exit`. The module exports `memory`. Builds without `--wasi` are
+status to `proc_exit`. The module exports `memory`. A debug module writes trap
+reports to `fd_write(2, ...)` ("Trap reports"). Builds without `--wasi` are
 byte-identical to before.
 
 | Code | Meaning |

@@ -82,7 +82,10 @@ def decode(code):
             elif op == 0xfc:
                 sub, position = _leb(code, position)
                 op = 0xfc00 | sub
-                if sub == 10:
+                if sub == 8:
+                    _, position = _leb(code, position)
+                    position += 1
+                elif sub == 10:
                     position += 2
                 elif sub == 11:
                     position += 1

@@ -1,0 +1,307 @@
+// A try in an argument of another try, at every position, depth and result kind.
+error Fault {
+    Low,
+    High,
+    Same,
+}
+
+type Pair { a: i32, b: i64 }
+
+fn g(x: i32) -> !i32 {
+    if x < 0 { return fail("low") }
+    return x + 1
+}
+
+fn f(x: i32) -> !i32 {
+    if x > 100 { return fail("high") }
+    return x * 2
+}
+
+fn three(a: i32, b: i32, c: i32) -> !i32 {
+    if a == b { return fail("same") }
+    return a * 10000 + b * 100 + c
+}
+
+fn wide(x: i32) -> !i64 {
+    if x == 60 { return fail("high") }
+    return x as i64 * 3000000000
+}
+
+fn low(x: i64) -> !u8 {
+    if x == 0 { return fail("same") }
+    return (x / 3000000000) as u8
+}
+
+fn check(x: i32, y: i32) -> !void {
+    if x == y { return fail("same") }
+    return
+}
+
+fn pair(x: i32, y: i32) -> !Pair {
+    if x == y { return fail("high") }
+    return Pair { a: x, b: y as i64 }
+}
+
+fn sum(p: Pair, x: i32) -> !i32 {
+    if x == 9 { return fail("low") }
+    return p.a + p.b as i32 + x
+}
+
+fn bytes(x: i32) -> !Buffer(u8) {
+    if x == 8 { return fail("same") }
+    return try buffer(u8, x as usize)
+}
+
+fn both(x: i32) -> !i32 { return try f(try g(x)) }
+
+fn first(x: i32) -> !i32 { return try three(try g(x), 2, 3) }
+
+fn middle(x: i32) -> !i32 { return try three(1, try g(x), 3) }
+
+fn last(x: i32) -> !i32 { return try three(1, 2, try g(x)) }
+
+fn every(x: i32) -> !i32 { return try three(try g(x), try f(x), try both(x)) }
+
+fn deep(x: i32) -> !i32 { return try f(try f(try g(x)) + 1) }
+
+fn let_bound(x: i32) -> !i32 {
+    let held = f(try g(x))
+    let y = try held
+    return y + 1
+}
+
+fn mixed(x: i32) -> !u8 { return try low(try wide(try g(x))) }
+
+fn nothing(x: i32) -> !i32 {
+    try check(try g(x), try f(x))
+    return x
+}
+
+fn void_in_void(x: i32) -> !void {
+    try check(3, try g(x))
+    return
+}
+
+fn aggregate(x: i32) -> !i32 {
+    let p = try pair(try g(x), 4)
+    return try sum(try pair(p.a, try f(x)), try g(x))
+}
+
+fn returned(x: i32) -> !Pair { return try pair(try both(x), try g(x)) }
+
+fn owned(x: i32) -> !i32 {
+    let held = try bytes(try g(x))
+    return try f(try g(held.len as i32))
+}
+
+fn caught(x: i32) -> !i32 {
+    return try f((f(try g(x)) catch 7) + try g(g(x - 5) catch 20))
+}
+
+fn note(x: i32) { print(f(g(x) catch 50) catch -9) }
+
+fn deferred(x: i32) -> !i32 {
+    defer note(x)
+    return try f(try g(x))
+}
+
+fn bump(at: mut i32, by: i32) -> !i32 {
+    if by > 100 { return fail("high") }
+    at += by
+    return at
+}
+
+fn through(at: mut i32, x: i32) -> !i32 {
+    at += 1
+    let y = try bump(mut at, try f(try g(x)))
+    at += 1
+    return y
+}
+
+fn loops(x: i32) -> !i32 {
+    let steps = [2]i32 {0, 1}
+    mut total = 0
+    mut i = 0
+    while i < 4 {
+        if try f(try g(x + i)) > 6 and try g(try f(i)) > 1 { total += try both(i) } else { total += 1 }
+        for n in steps { total += try f(try g(n)) }
+        i += 1
+    }
+    return total
+}
+
+fn show(x: i32) {
+    print(both(x) catch -1, first(x) catch -1, middle(x) catch -1, last(x) catch -1)
+    print(every(x) catch -1, deep(x) catch -1, let_bound(x) catch -1, mixed(x) catch 255)
+    print(nothing(x) catch -1, aggregate(x) catch -1, owned(x) catch -1, caught(x) catch -1)
+    void_in_void(x) catch print(-1)
+    let r = returned(x) catch Pair { a: -1, b: -1 }
+    print(r.a, r.b)
+    mut at = 5
+    print(through(mut at, x) catch -1, at)
+    print(deferred(x) catch -1, loops(x) catch -1)
+}
+
+type Pair_typed { a: i32, b: i64 }
+
+fn g_typed(x: i32) -> Fault!i32 {
+    if x < 0 { return fail(Fault.Low()) }
+    return x + 1
+}
+
+fn f_typed(x: i32) -> Fault!i32 {
+    if x > 100 { return fail(Fault.High()) }
+    return x * 2
+}
+
+fn three_typed(a: i32, b: i32, c: i32) -> Fault!i32 {
+    if a == b { return fail(Fault.Same()) }
+    return a * 10000 + b * 100 + c
+}
+
+fn wide_typed(x: i32) -> Fault!i64 {
+    if x == 60 { return fail(Fault.High()) }
+    return x as i64 * 3000000000
+}
+
+fn low_typed(x: i64) -> Fault!u8 {
+    if x == 0 { return fail(Fault.Same()) }
+    return (x / 3000000000) as u8
+}
+
+fn check_typed(x: i32, y: i32) -> Fault!void {
+    if x == y { return fail(Fault.Same()) }
+    return
+}
+
+fn pair_typed(x: i32, y: i32) -> Fault!Pair_typed {
+    if x == y { return fail(Fault.High()) }
+    return Pair_typed { a: x, b: y as i64 }
+}
+
+fn sum_typed(p: Pair_typed, x: i32) -> Fault!i32 {
+    if x == 9 { return fail(Fault.Low()) }
+    return p.a + p.b as i32 + x
+}
+
+fn spare() -> Buffer(u8) { return buffer(u8, 1) catch spare() }
+
+fn bytes_typed(x: i32) -> Fault!Buffer(u8) {
+    if x == 8 { return fail(Fault.Same()) }
+    return buffer(u8, x as usize) catch spare()
+}
+
+fn both_typed(x: i32) -> Fault!i32 { return try f_typed(try g_typed(x)) }
+
+fn first_typed(x: i32) -> Fault!i32 { return try three_typed(try g_typed(x), 2, 3) }
+
+fn middle_typed(x: i32) -> Fault!i32 { return try three_typed(1, try g_typed(x), 3) }
+
+fn last_typed(x: i32) -> Fault!i32 { return try three_typed(1, 2, try g_typed(x)) }
+
+fn every_typed(x: i32) -> Fault!i32 { return try three_typed(try g_typed(x), try f_typed(x), try both_typed(x)) }
+
+fn deep_typed(x: i32) -> Fault!i32 { return try f_typed(try f_typed(try g_typed(x)) + 1) }
+
+fn let_bound_typed(x: i32) -> Fault!i32 {
+    let held = f_typed(try g_typed(x))
+    let y = try held
+    return y + 1
+}
+
+fn mixed_typed(x: i32) -> Fault!u8 { return try low_typed(try wide_typed(try g_typed(x))) }
+
+fn nothing_typed(x: i32) -> Fault!i32 {
+    try check_typed(try g_typed(x), try f_typed(x))
+    return x
+}
+
+fn void_in_void_typed(x: i32) -> Fault!void {
+    try check_typed(3, try g_typed(x))
+    return
+}
+
+fn aggregate_typed(x: i32) -> Fault!i32 {
+    let p = try pair_typed(try g_typed(x), 4)
+    return try sum_typed(try pair_typed(p.a, try f_typed(x)), try g_typed(x))
+}
+
+fn returned_typed(x: i32) -> Fault!Pair_typed { return try pair_typed(try both_typed(x), try g_typed(x)) }
+
+fn owned_typed(x: i32) -> Fault!i32 {
+    let held = try bytes_typed(try g_typed(x))
+    return try f_typed(try g_typed(held.len as i32))
+}
+
+fn caught_typed(x: i32) -> Fault!i32 {
+    return try f_typed((f_typed(try g_typed(x)) catch 7) + try g_typed(g_typed(x - 5) catch 20))
+}
+
+fn note_typed(x: i32) { print(f_typed(g_typed(x) catch 50) catch -9) }
+
+fn deferred_typed(x: i32) -> Fault!i32 {
+    defer note_typed(x)
+    return try f_typed(try g_typed(x))
+}
+
+fn bump_typed(at: mut i32, by: i32) -> Fault!i32 {
+    if by > 100 { return fail(Fault.High()) }
+    at += by
+    return at
+}
+
+fn through_typed(at: mut i32, x: i32) -> Fault!i32 {
+    at += 1
+    let y = try bump_typed(mut at, try f_typed(try g_typed(x)))
+    at += 1
+    return y
+}
+
+fn loops_typed(x: i32) -> Fault!i32 {
+    let steps = [2]i32 {0, 1}
+    mut total = 0
+    mut i = 0
+    while i < 4 {
+        if try f_typed(try g_typed(x + i)) > 6 and try g_typed(try f_typed(i)) > 1 { total += try both_typed(i) } else { total += 1 }
+        for n in steps { total += try f_typed(try g_typed(n)) }
+        i += 1
+    }
+    return total
+}
+
+fn show_typed(x: i32) {
+    print(both_typed(x) catch -1, first_typed(x) catch -1, middle_typed(x) catch -1, last_typed(x) catch -1)
+    print(every_typed(x) catch -1, deep_typed(x) catch -1, let_bound_typed(x) catch -1, mixed_typed(x) catch 255)
+    print(nothing_typed(x) catch -1, aggregate_typed(x) catch -1, owned_typed(x) catch -1, caught_typed(x) catch -1)
+    void_in_void_typed(x) catch print(-1)
+    let r = returned_typed(x) catch Pair_typed { a: -1, b: -1 }
+    print(r.a, r.b)
+    mut at = 5
+    print(through_typed(mut at, x) catch -1, at)
+    print(deferred_typed(x) catch -1, loops_typed(x) catch -1)
+}
+
+test "the failure is the one that happened" {
+    assert(both(-5) == g(-5))
+    assert(both(100) == f(101))
+    assert(every(-5) == g(-5))
+    assert(deep(50) == f(103))
+    assert(middle(0) == three(1, 1, 3))
+    assert(both_typed(-5) == g_typed(-5))
+    assert(both_typed(100) == f_typed(101))
+    assert(deep_typed(50) == f_typed(103))
+    assert(middle_typed(0) == three_typed(1, 1, 3))
+    assert_eq(both(3) catch -1, 8)
+    let before = live_allocations()
+    assert_eq(owned(7) catch -1, -1)
+    assert_eq(owned(6) catch -1, 16)
+    assert_eq(live_allocations(), before)
+}
+
+fn main() {
+    let inputs = [8]i32 {3, -5, 0, 1, 2, 7, 50, 100}
+    for x in inputs {
+        show(x)
+        show_typed(x)
+    }
+}
