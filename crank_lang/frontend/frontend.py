@@ -1977,7 +1977,7 @@ class Parser:
             p = self.PRECEDENCE.get(text, -1)
             if p < minimum: break
             self.take()
-            if text == "catch" and (self.t.text == "|" or self.t.text in LEAVING):
+            if text == "catch" and (self.t.text in {"|", "{"} or self.t.text in LEAVING):
                 from crank_lang.frontend.error_handlers import parse_handler
                 n = parse_handler(self, t, n, record); continue
             n = Node("binary", t, text, [n, self.expr(p + 1, record)])

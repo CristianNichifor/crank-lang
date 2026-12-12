@@ -50,7 +50,7 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | expression ;
 leave        = "fail" expression | "return" [expression]
              | "break" [identifier] | "continue" [identifier] ;
-catch        = expression "catch" (["|" identifier "|"] (leave | expression) | "|" identifier "|" block) ;
+catch        = expression "catch" ["|" identifier "|"] (leave | expression | block) ;
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
@@ -1573,6 +1573,9 @@ let file = open(path) catch |e| {
   unless the owner's type has a `Drop` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
   as any other exit does.
+- `catch { ... }` is the same block without the error, for a handler that does
+  not read it. The rules of `catch |e| { ... }` hold: its statements give no
+  fallback value, so `catch { 0 }` is E314; write `catch 0`.
 - When the caught expression is `!void` or `E!void` and the catch is the whole
   statement, as in `save() catch |e| { print(e) }`, the block may also reach its
   end: the failure is handled and the next statement runs, or the function ends
@@ -1589,7 +1592,7 @@ let file = open(path) catch |e| {
   so the next statement starts on a new line or after `;`: `catch continue n += v` names a loop `n` (E109).
   The rules of a handler block hold: E314 outside the positions below, E106 and
   E109 for a jump without its loop.
-- A catch that binds the error or leaves must be the first thing its statement evaluates: the value of a
+- A catch that binds the error, has a block or leaves must be the first thing its statement evaluates: the value of a
   `let`, `return`, assignment or expression statement, an `if` condition, a
   `match` scrutinee or `for` sequence, the end of a range whose start is a
   literal, or an operand with only literals and
