@@ -1,0 +1,61 @@
+"""Length facts: the same traps on every backend, and loops that Clang can vectorise."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.frontend.modules import compile_path
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / 'tests/fixtures/length-and-sum-facts.crk'
+
+
+class LengthAndSumFacts(unittest.TestCase):
+    def test_every_backend_traps_alike(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            if backend == 'native' and not shutil.which('clang'): continue
+            if backend.endswith('wasm') and not (shutil.which('clang') and shutil.which('node')): continue
+            with self.subTest(backend=backend):
+                done = subprocess.run([sys.executable, ROOT / 'crank', 'test', '--backend', backend, FIXTURE],
+                                      cwd=ROOT, capture_output=True, text=True, timeout=300)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('14/14', done.stdout)
+
+    def emitted(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE)
+        self.assertEqual(diagnostics, [])
+        source, _ = CBackend(checker).generate()
+        return source, dict(re.findall(r'u_function_(\w+?)_[0-9a-f]{12}\([^;{]*\)\n\{(.*?)\n\}\n', source, re.S))
+
+    def test_only_a_proven_length_drops_the_check(self):
+        _, bodies = self.emitted()
+        checks = {name: bodies[name].count('uni_index(') for name in
+                  ('axpy', 'scaled', 'returned', 'four', 'through', 'longer', 'either', 'unequal', 'four_more', 'rebound')}
+        self.assertEqual(checks, {'axpy': 0, 'scaled': 0, 'returned': 0, 'four': 0, 'through': 1, 'longer': 1, 'either': 1,
+                                  'unequal': 1, 'four_more': 1, 'rebound': 1})
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
+    def test_clang_vectorises_the_loops(self):
+        source, _ = self.emitted()
+        with tempfile.TemporaryDirectory() as folder:
+            unit = Path(folder) / 'module.c'
+            unit.write_text(re.sub(r'static inline __attribute__\(\(unused\)\) (?=\S+ u_function_)', '__attribute__((noinline, used)) ', source))
+            done = subprocess.run(['clang', '-O3', '-c', unit, '-o', Path(folder) / 'module.o', '-Rpass=loop-vectorize'],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            lines = {int(line) for line in re.findall(r'module\.c:(\d+):\d+: remark: vectorized loop', done.stderr)}
+        starts = [(number, name) for number, line in enumerate(unit_lines(source), 1)
+                  for name in re.findall(r'u_function_(\w+?)_[0-9a-f]{12}\([^;]*\)$', line)]
+        vectorised = {max(start for start in starts if start[0] <= line)[1] for line in lines if line >= starts[0][0]}
+        self.assertLessEqual({'scaled'}, vectorised)
+
+
+def unit_lines(source): return source.split('\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -4,7 +4,11 @@ A fact (view, index, k) says `index + k < view.len` holds at the current
 point of emission (k = -1 for `index <= view.len`); (("limit", L), index, 0)
 says `index < L`, which proves reads of fixed arrays of at least L elements,
 and (("lower", L), index, 0) says `index >= L`, which rules out the wrap of
-`index - c` for c <= L. Facts come from dominating guards and lengths:
+`index - c` for c <= L. Two facts relate lengths only: (("covers", long), short, 0) says
+`short.len <= long.len`, so an index below the short length is below the long
+one, and (("atleast", L), view, 0) says `view.len >= L`. A stable view keeps
+its length, so nothing withdraws them but the end of their region.
+Facts come from dominating guards and lengths:
 
 - a while condition holds at the start of each body iteration;
 - an if condition holds in its then-branch and fails in its else-branch;
@@ -14,6 +18,7 @@ and (("lower", L), index, 0) says `index >= L`, which rules out the wrap of
 - the right operand of `a and b` runs only when `a` held, and of
   `a or b` only when `a` failed;
 - a checked read that runs on every path of a statement passed its check;
+- past `assert(c)` the condition held, since a false one trapped;
 - `i += k` and `i -= k` move the slack of facts about `i`;
 - `mut i = s.len` gives `i <= s.len`, and an upper bound survives a
   statement that only lowers `i` by checked usize subtractions.
@@ -30,6 +35,8 @@ from crank_lang.semantics.liveness import expression_children
 EXITS = frozenset({"return", "break", "continue"})
 # Members that are not stored record fields.
 NOT_FIELDS = frozenset({"len", "cap", "capacity"})
+# Facts that relate lengths and name no index.
+LENGTH_FACTS = frozenset({"covers", "atleast"})
 
 
 def index_key(item):
@@ -125,6 +132,13 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
     def compare(low, high, strict):
         # `low < high` (strict) or `low <= high`.
         slack = 0 if strict else 1
+        if view_length(high):
+            long = high.children[0].attrs["binding"]
+            if view_length(low):
+                short = low.children[0].attrs["binding"]
+                return {(("covers", long), short, 0)} if short != long else set()
+            if literal(low) is not None:
+                return {(("atleast", literal(low) + 1 - slack), long, 0)} if literal(low) + 1 - slack > 0 else set()
         index = offset_index(low)
         if index is not None and view_length(high):
             # `i <= s.len` gives k = -1, which proves `s[i - c]` once i >= c.
@@ -165,7 +179,7 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         if holds and "index_floor" in item.attrs and index_key(left) is not None:
             # for i in L..b: i starts at L and only the loop's step changes it, upwards.
             facts.add((("lower", item.attrs["index_floor"]), index_key(left), 0))
-        relation = item.value if holds else {"<": ">=", ">": "<=", "<=": ">", ">=": "<"}.get(item.value)
+        relation = item.value if holds else {"<": ">=", ">": "<=", "<=": ">", ">=": "<", "!=": "=="}.get(item.value)
         if relation == "<":
             facts |= compare(left, right, True)
         elif relation == ">":
@@ -174,6 +188,8 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
             facts |= compare(left, right, False)
         elif relation == ">=":
             facts |= compare(right, left, False)
+        elif relation == "==" and (view_length(left) or view_length(right)):
+            facts |= compare(left, right, False) | compare(right, left, False)
     # A later operand of the same condition may still move the index.
     return {fact for fact in facts if not any(may_write(node, key) for key in fact_keys(fact))}
 
@@ -387,7 +403,11 @@ def offset_name(index):
 
 
 def fact_keys(fact):
-    """The index keys `fact` rests on: its index, and for a sum fact the second addend."""
+    """The index keys `fact` rests on: its index, and for a sum fact the second addend.
+
+    A fact about lengths rests on none: the length of a stable view never changes."""
+    if isinstance(fact[0], tuple) and fact[0][0] in LENGTH_FACTS:
+        return ()
     return fact[1:2] + fact[3:]
 
 
@@ -464,14 +484,45 @@ def length_fact(node, views):
     return value.children[0].attrs["binding"], target, -1
 
 
+def shorter_views(proven, view):
+    """`view` and every view that a covers fact proves to be no longer."""
+    found, pending = [view], [view]
+    while pending:
+        long = pending.pop()
+        for fact in proven:
+            if fact[0] == ("covers", long) and fact[1] not in found:
+                found.append(fact[1])
+                pending.append(fact[1])
+    return found
+
+
 def view_index_proven(proven, view, index):
+    """(index node, k) when a fact puts `index` below `view`'s length.
+
+    An index below the length of a view that is no longer is below it too."""
+    if not proven:
+        return None
+    for shorter in shorter_views(proven, view):
+        found = _view_index_proven(proven, shorter, index)
+        if found is not None:
+            return found
+    return None
+
+
+def _length_at_least(proven, view):
+    return max((fact[0][1] for fact in proven if isinstance(fact[0], tuple) and fact[0][0] == "atleast" and fact[1] == view),
+               default=0)
+
+
+def _view_index_proven(proven, view, index):
     """(name node, k) when a fact puts `index` (`i`, `i + k` or `i - c`) below `view`'s length.
 
     The fact is `i + j < view.len` with `j >= k`, so `i + k` neither
     overflows nor reaches the length. For `i - c` (k = -c) a fact
-    `i >= L` with L >= c also rules out the wrap of the subtraction."""
-    if not proven:
-        return None
+    `i >= L` with L >= c also rules out the wrap of the subtraction. A literal, or
+    `i + k` under `i < L`, is below a length known to be large enough."""
+    if index.kind == "literal":
+        return (index, 0) if type(index.value) is int and 0 <= index.value < _length_at_least(proven, view) else None
     if (index.kind == "binary" and index.value == "-" and index.children[1].kind == "literal"
             and type(index.children[1].value) is int and index.children[1].value > 0):
         name, drop = index.children[0], index.children[1].value
@@ -485,6 +536,10 @@ def view_index_proven(proven, view, index):
     if parsed is None:
         return None
     if any(fact[0] == view and fact[1] == parsed[2] and fact[2] >= parsed[1] for fact in proven):
+        return parsed[:2]
+    least = _length_at_least(proven, view)
+    if least and any(fact[0][0] == "limit" and fact[1] == parsed[2] and fact[0][1] + parsed[1] <= least
+                     for fact in proven if isinstance(fact[0], tuple)):
         return parsed[:2]
     return None
 
@@ -581,6 +636,9 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
         condition = n.children[0]
         return frozenset(kept) | refuted_indexes(condition, n, views) | bound_facts(
             condition, views, remaining, holds=False)
+    if n.kind == "expr" and n.children[0].kind == "call" and n.children[0].children[0].value == "assert":
+        # Only a true condition continues; its operands were evaluated once.
+        return frozenset(kept) | bound_facts(n.children[0].children[1], views, remaining)
     if n.kind != "if" or n.attrs.get("match_scope"):
         return frozenset(kept)
     condition = n.children[0]

@@ -1091,6 +1091,15 @@ change, its descriptor cannot.
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
   dropped when another operand of the same condition may write the index.
+- Length facts: `a.len <= b.len`, `<` or `==` between two stable views (also `!=`
+  negated) records `(("covers", b), a, 0)`, so an index proven below `a.len` is
+  below `b.len`, also through a chain of views. `a.len >= L` with a literal `L`
+  records `(("atleast", L), a, 0)`: a literal index below `L`, or `i + k` with
+  `i < L - k`, needs no check. The length of a stable view never changes, so these
+  facts end only with the region that learned them.
+- Assertions: past `assert(c)` the condition held, since a false one trapped
+  (R010). `assert(left.len == out.len)` before `for i in 0..out.len` thus removes
+  the check of `left[i]`; the assertion itself stays.
 - Range loops: `for i in a..b` tests `i < b` and writes `i` only in its step, so
   the facts of that test hold in the whole body, also after a `continue`. A
   literal `a >= 1` adds `i >= a`, so `s[i - 1]` needs no check under `1..s.len`.
