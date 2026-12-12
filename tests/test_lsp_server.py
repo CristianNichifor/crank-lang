@@ -379,6 +379,43 @@ class InProcessTests(unittest.TestCase):
                     self.assertEqual(starts, {(number, line.index(mark)) for number, line in enumerate(lines)
                                               for mark in ("w: i32", pattern, "w: 3") if mark in line})
 
+    def test_rename_expands_a_shorthand_field(self):
+        text = ("type Point { x: i32, y: i32 }\nfn make(x: i32) -> Point {\n    let y = x\n    return Point { x, // x:\n"
+                "        y }\n}\nfn main() -> void {\n    let x = 4\n    print(Point { y: x, x }.y)\n    print(make(x).x)\n}\n")
+        def renamed(line, column, name):
+            with tempfile.TemporaryDirectory() as directory:
+                server, uri, _ = self.serve_text(directory, text)
+                edits = server.rename({"textDocument": {"uri": uri}, "position": {"line": line, "character": column},
+                                       "newName": name})["changes"][uri]
+            lines = text.split("\n")
+            for edit in sorted(edits, key=lambda edit: (-edit["range"]["start"]["line"], -edit["range"]["start"]["character"])):
+                start, end = edit["range"]["start"], edit["range"]["end"]
+                row = lines[start["line"]]
+                lines[start["line"]] = row[:start["character"]] + edit["newText"] + row[end["character"]:]
+            return "\n".join(lines)
+        lines = text.split("\n")
+        shorthand = lines[3].index("{ x") + 2
+        parameter = (text.replace("make(x: i32)", "make(width: i32)").replace("let y = x", "let y = width")
+                     .replace("{ x, //", "{ x: width, //"))
+        # The variable, from its declaration and from the shorthand itself.
+        self.assertEqual(renamed(1, lines[1].index("x:"), "width"), parameter)
+        self.assertEqual(renamed(3, shorthand, "width"), parameter)
+        # The field, from its declaration.
+        self.assertEqual(renamed(0, lines[0].index("x:"), "left"),
+                         text.replace("Point { x: i32", "Point { left: i32").replace("{ x, //", "{ left: x, //")
+                         .replace("y: x, x }", "y: x, left: x }").replace("make(x).x", "make(x).left"))
+        self.assertEqual(renamed(2, lines[2].index("y"), "high"),
+                         text.replace("let y", "let high").replace("        y }", "        y: high }"))
+
+    def test_rename_of_a_shorthand_variable_still_refuses_capture(self):
+        text = ("type Point { x: i32 }\nfn make(x: i32) -> Point {\n    let z = 1\n    if z == 1 {\n        return Point { x }\n    }\n"
+                "    return Point { x: z }\n}\nfn main() -> void { print(make(1).x) }\n")
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            place = {"textDocument": {"uri": uri}, "position": {"line": 1, "character": text.split("\n")[1].index("x:")}}
+            with self.assertRaises(ValueError): server.rename({**place, "newName": "z"})
+            self.assertEqual(len(server.rename({**place, "newName": "w"})["changes"][uri]), 2)
+
     def test_a_caught_error_resolves_to_its_catch(self):
         text = ("error E { A }\nfn f() -> E!i32 { return fail(E.A()) }\nfn g(e: E) -> i32 { return 1 }\n"
                 "fn main() -> i32 {\n    let x = f() catch |bad| g(bad)\n"

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 
+from frontend import Fault
 from modules import compile_path
 from source_formatter import format_source
 
@@ -22,7 +23,9 @@ class ShortFormTests(unittest.TestCase):
         for name, text in (extra or {}).items(): (self.root / name).write_text(text)
         path = self.root / "main.crk"
         path.write_text(source)
-        return [(d.code, d.message, d.hint) for d in compile_path(path)[2]]
+        try: found = compile_path(path)[2]
+        except Fault as fault: found = [fault.diagnostic]  # a syntax error
+        return [(d.code, d.message, d.hint) for d in found]
 
     def emitted(self, source, label):
         """The Clang Wasm and native C, and the Direct Wasm module, of one program."""
@@ -85,6 +88,41 @@ export fn total(code: i32) -> i32 {
                               "export fn code(c: Color) -> i32 { match c { Color.Red { return 1 } Color.Blue { return 2 } } }\n"}
         for header, name in (("import paint.{Color, code}", "Color"),):
             self.assertEqual(self.diagnostics(f"{header}\nfn main() {{ print(code({name}.Red)) }}\n", extra), [])
+
+    FIELDS = """type Point { x: i32, y: i32 }
+type Pair(comptime T: Type) { first: T, second: T }
+enum Shape { Dot, Rect { w: i32, h: i32 } }
+fn area(shape: Shape) -> i32 {
+    match shape {
+        Shape.Dot { return 0 }
+        Shape.Rect { w, h } { return w * h }
+    }
+}
+export fn total(x: i32) -> i32 {
+    let y = x + 1
+    let first = Point { XFIELD, YFIELD }
+    let pair = Pair(Point) { FIRST, second: Point { x: 1, y: 2 } }
+    let w = pair.first.y
+    return area(Shape.Rect { WFIELD, h: 2 })
+}
+"""
+
+    @unittest.skipUnless(shutil.which("clang"), "needs clang")
+    def test_field_shorthand_emits_the_spelled_form(self):
+        short = long = self.FIELDS
+        for hole, name in (("XFIELD", "x"), ("YFIELD", "y"), ("FIRST", "first"), ("WFIELD", "w")):
+            short, long = short.replace(hole, name), long.replace(hole, f"{name}: {name}")
+        self.assert_same_code(short, long)
+        self.assert_formatted(short)
+
+    def test_field_shorthand_keeps_the_move_visible(self):
+        source = ("type Packet { bytes: Buffer(u8) }\nfn pack() -> !Packet {\n    let bytes = try buffer(u8, 3)\n"
+                  "    return Packet { FIELD }\n}\nfn main() {}\n")
+        self.assertEqual(self.diagnostics(source.replace("FIELD", "move bytes"))[0][:2],
+                         ("E002", "Write bytes: move bytes; a moved field names its source"))
+        self.assertEqual(self.diagnostics(source.replace("FIELD", "bytes: move bytes")), [])
+        self.assertEqual(self.diagnostics("type P { a: i32, b: i32 }\nfn main() {\n    let a = 1\n    let p = P { a b: 2 }\n}\n")[0][:2],
+                         ("E002", "Expected ':', found 'b'"))
 
 
 if __name__ == "__main__":

@@ -1540,9 +1540,14 @@ class Parser:
         self.expect("{")
         fields = {}
         while self.t.text != "}":
-            f = self.ident(); self.expect(":")
+            f = self.ident()
+            # "field" alone is "field: field". A move stays visible, so it needs the long form.
+            if f.text == "move" and self.t.kind == "id":
+                raise Fault("E002", f"Write {self.t.text}: move {self.t.text}; a moved field names its source", f)
+            short = self.t.text == "," or self.t.text == "}"
+            if not short: self.expect(":")
             if f.text in fields: raise Fault("E002", f"Duplicate field {f.text}", f)
-            fields[f.text] = self.expr()
+            fields[f.text] = Node("name", f, f.text) if short else self.expr()
             if not self.accept(","): break
         self.expect("}")
         attrs = {"fields": fields}
@@ -3300,7 +3305,7 @@ class Checker:
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
             if self.index_sink is not None:
-                for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"])
+                for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"], fields[f.value].token)
             sources = set()
             for f in decl.children:
                 if decl.kind != "type" or f.attrs["type"].name != "slice": continue

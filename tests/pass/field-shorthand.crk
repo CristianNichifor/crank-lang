@@ -1,0 +1,50 @@
+const LIMIT: i32 = 40
+
+type Point { x: i32, y: i32 }
+type Pair(comptime T: Type) { first: T, second: T }
+type Packet { bytes: Buffer(u8), id: i32 }
+type Window { data: []u8, limit: i32 }
+enum Shape { Dot, Rect { w: i32, h: i32 } }
+
+fn area(shape: Shape) -> i32 {
+    match shape {
+        Shape.Dot { return 0 }
+        Shape.Rect { w, h } { return w * h }
+    }
+}
+
+fn pack(id: i32) -> !Packet {
+    let bytes = try buffer(u8, 3)
+    return Packet { bytes: move bytes, id }
+}
+
+fn visible(data: []u8, limit: i32) -> i32 {
+    let window = Window { data, limit }
+    return window.data.len as i32 + window.limit
+}
+
+export fn total(x: i32) -> i32 {
+    let y = x + 1
+    let point = Point { x, y }
+    let mixed = Point { x: point.y, y,}
+    let first = mixed
+    let second = point
+    let pair = Pair(Point) { second, first }
+    let w = pair.first.x
+    let h = LIMIT
+    let packet = pack(x) catch |_| { return -1 }
+    return area(Shape.Rect { w, h: 2 }) * 100 + h + pair.second.x + packet.id + packet.bytes.len as i32
+}
+
+test "a field alone takes the variable of its name" {
+    assert_eq(total(3), 849)
+    let bytes = [2]u8 { 1, 2 }
+    assert_eq(visible(bytes[0..], 5), 7)
+}
+
+fn main() {
+    let x = 1
+    let y = 2
+    print(Point { y, x })
+    print(total(3))
+}

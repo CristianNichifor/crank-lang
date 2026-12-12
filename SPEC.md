@@ -54,9 +54,13 @@ match-literal = ["-"] integer | "true" | "false" ;
 variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
+record-value = type "{" [field-value {"," field-value} [","]] "}" ;
+field-value  = identifier [":" expression] ;
 ```
 
-Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
+Arrays use `[N]T { elements }`; records use `Name { field: value }`, where `field`
+alone is short for `field: field`, also in a variant with named fields. An owning
+field keeps the long form `field: move field` (E160). Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON
 escapes. A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.

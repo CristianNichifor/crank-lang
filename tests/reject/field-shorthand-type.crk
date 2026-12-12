@@ -1,0 +1,7 @@
+// expect: E103
+type Point { x: i32, y: i32 }
+fn main() {
+    let x = 1
+    let y = true
+    print(Point { x, y })
+}
