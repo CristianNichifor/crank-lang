@@ -2130,9 +2130,14 @@ identical cross-module signatures coalesce and conflicting declarations fail.
 Reserved C/generated identifiers are rejected. The unsafe author must supply a
 matching C definition and honor its behavioral preconditions.
 
-This feature requires native-only compilation and explicit ordered trusted Linux
-ELF `.o` inputs or regular `.a` archives (`--foreign-object`), preserving CLI
-link order. Archive object members must match the native ELF target; thin
+This feature requires native-only compilation and an explicit input: ordered
+trusted Linux ELF `.o` files or regular `.a` archives (`--foreign-object`),
+preserving CLI link order, or system libraries. `--link-library NAME` (repeatable,
+ordered, native only) links `libNAME.so`, or `libNAME.a` without one, as `-lNAME`
+after all objects; `c` is libc. `module.native.json` records its name, path and
+SHA-256 under `link_libraries`. The file is not copied: the loader reads the
+system's own one. With a `[permissions]` table the flag needs `extern` for
+`project` (E410), because a library runs code as it loads. Archive object members must match the native ELF target; thin
 archives, bitcode and malformed archives are rejected. Unsupported engines reject declarations and
 unsafe scopes before execution/emission. Objects are hashed and staged before
 linking, with link evidence in `module.native.json`; their native code is trusted
@@ -2166,16 +2171,16 @@ like every C form; the types keep the bare spellings already in the tree.
   where a non-null one is required is **E218**; `try c.non_null(p)` is the one
   conversion, a compare and a branch at that line. `c.null(T)` is the null
   constant.
-- `CFn(fn(A..) -> R)` is a C function pointer. `extern "C" fn name(..) -> R {
-  body }` defines a callback with that C symbol: no `using`, generics,
-  comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
-  traps unless the calling thread is inside a foreign call: each foreign
-  call raises a per-thread depth, and the callback saves it, clears it for
 - `c.Opaque` (also `Opaque`) and `c.Char` exist only behind a pointer: `void *`
   and `char *`. C's `char` is neither `int8_t` nor `uint8_t`, so
   `Ptr(u8)` for a `char *` fails `--foreign-header` (E213). Neither has a size, so
   `c.read` of one is E370; `c.cast(p, u8)` reads the bytes. Text from C has no
   length here: call `strlen`, then `c.slice_from(c.cast(p, u8), n)`.
+- `CFn(fn(A..) -> R)` is a C function pointer. `extern "C" fn name(..) -> R {
+  body }` defines a callback with that C symbol: no `using`, generics,
+  comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
+  traps unless the calling thread is inside a foreign call: each foreign
+  call raises a per-thread depth, and the callback saves it, clears it for
   its body and restores it. A call from another thread, or after the
   runtime returned to its host, traps; a retained callback called during a
   later foreign call on the same thread runs. `c.function_of(name)`

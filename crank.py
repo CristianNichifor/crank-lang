@@ -340,6 +340,8 @@ def main():
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--link-library", action="append", default=[], metavar="NAME",
+                   help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, native only)")
     s.add_argument("--foreign-header", action="append", default=[], metavar="PATH",
                    help="Check the generated C declarations against this C header (repeatable, native only)")
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
@@ -485,6 +487,8 @@ def main():
                 raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
+            if args.link_library and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("--link-library requires --target native with the Clang backend")
             if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
@@ -524,7 +528,7 @@ def main():
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
-                                     foreign_bitcode=args.foreign_bitcode,
+                                     foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library,
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0

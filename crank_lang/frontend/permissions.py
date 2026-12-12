@@ -96,6 +96,17 @@ def parse_permissions(entry, config, raw=None, token=None):
     return Permissions(str(config), tuple(sorted(limits)), tuple((name, str(root)) for name, root in roots.items()))
 
 
+def require_link_permission(permissions, names):
+    """E410 for --link-library when project may not use extern: a library runs code as it loads, without a call."""
+    from crank_lang.frontend.modules import PROJECT_COLLECTION
+    if permissions is None or "extern" in dict(permissions.limits).get(PROJECT_COLLECTION, ()): return
+    from pathlib import Path
+    config = Path(permissions.config)
+    raise Fault("E410", f"--link-library {names[0]} uses extern, which the permissions of {PROJECT_COLLECTION} do not allow",
+                _place(config, read_config(config)[0], PROJECT_COLLECTION),
+                f'Add "extern" to {PROJECT_COLLECTION} in [permissions] of {config}, or link nothing.')
+
+
 def enforce(ir, permissions, libraries, *, testing=False):
     """E410 when the code of a library reaches what its line does not allow."""
     for _, _, fault in refusals(ir, permissions, libraries, testing=testing): raise fault

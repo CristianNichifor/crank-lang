@@ -148,10 +148,30 @@ bitcode write none of these fields. Measured with
 `python3 tools/interop_call_overhead.py`: the scalar extern loop costs the
 same instructions per iteration as the kernel written in Crank.
 
+## System libraries
+
+`--link-library NAME` links a library of the system, as `-lNAME` does. With the
+real header given, the build also compares every declaration with it (E213):
+
+```sh
+./crank build sum.crk --target native --link-library z \
+  --foreign-header /usr/include/zlib.h -o outputs/sum
+```
+
+```crank
+extern "C" fn crc32(start: u64, data: Ptr(u8), count: u32) -> u64;   // zlib.h
+extern "C" fn strlen(text: Ptr(c.Char)) -> usize;                    // string.h
+```
+
+Functions of libc need `--link-library c`, so that no import goes unannounced.
+`module.native.json` lists each library under `link_libraries` with its path and
+SHA-256. The library is not copied: the program loads the system's own file.
+Worked examples, with `qsort`: `tests/test_c_types.py`.
+
 ## Native objects and build evidence
 
 Use one `--foreign-object PATH` per input, in the intended link order. Imports
-require at least one explicit native input. The Python build API takes the same
+require at least one explicit native input or system library. The Python build API takes the same
 ordered inputs through `foreign_objects=`. Paths are object/archive inputs, not
 linker flags. Accepted inputs are regular `.o` files with a matching native Linux
 ELF relocatable (`ET_REL`) header, class, machine and byte order, or regular GNU

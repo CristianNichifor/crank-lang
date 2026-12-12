@@ -445,6 +445,28 @@ def foreign_object_inputs(paths):
     return inputs
 
 
+def link_library_inputs(names, compiler):
+    """The system library behind each --link-library NAME, as the linker driver finds it.
+
+    The file is recorded with its digest, not staged: the loader reads the
+    system's own copy at run time. libc.so may be a linker script.
+    """
+    import re
+    inputs = []
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*", name):
+            raise ValueError(f"--link-library takes a name such as z, as in -lz: {name!r}")
+        for file in (f"lib{name}.so", f"lib{name}.a"):
+            found = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True,
+                             text=True, timeout=60).stdout.strip())
+            if found.is_absolute(): break
+        else: raise ValueError(f"--link-library {name}: the linker finds no lib{name}.so or lib{name}.a")
+        resolved = found.resolve(strict=True)
+        inputs.append({"name": name, "path": str(found), "resolved_path": str(resolved),
+                       "sha256": digest_file(resolved)})
+    return inputs
+
+
 def _validate_native_elf(data, expected, invocation):
     """Validate a complete enough ELF header/section table for one ET_REL."""
     import struct
