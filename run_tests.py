@@ -1,0 +1,180 @@
+"""crank test: which tests run, what each outcome means, and the compiled runners.
+
+A trap ends the process or the Wasm instance it happens in, so on native every
+test is a forked child and on Wasm an instance of its own in one Node process.
+"""
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parent
+TIMEOUT = 15  # seconds for one test
+TRAP_REPORT = re.compile(r"(?:.*:\d+:\d+: )?error\[(R\d+)\]: .*")
+
+
+@dataclass(frozen=True)
+class Case:
+    index: int
+    name: str
+    traps: str | None
+    position: str
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """How a test body ended: ended is None when it returned."""
+    ended: str | None = None
+    code: str | None = None
+    output: str = ""
+    errors: str = ""
+
+
+def cases(nodes, file):
+    """The cases of checked or lowered test nodes, in declaration order."""
+    return [Case(i, n.attrs.get("test_name", n.value), n.attrs.get("traps"),
+                 f"{n.token.file or file}:{n.token.line}:{n.token.col}") for i, n in enumerate(nodes)]
+
+
+def select(found, text, file):
+    """(selected cases, the line that says so); text None selects every test."""
+    if text is None: return found, None
+    selected = [case for case in found if text in case.name]
+    if not selected:
+        raise ValueError(f"--filter {text!r} matches none of the {len(found)} tests in {file}")
+    return selected, f"selected {len(selected)} of {len(found)} tests matching {text!r}"
+
+
+def failure(case, outcome):
+    """Why the outcome fails the case, or None when the test passed."""
+    if case.traps is None: return outcome.ended
+    if outcome.ended is None: return f"expected trap {case.traps}, but the test finished without a trap"
+    if outcome.code == case.traps: return None
+    return f"expected trap {case.traps}, got {outcome.ended}"
+
+
+def failure_line(case, reason, backend):
+    return f"  {case.position}: {case.name} [{backend}]: {reason}"
+
+
+def summary(passed, total):
+    return f"{passed}/{total} tests passed"
+
+
+def _native_child(library, symbol, output, errors):
+    import ctypes
+    import faulthandler
+    import os
+    from conformance import no_core_dump
+    no_core_dump()
+    # An inherited handler would write after the trap report.
+    faulthandler.disable()
+    null = os.open(os.devnull, os.O_RDONLY)
+    for source, target in ((null, 0), (output, 1), (errors, 2)): os.dup2(source, target)
+    module = ctypes.CDLL(library)
+    # Only a build that can tell a stack overflow from another fault has it.
+    watch = getattr(module, "crank_watch_stack", None)
+    if watch is not None: watch()
+    test = getattr(module, symbol)
+    test.restype = None
+    test()
+    ctypes.CDLL(None).fflush(None)
+
+
+def run_native(folder, manifest, selected, timeout=TIMEOUT):
+    """Yield (case, outcome), each test in a forked child of this process."""
+    import multiprocessing
+    context = multiprocessing.get_context("fork")
+    library = str(Path(folder).resolve() / "module.so")
+    for case in selected:
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            child = context.Process(target=_native_child, daemon=True, args=(
+                library, manifest[f"__test_{case.index}"]["symbol"], output.fileno(), errors.fileno()))
+            child.start()
+            child.join(timeout)
+            late = child.is_alive()
+            if late:
+                child.kill()
+                child.join()
+            texts = []
+            for stream in (output, errors):
+                stream.seek(0)
+                texts.append(stream.read().decode(errors="replace"))
+            yield case, _native_outcome(None if late else child.exitcode, timeout, *texts)
+
+
+def _native_outcome(status, timeout, output, errors):
+    if status is None: return Outcome(f"no result after {timeout} s", None, output, errors)
+    if status == 0: return Outcome(None, None, output, errors)
+    if status > 0: return Outcome(f"exit status {status}", None, output, errors)
+    # The trap report is the last thing a trapping process writes.
+    lines = errors.rstrip("\n").split("\n")
+    report = TRAP_REPORT.fullmatch(lines[-1])
+    if report: return Outcome(lines[-1], report[1], output, "".join(line + "\n" for line in lines[:-1]))
+    return Outcome(f"killed by {signal.Signals(-status).name} without a trap report", None, output, errors)
+
+
+def run_wasm(folder, manifest, selected, timeout=TIMEOUT):
+    """Yield (case, outcome); a test that hangs or kills Node costs only itself."""
+    remaining = list(selected)
+    while remaining:
+        names = [f"__test_{case.index}" for case in remaining]
+        with tempfile.TemporaryFile() as errors:
+            node = subprocess.Popen(["node", str(ROOT / "wasm-test.mjs"), str(folder), *names],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+            try:
+                for line in _lines(node.stdout, timeout):
+                    if line is None: break
+                    result = json.loads(line)
+                    report = result["report"] and TRAP_REPORT.fullmatch(result["report"])
+                    yield remaining.pop(0), Outcome(result["report"] or result["message"], report[1] if report else None,
+                                                    result["output"], result["errors"])
+                else: line = ""
+            finally:
+                node.kill()
+                node.wait()
+                node.stdout.close()
+            if remaining:
+                errors.seek(0)
+                ended = f"no result after {timeout} s" if line is None else "the Wasm host stopped"
+                yield remaining.pop(0), Outcome(ended, errors=errors.read().decode(errors="replace"))
+
+
+def _lines(stream, timeout):
+    """Yield the lines of a pipe, then None if the next one is not complete in time."""
+    import os
+    import select as waiting
+    import time
+    buffered, deadline = b"", time.monotonic() + timeout
+    while True:
+        ready, _, _ = waiting.select([stream], [], [], max(0, deadline - time.monotonic()))
+        if not ready:
+            yield None
+            return
+        data = os.read(stream.fileno(), 65536)
+        if not data: return
+        *complete, buffered = (buffered + data).split(b"\n")
+        for line in complete:
+            yield line
+            deadline = time.monotonic() + timeout
+
+
+RUNNERS = {"native": run_native, "wasm": run_wasm, "direct-wasm": run_wasm}
+
+
+def run_compiled(backend, folder, manifest, selected, show, show_error):
+    """Run the selected tests of one compiled backend; return its failure lines."""
+    failed = []
+    for case, outcome in RUNNERS[backend](folder, manifest, selected):
+        reason = failure(case, outcome)
+        if outcome.output: show(outcome.output, end="")
+        if reason is not None:
+            if outcome.errors: show_error(outcome.errors, end="")
+            show_error(reason)
+            failed.append(failure_line(case, reason, backend))
+        show(f"{'PASS' if reason is None else 'FAIL'} [{backend}] {case.name}")
+    if selected: show(f"[{backend}] {summary(len(selected) - len(failed), len(selected))}")
+    return failed

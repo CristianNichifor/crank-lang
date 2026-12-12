@@ -1,0 +1,26 @@
+// Runs the named tests, each in a fresh instance, and writes one JSON line per test.
+import {readFile} from 'node:fs/promises';
+import {writeSync} from 'node:fs';
+import path from 'node:path';
+import {instantiate} from './wasm-runtime.mjs';
+import {nodeFiles} from './wasm-node-files.mjs';
+
+const [directory, ...names] = process.argv.slice(2);
+const manifest = JSON.parse(await readFile(path.join(directory, 'module.json'), 'utf8'));
+const binary = await readFile(path.join(directory, 'module.wasm'));
+const text = chunks => Buffer.concat(chunks).toString('utf8');
+for (const name of names) {
+  const output = [], errors = [];
+  const keep = chunks => data => { chunks.push(Buffer.from(data)); return 0; };
+  let report = null, message = null;
+  try {
+    const instance = await instantiate(binary, keep(output),
+      {read: () => 0, write: keep(output), error: keep(errors), files: nodeFiles});
+    instance.exports[manifest[name].symbol]();
+  } catch (error) {
+    report = error.trapReport ?? null;
+    message = `Wasm execution failed: ${error.message}`;
+  }
+  const line = Buffer.from(JSON.stringify({report, message, output: text(output), errors: text(errors)}) + '\n');
+  for (let sent = 0; sent < line.length;) sent += writeSync(1, line, sent);
+}

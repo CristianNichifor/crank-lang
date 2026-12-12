@@ -1,0 +1,37 @@
+// Every trap a safe program can reach, each expected by a test.
+fn at(index: usize) -> i32 {
+    let values = [2]i32 {1, 2}
+    return values[index]
+}
+
+fn divide(n: i32) -> i32 { return 8 / n }
+
+fn half(n: i32) -> i32 { return n + 2147483647 }
+
+fn deep(n: u64) -> u64 {
+    if n == 0 { return 0 }
+    return deep(n - 1) + 1
+}
+
+test "index past the end" traps R004 {
+    print("before the trap")
+    assert_eq(at(2), 0)
+}
+
+test "index in range" { assert_eq(at(1), 2) }
+
+test "division by zero" traps R005 { assert_eq(divide(0), 0) }
+
+test "overflow" traps R002 { assert_eq(half(1), 0) }
+
+test "assertion" traps R010 { assert(at(0) == 2) }
+
+test "stack overflow" traps R011 { assert(deep(100000000) > 0) }
+
+test "host and trap" (host: Host) traps R005 {
+    with IO = stdio(host) { assert_eq(divide(0), 0) }
+}
+
+test "division" { assert_eq(divide(2), 4) }
+
+fn main() {}

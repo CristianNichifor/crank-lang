@@ -5,8 +5,8 @@ import core.host.{File, Files, files_can_read, files_can_write, file_from_handle
 // The Files token is the authority: each call checks the right it uses
 // before the path reaches the host. Every host failure is a language error.
 // A File is an open host handle; it carries only the right it was opened
-// for. Until Drop lands a File must be passed to close, or its handle stays
-// open until the process exits.
+// for. It must be consumed on every path (E331): by close, whose status a
+// writer needs, or by discard, which a defer can call.
 
 // Open an existing file for reading.
 export fn open_read(files: ref Files, path: []u8) -> !File {
@@ -46,6 +46,12 @@ export fn write(file: mut File, data: []u8) -> !void {
 export fn close(file: File) -> !void {
     try host_file_close(file_handle(file))
     return
+}
+
+// Close the handle and ignore the host's status, for a file that was only
+// read or whose work already failed: defer fs.discard(move file).
+export fn discard(file: File) {
+    host_file_close(file_handle(file)) catch assert(true)
 }
 
 // Whole-file helpers over the handle API. The caller chooses where the

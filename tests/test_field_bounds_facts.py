@@ -96,7 +96,7 @@ class FieldBoundsFactsTests(unittest.TestCase):
     def test_direct_wasm_matches_the_interpreter(self):
         run = self.build_and_run('direct-wasm')
         self.assertTrue(run.stdout.startswith(EXPECTED), run.stdout + run.stderr)
-        self.assertIn(b'unreachable', run.stdout + run.stderr)
+        self.assertIn(b'error[R004]', run.stdout + run.stderr)
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
     def test_native_drops_checks_until_the_record_is_lent(self):

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 FIXTURE = ROOT / 'tests/fixtures/host-dir.crk'
 REJECTED = {'host-dir-forged': 'E141', 'host-dir-open-direct': 'E204', 'host-dir-raw-path': 'E400',
-            'host-dir-closed-twice': 'E160', 'path-forged': 'E401'}
+            'host-dir-closed-twice': 'E160', 'host-dir-not-closed': 'E331', 'path-forged': 'E401'}
 
 
 TIMEOUT = 60
@@ -105,12 +105,12 @@ import "core:dir"
 fn main(host: core_host.Host) -> !void {
     mut space = try arena(4096)
     let root = try dir.open_working(host.files)
+    defer dir.discard(move root)
     let before = arena_remaining(mut space)
     let list = try dir.entries(root, mut space)
     print(dir.count(list), before > arena_remaining(mut space))
     mut small = try arena(32)
     let missed = dir.entries(root, mut small)
-    try dir.close(move root)
     let none = try move missed
     return
 }

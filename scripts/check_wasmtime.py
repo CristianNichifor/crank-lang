@@ -235,7 +235,7 @@ def big_config():
 def build(root, source, backend, out, pages=None, profile=None):
     command = [sys.executable, str(root / 'crank'), 'build', str(source),
                '--target', 'wasm', '--wasm-backend', backend, '-o', str(out)]
-    if backend == 'clang' and profile != 'freestanding':
+    if profile != 'freestanding':
         command.append('--release')
     if pages:
         command += ['--wasm-memory-pages', str(pages)]

@@ -1,0 +1,6 @@
+fn main() {
+    mut rest = 7
+    let zero = 0
+    rest = rest % zero
+    print(rest)
+}

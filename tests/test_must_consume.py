@@ -1,6 +1,10 @@
-"""MustConsume (cleanup slice S1): E331 is a frontend check that emits no code."""
+"""MustConsume (cleanup slice S1): E331 is a frontend check that emits no code.
+
+Host handles (core.host File and DirCap) are covered by the host-file-* and host-dir-* fixtures."""
 from pathlib import Path
+import resource
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,6 +57,17 @@ class MustConsumeTests(unittest.TestCase):
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")
         self.assertEqual(results["interpreter"]["output"].decode().split(), ["3", "3", "-1", "0", "1", "4"])
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_every_exit_releases_a_host_handle_on_four_backends(self):
+        """200 rounds of success and failure, at least 8 opens each, under 128 descriptors."""
+        limit = lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (128, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+        for backend in ("interpreter", "native", "wasm", "direct-wasm"):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                run = subprocess.run([sys.executable, ROOT / "crank", "run", "--backend", backend, ROOT / "tests/fixtures/host-file-scope.crk"],
+                                     input=str(Path(folder) / "data").encode(), cwd=folder, capture_output=True, timeout=300, preexec_fn=limit)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertEqual(run.stdout, b"11800\n")
 
     @unittest.skipUnless(shutil.which("clang"), "Clang is required")
     def test_marker_emits_no_code(self):

@@ -203,7 +203,7 @@ class CBackend(NativeBoundsFacts):
     def line(self, text):
         if self.no_trap: reject_trap_site(text, self.trap_site)
         self.lines.append("    " * self.indent + text)
-    # Hosted native debug builds name the code and source line of a failed
+    # Hosted debug builds name the code and source line of a failed
     # check (c_trap_report.h); build() turns this on before generate().
     trap_reports = False
     def report_traps(self):
@@ -739,9 +739,9 @@ class CBackend(NativeBoundsFacts):
         """Render ordered, target-neutral recipes; retain original transfer sources."""
         originals, values = {}, {}
         result, snapshot = None, None
-        checkpoint = None
+        checkpoint = unset = None
         def emit(steps):
-            nonlocal result, snapshot, checkpoint
+            nonlocal result, snapshot, checkpoint, unset
             for step in steps:
                 k, i = step.kind, step.index
                 if k == StepKind.MARK_TEMPORARIES:
@@ -800,11 +800,16 @@ class CBackend(NativeBoundsFacts):
                 elif k == StepKind.INITIALIZE_RESULT:
                     initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
                     result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
+                    if step.operator == "catch" and self.destruction.calls_drop(step.target_type):
+                        # On the failed branch it holds nothing until the fallback succeeds.
+                        unset = self.scopes.snapshot()
+                        self.scopes.forget(result)
                 elif k == StepKind.BRANCH:
                     condition = {Gate.TRUE: values[i], Gate.FALSE: f"!{values[i]}", Gate.FAILED: f"{values[i]}.failed"}[step.gate]
                     self.line(f"if ({condition}) {{"); self.indent += 1
                     emit(step.body)
                     self.indent -= 1; self.line("}")
+                    if unset is not None: self.scopes.restore(unset)
                 elif k == StepKind.ENTER_SCOPE:
                     self.scopes.push()
                 elif k == StepKind.SET_RESULT:
@@ -964,7 +969,16 @@ class CBackend(NativeBoundsFacts):
             v = self.expr(n.children[0])
             if n.value == "try":
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
-                error = f".failed={v}.failed" if self.return_type.size is not None else f".failed=1, .error={v}.error"
+                if self.return_type.size is not None:
+                    offset = n.attrs.get("error_offset")
+                    error = f".failed={v}.failed" + (f" + {offset}u" if offset else "")
+                elif len(n.children) > 1:
+                    from error_handlers import Node, bridge_call
+                    caught = n.children[1].children[1]
+                    self.env["@failure"] = f"({self.ctype(self.ty(caught))}){{.tag={v}.failed}}"
+                    message = self.expr(bridge_call(n, Node("name", n.token, "@failure", attrs=caught.attrs)))
+                    error = f".failed=1, .error={message}"
+                else: error = f".failed=1, .error={v}.error"
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
                 self.cleanup(0)
                 self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
@@ -1810,9 +1824,14 @@ class CBackend(NativeBoundsFacts):
         if not niche: return f"({value}).tag == {tag}"
         return f"({value}).payload.v_{niche} {'!=' if tag == niche else '=='} {NICHE_EMPTY}u"
     def clear(self, value, ty):
+        """Zero a moved-from owner and stop tracking it."""
         if self.destruction.plan(ty).owns:
-            self.line(f"{value} = ({self.ctype(ty)}){{0}};")
+            self.zero(value, ty)
             if self.destruction.calls_drop(ty): self.scopes.forget(value)
+    def zero(self, value, ty):
+        # A destroyed owner is zeroed but stays tracked: one early exit destroys
+        # it on that path only, and every later exit must still do so.
+        self.line(f"{value} = ({self.ctype(ty)}){{0}};")
     def destroy(self, value, ty):
         self.emit_destruction(value, self.destruction.plan(ty))
     def emit_destruction(self, value, plan):
@@ -1824,10 +1843,10 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"uni_provider_close(&uni_native_provider_runtime, &{closing});")
             elif isinstance(action, ReleaseArena):
                 self.line(f"uni_arena_destroy({value});")
-                self.clear(value, plan.ty)
+                self.zero(value, plan.ty)
             elif isinstance(action, ReleaseBuffer):
                 self.line(f"uni_release(({value}).data);")
-                self.clear(value, plan.ty)
+                self.zero(value, plan.ty)
             elif isinstance(action, OnSuccess):
                 self.line(f"if (!({value}).failed) {{"); self.indent += 1
                 self.emit_destruction(f"({value}).value", action.payload)
@@ -2424,6 +2443,9 @@ class CBackend(NativeBoundsFacts):
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
+        if self.trap_reports and self.ir.tests and not (self.foreign_functions or self.c_records):
+            # A test runs inside its host, not under main, and crank test asks for the same watch.
+            bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { uni_watch_stack(); }\n#endif")
         header=(Path(__file__).parent/"c_runtime.h").read_text()
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
@@ -2703,10 +2725,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
-    # Only hosted native debug code reports: release text never changes, and a
+    # Only hosted debug code reports: release text never changes, and a
     # freestanding object has no stderr.
     if trap_reports is None:
-        trap_reports = not optimize and target != "wasm" and profile == "hosted" and not no_trap
+        trap_reports = not optimize and profile == "hosted" and not no_trap
     if trap_reports:
         emitter.report_traps()
     with phase("emission"):
@@ -2714,6 +2736,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if wasi:
         from wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
+        if trap_reports: source = "#define UNI_TRAP_WASI 1\n" + source
     if memory_limit is not None:
         # In the source, not only the command, so every build cache keys on it.
         define = f"#define UNI_MEMORY_LIMIT {memory_limit}ULL\n"
@@ -3105,6 +3128,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
+        if emitter.trap_reports:
+            # crank_trap_report tells an exhausted stack by its place at address 0.
+            wasm_command.append("-Wl,--stack-first")
         if emitter.region_only and wasm_memory_pages is None:
             wasm_command.append("-Wl,--no-growable-memory")
         if memory_limit is not None:

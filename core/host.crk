@@ -1,5 +1,7 @@
 module core.host
 
+import base.drop.{MustConsume}
+
 // Host capability tokens (docs/STDLIB-DESIGN.md section 3). Every leaf is
 // { handle, rights } with private fields: only this module can build one,
 // and the only root is the Host argument of main, minted by the entry
@@ -49,6 +51,7 @@ export type File {
     private handle: i32,
     private rights: u32
 }
+impl MustConsume for File {}
 
 export(core) fn file_from_handle(handle: i32, rights: u32) -> File {
     return File { handle: handle, rights: rights }
@@ -62,6 +65,7 @@ export fn file_can_write(f: ref File) -> bool { return (f.rights & 2) != 0 }
 export type DirCap {
     private handle: i32
 }
+impl MustConsume for DirCap {}
 
 export(core) fn dir_from_handle(handle: i32) -> DirCap { return DirCap { handle: handle } }
 export(core) fn dir_handle(d: ref DirCap) -> i32 { return d.handle }

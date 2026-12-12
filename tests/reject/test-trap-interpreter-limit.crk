@@ -1,0 +1,3 @@
+// expect: E717
+test "only the interpreter counts steps" traps R001 { assert(false) }
+fn main() {}
