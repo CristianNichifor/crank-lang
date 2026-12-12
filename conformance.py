@@ -20,6 +20,7 @@ DIRECT_REQUIRED = {
     "tests/pass/typed-errors.crk", "tests/pass/typed-errors-stored.crk",
     "tests/pass/catch-binding.crk", "tests/pass/catch-binding-owned.crk",
     "tests/trap/catch-binding-bounds.crk",
+    "tests/pass/error-include.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk",
     "examples/owning-slices.crk",

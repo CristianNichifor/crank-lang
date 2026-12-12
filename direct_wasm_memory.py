@@ -716,6 +716,11 @@ class MemoryEmitter(FunctionEmitter):
             return const(node.attrs["tag"], "i32")
         return self.expr(node) + load(Ty("u32"))
 
+    def included_code(self, node, code):
+        """The propagated code: the operand's, plus the offset of its block in an including enum."""
+        offset = node.attrs.get("error_offset")
+        return code + const(offset, "i32") + OP["i32.add"] if offset else code
+
     def code_value(self, ty, code):
         result = self.slot(ty)
         return self.write_code(result, ty, code) + result
@@ -1745,9 +1750,9 @@ class MemoryEmitter(FunctionEmitter):
                     code, flag = self.capture(code, Ty("i32"))
                     code += local_get(flag) + OP["if"] + BLOCK_VOID
                     if self.ires:
-                        code += self.emit_unwind(0) + self.epilogue() + local_get(flag) + OP["return"]
+                        code += self.emit_unwind(0) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
                     else:
-                        code += self.write(local_get(0), self.code_value(target, local_get(flag)), target)
+                        code += self.write(local_get(0), self.code_value(target, self.included_code(n, local_get(flag))), target)
                         code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                     code += OP["end"]
                     return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
@@ -1805,7 +1810,7 @@ class MemoryEmitter(FunctionEmitter):
             code += OP["if"] + BLOCK_VOID
             target = self.fn.attrs["return"]
             if target.size is not None:
-                error = local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))
+                error = self.included_code(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed")))
                 if self.ires:
                     part, tag = self.capture(error, Ty("u32"))
                     code += part + self.ires_finish(b"", local_get(tag)) + OP["end"]

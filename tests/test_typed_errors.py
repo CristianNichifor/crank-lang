@@ -15,7 +15,14 @@ from frontend import Ty
 FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
             'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
             'catch-binding.crk': b'4 -1 -2 -3\nParseError.TooLong too long\n',
-            'catch-binding-owned.crk': b'6 6 125\n3\n50\n53\ndenied\n50\n50\n'}
+            'catch-binding-owned.crk': b'6 6 125\n3\n50\n53\ndenied\n50\n50\n',
+            'error-include.crk': b'0 5 AppError.Empty nothing to load\n1 1 AppError.OutOfMemory allocation failed\n'
+                                 b'2 2 AppError.InvalidSize MemError.InvalidSize\n3 3 AppError.NotFound file not found\n'
+                                 b'4\n4 4 AppError.Denied FileError.Denied\n5 4 AppError.Denied FileError.Denied\n'
+                                 b'6 3 AppError.NotFound file not found\n7 2 AppError.InvalidSize MemError.InvalidSize\n'
+                                 b'8 6 AppError.Corrupt LoadError.Corrupt\n9 33\n10 7 AppError.Usage bad usage\n'
+                                 b'11 8 AppError.include include failed\n12 1 AppError.OutOfMemory allocation failed\n'
+                                 b'13 2 AppError.InvalidSize MemError.InvalidSize\nLoadError.OutOfMemory 1\n'}
 TWINS = ROOT / 'benchmarks' / 'programs' / 'typed-errors'
 TWIN_CASES = {'9\n': 0, '20000\n': 0, '+5': 1}
 TYPED_MAIN = '''
@@ -90,6 +97,82 @@ MODULES = {
     ''',
 }
 MODULES_OUTPUT = b'42\n1000\n2000\n1000\n2000\n11\nbad digit\n'
+# One enum named Error per module: io includes mem and fs, and main reaches mem through io.
+INCLUDING_MODULES = {
+    'crank.toml': '[collections]\napp = "."\n',
+    'mem.crk': '''
+        export error Error { OutOfMemory = "allocation failed", BadSize }
+        export fn take(n: i32) -> Error!i32 {
+            if n == 1 { return fail(Error.OutOfMemory()) }
+            if n == 2 { return fail(Error.BadSize()) }
+            return n
+        }
+    ''',
+    'fs.crk': '''
+        export error Error { NotFound = "not found" }
+        export fn open(n: i32) -> Error!i32 {
+            if n == 3 { return fail(Error.NotFound()) }
+            return n
+        }
+    ''',
+    'io.crk': '''
+        import "app:mem"
+        import "app:fs"
+        export error Error {
+            include fs.Error,
+            include mem.Error,
+            Closed,
+        }
+        export fn read(n: i32) -> Error!i32 {
+            if n == 4 { return fail(Error.Closed()) }
+            return try mem.take(n) + try fs.open(n)
+        }
+    ''',
+    'main.crk': '''
+        import "app:mem"
+        import "app:io"
+        error Error { First, include io.Error }
+        fn run(n: i32) -> Error!i32 {
+            if n == 5 { return fail(Error.First()) }
+            return try io.read(n) + try mem.take(n - 5)
+        }
+        fn main() {
+            mut n = 1
+            while n < 9 {
+                let value = run(n) catch |e| {
+                    match e {
+                        Error.NotFound { print(1) }
+                        Error.OutOfMemory { print(2) }
+                        Error.BadSize { print(3) }
+                        Error.Closed { print(4) }
+                        Error.First { print(5) }
+                    }
+                    print(error_name(e), error_message(e))
+                    n += 1
+                    continue
+                }
+                print(value)
+                n += 1
+            }
+        }
+    ''',
+}
+INCLUDING_OUTPUT = (b'2\nError.OutOfMemory allocation failed\n3\nError.BadSize Error.BadSize\n1\nError.NotFound not found\n'
+                    b'4\nError.Closed Error.Closed\n5\nError.First Error.First\n'
+                    b'2\nError.OutOfMemory allocation failed\n3\nError.BadSize Error.BadSize\n19\n')
+# The caller returns Outer; ERROR is that enum or one it includes.
+PROPAGATION = '''
+    ENUMS
+    fn leaf(n: i32) -> ERROR!i32 {
+        if n == 1 { return fail(ERROR.Y()) }
+        return n
+    }
+    fn pass(n: i32) -> Outer!i32 {
+        let a = try leaf(n)
+        return a + 1
+    }
+    fn main() -> i32 { return pass(2) catch 9 }
+'''
 # Two enums, of which the program asks for the text of one variant set only.
 NAMED_MAIN = '''
     error Used { Gone = "zq-used-message", Plain }
@@ -223,6 +306,86 @@ class TypedErrors(unittest.TestCase):
             for name, text in MODULES.items():
                 (Path(root) / name).write_text(textwrap.dedent(text))
             self.agree(Path(root) / 'main.crk', MODULES_OUTPUT)
+
+    def test_included_enums_cross_modules_on_four_backends(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name, text in INCLUDING_MODULES.items():
+                (Path(root) / name).write_text(textwrap.dedent(text))
+            self.agree(Path(root) / 'main.crk', INCLUDING_OUTPUT)
+
+    def test_an_included_failure_adds_only_the_offset(self):
+        from backend import CBackend
+        from direct_wasm import DirectWasmBackend
+        from ir import lower
+        from modules import compile_path
+
+        def emitted(enums, error):
+            with tempfile.TemporaryDirectory() as root:
+                source = Path(root) / 'main.crk'
+                source.write_text(textwrap.dedent(PROPAGATION).replace('ENUMS', enums).replace('ERROR', error))
+                bundle = []
+                for backend in (CBackend, DirectWasmBackend):
+                    _, checker, diagnostics, _ = compile_path(source)
+                    self.assertFalse(diagnostics)
+                    bundle.append(backend(lower(checker)).generate()[0])
+                return bundle
+        same_c, same_wasm = emitted('error Outer { X, Y, Z }', 'Outer')
+        first_c, first_wasm = emitted('error Inner { X, Y } error Outer { include Inner, Z }', 'Inner')
+        later_c, later_wasm = emitted('error Other { Z } error Inner { X, Y } error Outer { include Other, include Inner }', 'Inner')
+        # The first block has offset 0, so its codes travel unchanged.
+        self.assertEqual(first_wasm, same_wasm)
+        self.assertNotIn('.failed + ', same_c + first_c)
+        # A later block costs i32.const 1, i32.add before leaving the inlined pass, and nothing else.
+        offset_exit = b'\x41\x01\x6a\x0c'
+        self.assertEqual((same_wasm.count(offset_exit), later_wasm.count(offset_exit)), (0, 1))
+        self.assertEqual(len(later_wasm), len(same_wasm) + 3)
+        self.assertEqual(later_c.count('.failed + 1u'), 1)
+        self.assertEqual(later_c.replace('.failed + 1u', '.failed'), first_c)
+
+    def test_the_hint_of_a_mismatched_try_names_include_and_catch(self):
+        for name in ('typed-error-try-mismatch', 'typed-error-try-string', 'error-include-one-way'):
+            ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
+            with self.subTest(name=name):
+                self.assertIn(b'error[E311]', ran.stdout + ran.stderr)
+                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*include.*catch \|e\|')
+
+    def test_session_reuse_follows_an_included_enum(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name, text in INCLUDING_MODULES.items():
+                (Path(root) / name).write_text(textwrap.dedent(text))
+            client = Path(root) / 'client.py'
+            client.write_text(textwrap.dedent('''
+                from pathlib import Path
+                from semantic_session import SemanticSession
+                from backend import CBackend
+                from direct_wasm import DirectWasmBackend
+                from ir import lower
+                from modules import compile_path
+                root = Path(__file__).parent
+                path = root / 'main.crk'
+                session = SemanticSession(max_entries=2)
+                def bundle(ir):
+                    return CBackend(ir).generate(), DirectWasmBackend(ir).generate()
+                def fresh():
+                    _, checker, diagnostics, _ = compile_path(path)
+                    assert not diagnostics
+                    return bundle(lower(checker))
+                first = fresh()
+                assert bundle(session.compile(path)) == first
+                # A variant more in fs moves the blocks after it in io and main.
+                dependency = root / 'fs.crk'
+                dependency.write_text(dependency.read_text().replace('{ NotFound', '{ Busy, NotFound', 1))
+                main = path.read_text()
+                path.write_text(main.replace('Error.First { print(5) }', 'Error.First { print(5) } Error.Busy { print(6) }'))
+                moved = fresh()
+                assert moved != first
+                assert bundle(session.compile(path)) == moved
+                path.write_text(path.read_text().replace('print(5)', 'print(7)'))
+                assert bundle(session.compile(path)) == fresh()
+            '''))
+            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'semantic_session.py', client],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_session_reuse_matches_a_fresh_compile(self):
         with tempfile.TemporaryDirectory() as root:

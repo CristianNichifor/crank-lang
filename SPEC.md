@@ -1126,8 +1126,35 @@ and E must be an error enum (E313). In a function returning `E!T`,
 `fail` takes a value of E, a variant constructor or any other expression of
 that type; a string there, or an error enum
 value in a `!T` function, is E312. `try` requires the operand's error type to
-be the enclosing function's error type, with no implicit conversion between
-error enums or to and from `!T` (E311). `error` is a reserved word.
+be the enclosing function's error type, or one that type includes (below).
+Anything else is E311. `error` is a reserved word.
+
+An error enum may include others:
+
+```text
+error LoadError {
+    include mem.Error,
+    include fs.Error,
+    BadHeader = "bad header",
+}
+```
+
+- `include X` copies the variants of error enum X, with their messages, under
+  the same names. Each included enum is one contiguous block; blocks are numbered
+  first, in order, and the enum's own variants after them, wherever the includes
+  stand. X may itself include others, and may come from another module.
+- `try` of an `X!U` is accepted in a function returning `LoadError!T`, also when
+  X arrived through another include. The failure path adds the offset of X's
+  block to the code, and nothing when that offset is 0; the success path is that
+  of a same-type `try`.
+- `match` arms and constructors name included variants as `LoadError.NotFound`,
+  and `error_name` returns that name. A variant without a message keeps the
+  default of the enum that declares it.
+- Inclusion is one way: a `match` gets an `fs.Error` back.
+- An operand that is not an error enum, a cycle, and a variant name or message
+  that arrives twice are E310, as is a total above 65535.
+- `include` is a word only here, before an enum name on the same line; a variant
+  may still be named `include`.
 
 `catch` may bind the error it caught:
 

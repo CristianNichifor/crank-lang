@@ -224,6 +224,83 @@ def lower_catches(body, records):
     return result
 
 
+def expand_includes(program):
+    """Replace "include X" in each error enum by X's variants, numbered before its own.
+
+    included maps every error enum whose variants arrived this way, directly or
+    through another include, to the offset of its block: a code of that enum
+    plus the offset is the same variant's code here.
+    """
+    declared = {n.value: n for n in program.children if n.kind in {"enum", "type", "context"}}
+    expanding = []
+
+    def expand(enum):
+        includes = [n for n in enum.children if n.kind == "include"]
+        if not includes: return
+        expanding.append(enum.value)
+        variants, included = [], {}
+        names, messages = {}, {}
+
+        def add(variant, origin, site):
+            name, message = variant.value, variant.attrs["message"]
+            if name in names:
+                raise Fault("E310", f"Variant {name} of {origin} clashes with {names[name]}.{name}", site,
+                            "An included variant keeps its name, so each name may arrive only once.")
+            if message in messages:
+                raise Fault("E310", f"Message {message!r} of {origin}.{name} clashes with {messages[message]}", site)
+            names[name] = origin; messages[message] = f"{origin}.{name}"
+            variants.append(variant)
+
+        for node in includes:
+            ty = node.attrs["type"]
+            source = declared.get(ty.name) if ty == Ty(ty.name) else None
+            if source is None or not source.attrs.get("error_enum"):
+                raise Fault("E310", f"include expects an error enum, found {ty}", node.token,
+                            "Declare it with error Name { ... }, or import it.")
+            if source.value in expanding:
+                cycle = [*expanding[expanding.index(source.value):], source.value]
+                raise Fault("E310", "Error enums include each other: " + " -> ".join(cycle), node.token)
+            expand(source)
+            offset = len(variants)
+            for variant in source.children:
+                add(Node("variant_decl", variant.token, variant.value, attrs=dict(variant.attrs)), source.value, node.token)
+            for name, inner in source.attrs.get("included", {}).items(): included[name] = offset + inner
+            included[source.value] = offset
+        for variant in enum.children:
+            if variant.kind != "include": add(variant, enum.value, variant.token)
+        if len(variants) > 65535:
+            raise Fault("E310", "An error enum has at most 65535 variants, included ones counted", enum.token)
+        enum.children = variants
+        enum.attrs["included"] = included
+        expanding.pop()
+
+    for enum in declared.values():
+        if enum.attrs.get("error_enum"): expand(enum)
+
+
+def convert_try(checker, node, ty):
+    """Accept a try whose operand fails with another error type, or report E311.
+
+    An including enum adds error_offset to the code, on the failure path only.
+    """
+    target = checker.ret
+    if ty.size and target.size:
+        offset = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
+        if offset is not None:
+            node.attrs["error_offset"] = offset
+            return
+        handle = f"handle the error with catch |e| and fail with a value of {target.size}."
+        if target.size.name in checker.records[ty.size.name].attrs.get("included", {}):
+            hint = f"include is one way, from {target.size} to {ty.size}; " + handle
+        else: hint = f"Add include {ty.size} to error {target.size}, or " + handle
+    elif ty.size:
+        hint = "Handle the error with catch |e| and fail with error_message(e)."
+    else:
+        hint = (f"Only an error enum can be added with include; handle the string with catch |e| "
+                f"and fail with a value of {target.size}.")
+    checker.fail("E311", f"try would change the error type from {ty.size or 'a string'} to {target.size or 'a string'}", node, hint)
+
+
 def add_text_functions(program):
     """Declare error_message and error_name for each error enum, if the program names them."""
     import re

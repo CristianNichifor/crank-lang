@@ -1,0 +1,7 @@
+// expect: E192
+error A { X }
+error B { include A, Y }
+fn f(e: B) -> i32 {
+    match e { B.Y { return 1 } }
+}
+fn main() -> i32 { return f(B.X()) }

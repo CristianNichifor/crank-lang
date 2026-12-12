@@ -746,7 +746,9 @@ class Interpreter:
                 return -n.children[0].value
             v = self.expr(n.children[0])
             if n.value == "try":
-                if v.error is not None: raise Propagate(v)
+                if v.error is not None:
+                    if "error_offset" in n.attrs: v = Result(None, EnumValue(v.error.tag + n.attrs["error_offset"]))
+                    raise Propagate(v)
                 return v.value
             if n.value == "-": return -v
             if n.value == "!": return not v

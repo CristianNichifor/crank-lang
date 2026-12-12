@@ -1,0 +1,4 @@
+// expect: E310
+type Plain { a: i32 }
+error E { include Plain, B }
+fn main() { print(1) }
