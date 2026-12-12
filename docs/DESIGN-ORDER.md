@@ -264,7 +264,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E404 | operator, indexing, iteration or `match` on a distinct type |
 | E405 | builtin applied to a value of a distinct type |
 | P001 | freestanding profile violation in a reachable function |
-| R001 | output limit exceeded (64 KiB) |
+| R001 | interpreter resource limit exceeded: steps, call depth or output (64 KiB) |
 | R002 | integer overflow, or non-finite float converted to an integer |
 | R003 | no runtime binding, or malformed borrowed-result reference (interpreter internal) |
 | R004 | index or range outside its backing storage |
