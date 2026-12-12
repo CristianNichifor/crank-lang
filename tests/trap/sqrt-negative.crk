@@ -1,3 +1,4 @@
+// expect: R005
 fn main() {
     let value = -1.0
     print(sqrt(value))
