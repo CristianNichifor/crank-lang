@@ -329,7 +329,7 @@ TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
 NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
 NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
-RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
+RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
@@ -674,6 +674,8 @@ def lex(source, *, symbols=None, file="", _view=None):
 # Set by the first parsed task_scope or spawn, so a program without them
 # never loads task_forms.
 _TASK_FORMS_PARSED = [False]
+# Set once any source names error_message or error_name (error_handlers).
+_ERROR_TEXT_PARSED = [False]
 
 _MODULE_CONSTANT_KINDS = frozenset({"const", "type_alias"})
 _CONSTANT_OWNING_NAMES = frozenset({"buffer", "ByteBuf", "Slab", "IO"}) | ALLOCATOR_TYPES
@@ -969,6 +971,7 @@ class Parser:
         self.pos = 0
         # Binding catches of the statement being parsed, until error_handlers places them.
         self.caught = []
+        if "error_message" in source or "error_name" in source: _ERROR_TEXT_PARSED[0] = True
         self.internal_name = None if internal else internal_name_token(source, self.tokens)
     @property
     def t(self): return self.tokens[self.pos]
@@ -2290,6 +2293,9 @@ class Checker:
             if _TASK_FORMS_PARSED[0]:
                 from task_forms import rewrite
                 rewrite(self.program)
+            if _ERROR_TEXT_PARSED[0]:
+                from error_handlers import add_text_functions
+                add_text_functions(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
         except Fault as error:
@@ -2529,6 +2535,11 @@ class Checker:
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: closures.report(self, e.diagnostic)
         closures.drop_templates(self)
+        if _ERROR_TEXT_PARSED[0]:
+            # A program with an error enum never skips a source body check, so
+            # every call names its text function by now.
+            from error_handlers import drop_unused_text
+            drop_unused_text(self)
         # Its calls now name the concrete copies, so the unchecked template goes.
         for n in [n for n in self.program.children if n.attrs.get("instance_checked")]:
             self.program.children.remove(n)
@@ -3690,6 +3701,9 @@ class Checker:
         if name in self.place_functions:
             self.fail("E395", f"{name} returns a mutable alias; bind it with let x = mut {name}(...)", n)
         n.attrs["callee"] = name
+        if name == "error_message" or name == "error_name":
+            from error_handlers import check_text_call
+            return check_text_call(self, n, name, args)
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
         if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)

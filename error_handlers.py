@@ -1,4 +1,4 @@
-"""catch |e|: placing the handler and checking it.
+"""catch |e|: placing the handler, checking it, and the text of error enum values.
 
 The parser turns "A catch |e| ..." into ordinary statements before the one that
 holds it, so ownership, cleanup and every backend see forms they already know:
@@ -12,10 +12,11 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 "error" or "value". Hoisting A must not change evaluation order, so the catch
 has to be the first thing its statement evaluates.
 """
-from frontend import BOOL, VOID, Fault, Node, STRING, deepcopy
+from frontend import BOOL, VOID, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
 CAUGHT = "@caught_"
+TEXT_INTRINSICS = ("error_message", "error_name")
 
 
 def parse_handler(parser, token, operand, record):
@@ -157,6 +158,7 @@ def check_access(checker, node):
     """The type of enum_is or enum_take over a held error union."""
     ty = checker.expr(node.children[0])
     tag = node.attrs["tag"]
+    if type(tag) is int: return BOOL  # a generated test of an error enum value
     if ty.name != "error": checker.fail("E151", "catch requires an error union", node)
     if node.kind == "enum_is": return BOOL
     if tag == "value": return ty.elem
@@ -220,3 +222,50 @@ def lower_catches(body, records):
                 use.attrs = dict(taken.attrs)
             result = [s for s in result if s is not binding]
     return result
+
+
+def add_text_functions(program):
+    """Declare error_message and error_name for each error enum, if the program names them."""
+    import re
+    used = {n.value for n in nodes_of(program.children) if n.kind in {"name", "member"}}
+    used = [text for text in TEXT_INTRINSICS if text in used]
+    declared = {n.value for n in program.children}
+    for enum in [n for n in program.children if used and n.attrs.get("error_enum")]:
+        shown = re.sub(r"\bm\d+__", "", enum.attrs.get("display_name", enum.value))
+        for text in used:
+            name = text_function(text, enum.value)
+            if name in declared: continue
+            token = enum.token
+            value = lambda v: v.attrs["message"] if text == "error_message" else f"{shown}.{v.value}"
+            answer = lambda v: Node("return", token, None, [Node("literal", token, value(v))])
+            last = enum.children[-1]
+            body = [Node("if", token, None, [Node("enum_is", token, None, [Node("name", token, "e")], {"tag": tag})],
+                         {"body": [answer(v)], "else": []}) for tag, v in enumerate(enum.children[:-1], 1)]
+            program.children.append(Node("fn", token, name, [*body, answer(last)], {
+                "params": [Node("param", token, "e", attrs={"type": Ty(enum.value), "mutable": False, "comptime": False})],
+                "return": STRING, "using": None, "constraints": [], "error_text": True}))
+
+
+def text_function(text, enum): return f"__{text}_{enum}"
+
+
+def check_text_call(checker, node, name, args):
+    if len(args) != 1: checker.fail("E108", f"{name} expects one error enum value", node)
+    ty = checker.expr(args[0])
+    declaration = checker.records.get(ty.name)
+    if declaration is None or not declaration.attrs.get("error_enum"):
+        checker.fail("E103", f"{name} expects an error enum value, found {ty}", args[0],
+                     "The error of an !T is already a str." if ty == STRING else "")
+    node.children = [Node("name", node.token, text_function(name, ty.name)), args[0]]
+    return STRING
+
+
+def drop_unused_text(checker):
+    """Remove the text functions no checked call reaches."""
+    generated = [n for n in checker.program.children if n.attrs.get("error_text")]
+    if not generated: return
+    used = {n.value for n in nodes_of([n for n in checker.program.children if not n.attrs.get("error_text")]) if n.kind == "name"}
+    for n in generated:
+        if n.value not in used:
+            checker.program.children.remove(n)
+            checker.functions.pop(n.value, None)

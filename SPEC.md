@@ -1159,6 +1159,11 @@ let file = open(path) catch |e| {
   including a `while` condition and `defer`, is E314; bind the result with
   `let` first.
 
+`error_message(e)` returns the static message of an error enum value and
+`error_name(e)` its `Enum.Variant` name, both as `str` and without allocating.
+Their text is emitted only for the enums a program passes to them. Any other
+argument is E103. Both names are reserved.
+
 An error enum value is a `u32` code: variants are numbered from 1 in
 declaration order and 0 means "no error". `E!T` is stored as
 `{ code: u32, value: T }` on native C, Clang Wasm and Direct Wasm, and failure
@@ -1167,8 +1172,9 @@ bytes where `!i32` takes 32. No message is stored, copied or compared.
 
 `main` may return `E!void` or `E!i32`. An unhandled error writes the variant's
 static message and a newline and exits 1, as `!T` does. The messages of an
-error enum are emitted only when `main` returns it in the hosted profile; no
-other program contains any message bytes. Errors do not cross the public C and Wasm ABI: an `export fn` of the
+error enum are emitted only when `main` returns it in the hosted profile or the
+program passes it to `error_message`; no other program contains any message
+bytes. Errors do not cross the public C and Wasm ABI: an `export fn` of the
 root module returning `E!T` is E317 on every backend.
 
 ## Modules and target contract
