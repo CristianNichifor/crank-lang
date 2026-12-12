@@ -111,6 +111,9 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
                     pending.extend(vars(value).values())
             return seen
 
+        def immutable(value):
+            return type(value) is tuple and all(type(item) in (str, int) or immutable(item) for item in value)
+
         for relative in ('benchmarks/edit-reuse/workload/main.crk',
                          'examples/compiler-workload/main.crk'):
             with self.subTest(application=relative):
@@ -126,8 +129,8 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
                         owners.setdefault(identity, (value, set()))[1].add(id(declaration))
                 shared = [value for value, declarations in owners.values()
                           if len(declarations) > 1 and declarations & functions
-                          # A tuple of names is immutable, so sharing it is harmless.
-                          and not (type(value) is tuple and all(type(item) is str for item in value))]
+                          # A tuple of names or numbers is immutable, so sharing it is harmless.
+                          and not immutable(value)]
                 self.assertTrue(all(value is program.token for value in shared), shared[:3])
 
     def test_application_ir_and_both_emitter_outputs_match(self):

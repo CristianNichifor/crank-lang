@@ -19,6 +19,10 @@ CORPUS = ('examples/generic-data.crk', 'selfhost/parser-driver.crk',
 SHARED = frozenset({str, int, bool, float, bytes, type(None), Ty, affine.Affine})
 
 
+def immutable_tuple(value):
+    return type(value) is tuple and all(type(item) in SHARED or immutable_tuple(item) for item in value)
+
+
 def assert_same_graph(test, left, right, source):
     """Walk two graphs in step: equal shape, shared leaves, one-to-one identities."""
     forward, backward = {}, {}
@@ -30,8 +34,8 @@ def assert_same_graph(test, left, right, source):
             test.assertIs(a, b)
             test.assertIs(a, s)
             continue
-        if type(a) is tuple and all(type(item) in SHARED for item in a):
-            # deepcopy returns a tuple of immutable leaves itself, as a trait tag is.
+        if immutable_tuple(a):
+            # deepcopy returns a tuple of immutable leaves itself, as a trait tag or error_runs is.
             test.assertIs(a, b)
             continue
         test.assertIsNot(a, s)
