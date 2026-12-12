@@ -12,7 +12,7 @@ fn recurse(n: i64, step: i32) -> Snapshot using Counter {
 }
 fn different() -> i32 using Other { context.value += 3 return context.value }
 fn note(trace: mut i32) using Counter { trace = trace * 10 + context.value }
-fn failure() -> !i32 { return fail("expected") }
+fn failure() -> !i32 { fail "expected" }
 fn early(trace: mut i32, mode: i32) -> !i32 using Counter {
     defer note(mut trace)
     mut i = 0

@@ -11,5 +11,4 @@ fn main() -> !void {
     let small = attempt(4) catch -1
     let large = attempt(64) catch -2
     print("small", small, "large", large)
-    return
 }

@@ -3,27 +3,25 @@ type Item { n: i32, bytes: Buffer(u8) }
 type Row { id: i32, items: Buffer(Item) }
 type Table { rows: Buffer(Row), tags: [2]Buffer(u8) }
 
-fn full() -> !void { return fail("buffer full") }
-fn missing() -> !Item { return fail("missing") }
+fn full() -> !void { fail "buffer full" }
+fn missing() -> !Item { fail "missing" }
 fn item(n: i32) -> !Item {
     mut b = try buffer(u8, 1)
     b[0] = n as u8
-    return Item {n: n, bytes: move b}
+    return Item {n, bytes: move b}
 }
 fn row(id: i32, count: usize) -> !Row {
     mut items = try buffer_reserve(Item, count)
-    mut i: usize = 0
-    while i < count {
+    for i in 0..count {
         try buffer_push(mut items, try item(id * 10 + (i as i32)))
-        i += 1
     }
-    return Row {id: id, items: move items}
+    return Row {id, items: move items}
 }
 fn failing_row(id: i32) -> !Row {
     mut items = try buffer_reserve(Item, 3)
     try buffer_push(mut items, try item(id))
     try buffer_push(mut items, try missing())
-    return Row {id: id, items: move items}
+    return Row {id, items: move items}
 }
 fn sum(rows: mut Buffer(Row)) -> i32 {
     mut total = 0
@@ -83,8 +81,7 @@ fn main() -> !void {
     assert_eq(build(true) catch -1, -1)
     assert_eq(live_allocations(), 0)
     print(total)
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "storage nested containers main succeeds" { assert(main() == succeeded()) }

@@ -10,14 +10,14 @@ error Bad { Empty, NoKey }
 
 fn cursor(comptime T: Type, items: []T, at: usize) -> Bad!Cursor(T) {
     if items.len == 0 { fail Bad.Empty }
-    return Cursor(T) { items: items, at: at }
+    return Cursor(T) { items, at }
 }
 
 fn step(comptime T: Type, items: []T, n: usize) -> Step(T) {
     if n == 0 { return Step(T).End }
     if n == 1 { return Step(T).Items(items[0..1]) }
     if n == 2 { return Step(T).Both { head: items[0..1], tail: items[1..] } }
-    return Step(T).Rest(Cursor(T) { items: items, at: n })
+    return Step(T).Rest(Cursor(T) { items, at: n })
 }
 
 fn size(comptime T: Type, s: ref Step(T)) -> usize {
@@ -45,12 +45,12 @@ fn walked(comptime T: Type, items: []T) -> Bad!usize {
 }
 
 fn held(comptime T: Type, items: []T) -> option.Option(Cursor(T)) {
-    let c = cursor(T, items, 1) catch |_e| { return option.Option(Cursor(T)).None }
+    let c = cursor(T, items, 1) catch return option.Option(Cursor(T)).None
     return option.Option(Cursor(T)).Some(c)
 }
 
 fn some(comptime T: Type, items: []T) -> bool { return option.is_some(Cursor(T), held(T, items)) }
-fn paired(comptime T: Type, items: []T, b: i32) -> Pair([]T, i32) { return Pair([]T, i32) { a: items, b: b } }
+fn paired(comptime T: Type, items: []T, b: i32) -> Pair([]T, i32) { return Pair([]T, i32) { a: items, b } }
 
 // The value of key in "a=1,b=22".
 fn value_of(text: []u8, key: []u8) -> Bad!option.Option([]u8) {
@@ -80,7 +80,7 @@ fn grown() -> !usize {
     mut xs = try buffer_reserve(u8, 8)
     try buffer_push(mut xs, 'a')
     try buffer_push(mut xs, '=')
-    let first = cursor(u8, view(xs), 1) catch |_e| { return fail("empty") }
+    let first = cursor(u8, view(xs), 1) catch fail "empty"
     let end = first.items.len
     try buffer_push(mut xs, end as u8)
     try buffer_push(mut xs, option.unwrap_or(usize, bytes.index_of(view(xs), '='), 9) as u8)

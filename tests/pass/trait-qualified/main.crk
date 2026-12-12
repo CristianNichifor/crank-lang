@@ -37,5 +37,5 @@ fn main() {
     assert_eq(ranked(Point, point), 10)
     assert_eq(shown.apply(Wrapper(Point), nested), 105)
     assert_eq(shown.apply(i32, 4), 5)
-    print(both(Point, point) + ranked(Point, point) + (read(i32, view("42")) catch 0))
+    print(both(Point, point) + ranked(Point, point) + (read(i32, "42") catch 0))
 }

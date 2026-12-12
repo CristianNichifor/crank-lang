@@ -10,7 +10,7 @@ fn value_ref(table: ref Table, key: u32) -> !ref u32 {
     for row in table.rows {
         if row.key == key and table.scale > 0 { return ref row.value }
     }
-    return fail("missing")
+    fail "missing"
 }
 
 // Generic record elements bind in place on every specialization.
@@ -18,7 +18,7 @@ fn item_ref(comptime T: Type, slots: ref Slots(T), tag: u32) -> !ref T {
     for slot in slots.items {
         if slot.tag + slots.bias == tag { return ref slot.item }
     }
-    return fail("missing")
+    fail "missing"
 }
 
 fn sum(table: ref Table) -> u32 {

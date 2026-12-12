@@ -10,7 +10,6 @@ fn report() -> io.Error!void using IO {
     print("lines:", stats.lines)
     print("digits:", stats.digits)
     print("checksum:", stats.checksum)
-    return
 }
 
 fn main(host: core_host.Host) -> io.Error!i32 {

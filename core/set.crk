@@ -10,7 +10,7 @@ export type Set {
     private members: map.Map(bool)
 }
 
-fn duplicate() -> map.Error!void { return fail(map.Error.DuplicateKey) }
+fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 
 // buckets == 0 means one bucket; more than 1048576 is "map too large".
 export fn create(buckets: usize) -> map.Error!Set {

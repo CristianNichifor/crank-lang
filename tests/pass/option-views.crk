@@ -25,7 +25,7 @@ fn entry(text: []u8) -> option.Option(Entry) {
 }
 
 fn checked(text: []u8) -> !option.Option([]u8) {
-    if text.len == 0 { return fail("empty") }
+    if text.len == 0 { fail "empty" }
     return word(text)
 }
 

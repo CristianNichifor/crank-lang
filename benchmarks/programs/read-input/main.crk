@@ -5,8 +5,7 @@ import core.io.{read_stream}
 // The read dominates, so the count gate sees any copy of the input.
 fn main(host: Host) -> !void {
     mut space = try arena(16777216)
-    let bytes = read_stream(host.stdin, mut space) catch |e| { return fail(error_message(e)) }
-    if bytes.len == 0 { return fail("error") }
+    let bytes = read_stream(host.stdin, mut space) catch |e| { fail error_message(e) }
+    if bytes.len == 0 { fail "error" }
     print(bytes.len, bytes[0], bytes[bytes.len - 1])
-    return
 }

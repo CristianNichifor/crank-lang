@@ -23,8 +23,8 @@ export distinct type Path = Buffer(u8)
 // not a plain name fails with InvalidSegment: an empty path or
 // segment, ".", a control byte or NUL, '\\', ':' and invalid UTF-8.
 export fn parse(space: mut Allocator, raw: []u8) -> Error!Path {
-    if raw.len > 0 and raw[0] == 47 { return fail(Error.PathEscapes) }
-    if !(is_utf8(raw) catch false) { return fail(Error.InvalidSegment) }
+    if raw.len > 0 and raw[0] == 47 { fail Error.PathEscapes }
+    if !(is_utf8(raw) catch false) { fail Error.InvalidSegment }
     mut start: usize = 0
     while start <= raw.len {
         let end = segment_end(raw, start)
@@ -59,7 +59,7 @@ export type Segments { private bytes: []u8 }
 
 export fn segments(path: ref Path) -> Segments {
     let bytes = as_bytes(path)
-    return Segments { bytes: bytes }
+    return Segments { bytes }
 }
 
 // The cursor is the offset of the current segment's first byte.
@@ -84,13 +84,12 @@ fn segment_end(bytes: []u8, start: usize) -> usize {
 }
 
 fn check_segment(name: []u8) -> Error!void {
-    if name.len == 0 { return fail(Error.InvalidSegment) }
+    if name.len == 0 { fail Error.InvalidSegment }
     if name[0] == 46 {
-        if name.len == 1 { return fail(Error.InvalidSegment) }
-        if name.len == 2 and name[1] == 46 { return fail(Error.PathEscapes) }
+        if name.len == 1 { fail Error.InvalidSegment }
+        if name.len == 2 and name[1] == 46 { fail Error.PathEscapes }
     }
     for byte in name {
-        if byte < 32 or byte == 58 or byte == 92 { return fail(Error.InvalidSegment) }
+        if byte < 32 or byte == 58 or byte == 92 { fail Error.InvalidSegment }
     }
-    return
 }

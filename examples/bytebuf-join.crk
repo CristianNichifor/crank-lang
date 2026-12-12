@@ -11,7 +11,7 @@ fn join_chunks(data: []u8) -> !Buffer(u8) {
     while offset < data.len {
         let length = data[offset] as usize
         let start = offset + 1
-        if length > data.len - start { return fail("truncated chunk") }
+        if length > data.len - start { fail "truncated chunk" }
         let end = start + length
         try bytebuf.append_slice(mut output, data[start..end])
         try bytebuf.append_byte(mut output, 10)
@@ -24,7 +24,6 @@ fn write_joined() -> !void using IO {
     let input = try read_stdin()
     let output = try join_chunks(input)
     try write_stdout(output)
-    return
 }
 
 fn main(host: core_host.Host) -> !void {
@@ -33,5 +32,4 @@ fn main(host: core_host.Host) -> !void {
         assert_eq(live_allocations(), 0)
         try result
     }
-    return
 }

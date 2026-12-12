@@ -7,7 +7,6 @@ fn validate_and_echo() -> !void using IO {
     let input = try read_stdin()
     try utf8.validate(input)
     try write_stdout(input)
-    return
 }
 
 fn main(host: core_host.Host) -> !void {
@@ -16,5 +15,4 @@ fn main(host: core_host.Host) -> !void {
         assert_eq(live_allocations(), 0)
         try result
     }
-    return
 }

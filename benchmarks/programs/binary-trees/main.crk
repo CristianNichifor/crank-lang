@@ -10,7 +10,7 @@ type Node {
 }
 
 fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
-    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
         let right = try build(mut nodes, depth - 1)
@@ -43,13 +43,13 @@ fn tree_check(depth: i32) -> !i64 {
 fn max_depth(data: []u8) -> !i32 {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 2 { return fail("error") }
+    if end == 0 or end > 2 { fail "error" }
     mut n: i32 = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { return fail("error") }
+        if byte < 48 or byte > 57 { fail "error" }
         n = n * 10 + ((byte - 48) as i32)
     }
-    if n < 4 or n > 20 { return fail("error") }
+    if n < 4 or n > 20 { fail "error" }
     return n
 }
 
@@ -63,10 +63,8 @@ fn run() -> !i32 using IO {
     while depth <= n {
         let iterations = (1 as i32) << (n - depth + 4)
         mut total: i64 = 0
-        mut i: i32 = 0
-        while i < iterations {
+        for i in 0..iterations {
             total += try tree_check(depth)
-            i += 1
         }
         print(iterations, "trees of depth", depth, "check", total)
         depth += 2
@@ -78,7 +76,7 @@ fn run() -> !i32 using IO {
 fn main(host: Host) -> !i32 {
     with IO = stdio(host) {
         let status = run() catch 1
-        if status != 0 { return fail("error") }
+        if status != 0 { fail "error" }
     }
     return 0
 }

@@ -13,7 +13,6 @@ fn grow_names(items: mut Buffer(Text)) -> !void {
     let needed = items.len + 1
     if capacity >= 2 and capacity <= 9223372036854775807 { buffer_grow(mut items, capacity * 2) catch try buffer_grow(mut items, needed) }
     else { try buffer_grow(mut items, needed) }
-    return
 }
 fn grow_usizes(items: mut Buffer(usize)) -> !void {
     let capacity = buffer_capacity(items)
@@ -21,7 +20,6 @@ fn grow_usizes(items: mut Buffer(usize)) -> !void {
     let needed = items.len + 1
     if capacity >= 2 and capacity <= 9223372036854775807 { buffer_grow(mut items, capacity * 2) catch try buffer_grow(mut items, needed) }
     else { try buffer_grow(mut items, needed) }
-    return
 }
 
 export fn empty() -> !Graph { return Graph { names: try buffer_reserve(Text, 0), heads: try buffer_reserve(usize, 0), targets: try buffer_reserve(usize, 0), next_edge: try buffer_reserve(usize, 0), index: try new(usize, 0) } }
@@ -29,7 +27,7 @@ export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
 export fn edge_count(graph: ref Graph) -> usize { return graph.targets.len }
 export fn intern(graph: mut Graph, name: []u8) -> !usize {
     if contains(usize, mut graph.index, name) { return try get(usize, mut graph.index, name) }
-    if graph.names.len == 18446744073709551615 { return fail("allocation failed") }
+    if graph.names.len == 18446744073709551615 { fail "allocation failed" }
     let id = graph.names.len
     let text = try from_slice(name)
     try grow_names(mut graph.names)
@@ -48,7 +46,7 @@ export fn add_edge(graph: mut Graph, from: usize, to: usize) -> !void {
         if graph.targets[edge] == to { return }
         edge = graph.next_edge[edge]
     }
-    if graph.targets.len == 18446744073709551615 { return fail("allocation failed") }
+    if graph.targets.len == 18446744073709551615 { fail "allocation failed" }
     try grow_usizes(mut graph.targets)
     try grow_usizes(mut graph.next_edge)
     let id = graph.targets.len
@@ -58,5 +56,4 @@ export fn add_edge(graph: mut Graph, from: usize, to: usize) -> !void {
     buffer_push(mut graph.targets, to) catch assert(false)
     buffer_push(mut graph.next_edge, previous) catch assert(false)
     graph.heads[from] = id
-    return
 }

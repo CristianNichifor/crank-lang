@@ -9,7 +9,7 @@ type ResidentReport {
 }
 
 fn blank(status: i32, diagnostic: i32, start: usize, end: usize) -> ResidentReport {
-    return ResidentReport {status: status, diagnostic: diagnostic, start: start, end: end,
+    return ResidentReport {status, diagnostic, start, end,
         entries: 0, section_bytes: 0, key_bytes: 0, value_bytes: 0, digest: 0}
 }
 

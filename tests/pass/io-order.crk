@@ -7,5 +7,4 @@ fn main(host: core_host.Host) -> !void {
         // Empty byte output succeeds.
         write_stdout([0]u8 {}) catch assert(false)
     }
-    return
 }

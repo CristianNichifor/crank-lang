@@ -1,10 +1,10 @@
 type Box { value: !i32 }
 enum Choice { Value(!i32) }
 fn unwrap(value: !i32) -> i32 { return value catch -1 }
-fn inner_failure() -> !i32 { return fail("inner") }
+fn inner_failure() -> !i32 { fail "inner" }
 fn nested_success() -> !!i32 { return 7 }
 fn nested_failure() -> !!i32 { return inner_failure() }
-fn outer_failure() -> !!i32 { return fail("outer") }
+fn outer_failure() -> !!i32 { fail "outer" }
 fn consume(value: !!i32) -> i32 { return (value catch 2) catch 9 }
 fn array_wrap(values: [2]!i32) -> [2]!!i32 { return values }
 fn main() {

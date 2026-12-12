@@ -1,6 +1,6 @@
 import "core:pool" as core_pool
 
-fn missing() -> !void { return fail("invalid handle") }
+fn missing() -> !void { fail "invalid handle" }
 fn bytes(value: u8) -> !Buffer(u8) {
     mut result = try buffer(u8, 1)
     result[0] = value
@@ -9,17 +9,14 @@ fn bytes(value: u8) -> !Buffer(u8) {
 fn attempt_get(pool: ref core_pool.Pool(i32), handle: core_pool.Handle) -> !void {
     let value = try core_pool.get_ref(i32, pool, handle)
     assert(value == 0)
-    return
 }
 fn attempt_remove(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> !void {
     let value = try core_pool.remove(i32, mut pool, handle)
     assert(value == 0)
-    return
 }
 
 fn attempt_replace(pool: mut core_pool.Pool(Buffer(u8)), handle: core_pool.Handle) -> !void {
     let old = try core_pool.replace(Buffer(u8), mut pool, handle, try bytes(99))
-    return
 }
 
 fn basic() -> !i32 {

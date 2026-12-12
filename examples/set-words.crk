@@ -7,13 +7,11 @@ fn word(id: usize) -> [4]u8 {
 
 fn too_large() -> !void {
     let s = try set.create(2000000)
-    return
 }
 
 fn bad_key(s: mut set.Set) -> !void {
     let bad = [2]u8 { 255, 0 }
     let added = try set.insert(mut s, bad)
-    return
 }
 
 fn run() -> !i32 {
@@ -44,5 +42,4 @@ fn run() -> !i32 {
 fn main() -> !void {
     print("size", try run(), "live", live_allocations())
     too_large() catch print("too large")
-    return
 }

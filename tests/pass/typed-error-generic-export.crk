@@ -2,7 +2,7 @@ pub error Bad { Empty }
 
 // A comptime parameter keeps an exported function out of the C and Wasm ABI.
 pub fn first(comptime T: Type, items: []T) -> Bad!T {
-    if items.len == 0 { return fail(Bad.Empty()) }
+    if items.len == 0 { fail Bad.Empty }
     return items[0]
 }
 

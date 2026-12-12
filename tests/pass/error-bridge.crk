@@ -11,28 +11,27 @@ error Wide {
 type Pair { a: i64, b: i64 }
 
 fn small(n: i32) -> ReadError!i32 {
-    if n == 1 { return fail(ReadError.Closed()) }
+    if n == 1 { fail ReadError.Closed }
     return n
 }
 
 fn big(n: i32) -> Wide!i64 {
-    if n == 2 { return fail(Wide.Other()) }
+    if n == 2 { fail Wide.Other }
     return try small(n - 2) as i64
 }
 
 fn nothing(n: i32) -> ReadError!void {
-    if n == 4 { return fail(ReadError.Short()) }
-    return
+    if n == 4 { fail ReadError.Short }
 }
 
 fn pair(n: i32) -> ReadError!Pair {
-    if n == 5 { return fail(ReadError.Closed()) }
+    if n == 5 { fail ReadError.Closed }
     return Pair { a: n as i64, b: 1 }
 }
 
 fn bytes(n: i32) -> ReadError!Buffer(u8) {
-    if n == 6 { return fail(ReadError.Short()) }
-    let b = buffer(u8, 4) catch |_| { return fail(ReadError.Closed()) }
+    if n == 6 { fail ReadError.Short }
+    let b = buffer(u8, 4) catch fail ReadError.Closed
     return move b
 }
 
@@ -47,7 +46,7 @@ fn run(n: i32) -> !i32 {
     try nothing(n)
     let p = try pair(n)
     let owned = try bytes(n)
-    if n == 7 { return fail("plain string") }
+    if n == 7 { fail "plain string" }
     return a + b as i32 + p.a as i32 + owned.len as i32 + held.len as i32
 }
 
@@ -59,7 +58,7 @@ fn aggregate(n: i32) -> !Pair {
 
 // The definition of the bridge, written out.
 fn explicit(n: i32) -> !i32 {
-    let a = small(n) catch |e| { return fail(error_message(e)) }
+    let a = small(n) catch |e| { fail error_message(e) }
     return a
 }
 
@@ -67,7 +66,7 @@ fn bridged(n: i32) -> !i32 { return try small(n) }
 
 fn generic(comptime T: Type, value: T, n: i32) -> !T {
     let a = try small(n)
-    if a == 0 { return fail("zero") }
+    if a == 0 { fail "zero" }
     return value
 }
 

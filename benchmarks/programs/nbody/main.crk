@@ -15,7 +15,7 @@ type Body {
 fn planet(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64) -> Body {
     let days_per_year = 365.24
     let solar_mass = 4.0 * 3.141592653589793 * 3.141592653589793
-    return Body {x: x, y: y, z: z, vx: vx * days_per_year, vy: vy * days_per_year,
+    return Body {x, y, z, vx: vx * days_per_year, vy: vy * days_per_year,
         vz: vz * days_per_year, mass: mass * solar_mass}
 }
 
@@ -53,8 +53,7 @@ fn system() -> [5]Body {
 fn advance(bodies: mut [5]Body, dt: f64) {
     mut i: usize = 0
     while i < 5 {
-        mut j = i + 1
-        while j < 5 {
+        for j in i + 1..5 {
             let dx = bodies[i].x - bodies[j].x
             let dy = bodies[i].y - bodies[j].y
             let dz = bodies[i].z - bodies[j].z
@@ -68,7 +67,6 @@ fn advance(bodies: mut [5]Body, dt: f64) {
             bodies[j].vx += dx * mi
             bodies[j].vy += dy * mi
             bodies[j].vz += dz * mi
-            j += 1
         }
         i += 1
     }
@@ -83,19 +81,15 @@ fn advance(bodies: mut [5]Body, dt: f64) {
 
 fn energy(bodies: [5]Body) -> f64 {
     mut e = 0.0
-    mut i: usize = 0
-    while i < 5 {
+    for i in 0..5 {
         let b = bodies[i]
         e += 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
-        mut j = i + 1
-        while j < 5 {
+        for j in i + 1..5 {
             let dx = b.x - bodies[j].x
             let dy = b.y - bodies[j].y
             let dz = b.z - bodies[j].z
             e -= b.mass * bodies[j].mass / sqrt(dx * dx + dy * dy + dz * dz)
-            j += 1
         }
-        i += 1
     }
     return e
 }
@@ -106,13 +100,13 @@ fn nano(e: f64) -> i64 { return (e * 1000000000.0) as i64 }
 fn steps(data: []u8) -> !i64 {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 9 { return fail("error") }
+    if end == 0 or end > 9 { fail "error" }
     mut n: i64 = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { return fail("error") }
+        if byte < 48 or byte > 57 { fail "error" }
         n = n * 10 + ((byte - 48) as i64)
     }
-    if n > 100000000 { return fail("error") }
+    if n > 100000000 { fail "error" }
     return n
 }
 
@@ -121,10 +115,8 @@ fn simulate() -> !i32 using IO {
     let n = try steps(input)
     mut bodies = system()
     let before = nano(energy(bodies))
-    mut step: i64 = 0
-    while step < n {
+    for step in 0..n {
         advance(mut bodies, 0.01)
-        step += 1
     }
     print(before, nano(energy(bodies)))
     return 0
@@ -133,7 +125,7 @@ fn simulate() -> !i32 using IO {
 fn main(host: Host) -> !i32 {
     with IO = stdio(host) {
         let status = simulate() catch 1
-        if status != 0 { return fail("error") }
+        if status != 0 { fail "error" }
     }
     return 0
 }

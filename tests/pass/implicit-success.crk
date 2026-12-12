@@ -11,7 +11,7 @@ trait Sink {
 
 impl Sink for Counter {
     fn put(self: mut Counter, value: i32) -> !void {
-        if value < 0 { return fail("negative") }
+        if value < 0 { fail "negative" }
         self.hits += value
     }
 }
@@ -20,8 +20,8 @@ fn nothing() -> !void {
 }
 
 fn check(value: i32) -> Refused!void {
-    if value < 0 { return fail(Refused.Negative) }
-    if value > 100 { return fail(Refused.Large) } else { print(value) }
+    if value < 0 { fail Refused.Negative }
+    if value > 100 { fail Refused.Large } else { print(value) }
 }
 
 fn branches(value: i32, seen: mut i32) -> !void {
@@ -31,7 +31,7 @@ fn branches(value: i32, seen: mut i32) -> !void {
         _ {
             while value > seen {
                 seen += 1
-                if seen == 50 { return fail("limit") }
+                if seen == 50 { fail "limit" }
             }
         }
     }
@@ -55,15 +55,15 @@ fn apply(f: ref fn(i32) -> !void, value: i32) -> !void {
 
 export fn total(value: i32) -> i32 {
     mut seen = 0
-    nothing() catch |_| { return -1 }
+    nothing() catch return -1
     check(value) catch |e| {
         match e {
             Refused.Negative { return -2 }
             Refused.Large { return -3 }
         }
     }
-    branches(value, mut seen) catch |_| { return -4 }
-    owner(3, mut seen) catch |_| { return -5 }
+    branches(value, mut seen) catch return -4
+    owner(3, mut seen) catch return -5
     return seen
 }
 
@@ -75,7 +75,7 @@ fn collect() -> !i32 {
     try Sink.put_twice(mut counter, 4)
     let limit = 5
     try apply(fn [copy limit](value: i32) -> !void {
-            if value > limit { return fail("large") }
+            if value > limit { fail "large" }
         }, 3)
     return items[0] + items[1] + counter.hits
 }

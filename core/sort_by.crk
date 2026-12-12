@@ -136,7 +136,7 @@ fn partition_right(comptime T: Type, items: mut []T, lo: usize, hi: usize, befor
     }
     let mid = i - 1
     swap(T, mut items, lo, mid)
-    return Split { mid: mid, moved: moved }
+    return Split { mid, moved }
 }
 
 // Pivot at items[lo], no element of the range is below it.

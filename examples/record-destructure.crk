@@ -15,7 +15,7 @@ fn into_bytes(t: Text) -> Buffer(u8) {
 }
 
 fn entry(id: i32) -> !Entry {
-    return Entry { key: try buffer_fill(2, 7 as u8), cells: try buffer_fill(3, id), id: id }
+    return Entry { key: try buffer_fill(2, 7 as u8), cells: try buffer_fill(3, id), id }
 }
 
 fn split() -> !i32 {
@@ -29,7 +29,7 @@ fn split() -> !i32 {
 fn failing() -> !void {
     let Entry {key: key, cells: cells, id: id} = try entry(1)
     assert_eq(id + key[0] as i32 + cells[0], 9)
-    return fail("after destructure")
+    fail "after destructure"
 }
 
 fn main() -> !void {
@@ -41,5 +41,4 @@ fn main() -> !void {
     let Pair {b: b, a: a} = move pair
     pair.a = 99
     print("pair", a, b, pair.a, "live", live_allocations())
-    return
 }

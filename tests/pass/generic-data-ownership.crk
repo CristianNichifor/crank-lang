@@ -8,11 +8,9 @@ fn sum(input: []u8) -> i32 {
 }
 fn owned(n: usize, capacity: usize) -> !i32 {
     mut values = try buffer_reserve(Box(Buffer(u8)), capacity)
-    mut i: usize = 0
-    while i < n {
+    for i in 0..n {
         let bytes = try buffer_fill(2, (i + 1) as u8)
         try buffer_push(mut values, Box(Buffer(u8)) {value: move bytes})
-        i += 1
     }
     let reply = Reply(Buffer(Box(Buffer(u8)))).Ready(move values)
     mut score = 0
@@ -28,7 +26,7 @@ fn owned(n: usize, capacity: usize) -> !i32 {
         Reply(Buffer(Box(Buffer(u8)))).Ready(rows) { return score * 10 + (rows.len as i32) }
     }
 }
-fn full() -> !i32 { return fail("buffer full") }
+fn full() -> !i32 { fail "buffer full" }
 export fn check(n: usize, capacity: usize) -> i32 {
     let result = owned(n, capacity)
     if n > capacity { assert(result == full()) }

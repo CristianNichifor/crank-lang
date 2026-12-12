@@ -9,7 +9,7 @@ fn inspect(space: mut Arena, input: []u8) -> !usize {
             assert_eq(rows.storage[1].value[1], 10 as u8)
             return rows.storage.len
         }
-        config_arena.ParseResult.Invalid(problem) { return fail("unexpected diagnostic") }
+        config_arena.ParseResult.Invalid(problem) { fail "unexpected diagnostic" }
     }
 }
 fn work() -> !i32 {
@@ -21,7 +21,7 @@ fn work() -> !i32 {
     match move parsed {
         config_arena.ParseResult.Parsed(rows) { assert(false) }
         config_arena.ParseResult.Invalid(problem) {
-            assert_eq(problem.kind, config_arena.DiagnosticKind.DuplicateKey())
+            assert_eq(problem.kind, config_arena.DiagnosticKind.DuplicateKey)
             assert_eq(problem.start, 6)
             assert_eq(problem.end, 7)
         }
@@ -30,7 +30,7 @@ fn work() -> !i32 {
     match move invalid {
         config_arena.ParseResult.Parsed(rows) { assert(false) }
         config_arena.ParseResult.Invalid(problem) {
-            assert_eq(problem.kind, config_arena.DiagnosticKind.InvalidUtf8())
+            assert_eq(problem.kind, config_arena.DiagnosticKind.InvalidUtf8)
             assert_eq(problem.start, 0)
             assert_eq(problem.end, 1)
         }

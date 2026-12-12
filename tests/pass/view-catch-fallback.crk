@@ -3,7 +3,7 @@ type Own { data: Buffer(u8) }
 
 fn own(b: u8) -> !Own { return Own { data: try buffer_fill(40, b) } }
 
-fn find(t: []u8) -> ![]u8 { if t[0] == 4 { return t } return fail("none") }
+fn find(t: []u8) -> ![]u8 { if t[0] == 4 { return t } fail "none" }
 
 fn pass(t: []u8) -> []u8 { return t }
 

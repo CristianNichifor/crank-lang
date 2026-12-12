@@ -23,5 +23,4 @@ fn exercise() -> !i32 {
 fn main() -> !void {
     print("id", try exercise())
     print("live", live_allocations())
-    return
 }

@@ -13,7 +13,6 @@ fn use_two() -> !void {
     let data = try make_two()
     assert(data[0].len == 2)
     assert(data[1].len == 3)
-    return
 }
 fn main() {}
 test "fallback transfers an owner out of a conditional temporary" {

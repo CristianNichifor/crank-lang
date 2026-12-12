@@ -3,7 +3,7 @@ import "core:fixed_buffers"
 
 type Sample(comptime T: Type) { value: T }
 
-fn index_error() -> !i32 { return fail("index out of range") }
+fn index_error() -> !i32 { fail "index out of range" }
 
 fn main() -> !void {
     mut numbers = try fixed_buffers.filled(i32, 3, 7)
@@ -17,5 +17,4 @@ fn main() -> !void {
     print("sample", sample)
 
     assert_eq(live_allocations(), 0)
-    return
 }

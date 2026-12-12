@@ -16,14 +16,14 @@ type File { data: ByteBuf, fd: i32 }
 impl MustConsume for File {}
 
 fn bytes(n: usize) -> OpenError!Buffer(u8) {
-    if n == 0 { return fail(OpenError.Missing()) }
-    if n > 100 { return fail(OpenError.Denied()) }
-    let b = buffer(u8, n) catch |_| { return fail(OpenError.Denied()) }
+    if n == 0 { fail OpenError.Missing }
+    if n > 100 { fail OpenError.Denied }
+    let b = buffer(u8, n) catch fail OpenError.Denied
     return move b
 }
 
 fn plain(n: usize) -> !Buffer(u8) {
-    if n == 0 { return fail("no bytes") }
+    if n == 0 { fail "no bytes" }
     return try buffer(u8, n)
 }
 
@@ -66,7 +66,7 @@ fn drain(b: Buffer(u8)) -> usize { return b.len }
 
 fn give_away(n: usize) -> usize {
     let held = spare(5)
-    let b = bytes(n) catch |_| { return drain(move held) }
+    let b = bytes(n) catch return drain(move held)
     return b.len + drain(move held)
 }
 
@@ -78,7 +78,7 @@ fn loops() -> usize {
         n += 1
         let b = bytes((n - 1) * 40) catch |e| {
             let scratch = spare(2)
-            if e == OpenError.Missing() { total += scratch.len continue }
+            if e == OpenError.Missing { total += scratch.len continue }
             total += held.len
             break
         }
@@ -88,7 +88,7 @@ fn loops() -> usize {
 }
 
 fn handle(v: i32) -> OpenError!Handle {
-    if v < 0 { return fail(OpenError.Denied()) }
+    if v < 0 { fail OpenError.Denied }
     return Handle { fd: v }
 }
 
@@ -102,9 +102,9 @@ fn drops(v: i32) -> i32 {
 }
 
 fn open(fd: i32) -> OpenError!File {
-    if fd < 0 { return fail(OpenError.Missing()) }
-    let data = bytebuf_with_capacity(8) catch |_| { return fail(OpenError.Denied()) }
-    return File { data: move data, fd: fd }
+    if fd < 0 { fail OpenError.Missing }
+    let data = bytebuf_with_capacity(8) catch fail OpenError.Denied
+    return File { data: move data, fd }
 }
 
 fn close(file: File) -> i32 {
@@ -118,7 +118,7 @@ fn consumed(fd: i32) -> i32 {
 }
 
 fn longest(a: ref Buffer(u8), ok: bool) -> OpenError!ref Buffer(u8) {
-    if !ok { return fail(OpenError.Denied()) }
+    if !ok { fail OpenError.Denied }
     return ref a
 }
 

@@ -14,7 +14,7 @@ fn propagates(n: i32) -> !i32 {
 }
 
 fn budget(n: i32) -> !i32 {
-    if n == 0 { return fail("spent") }
+    if n == 0 { fail "spent" }
     return n - 1
 }
 
@@ -23,7 +23,7 @@ fn fallback(n: i32) -> i32 { return budget(n) catch fallback(n + 1) }
 fn by_match(step: Step) -> i32 {
     match step {
         Step.Down(n) {
-            if n == 0 { return by_match(Step.Stop()) }
+            if n == 0 { return by_match(Step.Stop) }
             return by_match(Step.Down(n - 1)) + 1
         }
         Step.Stop { return 0 }

@@ -43,10 +43,8 @@ fn step_direct(which: i32, x: i32, k: i32) -> i32 {
 
 fn run_through(step: ref own fn(i32) -> i32, rounds: i64) -> i32 {
     mut acc = 1
-    mut i: i64 = 0
-    while i < rounds {
+    for i in 0..rounds {
         acc = step(acc)
-        i += 1
     }
     return acc
 }
@@ -68,10 +66,8 @@ export fn direct_many(rounds: i64) -> i32 {
     mut which: i32 = 0
     while which < 8 {
         mut acc = 1
-        mut i: i64 = 0
-        while i < rounds {
+        for i in 0..rounds {
             acc = step_direct(which, acc, 7)
-            i += 1
         }
         total = (total + acc) % 1000003
         which += 1

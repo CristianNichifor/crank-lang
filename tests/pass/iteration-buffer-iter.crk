@@ -14,5 +14,4 @@ fn main() -> !void {
     mut sum: i32 = 0
     for x in items { sum += x }
     print(sum)
-    return
 }

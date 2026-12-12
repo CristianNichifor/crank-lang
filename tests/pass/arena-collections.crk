@@ -4,8 +4,8 @@ import "core:set"
 import "core:arena_text"
 import "core:text" as core_text
 
-fn duplicate_key() -> map.Error!void { return fail(map.Error.DuplicateKey) }
-fn invalid_utf8() -> map.Error!void { return fail(map.Error.InvalidUtf8) }
+fn duplicate_key() -> map.Error!void { fail map.Error.DuplicateKey }
+fn invalid_utf8() -> map.Error!void { fail map.Error.InvalidUtf8 }
 
 fn work() -> !i32 {
     mut slabs = try arena(8192)

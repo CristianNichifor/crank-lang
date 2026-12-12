@@ -12,7 +12,7 @@ fn make_rows() -> !Buffer(Item) {
     return move rows
 }
 
-fn allocation_failed() -> !i32 { return fail("allocation failed") }
+fn allocation_failed() -> !i32 { fail "allocation failed" }
 
 fn failure_bit(attempt: !i32, bit: i32) -> !i32 {
     if attempt == allocation_failed() { return bit }
@@ -21,20 +21,20 @@ fn failure_bit(attempt: !i32, bit: i32) -> !i32 {
 
 fn fill_attempt() -> !i32 {
     let bytes = try buffer_fill(131072, 17 as u8)
-    if bytes.len != 131072 { return fail("unexpected fill length") }
+    if bytes.len != 131072 { fail "unexpected fill length" }
     return 0
 }
 
 fn reserve_attempt() -> !i32 {
     let rows = try buffer_reserve(Item, 16384)
-    if rows.len != 0 { return fail("reservation published an element") }
+    if rows.len != 0 { fail "reservation published an element" }
     return 0
 }
 
 fn clone_attempt(source: mut Buffer(u8)) -> !i32 {
     let copy = try clone(source)
     if copy.len != 40960 or copy[0] != 11 or copy[40959] != 29 {
-        return fail("unexpected clone contents")
+        fail "unexpected clone contents"
     }
     return 0
 }
@@ -51,12 +51,12 @@ fn pressure() -> !i32 {
     let reserve = try failure_bit(reserve_attempt(), 2)
     let clone_bit = try failure_bit(clone_attempt(mut source), 4)
 
-    if live_allocations() != 3 { return fail("unexpected live allocation count") }
+    if live_allocations() != 3 { fail "unexpected live allocation count" }
     if rows.len != 1 or rows[0].id != 19 or rows[0].bytes.len != 24 or rows[0].bytes[23] != 5 {
-        return fail("committed row changed")
+        fail "committed row changed"
     }
     if source.len != 40960 or source[0] != 11 or source[40959] != 29 {
-        return fail("clone source changed")
+        fail "clone source changed"
     }
     return fill + reserve + clone_bit
 }
@@ -64,7 +64,7 @@ fn pressure() -> !i32 {
 fn reuse() -> !i32 {
     // After pressure returns, its 40 KiB block can serve this request.
     let bytes = try buffer_fill(40960, 47 as u8)
-    if bytes[0] != 47 or bytes[40959] != 47 { return fail("reused block was not filled") }
+    if bytes[0] != 47 or bytes[40959] != 47 { fail "reused block was not filled" }
     return 47
 }
 

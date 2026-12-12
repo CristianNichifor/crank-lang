@@ -11,7 +11,7 @@ fn make(v: i32) -> Handle {
     return move h
 }
 fn checked(v: i32) -> !i32 {
-    if v < 0 { return fail("negative") }
+    if v < 0 { fail "negative" }
     return v
 }
 fn work(v: i32) -> !i32 {

@@ -3,7 +3,6 @@ import "core:text"
 fn bad_slice() -> !void {
     let raw = [2]u8 { 195, 40 }
     let t = try text.from_slice(raw)
-    return
 }
 
 fn bad_bytes() -> !void {
@@ -11,12 +10,10 @@ fn bad_bytes() -> !void {
     raw[0] = 226
     raw[1] = 130
     let t = try text.from_bytes(move raw)
-    return
 }
 
 fn out_of_range(t: mut text.Text) -> !void {
     let b = try text.byte_at(mut t, 99)
-    return
 }
 
 fn main() -> !void {
@@ -41,5 +38,4 @@ fn main() -> !void {
 
     let bytes = text.into_bytes(move t)
     print("round trip", bytes.len, bytes[4], "live", live_allocations())
-    return
 }

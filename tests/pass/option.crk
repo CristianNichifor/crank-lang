@@ -23,7 +23,7 @@ fn lookups() -> !i32 {
 }
 fn owned() -> !usize {
     let some = option.Option(Buffer(u8)).Some(try buffer(u8, 2))
-    let none = option.Option(Buffer(u8)).None()
+    let none = option.Option(Buffer(u8)).None
     assert(option.is_some(Buffer(u8), some))
     let first = option.unwrap_or(Buffer(u8), move some, try buffer(u8, 4))
     let second = option.unwrap_or(Buffer(u8), move none, try buffer(u8, 4))

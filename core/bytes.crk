@@ -31,7 +31,7 @@ export fn inspect(data: []u8) -> Statistics {
     if data.len > 0 {
         if data[data.len - 1] != 10 { lines += 1 }
     }
-    return Statistics { bytes: data.len, lines: lines, digits: digits, checksum: checksum }
+    return Statistics { bytes: data.len, lines, digits, checksum }
 }
 
 // The first position of byte at or after from; data.len when there is none.
@@ -88,7 +88,7 @@ export fn copy_within(data: mut []u8, start: usize, end: usize, to: usize) {
 export type Split { data: []u8, separator: u8 }
 export type Part { start: usize, end: usize }
 
-export fn split(data: []u8, separator: u8) -> Split { return Split { data: data, separator: separator } }
+export fn split(data: []u8, separator: u8) -> Split { return Split { data, separator } }
 
 impl Iter for Split {
     fn start(self: ref Split) -> Part { return Part { start: 0, end: scan(self.data, self.separator, 0) } }
@@ -96,7 +96,7 @@ impl Iter for Split {
     fn item(self: ref Split, cursor: Part) -> []u8 { return self.data[cursor.start..cursor.end] }
     fn advance(self: ref Split, cursor: Part) -> Part {
         let start = cursor.end + 1
-        return Part { start: start, end: scan(self.data, self.separator, start) }
+        return Part { start, end: scan(self.data, self.separator, start) }
     }
 }
 

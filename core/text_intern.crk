@@ -43,13 +43,12 @@ fn room(comptime T: Type, items: mut Buffer(T), extra: usize) -> mem.Error!void 
 fn fill_empty(slots: mut Buffer(u32), target: usize) -> mem.Error!void {
     try buffer_grow(mut slots, target)
     while slots.len < target { try buffer_push(mut slots, 0 as u32) }
-    return
 }
 
 // expected_symbols and expected_bytes size the first allocations only; the
 // table grows past them in the same domain.
 export fn new(space: mut Allocator, expected_symbols: usize, expected_bytes: usize) -> Error!Interner {
-    if expected_symbols > 1073741824 { return fail(Error.InternerTooLarge) }
+    if expected_symbols > 1073741824 { fail Error.InternerTooLarge }
     mut size: usize = 8
     while size < expected_symbols * 2 { size *= 2 }
     let bytes = try allocator_reserve(mut space, u8, expected_bytes)
@@ -86,10 +85,8 @@ export fn symbol_bytes(table: ref Interner, id: u32) -> []u8 {
 fn grow(table: mut Interner) -> mem.Error!void {
     let doubled = table.slots.len * 2
     try fill_empty(mut table.slots, doubled)
-    mut i: usize = 0
-    while i < doubled {
+    for i in 0..doubled {
         table.slots[i] = 0
-        i += 1
     }
     let mask = (doubled - 1) as u64
     mut id: usize = 0
@@ -99,7 +96,6 @@ fn grow(table: mut Interner) -> mem.Error!void {
         table.slots[at] = (id + 1) as u32
         id += 1
     }
-    return
 }
 
 // Returns the id of name, adding it when absent. Invalid UTF-8 is an error and
@@ -118,7 +114,7 @@ export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
     try utf8.validate(name)
     let id = table.ends.len
     // The largest id is 4294967294, so id + 1 always fits a slot.
-    if id >= 4294967294 { return fail(Error.InternerTooLarge) }
+    if id >= 4294967294 { fail Error.InternerTooLarge }
     try room(u8, mut table.bytes, name.len)
     try room(u64, mut table.hashes, 1)
     try room(usize, mut table.ends, 1)
@@ -143,5 +139,5 @@ export fn find(table: mut Interner, name: []u8) -> Error!u32 {
         }
         at = (at + 1) & mask
     }
-    return fail(Error.UnknownSymbol)
+    fail Error.UnknownSymbol
 }

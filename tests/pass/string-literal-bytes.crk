@@ -8,9 +8,9 @@ fn count(data: []u8, wanted: u8) -> usize {
 }
 
 fn level_of(word: []u8) -> !Level {
-    if word == "INFO" { return Level.Info() }
-    if "WARN" == word { return Level.Warn() }
-    return fail("unknown level")
+    if word == "INFO" { return Level.Info }
+    if "WARN" == word { return Level.Warn }
+    fail "unknown level"
 }
 
 fn name(level: Level) -> []u8 {
@@ -22,7 +22,7 @@ fn name(level: Level) -> []u8 {
 
 fn checked(level: Level) -> ![]u8 {
     match level {
-        Level.Info { return fail("too quiet") }
+        Level.Info { fail "too quiet" }
         Level.Warn { return "loud" }
     }
 }
@@ -39,7 +39,6 @@ fn pick(long: bool, other: []u8) -> []u8 {
 
 fn append(data: mut Buffer(u8), bytes: []u8) -> !void {
     for byte in bytes { try buffer_push(mut data, byte) }
-    return
 }
 
 type Word { text: []u8 }
@@ -72,10 +71,10 @@ test "a literal borrows nothing that ends" {
     assert_eq(stored().text, "stored")
     let word = stored()
     assert_eq(word.text.len, 6)
-    let named = name(Level.Info())
+    let named = name(Level.Info)
     assert_eq(named, "info")
-    assert_eq(checked(Level.Info()) catch "quiet", "quiet")
-    assert_eq(checked(Level.Warn()) catch "quiet", "loud")
+    assert_eq(checked(Level.Info) catch "quiet", "quiet")
+    assert_eq(checked(Level.Warn) catch "quiet", "loud")
 }
 
 test "a literal decides no type parameter" {

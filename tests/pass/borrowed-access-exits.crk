@@ -5,13 +5,11 @@ type Seen { id: i32 }
 
 fn make_packet(n: usize) -> !Packet {
     mut rows = try buffer_reserve(Row, 5)
-    mut i: usize = 0
-    while i < n {
+    for i in 0..n {
         let id = (i as i32) + 1
         mut bytes = try buffer_fill(3, id as u8)
         bytes[2] = (id + 3) as u8
-        try buffer_push(mut rows, Row {id: id, data: move bytes})
-        i += 1
+        try buffer_push(mut rows, Row {id, data: move bytes})
     }
     return Packet.Present(Batch.Rows(move rows))
 }
@@ -21,7 +19,7 @@ fn observe(trace: mut i32, data: []u8, seen: Seen) {
     digit(mut trace, seen.id)
 }
 fn forward(data: []u8) -> []u8 { return data }
-fn stop() -> !i32 { return fail("stop visitor") }
+fn stop() -> !i32 { fail "stop visitor" }
 fn visit(packet: mut Packet, mode: i32, trace: mut i32) -> !i32 {
     mut total = 0
     match borrow packet {

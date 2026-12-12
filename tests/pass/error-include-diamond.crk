@@ -20,31 +20,31 @@ error AppError {
 error Outer { include ParseError, include AppError, Last }
 
 fn memory(n: i32) -> Memory!i32 {
-    if n == 1 { return fail(Memory.OutOfMemory) }
-    if n == 2 { return fail(Memory.Full) }
+    if n == 1 { fail Memory.OutOfMemory }
+    if n == 2 { fail Memory.Full }
     return n
 }
 
 fn parse(n: i32) -> ParseError!i64 {
-    if n == 3 { return fail(ParseError.BadDigit) }
-    if n == 4 { return fail(ParseError.TooLong) }
+    if n == 3 { fail ParseError.BadDigit }
+    if n == 4 { fail ParseError.TooLong }
     return try memory(n) as i64
 }
 
 fn table(n: i32) -> TableError!void {
-    if n == 5 { return fail(TableError.NoKey) }
-    if n == 6 { return fail(TableError.SameKey) }
+    if n == 5 { fail TableError.NoKey }
+    if n == 6 { fail TableError.SameKey }
     let checked = try memory(n)
 }
 
 fn app(n: i32, late: bool) -> AppError!i64 {
-    if n == 7 { return fail(AppError.Own) }
+    if n == 7 { fail AppError.Own }
     if late { try table(n) }
     return try parse(n)
 }
 
 fn outer(n: i32, late: bool) -> Outer!i64 {
-    if n == 8 { return fail(Outer.Last) }
+    if n == 8 { fail Outer.Last }
     return try app(n, late)
 }
 

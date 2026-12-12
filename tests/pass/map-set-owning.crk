@@ -7,7 +7,7 @@ type Handle { id: i32, data: Buffer(i32) }
 impl Drop for Handle {
     fn drop(self: mut Self) { print(self.id) }
 }
-fn handle(id: i32) -> !Handle { return Handle { id: id, data: try filled(1, id) } }
+fn handle(id: i32) -> !Handle { return Handle { id, data: try filled(1, id) } }
 fn hash_key(k: i32) -> u64 { return (k as u64) % 2 }
 fn equal_key(a: i32, b: i32) -> bool { return a == b }
 keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
@@ -24,7 +24,6 @@ fn drops() -> !void {
     try key_map.set(i32, Handle, IntKey, mut keyed, 5, try handle(3))
     try key_map.set(i32, Handle, IntKey, mut keyed, 5, try handle(4))
     print(100)
-    return
 }
 // An invalid key returns an error and drops the offered value.
 fn invalid() -> !void {

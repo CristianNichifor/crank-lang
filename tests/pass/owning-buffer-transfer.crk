@@ -5,16 +5,13 @@ enum Delivery { Empty, Ready(!Table) }
 fn dirty() -> !void {
     mut bytes = try buffer(u8, 256)
     for mut b in bytes { b = 255 }
-    return
 }
 fn make_table(n: usize) -> !Table {
     mut rows = try buffer_reserve(Item, 6)
-    mut i: usize = 0
-    while i < n {
+    for i in 0..n {
         mut bytes = try buffer(u8, 3)
         bytes[2] = (i + 2) as u8
         try buffer_push(mut rows, Item {id: (i as i32) + 1, bytes: move bytes})
-        i += 1
     }
     return Table {rows: move rows}
 }

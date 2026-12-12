@@ -19,5 +19,4 @@ fn main() -> !void {
         print(stack.items[i])
         i += 1
     }
-    return
 }

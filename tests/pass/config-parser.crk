@@ -33,7 +33,7 @@ fn first_error() -> !usize {
     match move parsed {
         config.ParseResult.Parsed(_) { return 0 }
         config.ParseResult.Invalid(d) {
-            assert(d.kind == config.DiagnosticKind.InvalidUtf8())
+            assert(d.kind == config.DiagnosticKind.InvalidUtf8)
             assert_eq(d.start, 0)
             return d.end
         }
@@ -59,7 +59,7 @@ fn late_duplicate() -> !usize {
     match move parsed {
         config.ParseResult.Parsed(_) { return 0 }
         config.ParseResult.Invalid(d) {
-            assert(d.kind == config.DiagnosticKind.DuplicateKey())
+            assert(d.kind == config.DiagnosticKind.DuplicateKey)
             assert_eq(d.start, 7)
             return d.end
         }

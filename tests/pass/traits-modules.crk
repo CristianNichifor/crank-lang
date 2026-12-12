@@ -7,7 +7,7 @@ impl Hash for Tag { fn hash(self: ref Tag) -> u64 { return self.raw as u64 * 31 
 impl Area for Shape {
     fn area(self: ref Shape) -> !i32 {
         match self {
-            Shape.Dot { return fail("no area") }
+            Shape.Dot { fail "no area" }
             Shape.Square(side) { return side * side }
         }
     }
@@ -27,7 +27,7 @@ fn main() {
     print(same(Tag, t, t))
     print(Hash.hash(t))
     let s = Shape.Square(4)
-    let d = Shape.Dot()
+    let d = Shape.Dot
     print(area_or(Shape, s, -1))
     print(area_or(Shape, d, -1))
     print(Area.area(s) catch 0)

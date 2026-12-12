@@ -6,7 +6,7 @@ import "core:key_set"
 fn hash_key(key: ref text.Text) -> u64 { return text.hash_readonly(key) % 4 }
 fn same_key(a: ref text.Text, b: ref text.Text) -> bool { return text.eq_readonly(a, b) }
 keypolicy TextKey(text.Text) { hash: hash_key, equal: same_key }
-fn duplicate() -> key_map.Error!void { return fail(key_map.Error.DuplicateKey) }
+fn duplicate() -> key_map.Error!void { fail key_map.Error.DuplicateKey }
 
 fn work() -> !i32 {
     mut table = try key_map.new(text.Text, Buffer(u8), TextKey, 1)

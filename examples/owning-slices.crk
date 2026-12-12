@@ -13,7 +13,7 @@ fn work() -> !usize {
     mut list = try owned_list.new(Parcel)
     let label = try core_text.from_slice([3]u8 {111, 110, 101})
     try owned_list.push(Parcel, mut list, Parcel.Label(move label))
-    try owned_list.push(Parcel, mut list, Parcel.Empty())
+    try owned_list.push(Parcel, mut list, Parcel.Empty)
     let other = try core_text.from_slice([3]u8 {116, 119, 111})
     try owned_list.push(Parcel, mut list, Parcel.Label(move other))
     let before = live_allocations()
@@ -41,5 +41,4 @@ fn main() -> !void {
     let length = try work()
     assert_eq(live_allocations(), 0)
     print("owning slices", length)
-    return
 }

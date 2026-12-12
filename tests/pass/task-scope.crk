@@ -1,12 +1,11 @@
 // Slice C1 of docs/CONCURRENCY-DESIGN.md: the sequential executor.
 fn step(n: i64) -> !void {
-    if n == 2 { return fail("step two failed") }
+    if n == 2 { fail "step two failed" }
     print("ran", n)
-    return
 }
 
 fn value(n: i64) -> !i64 {
-    if n == 3 { return fail("value three failed") }
+    if n == 3 { fail "value three failed" }
     print("value", n)
     return n * 10
 }
@@ -16,13 +15,12 @@ fn double(n: i64) -> i64 {
 }
 
 fn add(total: mut i64, n: i64) -> !void {
-    if n < 0 { return fail("negative addend") }
+    if n < 0 { fail "negative addend" }
     total += n
-    return
 }
 
 fn flag(n: i64) -> !bool {
-    if n == 2 { return fail("flag two failed") }
+    if n == 2 { fail "flag two failed" }
     print("flag", n)
     return n > 2
 }

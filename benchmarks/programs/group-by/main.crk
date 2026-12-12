@@ -23,18 +23,18 @@ fn group(data: []u8) -> !void {
     while pos < data.len {
         let start = pos
         while pos < data.len and pos - start <= 16 and key_byte(data[pos]) { pos += 1 }
-        if pos == start or pos - start > 16 or pos == data.len or data[pos] != 44 { return fail("error") }
+        if pos == start or pos - start > 16 or pos == data.len or data[pos] != 44 { fail "error" }
         let key = data[start..pos]
         pos += 1
         mut digits: usize = 0
         mut value: u64 = 0
         while pos < data.len and data[pos] != 10 {
-            if data[pos] < 48 or data[pos] > 57 or digits == 10 { return fail("error") }
+            if data[pos] < 48 or data[pos] > 57 or digits == 10 { fail "error" }
             value = value * 10 + ((data[pos] - 48) as u64)
             digits += 1
             pos += 1
         }
-        if digits == 0 or value > 4294967295 { return fail("error") }
+        if digits == 0 or value > 4294967295 { fail "error" }
         if pos < data.len { pos += 1 }
         let fresh = groups.storage.len
         let at = try get_or_add(usize, mut slots, key, fresh)
@@ -49,7 +49,6 @@ fn group(data: []u8) -> !void {
         if sum > top { top = sum }
     }
     print("rows", rows, "groups", len(usize, mut slots), "total", total, "top", top, "squares", squares)
-    return
 }
 
 fn run() -> !i32 using IO {
@@ -61,7 +60,7 @@ fn run() -> !i32 using IO {
 fn main(host: Host) -> !i32 {
     with IO = stdio(host) {
         let status = run() catch 1
-        if status != 0 { return fail("error") }
+        if status != 0 { fail "error" }
     }
     return 0
 }

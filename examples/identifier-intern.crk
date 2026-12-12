@@ -32,7 +32,7 @@ fn scan(data: []u8) -> !void {
             identifiers += 1
             checksum += id as u64
         } else {
-            if !allowed(byte) { return fail("error") }
+            if !allowed(byte) { fail "error" }
             pos += 1
         }
     }
@@ -43,7 +43,6 @@ fn scan(data: []u8) -> !void {
         id += 1
     }
     print("identifiers", identifiers, "distinct", text_intern.count(table), "bytes", total, "checksum", checksum)
-    return
 }
 
 fn run() -> !i32 using IO {
@@ -55,7 +54,7 @@ fn run() -> !i32 using IO {
 fn main(host: Host) -> !i32 {
     with IO = stdio(host) {
         let status = run() catch 1
-        if status != 0 { return fail("error") }
+        if status != 0 { fail "error" }
     }
     return 0
 }

@@ -34,10 +34,10 @@ fn records() -> !i32 {
 
 fn levels() -> !i32 {
     mut list = try owned_list.new(Level)
-    try owned_list.push(Level, mut list, Level.Idle())
+    try owned_list.push(Level, mut list, Level.Idle)
     try owned_list.push(Level, mut list, Level.Active(7))
     assert(try owned_list.pop(Level, mut list) == Level.Active(7))
-    assert(try owned_list.pop(Level, mut list) == Level.Idle())
+    assert(try owned_list.pop(Level, mut list) == Level.Idle)
     return 1
 }
 
@@ -57,5 +57,4 @@ fn main() -> !void {
     let total = (try scalars()) + (try records()) + (try levels()) + (try legacy())
     assert_eq(live_allocations(), 0)
     print(total)
-    return
 }

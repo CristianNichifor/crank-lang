@@ -13,7 +13,6 @@ fn main() -> !void {
     assert_eq(release(move data), 2)
     assert_eq(private_names(), 10)
     assert_eq(live_allocations(), 0)
-    return
 }
 test "private names do not collide with runtime functions or C types" {
     assert_eq(private_names(), 10)

@@ -2,8 +2,8 @@
 // growth through several rehashes, and cleanup of every key and value.
 import "core:map"
 
-fn dup() -> map.Error!void { return fail(map.Error.DuplicateKey) }
-fn missing() -> map.Error!i32 { return fail(map.Error.KeyNotFound) }
+fn dup() -> map.Error!void { fail map.Error.DuplicateKey }
+fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound }
 fn key(i: u32) -> [3]u8 {
     return [3]u8 {107, (48 + i / 10 % 10) as u8, (48 + i % 10) as u8}
 }
@@ -29,8 +29,7 @@ fn main() -> !void {
     print(map.len(i32, mut counts) as i32 + (try map.get(i32, mut counts, k3)))
     print(map.len(Buffer(u8), mut owned))
     print(live_allocations())
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "map main succeeds" { assert(main() == succeeded()) }

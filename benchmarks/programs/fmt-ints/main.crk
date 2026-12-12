@@ -8,10 +8,8 @@ import core.format_digits.{decimal_u64, u64_decimal_max}
 
 fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
     mut sum = checksum
-    mut index: usize = 0
-    while index < used {
+    for index in 0..used {
         sum += (scratch[index] as u64) * ((index % 7) as u64 + 1)
-        index += 1
     }
     return sum
 }
@@ -21,8 +19,7 @@ fn run(count: usize) -> !u64 {
     mut used: usize = 0
     mut checksum: u64 = 0
     mut state: u64 = 88172645463325252
-    mut round: usize = 0
-    while round < count {
+    for round in 0..count {
         state = state ^ ((state & 2251799813685247) * 8192)
         state = state ^ (state >> 7)
         state = state ^ ((state & 140737488355327) * 131072)
@@ -33,7 +30,6 @@ fn run(count: usize) -> !u64 {
         used += try decimal_u64(mut scratch, used, state >> ((round % 64) as u64))
         scratch[used] = 10
         used += 1
-        round += 1
     }
     return fold(scratch, used, checksum)
 }
@@ -42,13 +38,13 @@ fn run(count: usize) -> !u64 {
 fn rounds(data: []u8) -> !usize {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 9 { return fail("error") }
+    if end == 0 or end > 9 { fail "error" }
     mut n: usize = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { return fail("error") }
+        if byte < 48 or byte > 57 { fail "error" }
         n = n * 10 + ((byte - 48) as usize)
     }
-    if n > 100000000 { return fail("error") }
+    if n > 100000000 { fail "error" }
     return n
 }
 
@@ -62,7 +58,7 @@ fn report() -> !i32 using IO {
 fn main(host: Host) -> !i32 {
     with IO = stdio(host) {
         let status = report() catch 1
-        if status != 0 { return fail("error") }
+        if status != 0 { fail "error" }
     }
     return 0
 }

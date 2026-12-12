@@ -6,19 +6,19 @@ enum Kind { Small, Large }
 
 fn limited(text: []u8) -> LimitError!u32 {
     let number = try parse.value(u32, text)
-    if number > 100 { return fail(LimitError.TooBig()) }
+    if number > 100 { fail LimitError.TooBig }
     return number
 }
 
 fn named(text: []u8) -> !Kind {
-    if text == "small" { return Kind.Small() }
-    if text == "large" { return Kind.Large() }
-    return fail("unknown kind")
+    if text == "small" { return Kind.Small }
+    if text == "large" { return Kind.Large }
+    fail "unknown kind"
 }
 
 fn checked(ok: bool) -> !void {
     if ok { return }
-    return fail("not ok")
+    fail "not ok"
 }
 
 test "values of different error types" {

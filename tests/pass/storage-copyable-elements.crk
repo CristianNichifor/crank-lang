@@ -2,9 +2,9 @@
 type Point { x: i32, pair: [2]u32, on: bool }
 enum Tone { Off, Level(u8), Shape(Point) }
 
-fn full() -> !void { return fail("buffer full") }
-fn empty_u8() -> !u8 { return fail("buffer empty") }
-fn oom() -> !void { return fail("allocation failed") }
+fn full() -> !void { fail "buffer full" }
+fn empty_u8() -> !u8 { fail "buffer empty" }
+fn oom() -> !void { fail "allocation failed" }
 fn point(n: i32) -> Point { return Point {x: n, pair: [2]u32 {n as u32, (n + 1) as u32}, on: n > 0} }
 
 fn bytes() -> !i32 {
@@ -73,11 +73,11 @@ fn records() -> !i32 {
 
 fn tones() -> !i32 {
     mut list = try buffer_reserve(Tone, 3)
-    try buffer_push(mut list, Tone.Off())
+    try buffer_push(mut list, Tone.Off)
     try buffer_push(mut list, Tone.Level(5))
     let shaped = Tone.Shape(point(6))
     try buffer_push(mut list, shaped)
-    assert(list[0] == Tone.Off())
+    assert(list[0] == Tone.Off)
     assert(list[1] == Tone.Level(5))
     let top = try buffer_pop(mut list)
     assert(top == shaped)
@@ -90,8 +90,7 @@ fn main() -> !void {
     let total = (try bytes()) + (try wide_and_flags()) + (try records()) + (try tones())
     assert_eq(live_allocations(), 0)
     print(total)
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "storage copyable elements main succeeds" { assert(main() == succeeded()) }

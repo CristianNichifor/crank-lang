@@ -6,16 +6,14 @@ error Failure { include mem.Error, Odd }
 type Row { id: u64, name: Buffer(u8) }
 
 fn row(id: u64) -> Failure!Row {
-    if id == 3 { return fail(Failure.Odd) }
-    return Row { id: id, name: try buffer(u8, 4) }
+    if id == 3 { fail Failure.Odd }
+    return Row { id, name: try buffer(u8, 4) }
 }
 
 fn rows(count: u64) -> Failure!owned_list.List(Row) {
     mut list = try owned_list.new(Row)
-    mut id: u64 = 0
-    while id < count {
+    for id in 0..count {
         try owned_list.push(Row, mut list, try row(id))
-        id += 1
     }
     return move list
 }

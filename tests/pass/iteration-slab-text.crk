@@ -45,5 +45,4 @@ fn main() -> !void {
     print(try points())
     // Invalid UTF-8 fails once, at the line that makes the Text.
     print(invalid() catch 7)
-    return
 }

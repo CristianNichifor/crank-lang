@@ -2,19 +2,19 @@ module demo.direct_errors
 
 type Pair { first: i32, second: i32 }
 fn checked(value: i32) -> !i32 {
-    if value < 0 { return fail("negative value") }
+    if value < 0 { fail "negative value" }
     return value * 2
 }
 fn pair(value: i32) -> !Pair {
     let first = try checked(value)
-    return Pair {first: first, second: first + 1}
+    return Pair {first, second: first + 1}
 }
 fn recursive(depth: i32) -> !i32 {
     if depth == 0 { return checked(-1) }
     return try recursive(depth - 1)
 }
-fn done() -> !void { return }
-fn missing() -> !void { return fail("not available") }
+fn done() -> !void { }
+fn missing() -> !void { fail "not available" }
 fn fallback(count: mut i32) -> i32 { count += 1 return 7 }
 fn mark(count: mut i32) { count += 1 }
 
@@ -34,10 +34,8 @@ export fn lazy() -> i32 {
 }
 export fn repeated(count: i32) -> i32 {
     mut total = 0
-    mut i = 0
-    while i < count {
+    for i in 0..count {
         total += recursive(6) catch 3
-        i += 1
     }
     return total
 }
@@ -48,7 +46,6 @@ export fn strings() -> bool {
 fn main() -> !void {
     let result = try pair(4)
     assert_eq(result.second, 9)
-    return
 }
 test "errors propagate and catches stay lazy" {
     assert_eq(recover(4), 8)

@@ -14,11 +14,9 @@ fn mid(x: i64) -> i64 {
 fn mix(seed: i64, rounds: i64) -> i64 {
     mut x: i64 = seed
     mut acc: i64 = 0
-    mut i: i64 = 0
-    while i < rounds {
+    for i in 0..rounds {
         x = (x * 48271) % 2147483647
         acc = (acc + (x ^ (x >> 7))) % 1000000007
-        i += 1
     }
     return acc
 }

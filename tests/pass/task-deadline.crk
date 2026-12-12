@@ -48,5 +48,4 @@ fn main(host: Host) -> !void {
     print(t1 >= t0)
     print(expired_now(clock) catch -1)
     print(try generous(clock))
-    return
 }

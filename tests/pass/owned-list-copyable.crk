@@ -4,7 +4,7 @@ import "core:owned_list"
 
 type Pair { left: i32, right: [2]u8 }
 enum Mark { Blank, Count(u32) }
-fn empty_u8() -> mem.PopError!u8 { return fail(mem.PopError.BufferEmpty) }
+fn empty_u8() -> mem.PopError!u8 { fail mem.PopError.BufferEmpty }
 
 fn bytes() -> !i32 {
     mut list = try owned_list.new(u8)
@@ -38,10 +38,10 @@ fn pairs() -> !i32 {
 
 fn marks() -> !i32 {
     mut list = try owned_list.new(Mark)
-    try owned_list.push(Mark, mut list, Mark.Blank())
+    try owned_list.push(Mark, mut list, Mark.Blank)
     try owned_list.push(Mark, mut list, Mark.Count(12))
     assert(try owned_list.pop(Mark, mut list) == Mark.Count(12))
-    assert(try owned_list.pop(Mark, mut list) == Mark.Blank())
+    assert(try owned_list.pop(Mark, mut list) == Mark.Blank)
     return 1
 }
 
@@ -49,8 +49,7 @@ fn main() -> !void {
     let total = (try bytes()) + (try pairs()) + (try marks())
     assert_eq(live_allocations(), 0)
     print(total)
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "owned list copyable main succeeds" { assert(main() == succeeded()) }

@@ -7,7 +7,7 @@ fn total(points: []Point, weight: ref fn(Point) -> !i64) -> !i64 {
 }
 
 fn checked(x: i32) -> !i64 {
-    if x < 0 { return fail("negative") }
+    if x < 0 { fail "negative" }
     return x as i64
 }
 

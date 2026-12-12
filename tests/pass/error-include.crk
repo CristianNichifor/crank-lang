@@ -26,42 +26,41 @@ error AppError {
 type Pair { a: i64, b: i64 }
 
 fn reserve(n: i32) -> MemError!i32 {
-    if n == 1 { return fail(MemError.OutOfMemory()) }
-    if n == 2 { return fail(MemError.InvalidSize()) }
+    if n == 1 { fail MemError.OutOfMemory }
+    if n == 2 { fail MemError.InvalidSize }
     return n
 }
 
 fn open(n: i32) -> FileError!i64 {
-    if n == 3 { return fail(FileError.NotFound()) }
-    if n == 4 { return fail(FileError.Denied()) }
+    if n == 3 { fail FileError.NotFound }
+    if n == 4 { fail FileError.Denied }
     return n as i64
 }
 
 fn touch(n: i32) -> FileError!void {
-    if n == 5 { return fail(FileError.Denied()) }
-    return
+    if n == 5 { fail FileError.Denied }
 }
 
 fn pair(n: i32) -> FileError!Pair {
-    if n == 6 { return fail(FileError.NotFound()) }
+    if n == 6 { fail FileError.NotFound }
     return Pair { a: n as i64, b: 1 }
 }
 
 fn bytes(n: i32) -> MemError!Buffer(u8) {
-    if n == 7 { return fail(MemError.InvalidSize()) }
-    let b = buffer(u8, 8) catch |_| { return fail(MemError.OutOfMemory()) }
+    if n == 7 { fail MemError.InvalidSize }
+    let b = buffer(u8, 8) catch fail MemError.OutOfMemory
     return move b
 }
 
 fn load(n: i32) -> LoadError!i32 {
-    if n == 0 { return fail(LoadError.Empty()) }
+    if n == 0 { fail LoadError.Empty }
     let held = try bytes(n)
     defer note(n)
     let size = try reserve(n)
     let file = try open(n)
     try touch(n)
     let p = try pair(n)
-    if n == 8 { return fail(LoadError.Corrupt()) }
+    if n == 8 { fail LoadError.Corrupt }
     return size + file as i32 + p.a as i32 + held.len as i32
 }
 
@@ -74,8 +73,8 @@ fn wide(n: i32) -> LoadError!Pair {
 }
 
 fn app(n: i32) -> AppError!i32 {
-    if n == 10 { return fail(AppError.Usage()) }
-    if n == 11 { return fail(AppError.include()) }
+    if n == 10 { fail AppError.Usage }
+    if n == 11 { fail AppError.include() }
     let first = try load(n)
     // Straight from an enum two includes away.
     let size = try reserve(n - 11)
@@ -97,8 +96,8 @@ fn kind(e: AppError) -> i32 {
 
 fn narrow(e: LoadError) -> FileError!i32 {
     match e {
-        LoadError.NotFound { return fail(FileError.NotFound()) }
-        LoadError.Denied { return fail(FileError.Denied()) }
+        LoadError.NotFound { fail FileError.NotFound }
+        LoadError.Denied { fail FileError.Denied }
         LoadError.OutOfMemory { return 1 }
         LoadError.InvalidSize { return 2 }
         LoadError.Empty { return 3 }

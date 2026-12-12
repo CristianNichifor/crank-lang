@@ -5,13 +5,12 @@ type Plain { n: i32, pair: [2]u8 }
 fn bump(value: mut i32) { value += 1 }
 fn poke(bytes: mut Buffer(u8)) { bytes[0] = bytes[0] + 5 }
 fn index(calls: mut i32, at: usize) -> usize { calls += 1 return at }
-fn bad() -> !i32 { return fail("late argument") }
+fn bad() -> !i32 { fail "late argument" }
 fn add(value: mut i32, extra: i32) { value += extra }
 fn late(items: mut Buffer(Item), calls: mut i32) -> !void {
     add(mut items[index(mut calls, 0)].n, try bad())
-    return
 }
-fn item(n: i32) -> !Item { return Item {n: n, bytes: try buffer(u8, 1)} }
+fn item(n: i32) -> !Item { return Item {n, bytes: try buffer(u8, 1)} }
 
 fn owning() -> !i32 {
     mut items = try buffer_reserve(Item, 3)
@@ -33,7 +32,7 @@ fn owning() -> !i32 {
     assert_eq(items.len, 2)
     return items[0].n + items[1].n
 }
-fn bad_void() -> !void { return fail("late argument") }
+fn bad_void() -> !void { fail "late argument" }
 
 fn copyable() -> !i32 {
     mut rows = try buffer_reserve(Plain, 2)
@@ -49,8 +48,7 @@ fn main() -> !void {
     let total = (try owning()) + (try copyable())
     assert_eq(live_allocations(), 0)
     print(total)
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "storage mut projection main succeeds" { assert(main() == succeeded()) }

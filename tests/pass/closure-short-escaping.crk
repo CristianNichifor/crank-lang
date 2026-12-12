@@ -17,5 +17,4 @@ fn main() -> !void {
     quiet(typed(1))
     let items = [2]i32 { 1, 2 }
     each(items[0..2], fn [copy k](x) { print(x * k) })
-    return
 }

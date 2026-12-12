@@ -5,14 +5,14 @@ type Writer { out: mut []u8, n: i32 }
 type Wrap { text: []u8, arr: [2]u8 }
 
 fn set_read(out: mut []u8, text: []u8) {
-    mut entry = Entry { text: text, n: 1 }
+    mut entry = Entry { text, n: 1 }
     entry.n = 2
     out = entry.text
     print(out[0], entry.n)
 }
 
 fn set_writer(out: mut []u8, text: []u8) {
-    mut w = Writer { out: out, n: 1 }
+    mut w = Writer { out, n: 1 }
     w.n = 2
     w.out[0] = text[1]
     w.out[1] = 7
@@ -28,21 +28,21 @@ fn set_range(out: mut []u8, text: []u8) {
 }
 
 fn set_local(out: mut []u8, text: []u8) {
-    mut w = Wrap { text: text, arr: [2]u8 { 4, 5 } }
+    mut w = Wrap { text, arr: [2]u8 { 4, 5 } }
     out = w.arr[0..]
     out[0] = 9
     print(out[0])
 }
 
 fn set_rebind(out: mut []u8, text: []u8) {
-    mut entry = Entry { text: text, n: 1 }
+    mut entry = Entry { text, n: 1 }
     entry = Entry { text: "abcd", n: 2 }
     print(entry.text)
     out[0] = entry.text[1]
 }
 
 fn set_mutfield(out: mut []u8, text: []u8) {
-    mut w = Writer { out: out, n: 1 }
+    mut w = Writer { out, n: 1 }
     w.n = 3
     fill(mut w)
 }
@@ -50,7 +50,7 @@ fn set_mutfield(out: mut []u8, text: []u8) {
 fn fill(w: mut Writer) { w.out[0] = 8 }
 
 fn set_mutredirect(out: mut []u8, text: []u8) {
-    mut w = Writer { out: out, n: 1 }
+    mut w = Writer { out, n: 1 }
     w.n = 3
     out = w.out
     out[0] = 8
@@ -68,7 +68,7 @@ fn set_mutredirect2(out: mut []u8, text: []u8) {
 // A record bound in the loop body starts each step anew, whatever it was rebound to.
 fn rebound(text: []u8) {
     for i in 0..3 {
-        mut entry = Rebound { text: text, n: i }
+        mut entry = Rebound { text, n: i }
         print(entry.text.len, entry.n)
         for k in 0..2 { entry = Rebound { text: "lit!", n: k } }
         print(entry.text.len, entry.n)

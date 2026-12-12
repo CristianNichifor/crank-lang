@@ -135,7 +135,7 @@ fn put(w: mut Writer, at: usize, byte: u8) {
 }
 
 fn write(out: mut []u8) {
-    mut w = Writer { out: out, at: 0 }
+    mut w = Writer { out, at: 0 }
     put(mut w, w.at, 7)
     put(mut w, w.at, w.out[w.at - 1] + 1)
     put(mut w, w.at, out[0])
@@ -195,7 +195,7 @@ fn main() -> !void {
     try buffers()
     try fields()
     try bytes()
-    mut out = [3]u8 { 0, 0, 0 }
+    mut out = [3]u8 { repeat 0 }
     write(mut out)
     assert_eq(out, [3]u8 { 7, 8, 7 })
     assert_eq(hops([4]usize { 1, 2, 3, 1 }), 12)

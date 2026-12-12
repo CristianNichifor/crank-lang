@@ -2,10 +2,8 @@
 // build with --threads N runs them on the pool; every build prints the same.
 fn filled(count: usize, seed: u8) -> !Buffer(u8) {
     mut bytes = try buffer(u8, count)
-    mut i: usize = 0
-    while i < count {
+    for i in 0..count {
         bytes[i] = seed + (i % 7) as u8
-        i += 1
     }
     return move bytes
 }
@@ -18,10 +16,8 @@ fn total(data: Buffer(u8)) -> !i64 {
 
 fn fold(count: i64, step: ref fn(i64, i64) -> i64) -> !i64 {
     mut acc: i64 = 0
-    mut i: i64 = 0
-    while i < count {
+    for i in 0..count {
         acc = step(acc, i)
-        i += 1
     }
     return acc
 }

@@ -5,9 +5,9 @@ impl Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
 error Bad { Low, High }
 enum Slot { Free, Held { file: File, n: i32 } }
 enum Shape { Dot, Rect { w: i32, h: i32 } }
-fn size(v: i32) -> Bad!i32 { if v < 0 { return fail(Bad.Low()) } return v }
+fn size(v: i32) -> Bad!i32 { if v < 0 { fail Bad.Low } return v }
 fn open(v: i32) -> !File { return File { id: v, data: try buffer(i32, 1) } }
-fn pick(v: i32) -> Bad!Shape { if v == 0 { return fail(Bad.High()) } return Shape.Rect { w: v, h: v + 1 } }
+fn pick(v: i32) -> Bad!Shape { if v == 0 { fail Bad.High } return Shape.Rect { w: v, h: v + 1 } }
 fn code(e: Bad) -> i32 { match e { Bad.Low { return 1 } Bad.High { return 2 } } }
 fn area(v: i32) -> i32 {
     let w = size(v) catch |e| { return 0 - code(e) }

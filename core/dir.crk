@@ -12,22 +12,22 @@ import "core:path"
 
 // The process's working directory, the only root.
 export fn open_working(files: ref Files) -> fs.Error!DirCap {
-    if !files_can_read(files) { return fail(fs.Error.NoReadRight()) }
-    let handle = host_dir_open(-1, view(""))
-    if handle < 0 { return fail(fs.open_error(handle)) }
+    if !files_can_read(files) { fail fs.Error.NoReadRight }
+    let handle = host_dir_open(-1, "")
+    if handle < 0 { fail fs.open_error(handle) }
     return dir_from_handle(handle)
 }
 
 export fn open_dir(dir: ref DirCap, at: ref path.Path) -> fs.Error!DirCap {
     let handle = host_dir_open(dir_handle(dir), path.as_bytes(at))
-    if handle < 0 { return fail(fs.open_error(handle)) }
+    if handle < 0 { fail fs.open_error(handle) }
     return dir_from_handle(handle)
 }
 
 // Open an existing file for reading; use it through core.fs.
 export fn open_read(dir: ref DirCap, at: ref path.Path) -> fs.Error!File {
     let handle = host_dir_open_file(dir_handle(dir), path.as_bytes(at))
-    if handle < 0 { return fail(fs.open_error(handle)) }
+    if handle < 0 { fail fs.open_error(handle) }
     return file_from_handle(handle, 1)
 }
 
@@ -39,8 +39,7 @@ export fn read_file(dir: ref DirCap, space: mut Allocator, at: ref path.Path) ->
 }
 
 export fn close(dir: DirCap) -> fs.Error!void {
-    if host_file_close(dir_handle(dir)) != 0 { return fail(fs.Error.CloseFailed()) }
-    return
+    if host_file_close(dir_handle(dir)) != 0 { fail fs.Error.CloseFailed }
 }
 
 // Close the handle and ignore the host's status: defer dir.discard(move root).
@@ -62,10 +61,10 @@ export fn entries(dir: ref DirCap, space: mut Allocator) -> fs.Error!Entries {
     let bytes = try listing(dir, mut space)
     mut total: usize = 0
     for byte in bytes { if byte == 0 { total += 1 } }
-    mut starts = allocator_reserve(mut space, usize, total) catch |_e| { return fail(fs.Error.ReadTooLarge()) }
+    mut starts = allocator_reserve(mut space, usize, total) catch fail fs.Error.ReadTooLarge
     mut start: usize = 0
     while start < bytes.len {
-        buffer_push(mut starts, start) catch |_e| { return fail(fs.Error.ReadTooLarge()) }
+        buffer_push(mut starts, start) catch fail fs.Error.ReadTooLarge
         start = name_end(bytes, start) + 1
     }
     sort_by_name(bytes, mut starts)
@@ -82,10 +81,10 @@ export fn name(list: ref Entries, index: usize) -> []u8 {
 
 export fn kind(list: ref Entries, index: usize) -> Kind {
     let byte = list.bytes[list.starts[index]]
-    if byte == 102 { return Kind.File() }
-    if byte == 100 { return Kind.Directory() }
-    if byte == 108 { return Kind.Link() }
-    return Kind.Other()
+    if byte == 102 { return Kind.File }
+    if byte == 100 { return Kind.Directory }
+    if byte == 108 { return Kind.Link }
+    return Kind.Other
 }
 
 // The host's listing: a kind byte, the name and a NUL for each entry. The
@@ -95,27 +94,25 @@ fn listing(dir: ref DirCap, space: mut Allocator) -> fs.Error!Buffer(u8) {
     mut size = try list_into(dir, mut none)
     mut attempt = 0
     while attempt < 3 {
-        mut bytes = allocator_reserve(mut space, u8, size) catch |_e| { return fail(fs.Error.ReadTooLarge()) }
-        mut i: usize = 0
-        while i < size {
-            buffer_push(mut bytes, 0) catch |_e| { return fail(fs.Error.ReadTooLarge()) }
-            i += 1
+        mut bytes = allocator_reserve(mut space, u8, size) catch fail fs.Error.ReadTooLarge
+        for i in 0..size {
+            buffer_push(mut bytes, 0) catch fail fs.Error.ReadTooLarge
         }
         let total = try list_into(dir, mut bytes)
         if total <= size {
-            while bytes.len > total { buffer_pop(mut bytes) catch |_e| { return fail(fs.Error.ReadFailed()) } }
+            while bytes.len > total { buffer_pop(mut bytes) catch fail fs.Error.ReadFailed }
             return move bytes
         }
         size = total
         attempt += 1
     }
-    return fail(fs.Error.ReadFailed())
+    fail fs.Error.ReadFailed
 }
 
 // The full length of the listing; at most into.len bytes of it are copied.
 fn list_into(dir: ref DirCap, into: mut []u8) -> fs.Error!usize {
     let total = host_dir_list(dir_handle(dir), mut into)
-    if total < 0 { return fail(fs.Error.ReadFailed()) }
+    if total < 0 { fail fs.Error.ReadFailed }
     return total as usize
 }
 

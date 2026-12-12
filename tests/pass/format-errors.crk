@@ -19,10 +19,10 @@ error Failure {
     include format.Error,
 }
 
-fn left(width: usize, fill: u8) -> format.Padding { return format.Padding { width: width, align: format.Align.Left, fill: fill } }
+fn left(width: usize, fill: u8) -> format.Padding { return format.Padding { width, align: format.Align.Left, fill } }
 
 fn row(out: mut []u8, name: []u8, n: u64, fill: u8, last: u32) -> format.Error!usize {
-    mut w = format.Writer { out: out, used: 0 }
+    mut w = format.Writer { out, used: 0 }
     try format.padded_text(mut w, name, left(6, fill))
     try format.decimal_u64(mut w, n)
     try format.scalar(mut w, last)
@@ -45,7 +45,7 @@ fn report(line: []u8, fill: u8, last: u32) -> Failure!usize {
 fn drain(scratch: mut []u8) -> mem.Error!usize {
     mut out = try bytebuf.new()
     mut w = format.Writer { out: scratch, used: 0 }
-    format.boolean(mut w, true) catch |_e| { return 0 }
+    format.boolean(mut w, true) catch return 0
     try format.drain_to_bytebuf(mut w, mut out)
     return bytebuf_len(out) + w.used
 }

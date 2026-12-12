@@ -4,13 +4,13 @@ module benchmarks.programs.hash_mix
 fn rounds(data: []u8) -> !i64 {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 9 { return fail("error") }
+    if end == 0 or end > 9 { fail "error" }
     mut n: i64 = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { return fail("error") }
+        if byte < 48 or byte > 57 { fail "error" }
         n = n * 10 + ((byte - 48) as i64)
     }
-    if n > 100000000 { return fail("error") }
+    if n > 100000000 { fail "error" }
     return n
 }
 fn mix() -> !i32 using IO {
@@ -28,8 +28,7 @@ fn mix() -> !i32 using IO {
     let prime32_2: u32 = 2246822519
     let rotate64: u64 = 31
     let rotate32: u32 = 13
-    mut i: i64 = 0
-    while i < n {
+    for i in 0..n {
         let word = i as u64
         let word32 = (word & 4294967295) as u32
         let byte = word & 255
@@ -37,7 +36,6 @@ fn mix() -> !i32 using IO {
         fnv32 = int.wrapping_mul(fnv32 ^ (byte as u32), fnv32_prime)
         h64 = int.wrapping_mul(int.rotate_left(int.wrapping_add(h64, int.wrapping_mul(word, prime64_2)), rotate64), prime64_1)
         h32 = int.wrapping_mul(int.rotate_left(int.wrapping_add(h32, int.wrapping_mul(word32, prime32_2)), rotate32), prime32_1)
-        i += 1
     }
     print(fnv64, fnv32, h64, h32)
     return 0
@@ -45,7 +43,7 @@ fn mix() -> !i32 using IO {
 fn main(host: Host) -> !i32 {
     with IO = stdio(host) {
         let status = mix() catch 1
-        if status != 0 { return fail("error") }
+        if status != 0 { fail "error" }
     }
     return 0
 }

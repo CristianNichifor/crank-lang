@@ -12,10 +12,9 @@ fn point_sum(point: ref Point) -> !i64 {
 }
 fn bump(total: mut i64, n: i64) -> !void {
     total += n
-    return
 }
 fn gate(n: i64) -> !i64 {
-    if n < 0 { return fail("negative gate") }
+    if n < 0 { fail "negative gate" }
     return n
 }
 

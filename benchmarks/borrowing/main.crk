@@ -32,8 +32,7 @@ fn bytes_digest(digest: u64, bytes: []u8) -> u64 {
 fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u64 {
     let parcels = as_slice(Parcel, list)
     mut digest: u64 = 17
-    mut iteration: usize = 0
-    while iteration < rounds {
+    for iteration in 0..rounds {
         let index = ((iteration % 64) * 17 + 3) % 64
         let other = (index + 11) % 64
         let query = key(index)
@@ -53,7 +52,6 @@ fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u
                 digest = bytes_digest(digest, as_bytes(parcel.label))
             }
         }
-        iteration += 1
     }
     return digest
 }
@@ -63,10 +61,8 @@ fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u
 // This measures allocation/copy work; it is not a compiler or locking comparison.
 fn bytes_digest_clone(digest: u64, bytes: []u8) -> !u64 {
     mut copy = try buffer(u8, bytes.len)
-    mut index: usize = 0
-    while index < bytes.len {
+    for index in 0..bytes.len {
         copy[index] = bytes[index]
-        index += 1
     }
     return bytes_digest(digest, copy.view())
 }
@@ -74,8 +70,7 @@ fn bytes_digest_clone(digest: u64, bytes: []u8) -> !u64 {
 fn read_phase_clone(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u64 {
     let parcels = as_slice(Parcel, list)
     mut digest: u64 = 17
-    mut iteration: usize = 0
-    while iteration < rounds {
+    for iteration in 0..rounds {
         let index = ((iteration % 64) * 17 + 3) % 64
         let other = (index + 11) % 64
         let query = key(index)
@@ -95,7 +90,6 @@ fn read_phase_clone(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize)
                 digest = try bytes_digest_clone(digest, as_bytes(parcel.label))
             }
         }
-        iteration += 1
     }
     return digest
 }
@@ -104,15 +98,13 @@ fn workload(rounds: usize, markers: bool, mode: usize) -> !u64 {
     mut space = try arena(1048576)
     mut map = try new_in(Parcel, mut space, 128)
     mut list = try with_capacity_in(Parcel, mut space, 64)
-    mut index: usize = 0
-    while index < 64 {
+    for index in 0..64 {
         let query = key(index)
         let data = label(index)
         let map_label = try from_slice(mut space, data)
         let list_label = try from_slice(mut space, data)
         try add_in(Parcel, mut space, mut map, query, Parcel {serial: index as u32, label: move map_label})
         try push(Parcel, mut list, Parcel {serial: index as u32, label: move list_label})
-        index += 1
     }
     let setup_digest = fold(as_slice(Parcel, list).len as u64, (try get_ref(Parcel, map, key(63))).serial as u64)
     assert_eq(setup_digest, 8447 as u64)

@@ -8,30 +8,24 @@ fn mix(x: u64, y: u64) -> u64 {
 
 fn hash_run(count: u64, seed: u64) -> !u64 {
     mut acc: u64 = seed
-    mut i: u64 = 0
-    while i < count {
+    for i in 0..count {
         acc = wrapping_add(wrapping_mul(acc, 31), i)
-        i += 1
     }
     return acc
 }
 
 fn mixed_run(count: u64, seed: u64) -> !u64 {
     mut acc: u64 = seed
-    mut i: u64 = 0
-    while i < count {
+    for i in 0..count {
         acc = mix(acc, i)
-        i += 1
     }
     return acc
 }
 
 fn root_sum(count: i64) -> !f64 {
     mut sum: f64 = 0.0
-    mut i: i64 = 0
-    while i < count {
+    for i in 0..count {
         sum += sqrt((i as f64))
-        i += 1
     }
     return sum
 }
@@ -68,10 +62,8 @@ fn effects(base: u64) -> !u64 {
 
 fn spin_to(x: u64) -> u64 {
     mut acc: u64 = 0
-    mut i: u64 = 0
-    while i < x {
+    for i in 0..x {
         acc = wrapping_add(acc, i)
-        i += 1
     }
     return acc
 }

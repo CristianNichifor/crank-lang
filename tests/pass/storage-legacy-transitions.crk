@@ -3,9 +3,9 @@
 import "core:bytebuf"
 
 type Pair { a: u8, b: i32 }
-fn full() -> !void { return fail("buffer full") }
-fn empty_u8() -> !u8 { return fail("buffer empty") }
-fn oom() -> !void { return fail("allocation failed") }
+fn full() -> !void { fail "buffer full" }
+fn empty_u8() -> !u8 { fail "buffer empty" }
+fn oom() -> !void { fail "allocation failed" }
 fn sum(values: []u8) -> i32 {
     mut total = 0
     for value in values { total += value as i32 }
@@ -75,8 +75,7 @@ fn main() -> !void {
     let total = (try finished()) + (try empty_legacy()) + (try filled_and_cloned())
     assert_eq(live_allocations(), 0)
     print(total)
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "storage legacy transitions main succeeds" { assert(main() == succeeded()) }

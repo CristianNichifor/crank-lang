@@ -61,8 +61,8 @@ fn take_line(r: mut Reader, end: usize, rest: usize) -> Next {
     let skipped = r.skipping
     r.start = rest
     r.skipping = false
-    if skipped { return Next.TooLong() }
-    return Next.Line { start: start, end: end }
+    if skipped { return Next.TooLong }
+    return Next.Line { start, end }
 }
 
 pub fn next_line(comptime S: Type, r: mut Reader, source: mut S) -> Error!Next where S: Source {
@@ -84,6 +84,6 @@ pub fn next_line(comptime S: Type, r: mut Reader, source: mut S) -> Error!Next w
     }
     // What is left has no newline.
     let end = r.end
-    if r.start == end and !r.skipping { return Next.End() }
+    if r.start == end and !r.skipping { return Next.End }
     return take_line(mut r, end, end)
 }

@@ -5,7 +5,7 @@ import "core:bytebuf"
 error Failure { First, include mem.Error }
 
 fn join(extra: usize) -> Failure!usize {
-    if extra == 1 { return fail(Failure.First) }
+    if extra == 1 { fail Failure.First }
     mut out = try bytebuf.with_capacity(2)
     try bytebuf.append_slice(mut out, "abc")
     try bytebuf.append_byte(mut out, 'd')
@@ -26,13 +26,11 @@ fn show(extra: usize) {
 fn in_arena() -> !void {
     mut space = try arena(64)
     mut out = try arena_bytebuf.new(mut space)
-    mut n: usize = 0
-    while n < 100 {
+    for n in 0..100 {
         bytebuf.append_byte(mut out, 'x') catch |e| {
             print(error_name(e), n > 0)
             return
         }
-        n += 1
     }
 }
 

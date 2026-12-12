@@ -9,14 +9,12 @@ fn each(comptime T: Type, items: []T, f: ref fn(ref T)) {
 fn ends(comptime T: Type, items: []T) -> [2]usize { return [2]usize { 0, items.len - 1 } }
 
 fn put_least_first(comptime T: Type, items: mut []T, before: ref fn(ref T, ref T) -> bool) {
-    mut at: usize = 1
-    while at < items.len {
+    for at in 1..items.len {
         if before(ref items[at], ref items[0]) {
             let held = items[0]
             items[0] = items[at]
             items[at] = held
         }
-        at += 1
     }
 }
 

@@ -24,5 +24,4 @@ fn exercise() -> !i32 {
 
 fn main() -> !void {
     print("result", try exercise())
-    return
 }

@@ -32,7 +32,7 @@ fn by_for() -> i32 {
 }
 
 fn by_match(full: bool) -> i32 {
-    mut box = Box.Empty()
+    mut box = Box.Empty
     if full { box = Box.Full(9) }
     match box {
         Box.Full(LIMIT) { return LIMIT }

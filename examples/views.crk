@@ -37,7 +37,6 @@ fn last_use() -> !void {
     assert(borrowed.len == 4)
     // The owner can be released immediately after its view's last use.
     assert(live_allocations() == 0)
-    return
 }
 
 test "a view keeps an owner alive only while needed" {

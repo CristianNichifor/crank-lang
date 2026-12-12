@@ -29,12 +29,10 @@ fn report() -> !void using IO {
         }
         group += 1
     }
-    return
 }
 
 fn main(host: core_host.Host) -> !void {
     with IO = core_host.stdio(host) { try report() }
-    return
 }
 
 fn check_histogram() -> !void {
@@ -43,7 +41,6 @@ fn check_histogram() -> !void {
     assert_eq(buckets[1].count, 2)
     assert_eq(buckets[15].first_offset, 1)
     assert_eq(buckets[0].first_offset, 3)
-    return
 }
 
 test "histogram counts bytes and keeps the first offset per group" {

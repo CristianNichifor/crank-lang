@@ -12,7 +12,7 @@ impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == 
 impl Area for Shape {
     fn area(self: ref Shape) -> !i32 {
         match self {
-            Shape.Dot { return fail("no area") }
+            Shape.Dot { fail "no area" }
             Shape.Square(side) { return side * side }
         }
     }
@@ -37,7 +37,7 @@ fn main() {
     print(Eq.eq(n, 6))
     let s = Shape.Square(4)
     print(Area.area(s) catch 0)
-    let d = Shape.Dot()
+    let d = Shape.Dot
     print(Area.area(d) catch 0 - 1)
 }
 
@@ -57,7 +57,7 @@ test "trait methods dispatch statically on the receiver type" {
 test "error results propagate through trait methods" {
     let s = Shape.Square(4)
     assert((Area.area(s) catch 0) == 16)
-    let d = Shape.Dot()
+    let d = Shape.Dot
     assert((Area.area(d) catch 0 - 1) == 0 - 1)
     print(Area.area(s) catch 0)
 }

@@ -20,7 +20,7 @@ fn main() {
     assert_eq(bytes[1], 195)
     assert_eq(bytes[2], 169)
     assert_eq(first(view(s)), 104)
-    assert_eq(sum(view("abc")), 294)
+    assert_eq(sum("abc"), 294)
     let other = pick(false)
     let nul = view(other)
     assert_eq(nul.len, 3)

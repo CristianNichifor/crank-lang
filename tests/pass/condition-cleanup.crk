@@ -1,5 +1,5 @@
 fn consume_false(data: Buffer(u8)) -> bool { return false }
-fn condition_error() -> !i32 { return fail("condition failed") }
+fn condition_error() -> !i32 { fail "condition failed" }
 fn pending_condition(data: Buffer(u8), value: i32) -> bool {
     assert(false)
     return false

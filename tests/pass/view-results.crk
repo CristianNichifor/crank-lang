@@ -65,7 +65,7 @@ fn either(line: []u8, other: []u8) -> Bad!Entry {
 fn plain(line: []u8) -> ![]u8 {
     return word(line) catch |e| {
         match e {
-            Bad.Short { return fail("short") }
+            Bad.Short { fail "short" }
             Bad.NoSpace { return line }
         }
     }

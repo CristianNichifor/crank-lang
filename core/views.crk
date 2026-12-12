@@ -32,7 +32,7 @@ export type Chunks(comptime T: Type) { items: []T, size: usize }
 
 export fn chunks(comptime T: Type, values: []T, size: usize) -> Chunks(T) {
     assert(size > 0)
-    return Chunks(T) { items: values, size: size }
+    return Chunks(T) { items: values, size }
 }
 
 impl(comptime T: Type) iter.Iter for Chunks(T) {

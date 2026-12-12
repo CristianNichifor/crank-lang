@@ -31,5 +31,4 @@ fn main() -> !void {
     let line = [20]u8 {116, 104, 101, 32, 113, 117, 105, 99, 107, 32, 32, 98, 114, 111, 119, 110, 32, 102, 111, 120}
     let text = try core_text.from_slice(view(line))
     print(words(text))
-    return
 }

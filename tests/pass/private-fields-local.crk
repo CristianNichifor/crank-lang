@@ -3,11 +3,10 @@ type Point { x: i32, private y: i32 }
 type Box { private bytes: Buffer(u8), label: u8 }
 enum Shape { Dot(Point), Empty }
 
-fn make(x: i32, y: i32) -> Point { return Point {x: x, y: y} }
+fn make(x: i32, y: i32) -> Point { return Point {x, y} }
 fn grow(b: mut Box) -> !void {
     try buffer_grow(mut b.bytes, 2)
     try buffer_push(mut b.bytes, 7)
-    return
 }
 
 fn main() -> !void {
@@ -24,8 +23,7 @@ fn main() -> !void {
     for v in b.bytes { assert_eq(v, 7) }
     let private = b.bytes[0] as i32 + q.y
     print(private)
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "private fields local main succeeds" { assert(main() == succeeded()) }

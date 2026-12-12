@@ -33,9 +33,9 @@ fn constant(comptime T: Type, space: mut Arena, _unused: T, n: i32) -> !own fn()
     return try closure_in(mut space, fn [copy n]() -> i32 { return n })
 }
 
-fn ask(f: ref own fn(Box(i32)) -> i32, value: i32) -> i32 { return f(Box(i32) { value: value }) }
+fn ask(f: ref own fn(Box(i32)) -> i32, value: i32) -> i32 { return f(Box(i32) { value }) }
 
-fn through(f: ref own fn(Box(i32)) -> Box(i32), value: i32) -> Box(i32) { return f(Box(i32) { value: value }) }
+fn through(f: ref own fn(Box(i32)) -> Box(i32), value: i32) -> Box(i32) { return f(Box(i32) { value }) }
 
 fn copied() -> !void {
     mut space = try arena(4096)

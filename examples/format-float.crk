@@ -12,12 +12,10 @@ fn render() -> !void using IO {
         at += 8
     }
     try write_stdout(out)
-    return
 }
 
 fn main(host: Host) -> !void {
     with IO = stdio(host) {
         try render()
     }
-    return
 }

@@ -6,13 +6,13 @@ error ParseError {
 error RangeError { TooLarge }
 
 fn digit(c: i32) -> ParseError!i32 {
-    if c < 48 { return fail(ParseError.BadDigit()) }
-    if c > 57 { return fail(ParseError.BadDigit()) }
+    if c < 48 { fail ParseError.BadDigit }
+    if c > 57 { fail ParseError.BadDigit }
     return c - 48
 }
 
 fn two(a: i32, b: i32) -> ParseError!i32 {
-    if a == 0 { return fail(ParseError.Empty()) }
+    if a == 0 { fail ParseError.Empty }
     let x = try digit(a)
     let y = try digit(b)
     return x * 10 + y
@@ -20,18 +20,17 @@ fn two(a: i32, b: i32) -> ParseError!i32 {
 
 fn bounded(a: i32, b: i32) -> RangeError!i32 {
     let n = two(a, b) catch 0
-    if n > 50 { return fail(RangeError.TooLarge()) }
+    if n > 50 { fail RangeError.TooLarge }
     return n
 }
 
 fn checked(a: i32) -> ParseError!void {
     let d = try digit(a)
-    if d > 9 { return fail(ParseError.BadDigit()) }
-    return
+    if d > 9 { fail ParseError.BadDigit }
 }
 
 fn legacy(a: i32) -> !i32 {
-    if a == 0 { return fail("zero") }
+    if a == 0 { fail "zero" }
     return a
 }
 

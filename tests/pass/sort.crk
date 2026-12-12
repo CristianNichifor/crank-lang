@@ -11,8 +11,7 @@ impl Ord for Entry { fn less(self: ref Entry, other: ref Entry) -> bool { return
 fn fill(values: mut []i32, pattern: u32) {
     let n = values.len
     mut state: u64 = 12345
-    mut i: usize = 0
-    while i < n {
+    for i in 0..n {
         state = (state * 1103515245 + 12345) % 2147483648
         let random = (state % 1000) as i32
         let at = i as i32
@@ -33,7 +32,6 @@ fn fill(values: mut []i32, pattern: u32) {
         if pattern == 9 {
             if i % 2 == 0 { values[i] = at } else { values[i] = count - at }
         }
-        i += 1
     }
     if pattern == 7 and n > 4 {
         let held = values[1]
@@ -44,20 +42,16 @@ fn fill(values: mut []i32, pattern: u32) {
 
 fn sum(values: []i32) -> i64 {
     mut total: i64 = 0
-    mut i: usize = 0
-    while i < values.len {
+    for i in 0..values.len {
         total += values[i] as i64
-        i += 1
     }
     return total
 }
 
 fn square_sum(values: []i32) -> i64 {
     mut total: i64 = 0
-    mut i: usize = 0
-    while i < values.len {
+    for i in 0..values.len {
         total += (values[i] as i64) * (values[i] as i64)
-        i += 1
     }
     return total
 }
@@ -76,22 +70,18 @@ fn check(n: usize, pattern: u32) -> !bool {
     fill(mut again, pattern)
     stable(i32, mut again, mut scratch)
     if is_sorted(i32, again) == false { return false }
-    mut i: usize = 0
-    while i < n {
+    for i in 0..n {
         if again[i] != values[i] { return false }
-        i += 1
     }
     return true
 }
 
 fn check_patterns(n: usize, first: u32, end: u32) -> bool {
-    mut pattern: u32 = first
-    while pattern < end {
+    for pattern in first..end {
         if (check(n, pattern) catch false) == false {
             print("failed", n, pattern)
             return false
         }
-        pattern += 1
     }
     return true
 }

@@ -27,7 +27,7 @@ test "mixed type and integer parameters import and preserve value semantics" {
     let copied = identity(i32, 3, data)
     fill(3, mut data)
     assert(copied == [3]i32 {1, 2, 3})
-    assert(data == [3]i32 {7, 7, 7})
+    assert(data == [3]i32 { repeat 7 })
     assert(shapes.array_sum(3, copied) == 6)
     assert(normalized(1, copied) == copied)
 }

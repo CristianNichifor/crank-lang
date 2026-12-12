@@ -43,10 +43,8 @@ fn region() -> StackError!usize {
 
 fn nodes(count: u64) -> StackError!usize {
     mut items = try slab_reserve(Node, 2)
-    mut n: u64 = 0
-    while n < count {
+    for n in 0..count {
         let id = try slab_push(mut items, Node { left: n, right: n })
-        n += 1
     }
     return items.len
 }

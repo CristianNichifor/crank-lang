@@ -4,7 +4,7 @@ fn take(row: mut Row) -> i32 {
     return row.value
 }
 fn get(x: i32) -> !i32 {
-    if x < 0 { return fail("left operand") }
+    if x < 0 { fail "left operand" }
     return x
 }
 fn bad_count(x: i32) -> !i32 { return (try get(x)) >> 32 }

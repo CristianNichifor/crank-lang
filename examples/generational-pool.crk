@@ -26,5 +26,4 @@ fn main() -> !void {
     assert_eq(score, 51)
     assert_eq(live_allocations(), 0)
     print("pool score", score, "live", live_allocations())
-    return
 }

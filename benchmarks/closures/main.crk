@@ -2,10 +2,8 @@
 // Profile: python3 wasm_instruction_profile.py benchmarks/closures/main.crk --function <closure_loop|inlined_loop>
 fn fold_range(rounds: i64, step: ref fn(i64, i64) -> i64) -> i64 {
     mut acc: i64 = 1
-    mut i: i64 = 0
-    while i < rounds {
+    for i in 0..rounds {
         acc = step(acc, i)
-        i += 1
     }
     return acc
 }
@@ -22,10 +20,8 @@ export fn inlined_loop(rounds: i64) -> i64 {
     let k: i64 = 7
     let modulus: i64 = 1000003
     mut acc: i64 = 1
-    mut i: i64 = 0
-    while i < rounds {
+    for i in 0..rounds {
         acc = (acc * 31 + i * k) % modulus
-        i += 1
     }
     return acc
 }

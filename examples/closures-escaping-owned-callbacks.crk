@@ -22,5 +22,4 @@ fn exercise() -> !i32 {
 fn main() -> !void {
     print("total", try exercise())
     print("after", live_allocations())
-    return
 }

@@ -8,47 +8,46 @@ error Fault {
 type Pair { a: i32, b: i64 }
 
 fn g(x: i32) -> !i32 {
-    if x < 0 { return fail("low") }
+    if x < 0 { fail "low" }
     return x + 1
 }
 
 fn f(x: i32) -> !i32 {
-    if x > 100 { return fail("high") }
+    if x > 100 { fail "high" }
     return x * 2
 }
 
 fn three(a: i32, b: i32, c: i32) -> !i32 {
-    if a == b { return fail("same") }
+    if a == b { fail "same" }
     return a * 10000 + b * 100 + c
 }
 
 fn wide(x: i32) -> !i64 {
-    if x == 60 { return fail("high") }
+    if x == 60 { fail "high" }
     return x as i64 * 3000000000
 }
 
 fn low(x: i64) -> !u8 {
-    if x == 0 { return fail("same") }
+    if x == 0 { fail "same" }
     return (x / 3000000000) as u8
 }
 
 fn check(x: i32, y: i32) -> !void {
-    if x == y { return fail("same") }
-    return
+    if x == y { fail "same" }
 }
 
 fn pair(x: i32, y: i32) -> !Pair {
-    if x == y { return fail("high") }
+    if x == y { fail "high" }
     return Pair { a: x, b: y as i64 }
 }
 
 fn sum(p: Pair, x: i32) -> !i32 {
-    if x == 9 { return fail("low") }
+    if x == 9 { fail "low" }
     return p.a + p.b as i32 + x
 }
 
 fn bytes(x: i32) -> !Buffer(u8) {
-    if x == 8 { return fail("same") }
+    if x == 8 { fail "same" }
     return try buffer(u8, x as usize)
 }
 
@@ -79,7 +78,6 @@ fn nothing(x: i32) -> !i32 {
 
 fn void_in_void(x: i32) -> !void {
     try check(3, try g(x))
-    return
 }
 
 fn aggregate(x: i32) -> !i32 {
@@ -106,7 +104,7 @@ fn deferred(x: i32) -> !i32 {
 }
 
 fn bump(at: mut i32, by: i32) -> !i32 {
-    if by > 100 { return fail("high") }
+    if by > 100 { fail "high" }
     at += by
     return at
 }
@@ -145,49 +143,48 @@ fn show(x: i32) {
 type Pair_typed { a: i32, b: i64 }
 
 fn g_typed(x: i32) -> Fault!i32 {
-    if x < 0 { return fail(Fault.Low()) }
+    if x < 0 { fail Fault.Low }
     return x + 1
 }
 
 fn f_typed(x: i32) -> Fault!i32 {
-    if x > 100 { return fail(Fault.High()) }
+    if x > 100 { fail Fault.High }
     return x * 2
 }
 
 fn three_typed(a: i32, b: i32, c: i32) -> Fault!i32 {
-    if a == b { return fail(Fault.Same()) }
+    if a == b { fail Fault.Same }
     return a * 10000 + b * 100 + c
 }
 
 fn wide_typed(x: i32) -> Fault!i64 {
-    if x == 60 { return fail(Fault.High()) }
+    if x == 60 { fail Fault.High }
     return x as i64 * 3000000000
 }
 
 fn low_typed(x: i64) -> Fault!u8 {
-    if x == 0 { return fail(Fault.Same()) }
+    if x == 0 { fail Fault.Same }
     return (x / 3000000000) as u8
 }
 
 fn check_typed(x: i32, y: i32) -> Fault!void {
-    if x == y { return fail(Fault.Same()) }
-    return
+    if x == y { fail Fault.Same }
 }
 
 fn pair_typed(x: i32, y: i32) -> Fault!Pair_typed {
-    if x == y { return fail(Fault.High()) }
+    if x == y { fail Fault.High }
     return Pair_typed { a: x, b: y as i64 }
 }
 
 fn sum_typed(p: Pair_typed, x: i32) -> Fault!i32 {
-    if x == 9 { return fail(Fault.Low()) }
+    if x == 9 { fail Fault.Low }
     return p.a + p.b as i32 + x
 }
 
 fn spare() -> Buffer(u8) { return buffer(u8, 1) catch spare() }
 
 fn bytes_typed(x: i32) -> Fault!Buffer(u8) {
-    if x == 8 { return fail(Fault.Same()) }
+    if x == 8 { fail Fault.Same }
     return buffer(u8, x as usize) catch spare()
 }
 
@@ -218,7 +215,6 @@ fn nothing_typed(x: i32) -> Fault!i32 {
 
 fn void_in_void_typed(x: i32) -> Fault!void {
     try check_typed(3, try g_typed(x))
-    return
 }
 
 fn aggregate_typed(x: i32) -> Fault!i32 {
@@ -245,7 +241,7 @@ fn deferred_typed(x: i32) -> Fault!i32 {
 }
 
 fn bump_typed(at: mut i32, by: i32) -> Fault!i32 {
-    if by > 100 { return fail(Fault.High()) }
+    if by > 100 { fail Fault.High }
     at += by
     return at
 }

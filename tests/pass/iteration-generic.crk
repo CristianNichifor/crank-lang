@@ -38,5 +38,4 @@ fn main() -> !void {
     mut sum: u32 = 0
     for v in s { sum += v }
     print(sum)
-    return
 }

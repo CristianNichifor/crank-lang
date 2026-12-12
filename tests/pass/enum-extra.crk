@@ -12,36 +12,33 @@ fn select_once(counter: mut i32) -> Toggle {
     counter += 1
     return Toggle.On(counter)
 }
-fn fail_number() -> !i32 { return fail("expected") }
+fn fail_number() -> !i32 { fail "expected" }
 fn constructor_failure() -> !void {
     let bytes = try buffer(u8, 3)
     let value = Build.Payload(BuildPayload {bytes: move bytes, number: try fail_number()})
     print(value)
-    return
 }
 fn ignored_payloads() -> !void {
     let value = Choice.Bytes(try buffer(u8, 3))
     match move value { Choice.Bytes(_) {} Choice.Empty {} }
     assert(live_allocations() == 0)
-    return
 }
 fn inactive_nested_equality() -> !void {
-    let left = Nested.Choices([2]Choice {Choice.Empty(), Choice.Bytes(try buffer(u8, 2))})
-    let right = Nested.Choices([2]Choice {Choice.Empty(), Choice.Bytes(try buffer(u8, 2))})
+    let left = Nested.Choices([2]Choice {Choice.Empty, Choice.Bytes(try buffer(u8, 2))})
+    let right = Nested.Choices([2]Choice {Choice.Empty, Choice.Bytes(try buffer(u8, 2))})
     assert(left == right)
-    assert(left != Nested.Empty())
-    assert(Nested.Empty() != right)
+    assert(left != Nested.Empty)
+    assert(Nested.Empty != right)
     assert(live_allocations() == 0)
-    return
 }
 fn caught_error(flag: mut bool) { flag = true }
 fn main() {}
 
 test "single unit variant matches return and empty arms execute" {
-    let single = Singleton.Only()
+    let single = Singleton.Only
     assert(only(single) == 7)
     match single { Singleton.Only {} }
-    assert(single == Singleton.Only())
+    assert(single == Singleton.Only)
 }
 
 test "match scrutinee evaluates once and pure enum mutation preserves snapshot" {
@@ -55,11 +52,11 @@ test "match scrutinee evaluates once and pure enum mutation preserves snapshot" 
     match state {
         Toggle.Off { assert(false) }
         Toggle.On(number) {
-            state = Toggle.Off()
+            state = Toggle.Off
             assert(number == 8)
         }
     }
-    assert(state == Toggle.Off())
+    assert(state == Toggle.Off)
 }
 
 test "constructor propagation cleans an earlier moved payload field" {

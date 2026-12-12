@@ -64,7 +64,7 @@ export type File {
 impl MustConsume for File {}
 
 export(core) fn file_from_handle(handle: i32, rights: u32) -> File {
-    return File { handle: handle, rights: rights }
+    return File { handle, rights }
 }
 export(core) fn file_handle(f: ref File) -> i32 { return f.handle }
 export fn file_can_read(f: ref File) -> bool { return (f.rights & 1) != 0 }
@@ -77,7 +77,7 @@ export type DirCap {
 }
 impl MustConsume for DirCap {}
 
-export(core) fn dir_from_handle(handle: i32) -> DirCap { return DirCap { handle: handle } }
+export(core) fn dir_from_handle(handle: i32) -> DirCap { return DirCap { handle } }
 export(core) fn dir_handle(d: ref DirCap) -> i32 { return d.handle }
 
 export fn files_read_only(f: Files) -> Files { return Files { rights: f.rights & 1 } }

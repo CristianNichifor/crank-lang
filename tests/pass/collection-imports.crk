@@ -34,5 +34,4 @@ fn main() -> !void {
     try lists.push(i32, mut list, named.id)
     print(lists.len(i32, mut list))
     print(live_allocations())
-    return
 }

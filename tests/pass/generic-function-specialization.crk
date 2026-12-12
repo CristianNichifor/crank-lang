@@ -5,7 +5,7 @@ enum Reply(comptime T: Type) { Empty, Value(T) }
 type Point { x: i32 }
 
 fn wrap(comptime T: Type, value: T) -> Box(T) {
-    return Box(T) {value: value}
+    return Box(T) {value}
 }
 fn choose(comptime T: Type, box: Box(T), fallback: T) -> T {
     let reply = Reply(Box(T)).Value(box)
@@ -36,7 +36,7 @@ fn inspect_owned(comptime T: Type, reply: Reply(T), result: i32) -> i32 {
     }
 }
 fn status(bad: bool) -> !i32 {
-    if bad { return fail("declined") }
+    if bad { fail "declined" }
     return 17
 }
 fn owned(bad: bool) -> !i32 {

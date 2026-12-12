@@ -25,7 +25,6 @@ fn valid_tokens() -> !void {
     assert_eq(items[5].kind, 8)
     assert_eq(items[5].start, 7)
     assert_eq(items[5].line, 3)
-    return
 }
 
 fn marker() -> !owned_list.List(Token) {
@@ -39,7 +38,6 @@ fn rejects_non_ascii() -> !void {
     mut tokens = lex(source) catch try marker()
     assert_eq(owned_list.len(Token, mut tokens), 1)
     assert_eq(owned_list.as_slice(Token, tokens)[0].kind, 255)
-    return
 }
 
 fn main() -> !void {
@@ -47,8 +45,7 @@ fn main() -> !void {
     assert_eq(live_allocations(), 0)
     try rejects_non_ascii()
     assert_eq(live_allocations(), 0)
-    return
 }
 
-fn succeeded() -> !void { return }
+fn succeeded() -> !void { }
 test "selfhost lexer main succeeds" { assert(main() == succeeded()) }

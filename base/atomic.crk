@@ -21,7 +21,7 @@ export type Exchanged(comptime T: Type) {
 }
 
 export fn cell(comptime T: Type, value: T) -> Cell(T) {
-    return Cell(T) { value: value }
+    return Cell(T) { value }
 }
 
 export fn load(comptime T: Type, target: ref Cell(T), order: Order) -> T {
@@ -43,9 +43,9 @@ export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, d
     let observed = target.value
     if observed == expected {
         target.value = desired
-        return Exchanged(T) { swapped: true, observed: observed }
+        return Exchanged(T) { swapped: true, observed }
     }
-    return Exchanged(T) { swapped: false, observed: observed }
+    return Exchanged(T) { swapped: false, observed }
 }
 
 export fn wrapping_add(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {

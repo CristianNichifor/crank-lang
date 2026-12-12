@@ -26,7 +26,6 @@ fn parse_valid() -> !void {
     let literal = nodes[literal_index]
     assert_eq(literal.kind, 6)
     assert_eq(literal.token_index, 12)
-    return
 }
 
 fn parse_invalid() -> !void {
@@ -39,7 +38,6 @@ fn parse_invalid() -> !void {
     let tokens = try lex(source)
     let token = owned_list.as_slice(Token, tokens)[result.error_token]
     assert_eq(token.start, 9)
-    return
 }
 
 fn verify_parser() -> !i32 {

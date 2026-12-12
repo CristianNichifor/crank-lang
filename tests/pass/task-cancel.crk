@@ -4,7 +4,7 @@ fn checksum(n: i64, cancel: task.Cancel) -> !i64 {
     return n * 3
 }
 fn fails(n: i64) -> !i64 {
-    if n > 1 { return fail("input too large") }
+    if n > 1 { fail "input too large" }
     return n
 }
 fn observe(input: i64) -> !i64 {
@@ -38,5 +38,4 @@ fn main() -> !void {
     print(try observe(1))
     print(observe(2) catch -1)
     print(try joined_all())
-    return
 }

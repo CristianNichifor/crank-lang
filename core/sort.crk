@@ -144,7 +144,7 @@ fn partition_right(comptime T: Type, items: mut []T, lo: usize, hi: usize) -> Sp
     }
     let mid = i - 1
     swap(T, mut items, lo, mid)
-    return Split { mid: mid, moved: moved }
+    return Split { mid, moved }
 }
 
 // Pivot at items[lo], no element of the range is below it.
@@ -301,7 +301,7 @@ export fn lower_bound(comptime T: Type, items: []T, key: ref T) -> usize where T
 export fn binary_search(comptime T: Type, items: []T, key: ref T) -> Search where T: Ord {
     let index = lower_bound(T, items, key)
     let found = index < items.len and Ord.less(key, items[index]) == false
-    return Search { found: found, index: index }
+    return Search { found, index }
 }
 
 // True when no element sorts below its predecessor.

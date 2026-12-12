@@ -16,12 +16,11 @@ export error Error {
 
 export fn read_all() -> Error!Buffer(u8) using IO {
     mut space = system_allocator()
-    return allocator_read_stdin(mut space, Error.InputFailed(), Error.InputTooLarge())
+    return allocator_read_stdin(mut space, Error.InputFailed, Error.InputTooLarge)
 }
 
 export fn write_all(data: []u8) -> Error!void using IO {
-    write_stdout(data) catch |_e| { return fail(Error.OutputFailed()) }
-    return
+    write_stdout(data) catch fail Error.OutputFailed
 }
 
 // Stream I/O: the Stream token is the authority, so no IO context is needed.
@@ -29,28 +28,28 @@ export fn write_all(data: []u8) -> Error!void using IO {
 // The caller chooses where the result lives: read_stream reads straight into
 // space, with no temporary copy (SPEC.md, "Reading into an allocator").
 export fn read_stream(input: ref Stream, space: mut Allocator) -> Error!Buffer(u8) {
-    if !can_read(input) or stream_handle(input) != 0 { return fail(Error.NoInputRight()) }
-    return allocator_read_stdin(mut space, Error.InputFailed(), Error.InputTooLarge())
+    if !can_read(input) or stream_handle(input) != 0 { fail Error.NoInputRight }
+    return allocator_read_stdin(mut space, Error.InputFailed, Error.InputTooLarge)
 }
 
 // One read of at most into.len bytes from the stream; 0 means end of input.
 export fn read(input: ref Stream, into: mut []u8) -> Error!usize {
-    if !can_read(input) or stream_handle(input) != 0 { return fail(Error.NoInputRight()) }
+    if !can_read(input) or stream_handle(input) != 0 { fail Error.NoInputRight }
     let count = host_stdin_read(mut into)
-    if count < 0 { return fail(Error.InputFailed()) }
+    if count < 0 { fail Error.InputFailed }
     return count as usize
 }
 
 export fn write_stream(output: ref Stream, data: []u8) -> Error!void {
-    if !can_write(output) { return fail(Error.NoOutputRight()) }
+    if !can_write(output) { fail Error.NoOutputRight }
     let handle = stream_handle(output)
     if handle == 1 {
-        write_stdout(data) catch |_e| { return fail(Error.OutputFailed()) }
+        write_stdout(data) catch fail Error.OutputFailed
         return
     }
     if handle == 2 {
-        write_stderr(data) catch |_e| { return fail(Error.OutputFailed()) }
+        write_stderr(data) catch fail Error.OutputFailed
         return
     }
-    return fail(Error.NoOutputRight())
+    fail Error.NoOutputRight
 }

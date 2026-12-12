@@ -9,16 +9,16 @@ export type Node { kind: u8, name: text.Text, left: usize, right: usize, value: 
 fn append(nodes: mut owned_list.List(Node), kind: u8, name: []u8, left: usize, right: usize, value: u64) -> !usize {
     let index = nodes.storage.len
     let owned = try text.from_slice(name)
-    try owned_list.push(Node, mut nodes, Node { kind: kind, name: move owned, left: left, right: right, value: value })
+    try owned_list.push(Node, mut nodes, Node { kind, name: move owned, left, right, value })
     return index
 }
 fn atom(tokens: []Token, pos: mut usize, nodes: mut owned_list.List(Node)) -> !usize {
-    if pos >= tokens.len { return fail("expected atom") }
+    if pos >= tokens.len { fail "expected atom" }
     let token = ref tokens[pos]
     pos += 1
     if token.kind == 2 { return append(mut nodes, 1, [0]u8 {}, 0, 0, token.value) }
     if token.kind == 1 { return append(mut nodes, 2, text.as_bytes(token.spelling), 0, 0, 0) }
-    return fail("expected atom")
+    fail "expected atom"
 }
 fn term(tokens: []Token, pos: mut usize, nodes: mut owned_list.List(Node)) -> !usize {
     mut left = try atom(tokens, mut pos, mut nodes)
@@ -42,15 +42,15 @@ export fn parse(tokens: []Token) -> !owned_list.List(Node) {
     mut nodes = try owned_list.new(Node)
     mut pos: usize = 0
     while pos < tokens.len {
-        if tokens[pos].kind != 7 { return fail("expected let") }
+        if tokens[pos].kind != 7 { fail "expected let" }
         pos += 1
-        if pos >= tokens.len or tokens[pos].kind != 1 { return fail("expected name") }
+        if pos >= tokens.len or tokens[pos].kind != 1 { fail "expected name" }
         let name = text.as_bytes(tokens[pos].spelling)
         pos += 1
-        if pos >= tokens.len or tokens[pos].kind != 3 { return fail("expected equals") }
+        if pos >= tokens.len or tokens[pos].kind != 3 { fail "expected equals" }
         pos += 1
         let root = try expression(tokens, mut pos, mut nodes)
-        if pos >= tokens.len or tokens[pos].kind != 6 { return fail("expected semicolon") }
+        if pos >= tokens.len or tokens[pos].kind != 6 { fail "expected semicolon" }
         pos += 1
         try append(mut nodes, 5, name, root, 0, 0)
     }

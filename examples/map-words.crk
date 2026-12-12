@@ -37,7 +37,7 @@ fn grow() -> !i32 {
     return sum
 }
 
-fn missing() -> map.Error!i32 { return fail(map.Error.KeyNotFound) }
+fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound }
 
 fn collisions() -> !i32 {
     mut m = try map.new(i32, 2)
@@ -65,10 +65,8 @@ fn collisions() -> !i32 {
 
 fn owning() -> !i32 {
     mut m = try map.new(Buffer(u8), 4)
-    mut id: usize = 0
-    while id < 6 {
+    for id in 0..6 {
         try map.add(Buffer(u8), mut m, key(id), try buffer_fill(3, id as u8))
-        id += 1
     }
     let before = live_allocations()
     map.add(Buffer(u8), mut m, key(3), try buffer_fill(3, 9 as u8)) catch print("duplicate, live same", live_allocations() == before)
@@ -82,7 +80,6 @@ fn owning() -> !i32 {
 
 fn too_large() -> !void {
     let m = try map.new(i32, 2000000)
-    return
 }
 
 fn main() -> !void {
@@ -94,5 +91,4 @@ fn main() -> !void {
     mut empty = try map.new(i32, 0)
     print("empty", map.len(i32, mut empty))
     too_large() catch print("too large")
-    return
 }

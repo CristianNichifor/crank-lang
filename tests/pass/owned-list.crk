@@ -5,7 +5,7 @@ type Item { code: u8, bytes: Buffer(u8) }
 fn item(code: u8) -> !Item {
     mut bytes = try buffer(u8, 2)
     bytes[1] = code
-    return Item {code: code, bytes: move bytes}
+    return Item {code, bytes: move bytes}
 }
 fn handoff(list: owned_list.List(Item)) -> !owned_list.List(Item) { return move list }
 fn take(list: mut owned_list.List(Item)) -> !u8 {
@@ -13,12 +13,11 @@ fn take(list: mut owned_list.List(Item)) -> !u8 {
     assert_eq(owned.bytes[1], owned.code)
     return owned.code
 }
-fn empty() -> !u8 { return fail("buffer empty") }
-fn missing() -> !Item { return fail("missing item") }
-fn declined() -> !void { return fail("missing item") }
+fn empty() -> !u8 { fail "buffer empty" }
+fn missing() -> !Item { fail "missing item" }
+fn declined() -> !void { fail "missing item" }
 fn late(list: mut owned_list.List(Item)) -> !void {
     try owned_list.push(Item, mut list, try missing())
-    return
 }
 fn work() -> !i32 {
     mut original = try owned_list.new(Item)

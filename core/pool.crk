@@ -46,7 +46,6 @@ fn ensure_item_room(comptime T: Type, pool: mut Pool(T), needed: usize) -> mem.E
     } else {
         try buffer_grow(mut pool.items, needed)
     }
-    return
 }
 
 fn ensure_slot_room(comptime T: Type, pool: mut Pool(T), needed: usize) -> mem.Error!void {
@@ -57,7 +56,6 @@ fn ensure_slot_room(comptime T: Type, pool: mut Pool(T), needed: usize) -> mem.E
     } else {
         try buffer_grow(mut pool.slots, needed)
     }
-    return
 }
 
 fn valid(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool {
@@ -68,15 +66,15 @@ fn valid(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool {
 // Reserve all potentially failing storage before changing the logical pool.
 // The free list makes reuse O(1); retired slots are never reused.
 export fn insert(comptime T: Type, pool: mut Pool(T), value: T) -> Error!Handle {
-    if pool.count == 18446744073709551615 { return fail(Error.PoolFull) }
+    if pool.count == 18446744073709551615 { fail Error.PoolFull }
     let item_len = pool.items.len
-    if item_len == 18446744073709551615 { return fail(Error.PoolFull) }
+    if item_len == 18446744073709551615 { fail Error.PoolFull }
     try ensure_item_room(T, mut pool, item_len + 1)
 
     let reusing = pool.free_head != 18446744073709551615
     if !reusing {
         let slot_len = pool.slots.len
-        if slot_len == 18446744073709551615 { return fail(Error.PoolFull) }
+        if slot_len == 18446744073709551615 { fail Error.PoolFull }
         try ensure_slot_room(T, mut pool, slot_len + 1)
     }
 
@@ -87,13 +85,13 @@ export fn insert(comptime T: Type, pool: mut Pool(T), value: T) -> Error!Handle 
         let old = pool.slots[index]
         pool.free_head = old.next_free
         generation = old.generation
-        pool.slots[index] = Slot { dense: item_len, generation: generation, next_free: 18446744073709551615, occupied: true, retired: false }
+        pool.slots[index] = Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false }
     } else {
-        buffer_push(mut pool.slots, Slot { dense: item_len, generation: generation, next_free: 18446744073709551615, occupied: true, retired: false }) catch assert(false)
+        buffer_push(mut pool.slots, Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false }) catch assert(false)
     }
     buffer_push(mut pool.items, Item(T) { slot: index, value: move value }) catch assert(false)
     pool.count += 1
-    return Handle { pool_id: pool.pool_id, slot: index, generation: generation }
+    return Handle { pool_id: pool.pool_id, slot: index, generation }
 }
 
 export fn contains(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool {
@@ -101,13 +99,13 @@ export fn contains(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool 
 }
 
 export fn get_ref(comptime T: Type, pool: ref Pool(T), handle: Handle) -> Error!ref T {
-    if !valid(T, pool, handle) { return fail(Error.InvalidHandle) }
+    if !valid(T, pool, handle) { fail Error.InvalidHandle }
     let dense = pool.slots[handle.slot].dense
     return ref pool.items[dense].value
 }
 
 export fn remove(comptime T: Type, pool: mut Pool(T), handle: Handle) -> Error!T {
-    if !valid(T, pool, handle) { return fail(Error.InvalidHandle) }
+    if !valid(T, pool, handle) { fail Error.InvalidHandle }
     let index = handle.slot
     let dense = pool.slots[index].dense
     let removed = buffer_swap_remove(mut pool.items, dense)
@@ -135,7 +133,7 @@ export fn remove(comptime T: Type, pool: mut Pool(T), handle: Handle) -> Error!T
 // Replacing a value preserves its slot and generation, so existing handles
 // continue to identify the same logical entry across graph updates.
 export fn replace(comptime T: Type, pool: mut Pool(T), handle: Handle, value: T) -> Error!T {
-    if !valid(T, pool, handle) { return fail(Error.InvalidHandle) }
+    if !valid(T, pool, handle) { fail Error.InvalidHandle }
     let dense = pool.slots[handle.slot].dense
     let old = buffer_replace(mut pool.items, dense,
         Item(T) { slot: handle.slot, value: move value })

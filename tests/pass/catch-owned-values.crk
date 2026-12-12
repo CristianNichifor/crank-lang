@@ -10,27 +10,27 @@ impl Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
 type Pair { left: Buffer(i32), right: Buffer(i32) }
 
 fn filled(n: i32) -> Refused!Buffer(i32) {
-    if n == 0 { return fail(Refused.Zero()) }
-    mut items = buffer_reserve(i32, 4) catch |_e| { return fail(Refused.Full()) }
-    buffer_push(mut items, n) catch |_e| { return fail(Refused.Full()) }
+    if n == 0 { fail Refused.Zero }
+    mut items = buffer_reserve(i32, 4) catch fail Refused.Full
+    buffer_push(mut items, n) catch fail Refused.Full
     return move items
 }
 
 fn texted(n: i32) -> !Buffer(i32) {
-    if n == 0 { return fail("zero") }
+    if n == 0 { fail "zero" }
     mut items = try buffer_reserve(i32, 4)
     try buffer_push(mut items, n)
     return move items
 }
 
 fn guarded(id: i32) -> Refused!Guard {
-    if id == 0 { return fail(Refused.Zero()) }
-    return Guard { id: id }
+    if id == 0 { fail Refused.Zero }
+    return Guard { id }
 }
 
 fn paired(n: i32) -> Refused!Pair {
-    let left = filled(n) catch |e| { return fail(e) }
-    let right = filled(n - 1) catch |e| { return fail(e) }
+    let left = filled(n) catch |e| { fail e }
+    let right = filled(n - 1) catch |e| { fail e }
     return Pair { left: move left, right: move right }
 }
 
@@ -51,8 +51,8 @@ fn summed(limit: i32) -> i32 {
             print("skip", message)
             continue
         }
-        let other = filled(n) catch |_e| { break }
-        buffer_push(mut items, other[0] * 10) catch |_e| { break }
+        let other = filled(n) catch break
+        buffer_push(mut items, other[0] * 10) catch break
         if n == 3 { continue }
         sum += items[0] + items[1]
     }
@@ -60,8 +60,8 @@ fn summed(limit: i32) -> i32 {
 }
 
 fn held(id: i32) -> i32 {
-    let outer = guarded(id) catch |_e| { return -1 }
-    let inner = guarded(id - 1) catch |_e| { return -2 }
+    let outer = guarded(id) catch return -1
+    let inner = guarded(id - 1) catch return -2
     print("holding", outer.id, inner.id)
     return outer.id + inner.id
 }
@@ -70,7 +70,7 @@ fn check() {
     print(first(7), first(0))
     print(summed(4))
     print(held(2), held(1), held(0))
-    let pair = paired(5) catch |_e| { return }
+    let pair = paired(5) catch return
     print(pair.left[0], pair.right[0])
     let none = paired(1) catch |e| {
         print(error_name(e))

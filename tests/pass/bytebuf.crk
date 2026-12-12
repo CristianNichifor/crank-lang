@@ -14,7 +14,7 @@ fn tail(data: []u8, trace: mut i32, empty: bool) -> []u8 {
     if empty { return data[1..1] }
     return data[1..3]
 }
-fn allocation_error() -> mem.Error!void { return fail(mem.Error.OutOfMemory) }
+fn allocation_error() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn lengths() -> !i32 {
     mut pieces = [2]ByteBuf {try bytebuf.new(), try bytebuf.with_capacity(12)}
     assert_eq(live_allocations(), 1)
@@ -68,7 +68,7 @@ fn empty_finish() -> !usize {
 fn size_of(result: mut i32, value: mut ByteBuf) {
     result = result * 10 + bytebuf.len(mut value) as i32
 }
-fn fail_arg() -> !usize {return fail("missing argument")}
+fn fail_arg() -> !usize {fail "missing argument"}
 fn consume(x: Choice, n: usize) -> usize {return n}
 fn failed(trace: mut i32) -> !usize {
     mut pending = try bytebuf.with_capacity(5)
@@ -95,7 +95,6 @@ export fn read_end(i: usize) -> i32 {return read_at(i) catch -1}
 fn write_finished() -> !void using IO {
     let bytes = try finish_dirty()
     try write_stdout(bytes)
-    return
 }
 fn main(host: core_host.Host) -> !void {
     mut result: !void = fail("unreached")

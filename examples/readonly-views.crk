@@ -46,5 +46,4 @@ fn main() -> !void {
     let value = try work()
     assert_eq(live_allocations(), 0)
     print("readonly", value)
-    return
 }

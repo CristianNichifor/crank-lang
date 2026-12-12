@@ -17,7 +17,7 @@ export fn allocation(length: usize) -> i32 {
     assert(live_allocations() == 0)
     return answer
 }
-fn expected_failure() -> !i32 { return fail("allocation failed") }
+fn expected_failure() -> !i32 { fail "allocation failed" }
 fn main() {}
 test "zero length, zero initialization on reuse, independent clone and size overflow" {
     assert(allocation(0) == 0)

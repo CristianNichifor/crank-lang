@@ -22,11 +22,10 @@ fn main() -> !void {
     let bytes.Statistics {bytes: n, lines: l, digits: d, checksum: c} = bytes.inspect(data)
     print(n)
     print(d)
-    let diagnostic = config.Diagnostic {kind: config.DiagnosticKind.DuplicateKey(), start: 2, end: 7}
+    let diagnostic = config.Diagnostic {kind: config.DiagnosticKind.DuplicateKey, start: 2, end: 7}
     let config.Diagnostic {kind: k, start: a, end: b} = diagnostic
     print(kind_code(k))
     print(b - a)
     let entry = config.Entry {section: try buffer(u8, 1), key: try buffer(u8, 2), value: try buffer(u8, 3)}
     print(entry_width(move entry))
-    return
 }

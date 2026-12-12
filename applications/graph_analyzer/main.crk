@@ -30,14 +30,12 @@ fn duplicate_cycle_case() -> !void {
     assert_eq(node_count(graph), 4)
     assert_eq(edge_count(graph), 3)
     assert(try has_cycle(graph))
-    return
 }
 fn acyclic_case() -> !void {
     let graph = try parse([13]u8 {10, 32, 32, 10, 97, 45, 62, 98, 10, 98, 45, 62, 99})
     assert_eq(node_count(graph), 3)
     assert_eq(edge_count(graph), 2)
     assert(!try has_cycle(graph))
-    return
 }
 test "deduplicates edges and detects a disconnected self cycle" { duplicate_cycle_case() catch assert(false) }
 test "acyclic graph accepts blank lines" { acyclic_case() catch assert(false) }

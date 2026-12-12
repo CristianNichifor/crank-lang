@@ -1,7 +1,7 @@
 // A view value holds its storage until the call it is passed to returns. A
 // number read from it, or a finished call over it, does not.
 type Rec { text: []u8, end: usize }
-fn rec(text: []u8) -> Rec { return Rec { text: text, end: text.len } }
+fn rec(text: []u8) -> Rec { return Rec { text, end: text.len } }
 fn grow(xs: mut Buffer(u8)) -> u8 {
     buffer_grow(mut xs, 100000) catch assert(false)
     return 1

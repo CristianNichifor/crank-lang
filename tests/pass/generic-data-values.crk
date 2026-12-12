@@ -23,7 +23,7 @@ fn verify() -> !i32 {
 }
 fn main() {
     print(Pair(str, Plain) {first: "ok", last: Plain {first: 3}})
-    print(Message(i32).Idle())
+    print(Message(i32).Idle)
     print(Plain {first: 5})
 }
 test "nested substitution preserves value semantics and checked fields" {

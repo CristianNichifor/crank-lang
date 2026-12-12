@@ -8,7 +8,7 @@ export type Set(comptime K: Type, comptime P: Type) {
     private members: key_map.Map(K, bool, P)
 }
 
-fn duplicate() -> key_map.Error!void { return fail(key_map.Error.DuplicateKey) }
+fn duplicate() -> key_map.Error!void { fail key_map.Error.DuplicateKey }
 
 export fn create(comptime K: Type, comptime P: Type, buckets: usize) -> key_map.Error!Set(K, P) {
     return Set(K, P) { members: try key_map.new(K, bool, P, buckets) }

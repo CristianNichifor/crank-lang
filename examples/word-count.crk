@@ -17,7 +17,7 @@ fn count(data: []u8) -> !void {
         while pos < data.len and space(data[pos]) { pos += 1 }
         let start = pos
         while pos < data.len and !space(data[pos]) {
-            if data[pos] > 126 or data[pos] < 33 { return fail("error") }
+            if data[pos] > 126 or data[pos] < 33 { fail "error" }
             pos += 1
         }
         if pos > start {
@@ -29,7 +29,6 @@ fn count(data: []u8) -> !void {
         }
     }
     print("words", words, "distinct", map.len(u32, mut counts), "max", most, "squares", squares)
-    return
 }
 
 fn run() -> !i32 using IO {
@@ -41,7 +40,7 @@ fn run() -> !i32 using IO {
 fn main(host: core_host.Host) -> !i32 {
     with IO = core_host.stdio(host) {
         let status = run() catch 1
-        if status != 0 { return fail("error") }
+        if status != 0 { fail "error" }
     }
     return 0
 }

@@ -26,5 +26,4 @@ fn main() -> !void {
     let rows: Buffer(i32) = try buffer_fill(3, 9)
     print(Verify.verify(rows))
     print(checked(Buffer(i32), rows))
-    return
 }

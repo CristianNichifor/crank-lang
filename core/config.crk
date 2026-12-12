@@ -64,7 +64,7 @@ fn name_end(input: []u8, from: usize, end: usize) -> usize {
 fn syntax(at: usize, end: usize) -> Diagnostic {
     mut after = at
     if at < end { after += 1 }
-    return Diagnostic {kind: DiagnosticKind.Syntax(), start: at, end: after}
+    return Diagnostic {kind: DiagnosticKind.Syntax, start: at, end: after}
 }
 
 // No supported escape decodes to zero.
@@ -85,8 +85,8 @@ fn scan_assignment(input: []u8, name: Span, start: usize, end: usize) -> Line {
             let trailing = skip_space(input, cursor + 1, end)
             if trailing < end { return Line.Invalid(syntax(trailing, end)) }
             return Line.Pair(Assignment {
-                    name: name,
-                    contents: Span {start: start, end: cursor},
+                    name,
+                    contents: Span {start, end: cursor},
                     decoded_length: length
             })
         }
@@ -94,10 +94,10 @@ fn scan_assignment(input: []u8, name: Span, start: usize, end: usize) -> Line {
             let escape = cursor
             cursor += 1
             if cursor == end {
-                return Line.Invalid(Diagnostic {kind: DiagnosticKind.InvalidEscape(), start: escape, end: cursor})
+                return Line.Invalid(Diagnostic {kind: DiagnosticKind.InvalidEscape, start: escape, end: cursor})
             }
             if unescape(input[cursor]) == 0 {
-                return Line.Invalid(Diagnostic {kind: DiagnosticKind.InvalidEscape(), start: escape, end: cursor + 1})
+                return Line.Invalid(Diagnostic {kind: DiagnosticKind.InvalidEscape, start: escape, end: cursor + 1})
             }
         } else if byte < 32 or byte == 127 {
             return Line.Invalid(syntax(cursor, end))
@@ -110,7 +110,7 @@ fn scan_assignment(input: []u8, name: Span, start: usize, end: usize) -> Line {
 
 fn scan_line(input: []u8, start: usize, end: usize) -> Line {
     let first = skip_space(input, start, end)
-    if first == end or input[first] == 35 { return Line.Ignored() }
+    if first == end or input[first] == 35 { return Line.Ignored }
     let section_header = input[first] == 91
     mut name_at = first
     if section_header { name_at = skip_space(input, first + 1, end) }
@@ -132,10 +132,8 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
 
 fn copy_name(input: []u8) -> mem.Error!Buffer(u8) {
     mut name = try buffer(u8, input.len)
-    mut cursor: usize = 0
-    while cursor < input.len {
+    for cursor in 0..input.len {
         name[cursor] = input[cursor]
-        cursor += 1
     }
     return move name
 }
@@ -159,11 +157,11 @@ fn decode_value(input: []u8, length: usize) -> mem.Error!Buffer(u8) {
     return bytebuf.into_bytes(move output)
 }
 
-fn invalid_utf8() -> utf8.Error!void { return fail(utf8.Error.InvalidUtf8) }
+fn invalid_utf8() -> utf8.Error!void { fail utf8.Error.InvalidUtf8 }
 
 export fn parse(input: []u8) -> mem.Error!ParseResult {
     if utf8.validate(input) == invalid_utf8() {
-        return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8(), start: 0, end: input.len})
+        return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8, start: 0, end: input.len})
     }
     mut entries = try owned_list.new(Entry)
     mut section = Span {start: 0, end: 0}
@@ -195,7 +193,7 @@ export fn parse(input: []u8) -> mem.Error!ParseResult {
                 for prior in entries.storage {
                     if view(prior.section) == section_bytes and view(prior.key) == key_bytes {
                         return ParseResult.Invalid(Diagnostic {
-                                kind: DiagnosticKind.DuplicateKey(), start: pair.name.start, end: pair.name.end
+                                kind: DiagnosticKind.DuplicateKey, start: pair.name.start, end: pair.name.end
                         })
                     }
                 }
