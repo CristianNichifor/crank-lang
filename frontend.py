@@ -831,6 +831,39 @@ def _statement_bindings(node):
 def variant_record_name(enum, variant): return f"{enum}@{variant}"
 
 
+# An array { repeat value } is written out element by element, as if the source did it. Clang takes
+# time quadratic in such an initialiser for Wasm (17 s at 8192 bytes), so the number of values is bounded.
+REPEAT_LIMIT = 8192
+
+
+def repeatable(node):
+    """True when evaluating node again gives the same value and does nothing else, as far as syntax tells."""
+    if node.kind in {"literal", "name"}: return True
+    if node.kind == "prefix" and node.value not in {"-", "!"} or node.kind == "binary" and node.value == "catch": return False
+    # The checker decides which calls only build a value.
+    if node.kind not in {"prefix", "binary", "cast", "member", "index", "record", "array", "call"}: return False
+    return all(map(repeatable, node.children)) and all(map(repeatable, node.attrs.get("fields", {}).values()))
+
+
+def written_values(node):
+    """How many values node spells, or None while an array in it waits for a constant length."""
+    if node.kind == "array" and node.attrs.get("repeat") is False: return None
+    parts = [*node.children[1 if node.kind == "call" else 0:], *node.attrs.get("fields", {}).values()]
+    counts = [written_values(part) for part in parts]
+    return None if None in counts else sum(counts) or 1
+
+
+def expand_repeat(node):
+    """Write [N]T { repeat value } out as N elements once N is a number; attrs["repeat"] records that it happened."""
+    size = node.attrs["type"].size
+    if node.attrs.get("repeat") is not False or type(size) is not int or size < 0: return
+    value = node.children[0]
+    count = written_values(value)
+    if count is None or size * count > REPEAT_LIMIT: return
+    node.children = [value, *(clone_ast(value) for _ in range(size - 1))] if size else []
+    node.attrs["repeat"] = True
+
+
 def replace_constant_names(value, constants, substitute_type, shadowed=frozenset()):
     """Rewrite constant references into typed literals under ordinary scoping.
 
@@ -872,6 +905,7 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
     node.children = replace_constant_names(node.children, constants, substitute_type, shadowed if node.kind == "for" else inner)
     if node.kind == "for" and node.value in constants: inner = inner | {node.value}
     node.attrs = replace_constant_names(node.attrs, constants, substitute_type, inner)
+    if node.kind == "array": expand_repeat(node)
     return node
 
 
@@ -958,6 +992,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
                 raise Fault("E708", f"A constant cannot hold the owning or capability type {ty}", declaration.token)
             if ty.name == "array":
                 declaration.children[0].attrs["type"] = substitute_type(declaration.children[0].attrs.get("type"), declaration.token)
+                if declaration.children[0].kind == "array": expand_repeat(declaration.children[0])
                 tables[name] = _evaluate_table(declaration, ty, declarations, evaluate)
                 continue
             if ty != BOOL and ty.name not in _INTEGER_NAMES or is_id(ty):
@@ -1680,11 +1715,25 @@ class Parser:
             self.pos -= 1
             ty = self.typ(); self.expect("{")
             elems = []
+            # Right after the brace "repeat" is this word; before "(" it stays a function name.
+            word = self.take() if self.t.text == "repeat" and tokens[self.pos + 1].text != "(" else None
+            if word is not None:
+                if self.t.text in {",", "}"}:
+                    raise Fault("E002", "repeat needs a value", word, "Write { repeat 0 }, or { (repeat) } for a variable of that name.")
+                elems.append(self.expr())
+                if not repeatable(elems[0]):
+                    raise Fault("E002", "repeat takes a value that can be copied without running code again", elems[0].token,
+                                "Bind it first: let value = ..., then { repeat value }.")
+                self.accept(",")
+                if self.t.text != "}": raise Fault("E002", "repeat takes one value and fills the whole array", self.t)
             while self.t.text != "}":
                 elems.append(self.expr())
                 if not self.accept(","): break
             self.expect("}")
             n = Node("array", t, children=elems, attrs={"type": ty})
+            if word is not None:
+                n.attrs["repeat"] = False
+                expand_repeat(n)
         elif text == "fn" and self.t.text == "[":
             n = self.closure_literal(t)
         elif kind == "id":
@@ -3248,6 +3297,15 @@ class Checker:
         if not projection_base:
             self.check_projection(n, ty, readonly_slice)
         return ty
+    def check_repeated(self, n):
+        """Every element of { repeat value } is a copy, so a call in value may only build data."""
+        if n.kind == "call":
+            from distinct_types import operation
+            if not ("enum_constructor" in n.attrs or n.children[0].value in NUMERIC_INTRINSICS or self.distinct and operation(self, n)):
+                self.fail("E103", "repeat takes a value that can be copied without running code again", n,
+                          "Bind it first: let value = ..., then { repeat value }.")
+        for child in n.children[1 if n.kind == "call" else 0:]: self.check_repeated(child)
+        for child in n.attrs.get("fields", {}).values(): self.check_repeated(child)
     def _expr(self, n):
         k = n.kind
         if k == "call": return self.call(n)
@@ -3291,8 +3349,21 @@ class Checker:
             return binding.ty
         if k == "array":
             ty = n.attrs["type"]; self.valid_type(ty, n)
-            if ty.name != "array" or affine.Affine(len(n.children)) != affine.as_affine(ty.size): self.fail("E103", "Array initializer length does not match its type", n)
+            repeated = n.attrs.pop("repeat", None)
+            if repeated is False:
+                count = written_values(n.children[0])
+                if count is None: self.expr(n.children[0])  # an array inside it is the one to report
+                if type(ty.size) is int and count is not None:
+                    self.fail("E181", f"repeat writes out at most {REPEAT_LIMIT} values, found {ty.size * count}", n, "Use a Buffer and buffer_fill.")
+                self.fail("E180", f"repeat needs a literal or constant length, found {ty}", n,
+                          "Use a Buffer and buffer_fill for a length known only to the caller.")
+            if ty.name != "array" or affine.Affine(len(n.children)) != affine.as_affine(ty.size):
+                self.fail("E103", "Array initializer length does not match its type", n,
+                          f"Found {len(n.children)} values for {ty}; {{ repeat value }} fills the whole array with one value." if n.children else "")
             for item in n.children: self.expect_type(ty.elem, self.expr(item), item)
+            if repeated and n.children:
+                if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
+                self.check_repeated(n.children[0])
             return ty
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]

@@ -215,12 +215,12 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E140 | unknown context, or a call whose `using` context is not bound |
 | E150 | invalid `defer`: not a call, or the deferred call propagates an error |
 | E151 | unhandled error union, or `try` on a value that is not an error union |
-| E160 | use that would copy an owning closure |
+| E160 | use that would copy an owner, such as an owning closure or the value of an array `repeat` |
 | E170 | local view is read-only: bound with `let` required |
 | E171 | slice or view does not refer to live, stable backing storage |
 | E172 | borrowed result, arena or allocation authority used where its provenance rules forbid |
-| E180 | array length uses a non-integer or non-comptime parameter |
-| E181 | compile-time value outside its proven range |
+| E180 | array length uses a non-integer or non-comptime parameter, or `repeat` fills a length that is not a constant |
+| E181 | compile-time value outside its proven range, or an array `repeat` that writes out too many values |
 | E182 | unsatisfied or unprovable compile-time `where` constraint |
 | E183 | storage, generic specialization or owner analysis exceeds its bounded nesting or work budget |
 | E184 | key policy does not declare `hash` and `equal` exactly once |

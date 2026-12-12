@@ -54,11 +54,18 @@ match-literal = ["-"] integer | "true" | "false" ;
 variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
+array-value  = "[" affine-integer "]" type "{" ("repeat" expression [","] | [expression {"," expression} [","]]) "}" ;
 record-value = type "{" [field-value {"," field-value} [","]] "}" ;
 field-value  = identifier [":" expression] ;
 ```
 
-Arrays use `[N]T { elements }`; records use `Name { field: value }`, where `field`
+Arrays use `[N]T { elements }`; `[N]T { repeat value }` is the array whose N
+elements all equal `value`, and emits the code of the elements written out. N is a
+literal or a constant, not a `comptime` parameter (E180), and at most 8192 values
+are written out (E181). The value must be copyable (E160) and is computed without
+calls that run code, `try` or `catch`; bind such a result first. Right after the
+brace `repeat` is always this word: a variable of that name is written `(repeat)`,
+and `repeat(` calls a function. Records use `Name { field: value }`, where `field`
 alone is short for `field: field`, also in a variant with named fields. An owning
 field keeps the long form `field: move field` (E160). Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON

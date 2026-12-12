@@ -1,5 +1,6 @@
 """Short spellings of existing syntax (docs/SYNTAX-ERGONOMICS.md): each emits the code of its long form."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -184,6 +185,64 @@ export fn total(value: i32) -> i32 {
         path.write_text(source)
         with self.assertRaises(Fault) as caught: checked(path)
         self.assertIn("the end of the function", caught.exception.diagnostic.message)
+
+    ARRAYS = """const SIZE: usize = 5
+const TABLE: [SIZE]u8 = [SIZE]u8 { FIVE(7) }
+type Point { x: i32, y: i32 }
+export fn total(seed: i32, at: usize) -> i32 {
+    mut counts = [8]i32 { EIGHT(0) }
+    counts[at] += seed
+    let points = [2]Point { TWO(Point { x: seed, y: -2 }) }
+    let sizes = [SIZE]usize { FIVE(at) }
+    return counts[0] + points[1].x + sizes[3] as i32 + TABLE[2] as i32
+}
+"""
+
+    @unittest.skipUnless(shutil.which("clang"), "needs clang")
+    def test_repeat_emits_the_written_elements(self):
+        short = long = self.ARRAYS
+        for word, count in (("FIVE", 5), ("EIGHT", 8), ("TWO", 2)):
+            hole = re.compile(word + r"\((.*)\) }")
+            short = hole.sub(lambda m: f"repeat {m[1]} }}", short)
+            long = hole.sub(lambda m: ", ".join([m[1]] * count) + " }", long)
+        self.assert_same_code(short, long)
+        self.assert_formatted(short)
+
+    def test_repeat_diagnostics(self):
+        for body, code, message in (
+                ("[2]i32 { repeat next() }", "E103", "repeat takes a value that can be copied without running code again"),
+                ("[2]P { repeat P { x: next() } }", "E103", "repeat takes a value that can be copied without running code again"),
+                ("[2]i32 { repeat may() catch 0 }", "E002", "repeat takes a value that can be copied without running code again"),
+                ("[2]i32 { repeat may() catch |_| 0 }", "E002", "repeat takes a value that can be copied without running code again"),
+                ("[2]i32 { repeat 1, 2 }", "E002", "repeat takes one value and fills the whole array"),
+                ("[2]i32 { repeat 1 2 }", "E002", "repeat takes one value and fills the whole array"),
+                ("[2]i32 { repeat }", "E002", "repeat needs a value"),
+                ("[2]i32 { repeat true }", "E103", "Expected i32, found bool"),
+                ("[100][100]i32 { repeat [100]i32 { repeat 0 } }", "E181", "repeat writes out at most 8192 values, found 10000"),
+                ("[90][90]i32 { repeat [90]i32 { repeat 0 } }", None, None),
+                ("[2][TWO]i32 { repeat [TWO]i32 { repeat 0 } }", None, None),
+                ("[TWO][200][90]i32 { repeat [200][90]i32 { repeat [90]i32 { repeat 0 } } }", "E181",
+                 "repeat writes out at most 8192 values, found 18000"),
+                ("[2]P { repeat P { x: 1 } }", None, None), ("[1]i32 { (repeat) }", None, None),
+                ("[2]i32 { repeat(1), repeat(2) }", None, None), ("[2]i32 { repeat -repeat }", None, None)):
+            with self.subTest(body):
+                # "repeat" names a parameter in value() and a function in main().
+                function = "fn repeat(v: i32) -> i32 { return v }\n" if "repeat(" in body else ""
+                source = (f"const TWO: usize = 2\ntype P {{ x: i32 }}\n{function}fn next() -> i32 {{ return 1 }}\nfn may() -> !i32 {{ return 1 }}\n"
+                          f"fn value({'x' if function else 'repeat'}: i32) {{ let items = {body} print(items.len) }}\nfn main() {{ value(1) }}\n")
+                found = self.diagnostics(source)
+                self.assertEqual(found[0][:2] if found else (None, None), (code, message))
+
+    def test_a_wrong_element_count_suggests_repeat(self):
+        self.assertEqual(self.diagnostics("fn main() { print([3]i32 { 0 }) }\n"),
+                         [("E103", "Array initializer length does not match its type",
+                           "Found 1 values for [3]i32; { repeat value } fills the whole array with one value.")])
+
+    def test_repeat_takes_an_imported_constant_length(self):
+        extra = {"limits.crk": "export const MAX: usize = 4\n"}
+        for header, size in (("import limits.{MAX}", "MAX"),):
+            source = f"{header}\nfn main() {{ print([{size}]i32 {{ repeat 3 }}) }}\n"
+            self.assertEqual(self.diagnostics(source, extra), [])
 
 
 if __name__ == "__main__":

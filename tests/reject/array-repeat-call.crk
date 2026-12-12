@@ -1,0 +1,7 @@
+// expect: E103
+fn next() -> i32 {
+    return 1
+}
+fn main() {
+    print([3]i32 { repeat next() })
+}

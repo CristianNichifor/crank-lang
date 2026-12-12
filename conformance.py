@@ -41,7 +41,7 @@ DIRECT_REQUIRED = {
     "examples/expression-evaluator.crk", "examples/packet-report.crk",
     "tests/pass/private-runtime-names.crk", "tests/pass/format-writer.crk",
     "tests/pass/unit-constructor-short.crk", "tests/pass/field-shorthand.crk",
-    "tests/pass/implicit-success.crk",
+    "tests/pass/implicit-success.crk", "tests/pass/array-repeat.crk",
     "examples/direct-scalar.crk", "tests/pass/numeric-boundaries.crk",
     "tests/pass/shift-width.crk", "tests/pass/wide-multiply.crk",
     "tests/pass/literal-shift-effects.crk", "tests/trap/literal-shift-u8-overflow.crk",
