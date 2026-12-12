@@ -158,6 +158,7 @@ def place_handlers(statement, pending):
         roots = [] if root is None else statement.children[1:]
         if statement.value != "=": before.append(root)  # its old value is read first
     elif statement.kind in {"while", "defer"} or statement.attrs.get("borrowed"): roots = []
+    elif statement.kind == "for" and len(statement.children) == 2 and statement.children[0].kind == "literal": roots = statement.children[1:]
     else: roots = statement.children[:1]
     for root in roots: lift(root)
     if waiting: raise misplaced(next(n for n in pending if id(n) in waiting))

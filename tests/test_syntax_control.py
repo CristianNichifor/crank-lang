@@ -70,5 +70,145 @@ class LeavingTests(unittest.TestCase):
         self.assertLessEqual(len(emitted(unbound)[1]), len(emitted(bound)[1]))
 
 
+COUNTED = """fn plain(values: []i32) -> i32 {
+    mut sum = 0
+    FOR i 0 values.len
+        sum += values[i]
+    END
+    return sum
+}
+fn fill(out: mut []u8, count: usize) {
+    FOR i 0 count
+        out[i] = (i & 255) as u8
+    END
+}
+fn tail(values: []i32, start: usize) -> i32 {
+    mut sum = 0
+    FOR i start values.len
+        FOR j 0 4
+            if j == i { break }
+            sum += values[i]
+        END
+        if sum > 100 { return sum }
+    END
+    return sum
+}
+fn scalar(count: i32) -> i32 {
+    mut sum = 0
+    FOR i 0 count
+        sum += i & 7
+    END
+    return sum
+}
+export fn total(n: i32) -> i32 {
+    let values = [3]i32 { n, 2, 3 }
+    mut out = [4]u8 { 0, 0, 0, 0 }
+    fill(mut out[0..4], 4)
+    return plain(view(values)) + tail(view(values), 1) + scalar(n) + out[3] as i32
+}
+fn main() {}
+"""
+SKIPPING = """fn odd(values: []i32) -> i32 {
+    mut sum = 0
+    FOR i 0 values.len
+        if (values[i] & 1) == 0 { SKIP }
+        sum += values[i]
+    END
+    return sum
+}
+fn scalar(count: i32) -> i32 {
+    mut sum = 0
+    FOR i 0 count
+        if (i & 3) != 0 { SKIP }
+        sum += i
+    END
+    return sum
+}
+export fn bench(rounds: i64) -> i32 {
+    let values = [8]i32 { 1, 2, 3, 4, 5, 6, 7, 9 }
+    mut round: i64 = 0
+    mut sum = 0
+    while round < rounds {
+        sum = (sum + odd(view(values)) + scalar(20)) & 65535
+        round += 1
+    }
+    return sum
+}
+fn main() {}
+"""
+
+
+def counted(source, ranges):
+    """source with its FOR ... END loops as range loops, or as the while loops they stand for."""
+    lines, open_loops = [], []
+    for line in source.split("\n"):
+        words, pad = line.split(), line[:len(line) - len(line.lstrip())]
+        if words[:1] == ["FOR"]:
+            _, index, start, end = words
+            open_loops.append(index)
+            typed = ": usize" if start == "0" and end != "count" or "fill" in lines[-1] else ""
+            lines.append(f"{pad}for {index} in {start}..{end} {{" if ranges
+                         else f"{pad}mut {index}{typed} = {start} while {index} < {end} {{")
+        elif words == ["END"]:
+            index = open_loops.pop()
+            lines.append(f"{pad}}}" if ranges else f"{pad}{index} += 1 }}")
+        else: lines.append(line.replace("SKIP", "continue" if ranges else f"{open_loops[-1]} += 1 continue" if open_loops else ""))
+    return "\n".join(lines)
+
+
+class RangeLoopTests(unittest.TestCase):
+    def test_both_spellings_emit_the_same_code(self):
+        # Only the names of C temporaries may differ, not their order or use.
+        c, wasm = emitted(counted(COUNTED, True))
+        old_c, old_wasm = emitted(counted(COUNTED, False))
+        self.assertEqual(wasm, old_wasm)
+        braces = re.compile(r"[{}\s]")
+        self.assertEqual(braces.sub("", c), braces.sub("", old_c))
+
+    def test_a_continue_costs_no_instruction(self):
+        import json
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        totals = {}
+        with tempfile.TemporaryDirectory() as folder:
+            for ranges in (False, True):
+                path = Path(folder) / "main.crk"
+                path.write_text(counted(SKIPPING, ranges))
+                for engine in ("clang", "direct"):
+                    run = subprocess.run([sys.executable, str(root / "wasm_instruction_profile.py"), str(path), "--function", "bench",
+                                          "--rounds", "2", "4", "--engine", engine, "--json"], capture_output=True, text=True,
+                                         timeout=120)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    totals[engine, ranges] = json.loads(run.stdout)[engine]["totals"]["total"]
+        for engine in ("clang", "direct"):
+            self.assertLessEqual(totals[engine, True], totals[engine, False], engine)
+
+    def test_the_index_proves_reads_after_a_continue(self):
+        source = """fn f(values: []i32) -> i32 {
+    mut sum = 0
+    rows: for i in 1..values.len {
+        if i == 3 { continue }
+        for j in 0..i { if values[j] == 9 { continue rows } }
+        sum += values[i] + values[i - 1]
+    }
+    return sum
+}
+fn g(values: []i32) -> i32 {
+    mut sum = 0
+    for i in 0..values.len {
+        if i == 3 { continue }
+        sum += values[i + 1]
+    }
+    return sum
+}
+export fn total(n: i32) -> i32 { let values = [3]i32 { n, 2, 3 } return f(view(values)) + g(view(values)) }
+fn main() {}
+"""
+        c = emitted(source)[0]
+        checks = [line for line in c.split("\n") if "uni_index(" in line and "static" not in line]
+        # values[j] is read under j < i only; values[i + 1] may end outside.
+        self.assertEqual(len(checks), 2, checks)
+
+
 if __name__ == "__main__":
     unittest.main()

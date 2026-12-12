@@ -2810,8 +2810,9 @@ class MemoryEmitter(FunctionEmitter):
 
     def statement(self, n):
         # `i + k < len` holds and a length fits its type, so the step cannot
-        # overflow (see bounds_facts.exact_step).
-        self.exact_step = n if exact_step(n, self.proven) else None
+        # overflow (see bounds_facts.exact_step); nor can that of a range loop,
+        # which runs only under i < end.
+        self.exact_step = n if n.attrs.get("range_step") or exact_step(n, self.proven) else None
         entry = self.proven
         stepped = stepped_facts(n, self.proven, self.fact_blockers)
         outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
@@ -3116,7 +3117,7 @@ class MemoryEmitter(FunctionEmitter):
             # the original RHS storage rather than an aggregate snapshot.
             value = self.expression_as(rhs, ty)
             if n.value != "=" and self.__dict__.get("exact_step") is n:
-                code += value + OP["i64.add"]
+                code += value + OP[value_type(ty) + ".add"]
             elif n.value != "=":
                 code += self.numeric_operands("arithmetic", (n.value[:-1], ty.name), n, [value], stacked=1)
             else:
@@ -3142,7 +3143,7 @@ class MemoryEmitter(FunctionEmitter):
             # A scalar result waits on the Wasm stack: cleanup is stack-neutral
             # and cannot reach a value that is already evaluated.
             return code + self.emit_unwind(0) + self.epilogue() + OP["return"]
-        if k == "if" and n.attrs.get("match_scope"):
+        if k == "if" and n.attrs.get("match_scope") and not n.attrs.get("range_scope"):
             return self.block(n.attrs["body"])
         return super().statement(n)
 

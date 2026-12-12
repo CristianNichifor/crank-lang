@@ -109,6 +109,8 @@ class LoopFrame:
     """A loop being emitted: its cleanup depth, source label and goto targets."""
     def __init__(self, scope, label):
         self.scope, self.label, self.targets = scope, label, {}
+        # The scope depth and C label a continue goes to in a range loop, ahead of its step.
+        self.latch = None
     def goto(self, kind, fresh):
         if kind not in self.targets: self.targets[kind] = fresh(f"loop_{kind}")
         return self.targets[kind]
@@ -2095,7 +2097,10 @@ class CBackend(NativeBoundsFacts):
         elif k == "expr": self.expr(n.children[0])
         elif k == "defer": self.scopes.current.defer(n.children[0], self.env, self.caps)
         elif k == "if" and n.attrs.get("match_scope"):
+            latched = n.attrs.get("latched")
+            if latched: self.loops[-1].latch = (len(self.scopes), self.fresh("loop_latch"))
             self.block(n.attrs["body"])
+            if latched: self.line(f"{self.loops[-1].latch[1]}: ;")
         elif k == "if":
             condition = self.expr(n.children[0]); self.line(f"if ({condition})")
             outer = self.proven
@@ -2181,6 +2186,8 @@ class CBackend(NativeBoundsFacts):
             self.block(n.attrs["body"]); self.caps.pop()
         elif k in {"break", "continue"}:
             frame = next(frame for frame in reversed(self.loops) if n.value in {None, frame.label})
+            if k == "continue" and frame.latch is not None:
+                self.cleanup(frame.latch[0]); self.line(f"goto {frame.latch[1]};"); return
             self.cleanup(frame.scope)
             if frame is self.loops[-1]: self.line(k + ";")
             else: self.line(f"goto {frame.goto(k, self.fresh)};")

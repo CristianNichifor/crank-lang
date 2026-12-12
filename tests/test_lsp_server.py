@@ -391,6 +391,17 @@ class InProcessTests(unittest.TestCase):
                     "line": line, "character": row.rindex("bad")}})
                 self.assertEqual(found[0]["range"]["start"], {"line": line, "character": row.index("bad")})
 
+    def test_a_range_loop_index_resolves_to_its_declaration(self):
+        text = "fn f(n: i32) -> i32 {\n    mut sum = 0\n    for at in 0..n + 1 {\n        sum += at\n    }\n    return sum\n}\nfn main() {}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            use = {"textDocument": {"uri": uri}, "position": {"line": 3, "character": 15}}
+            self.assertEqual(server.definition(use)[0]["range"]["start"], {"line": 2, "character": 8})
+            self.assertEqual(len(server.rename({**use, "newName": "row"})["changes"][uri]), 2)
+            hints = server.inlay_hints({"textDocument": {"uri": uri}, "range": {
+                "start": {"line": 2, "character": 0}, "end": {"line": 3, "character": 0}}})
+            self.assertEqual([hint["label"] for hint in hints], [": i32"])
+
     def test_inlay_hints_show_only_inferred_binding_types(self):
         text = "fn main() -> void {\n    let total = 1 + 2\n    let named: i32 = 3\n    print(total + named)\n}\n"
         with tempfile.TemporaryDirectory() as directory:

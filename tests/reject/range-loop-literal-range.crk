@@ -1,0 +1,3 @@
+// expect: E103
+fn f(low: u8) { for i in low..300 {} }
+fn main() {}

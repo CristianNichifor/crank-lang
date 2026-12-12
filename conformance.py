@@ -68,6 +68,7 @@ DIRECT_REQUIRED = {
     "tests/pass/borrowed-access-lifetimes.crk",
     "tests/pass/for-in-place-plain.crk",
     "tests/pass/labelled-loops.crk",
+    "tests/pass/range-loops.crk", "tests/trap/range-loop-bounds.crk", "tests/exit/range-loop-drop.crk",
     "tests/trap/borrowed-access-index.crk",
     "examples/owning-buffer.crk",
     "examples/owning-buffer-growth.crk",

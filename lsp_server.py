@@ -949,7 +949,8 @@ class Server:
         low = lines.offset(params["range"]["start"], self.encoding)
         high = lines.offset(params["range"]["end"], self.encoding)
         hints = []
-        for start, end, hover, target in analysis.index.occurrences.get(path, ()):
+        # A range loop reads its index where it declares it, so one span may occur twice.
+        for start, end, hover, target in dict.fromkeys(analysis.index.occurrences.get(path, ())):
             if target != (path, start, end) or not low <= start <= high:
                 continue
             if target in analysis.index.field_sites or target in analysis.index.variant_sites:

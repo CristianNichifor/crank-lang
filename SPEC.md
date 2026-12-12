@@ -43,6 +43,7 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "match" ["borrow"] expression "{" { match-arm [","] } "}"
              | [identifier ":"] "while" expression block
              | [identifier ":"] "for" ["mut"] identifier "in" expression block
+             | [identifier ":"] "for" identifier "in" expression ".." expression block
              | "unsafe" block
              | "with" identifier "=" expression block
              | "defer" call
@@ -182,6 +183,33 @@ keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
 observed; an error return writes it back first.
+
+### Range loops
+
+`for i in a..b { ... }` runs its body with `i` equal to `a`, `a + 1` and so on,
+and stops before `b`, as the slice `x[a..b]` does. When `a >= b` the body never
+runs.
+
+- Both ends are evaluated once, `a` first. A change of a variable that `b`
+  names does not change the number of rounds.
+- Both ends have one integer type, which `i` takes; any other type, a float
+  included, is E103. An integer literal, or arithmetic on literals, takes the
+  type of the other end; two literals give `usize`.
+- `i` is visible in the body only and may hide an outer name, which `a` and `b`
+  still see. Assigning it or lending it `mut` is E110; `for mut i in a..b` and
+  `a..=b` are E002.
+- `continue`, with or without this loop's label, ends the round: deferred calls
+  and owners of the body are cleaned up once, then `i` steps. The step runs only
+  while `i < b`, so it never overflows, even when `b` is the largest value of
+  the type.
+
+The checker turns the loop into `mut i = a` and `while i < b { ...; i += 1 }`
+(`range_loops.py`), and `b` is first read into a local unless it is a literal, or
+a variable or `.len` that the body cannot change. A body without `continue`,
+`defer` or a local named `i` emits exactly the code of that `while`. Otherwise the
+body is a block of its own before the step; a `continue` jumps to the end of that
+block, so each loop has one step. Direct Wasm leaves the overflow check out of a
+step that a `continue` reaches.
 
 ### Labelled loops
 
@@ -858,6 +886,9 @@ change, its descriptor cannot.
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
   dropped when another operand of the same condition may write the index.
+- Range loops: `for i in a..b` tests `i < b` and writes `i` only in its step, so
+  the facts of that test hold in the whole body, also after a `continue`. A
+  literal `a >= 1` adds `i >= a`, so `s[i - 1]` needs no check under `1..s.len`.
 - Literal loop bounds for fixed arrays (`proven_array_index`): `i + k < L`
   with a literal `L` proves `i < L - k`; an index `i + k'` into a fixed
   array of `n >= limit + k'` elements needs no check. A literal index below

@@ -1,0 +1,3 @@
+// expect: E103
+fn f(low: i32, high: i64) { for i in low..high {} }
+fn main() {}

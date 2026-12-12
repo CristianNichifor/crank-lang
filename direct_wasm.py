@@ -17,7 +17,7 @@ from wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE,
 from backend_arena import uses_arena, uses_fixed_regions
 from float_facts import never_negative, record_binding
 from backend_layouts import BackendLayouts
-from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
+from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
@@ -1239,8 +1239,9 @@ class FunctionEmitter:
                 if step.kind == StepKind.MUTABLE_PLACE: destination = self.env[lhs.value]
                 elif step.kind == StepKind.SNAPSHOT: pending.append(local_get(destination))
                 elif step.kind == StepKind.EVALUATE: pending.append(self.expr(rhs))
-                elif step.kind == StepKind.COMBINE and self.__dict__.get("exact_step") is n:
-                    code += b"".join(pending) + OP["i64.add"]
+                elif step.kind == StepKind.COMBINE and (self.__dict__.get("exact_step") is n or "range_step" in n.attrs):
+                    # A range loop steps only under i < end, so its step cannot overflow either.
+                    code += b"".join(pending) + OP[value_type(step.target_type) + ".add"]
                     pending = []
                 elif step.kind == StepKind.COMBINE:
                     code += self.numeric_operands("arithmetic", (step.operator, step.target_type.name), n, pending)
@@ -1263,6 +1264,13 @@ class FunctionEmitter:
             return code
         if k == "expr":
             return self.expr(n.children[0]) + (OP["drop"] if n.children[0].attrs["resolved"] != VOID else b"")
+        if k == "if" and n.attrs.get("range_scope"):
+            if not n.attrs.get("latched"): return self.block(n.attrs["body"])
+            # A continue of this range loop leaves the block and reaches the step after it.
+            self.labels.append(("continue", n.attrs["label"]))
+            code = OP["block"] + BLOCK_VOID + self.block(n.attrs["body"]) + OP["end"]
+            self.labels.pop()
+            return code
         if k == "if":
             code = self.expr(n.children[0]) + OP["if"] + BLOCK_VOID
             self.labels.append(None)

@@ -1458,7 +1458,13 @@ class Parser:
             self.take()
             mutable = bool(self.accept("mut")); var = self.ident(); self.expect("in")
             seq = self.expr(record=False)
-            n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
+            if self.accept(".."):
+                if self.t.text == "=": raise Fault("E002", "A range loop leaves out its end", self.t, "Write a..b + 1 to include b.")
+                if mutable: raise Fault("E002", "The index of a range loop cannot be changed", var, "Write for " + var.text + " in a..b.")
+                # Two children mark a range; its token is the index, which the lowered loop declares.
+                n = Node("for", var, var.text, [seq, self.expr(record=False)], {"mutable": False})
+                n.attrs["body"] = self.block()
+            else: n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
         elif text == "unsafe" and self.tokens[self.pos + 1].text == "{":
             self.take()
             n = Node("unsafe", t, attrs={"body": self.block()})
@@ -1746,6 +1752,8 @@ class Binding:
     view_sources: frozenset = frozenset()
     # The declaring node, recorded only for an index sink (editor tooling).
     site: object = field(default=None, compare=False, repr=False)
+    # The index of a range loop: only the loop's own step changes it.
+    loop_index: bool = False
 
 def error_messages(records, ty):
     """Static messages of the error enum of E!T, indexed by code - 1; None for !T."""
@@ -2878,6 +2886,8 @@ class Checker:
             return
         if root is None: self.fail("E110", "Mutable access requires a variable, field, or element", n)
         b = self.lookup(root, n)
+        if b.loop_index and "loop_step" not in n.attrs:
+            self.fail("E110", f"The index {root} of a range loop cannot be changed", n, "Use a while loop when the body moves its index.")
         if not b.mutable: self.fail("E110", f"Cannot mutate immutable binding {root!r}", n, f"Declare '{root}' with mut instead of let.")
     def check_alias_bind(self, n, init):
         # let a = mut PLACE: a lexically scoped exclusive alias of a stable place.
@@ -2994,8 +3004,9 @@ class Checker:
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             sources = self.view_sources(init) if self.view_record(want) else frozenset()
             bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            if "loop_index" in n.attrs: bound.loop_index = True
             if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])
-            if self.index_sink is not None and not n.attrs.get("catch_held"):
+            if self.index_sink is not None and not n.attrs.get("catch_held") and "hidden" not in n.attrs:
                 self.index_declaration(n.attrs.get("caught", n.value), bound, n)
             if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
             n.attrs["resolved"] = want
@@ -3116,6 +3127,9 @@ class Checker:
                                   "End every path with return, break or continue, or give a fallback value: catch |e| value.")
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            if len(n.children) == 2:
+                from range_loops import lower_range
+                return lower_range(self, n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
             if self.distinct: self.reject_distinct_operand(ty, n, "for iteration")

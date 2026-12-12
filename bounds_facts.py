@@ -162,6 +162,9 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
             pending.extend(item.children)
             continue
         left, right = item.children
+        if holds and "index_floor" in item.attrs and index_key(left) is not None:
+            # for i in L..b: i starts at L and only the loop's step changes it, upwards.
+            facts.add((("lower", item.attrs["index_floor"]), index_key(left), 0))
         relation = item.value if holds else {"<": ">=", ">": "<=", "<=": ">", ">=": "<"}.get(item.value)
         if relation == "<":
             facts |= compare(left, right, True)
