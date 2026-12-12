@@ -5,9 +5,9 @@ import "core:text" as texts
 import "project:entry"
 import "project:lines"
 
-// Tests of entry.crk and lines.crk. They are apart because the tests of an
-// imported module are compiled into the program: there they would make main.crk
-// larger and change what the C compiler inlines.
+// Tests of entry.crk and lines.crk. They are apart because of their helper
+// functions: a program leaves out the tests of the modules it imports, but not
+// the other functions, so there the helpers would make main.crk larger.
 
 fn reason(line: []u8) -> str {
     entry.parse_line(line) catch |why| { return error_name(why) }
