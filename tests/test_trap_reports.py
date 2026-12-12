@@ -101,8 +101,9 @@ class TrapReportTests(unittest.TestCase):
     def test_stack_overflow_is_r011(self):
         output = self.program(RECURSION.replace("DEPTH", "100000000"))
         run = command([output / "program"])
-        self.assertEqual((run.returncode, run.stdout, run.stderr),
-                         (-signal.SIGILL, b"start\n", b"error[R011]: Stack overflow\n"))
+        self.assertEqual((run.stdout, run.stderr), (b"start\n", b"error[R011]: Stack overflow\n"))
+        # The trap instruction raises SIGILL on x86-64 and SIGTRAP on AArch64.
+        self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
 
     @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
     def test_other_faults_keep_their_signal(self):
