@@ -19,6 +19,7 @@ ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.crk"
 PARALLEL = ROOT / "tests" / "pass" / "task-parallel.crk"
 ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.crk"
 VIEWS = ROOT / "tests" / "pass" / "task-view-batch.crk"
+LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
 SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":10:40:"), "spawn-argument-count.crk": ("E108", ":10:39:")}
@@ -153,6 +154,9 @@ fn main() {
     def test_a_spawn_that_changes_viewed_storage_ends_the_batch(self):
         # through_values(0) and together share no storage between their pooled spawns.
         self.assertEqual(self.batches(VIEWS), [1] * 8 + [2, 3, 4])
+
+    def test_a_statement_lowering_replaces_waits_for_the_batch(self):
+        self.assertEqual(self.batches(LOWERED), [2] * 5)
 
     def test_a_spawn_that_shares_an_arena_ends_the_batch(self):
         # own_arenas keeps its five spawns together: two arenas of their own and the system heap.

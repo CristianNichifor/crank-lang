@@ -85,7 +85,7 @@ def lower_range(checker, n):
         statements.append(loop)
     finally: checker.scopes.pop()
     n.kind, n.value, n.children = "if", None, [Node("literal", token, True, attrs={"resolved": BOOL})]
-    n.attrs = {**{k: v for k, v in n.attrs.items() if k == "catch_follow"}, "body": statements, "else": [], "match_scope": True, "range_scope": True}
+    n.attrs = {**{k: v for k, v in n.attrs.items() if k in {"catch_follow", "task_wait"}}, "body": statements, "else": [], "match_scope": True, "range_scope": True}
 
 
 def untyped(n):

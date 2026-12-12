@@ -269,6 +269,7 @@ class _Rewriter:
                 scope.tokens = [entry for entry in scope.tokens if entry[0] != statement.value]
             if statement.kind == "expr" and _try_of(statement.children[0], "task_scope"):
                 body[index] = self.scope(statement.children[0].children[0], scope)
+                if "task_wait" in statement.attrs: body[index].attrs["task_wait"] = statement.attrs["task_wait"]
                 continue
             if statement.kind == "bind" and _try_of(statement.children[0], "spawn"):
                 spawn = statement.children[0].children[0]
