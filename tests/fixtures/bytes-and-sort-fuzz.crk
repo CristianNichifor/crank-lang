@@ -116,7 +116,7 @@ fn owned(keys: []u64) -> !Buffer(Owned) {
 // Sorts owners and plain keys and compares them, with the storage of each owner.
 fn check(keys: mut Buffer(u64)) -> !void {
     mut items = try owned(keys)
-    sort_by.owners(Owned, mut items, fn [](a: ref Owned, b: ref Owned) -> bool { return a.key < b.key })
+    sort_by.unstable_owned(Owned, mut items, fn [](a: ref Owned, b: ref Owned) -> bool { return a.key < b.key })
     sort.unstable(u64, mut keys)
     mut at: usize = 0
     while at < keys.len {

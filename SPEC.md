@@ -2198,7 +2198,7 @@ It must be a strict weak ordering; any other gives some permutation of the
 elements, never a lost or repeated one. The closure is specialised into the
 sort, so its calls are direct.
 
-`sort_by.owners(mut items, before)` sorts a `Buffer(T)` whose elements own
+`sort_by.unstable_owned(mut items, before)` sorts a `Buffer(T)` whose elements own
 storage. They have no mutable slice and cannot be held in a local while others
 move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
 not stable.
