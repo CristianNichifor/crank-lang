@@ -1909,20 +1909,17 @@ class MemoryEmitter(FunctionEmitter):
                 else:
                     code += self.write(local_get(0), self.code_value(target, error), target)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
-                return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
-                        + self.clear(local_get(original), source_type, source))
-            if len(n.children) > 1 and not reported:
+            elif len(n.children) > 1 and not reported:
                 code += self.propagate_message(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))) + OP["end"]
-                return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
-                        + self.clear(local_get(original), source_type, source))
-            message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
-            if reported: code += self.propagate_message(n, message) + OP["end"]
-            elif self.ires:
-                part, publish = self.ires_message(message)
-                code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
             else:
-                code += self.write_returned_error(target, message)
-                code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
+                message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
+                if reported: code += self.propagate_message(n, message) + OP["end"]
+                elif self.ires:
+                    part, publish = self.ires_message(message)
+                    code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
+                else:
+                    code += self.write_returned_error(target, message)
+                    code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
             payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
             if adopted and scope is self.cleanup.current and len(scope.owners) == mark + 1:
                 del scope.owners[mark]
