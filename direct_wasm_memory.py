@@ -449,6 +449,7 @@ class MemoryEmitter(FunctionEmitter):
         self.cleanup.push()
         self.loop_depths = []
         self.bindings = {}
+        self.taken_held = set()  # results whose owner take_held replaced
         self.capabilities = []
         self.param_caches = {}
         if fn.attrs.get("using"):
@@ -1064,6 +1065,26 @@ class MemoryEmitter(FunctionEmitter):
             # An unused frame only bounds recursion, so nothing reads its base.
             prologue += local_tee(self.frame)
         return prologue + global_set(self.backend.stack_global) + self.setup + body
+
+    def take_held(self, n, ty):
+        """(code, address) binding the success of a catch |e| where it lies, or None.
+
+        error_handlers.py holds the caught result in a hidden binding and takes
+        its value once, after the failure has left the block. So the payload's
+        owner can replace the result's, with nothing copied or cleared."""
+        if not (n.kind == "enum_take" and n.attrs["tag"] == "value" and n.attrs["resolved"] == ty and self.owns(ty)
+                and n.children[0].kind == "name" and n.children[0].value.startswith("@catch_")):
+            return None
+        source = n.children[0]
+        held, source_type = self.env[source.value], source.attrs["resolved"]
+        owners = self.cleanup.current.owners
+        index = next((i for i, owner in enumerate(owners) if owner.value == held and owner.ty == source_type), None)
+        if index is None or owners[index].forgotten:
+            return None
+        del owners[index]
+        self.taken_held.add(source.attrs["binding"])
+        code, payload = self.capture(add_offset(held, enum_payload(self.layout(source_type), "value")), Ty("u32"))
+        return code, local_get(payload)
 
     def adopt_temporary(self, n, ty):
         """(code, address) binding a fresh owned value where it lies, or None.
@@ -2917,6 +2938,7 @@ class MemoryEmitter(FunctionEmitter):
     def emit_statement(self, n):
         k = n.kind
         if k == "drop":
+            if n.attrs["binding"] in self.taken_held: return b""
             if not self.backend.destruction.calls_drop(n.attrs["type"]):
                 # Liveness drops a binding after its last use: nothing reads it
                 # again but its scope's destroy, which only tests owned pointers.
@@ -3020,6 +3042,13 @@ class MemoryEmitter(FunctionEmitter):
                     self.handed_over = (n.attrs["binding"], adopted[1])
             if adopted is not None:
                 code, address = adopted
+                self.env[n.value] = address
+                self.cleanup.current.add_owner(address, ty)
+                self.bindings[n.attrs["binding"]] = address
+                return code
+            taken = self.take_held(n.children[0], ty) if not n.attrs.get("arena_backing_storage") else None
+            if taken is not None:
+                code, address = taken
                 self.env[n.value] = address
                 self.cleanup.current.add_owner(address, ty)
                 self.bindings[n.attrs["binding"]] = address

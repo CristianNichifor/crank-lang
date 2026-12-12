@@ -86,10 +86,7 @@ export fn read(file: mut File, into: mut []u8) -> Error!usize {
 // (SPEC.md, "Reading into an allocator").
 export fn read_all(file: mut File, space: mut Allocator) -> Error!Buffer(u8) {
     if !file_can_read(file) { return fail(Error.NoReadRight()) }
-    return allocator_read_file(mut space, file_handle(file)) catch |cause| {
-        if cause == "input read failed" { return fail(Error.ReadFailed()) }
-        return fail(Error.ReadTooLarge())
-    }
+    return allocator_read_file(mut space, file_handle(file), Error.ReadFailed(), Error.ReadTooLarge())
 }
 
 // Write every byte or fail.

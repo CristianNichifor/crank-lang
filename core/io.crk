@@ -14,13 +14,9 @@ export error Error {
     OutputFailed = "output write failed",
 }
 
-fn input_error(cause: str) -> Error {
-    if cause == "input read failed" { return Error.InputFailed() }
-    return Error.InputTooLarge()
-}
-
 export fn read_all() -> Error!Buffer(u8) using IO {
-    return read_stdin() catch |cause| { return fail(input_error(cause)) }
+    mut space = system_allocator()
+    return allocator_read_stdin(mut space, Error.InputFailed(), Error.InputTooLarge())
 }
 
 export fn write_all(data: []u8) -> Error!void using IO {
@@ -34,7 +30,7 @@ export fn write_all(data: []u8) -> Error!void using IO {
 // space, with no temporary copy (SPEC.md, "Reading into an allocator").
 export fn read_stream(input: ref Stream, space: mut Allocator) -> Error!Buffer(u8) {
     if !can_read(input) or stream_handle(input) != 0 { return fail(Error.NoInputRight()) }
-    return allocator_read_stdin(mut space) catch |cause| { return fail(input_error(cause)) }
+    return allocator_read_stdin(mut space, Error.InputFailed(), Error.InputTooLarge())
 }
 
 // One read of at most into.len bytes from the stream; 0 means end of input.
