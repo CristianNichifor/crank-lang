@@ -921,6 +921,9 @@ class Interpreter:
         index, between = divmod(address - allocation.base, allocation.size)
         if between: self.raw_trap("R031", n)
         place = allocation.places[index]
+        # A fixed region lends its backing to the arena until the arena is destroyed (A1).
+        if type(place) is Ref and any(arena is not None and arena.backing is place.container for arena in self.arena_slots):
+            self.raw_trap("R035", n)
         if self.__dict__.get("_raw_loans"): self.raw_check_loans(allocation, place, write, n)
         return place
     def raw_read(self, n):
