@@ -1767,6 +1767,9 @@ class Checker:
         # Set to check, test or run a program: only main and its tests are entered, so an
         # export that no C or Wasm caller could use stays internal instead of an error.
         self.program_only = False
+        # Lowering carries the root file's test blocks into the program. Only check and
+        # test want them; build and run set this False so a program does not carry them.
+        self.include_tests = True
         self.diagnostics = []
         self.warnings = []
         self.scopes = [{}]

@@ -449,7 +449,8 @@ class Lowerer:
                         if any(p.attrs.get("readonly") or borrowed_type(p.attrs["type"]) for p in fn.attrs["params"]) or borrowed_type(fn.attrs["return"]):
                             raise Fault("E172", "Public borrowed parameters/results require a scalar adapter", fn.token)
                         self.ir.exports[fn.attrs.get("public_name", name)] = name
-            for i, test in enumerate(n for n in self.checker.program.children if n.kind == "test"):
+            for i, test in enumerate(n for n in self.checker.program.children
+                                     if n.kind == "test" and getattr(self.checker, "include_tests", True)):
                 fn = copy.deepcopy(test)
                 self._attach_function_instance_id(
                     fn, test, _FunctionSignature((), False, VOID), {})

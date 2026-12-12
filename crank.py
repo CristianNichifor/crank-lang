@@ -51,6 +51,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
     typed = native_evidence = None
     if not diagnostics:
         checker.program_only = action in PROGRAM_ACTIONS
+        checker.include_tests = action in {"check", "test"}
         try: typed, native_evidence = lower_with_native_evidence(checker)
         except Fault as e: diagnostics = [e.diagnostic]
     output = []
@@ -429,6 +430,7 @@ def main():
             # The build never reads the AST and lowers the checker once.
             from modules import _compile_path_owned
             checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            checker.include_tests = False
             report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
@@ -493,6 +495,7 @@ def main():
             from backend import build
             from conformance import no_core_dump
             checker.program_only = True
+            checker.include_tests = args.command == "test"
             folder=ROOT/"outputs"/"local"/Path(args.file).stem
             if selected == "direct-wasm":
                 from direct_wasm import build as build_direct

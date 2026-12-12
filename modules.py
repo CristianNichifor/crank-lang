@@ -538,6 +538,10 @@ class ModuleLoader:
                     raise ValueError("Stable declaration IDs require parser-token identities")
                 self._stamp_declaration_identities(program, identity)
         index = len(self.modules)
+        if not entry:
+            # Only the root file's tests run (SPEC.md, Tests). Parsing has already
+            # reported syntax errors in an imported test; its body is never checked.
+            program.children = [n for n in program.children if n.kind != "test"]
         for node in program.children: node.attrs["module_id"] = index
         if Path(path).resolve() == _BASE_ATOMIC:
             # Cell access outside the atomic operations is E764, not the generic E206.

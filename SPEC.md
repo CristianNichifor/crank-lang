@@ -1537,8 +1537,17 @@ test has 15 seconds. Standard input is empty on compiled backends. The run ends
 with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
 
+Only the root file's tests exist in a program. A `test` block of an imported
+module is parsed, so a syntax error in it is reported when the module is imported,
+but it is not checked, lowered or compiled: it adds no function, specialisation or
+byte to any backend, and a type error in it is reported only when that module is
+the root of `crank check` or `crank test`. The root file's own tests are
+compiled only by `crank test`; `crank build` and `crank run` leave them out on
+every backend. A program without tests is unchanged.
+
 Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
-`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`.
+`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`,
+`tests/test_imported_tests.py`.
 
 ## Experimental direct-Wasm stages 1–5
 
