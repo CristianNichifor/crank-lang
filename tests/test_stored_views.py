@@ -30,7 +30,7 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
 # then the statements and operators that could release the storage of a view still in use.
 RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('view-result-*.crk', 'view-payload-*.crk', 'view-option-*.crk', 'view-generic-*.crk',
                                                          'view-operand-*.crk', 'view-temporary-*.crk', 'view-catch-*.crk', 'view-defer-*.crk', 'view-jump-*.crk',
-                                                         'view-assign-*.crk', 'view-redirect-*.crk', 'nested-view-*.crk')
+                                                         'view-assign-*.crk', 'view-redirect-*.crk', 'nested-view-*.crk', 'view-drop-*.crk')
                                for path in REJECTS.glob(pattern)))
 
 SUBSLICE = '''

@@ -687,6 +687,10 @@ any depth. The outer value borrows what its parts were built from, and every rul
 for a view-carrying record holds for it. Such a field may be assigned a value that
 borrows nothing but static bytes and storage the outer value borrows already; if the
 value is reached through a `mut` parameter, or borrows one, only static bytes (E245).
+A value whose `Drop` can read a view uses that view until it is
+destroyed, on every path and after the deferred calls of its block: the storage is not
+written, moved or released before (E715), nor before the end of the statement for a
+temporary (E172).
 It is stored in no array, buffer, context or closure, and a record with a `mut []T`
 field in no other value (E713, E122) (docs/reference/stored-views.md, slice 7).
 

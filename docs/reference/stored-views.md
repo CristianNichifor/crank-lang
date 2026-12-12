@@ -178,6 +178,12 @@ origins of the whole, so a value over two texts pins both.
   the parameter's own storage and for what its views borrow, so a value that
   borrows `p` could be a view of `p`'s own inline array or buffer, and the caller
   would not see it. A value that borrows any `mut` parameter is refused the same way.
+- A value whose `Drop` can read a view uses it until it is destroyed, on every path:
+  after the whole statement of its block that uses it last, at `return`, `break`,
+  `continue` and a failing `try`, and after the deferred calls of its block. A write
+  or a move of the storage before that is E715. A temporary with such a `Drop` pins
+  its sources to the end of its statement (E172), a `while` condition's to the end
+  of the condition.
 - Replacing a field whose type has `Drop` runs the old value's `Drop`, so its
   sources are still pinned there (E715).
 - A nested record with a `mut []T` field is E713: a copy of it would be a second

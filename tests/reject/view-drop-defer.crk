@@ -1,0 +1,25 @@
+// expect: E715
+// Deferred calls run before the owners of their block are destroyed.
+import base.drop.{Drop}
+
+type Entry { name: []u8, count: u64 }
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }
+
+fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
+
+fn work(early: bool) {
+    mut bytes = [2]u8 { 1, 2 }
+    let guard = guard_of(bytes[0..])
+    defer poke(mut bytes)
+    if early { return }
+    print(guard.entry.count)
+}
+
+fn main() { work(true) }
