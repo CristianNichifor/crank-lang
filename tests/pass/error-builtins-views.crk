@@ -1,0 +1,106 @@
+import "base:mem"
+import "core:option"
+
+// A builtin's failure keeps its variant where the function succeeds with a
+// view: a slice, a record, an enum or an Option.
+type Entry { text: []u8, number: u64 }
+
+enum Next { Full(Entry), End }
+
+error Failure {
+    Short
+    include mem.Error
+    include mem.PopError
+    include mem.ArenaError
+}
+
+// One message: buffer empty.
+fn rest(text: []u8, stack: mut Buffer(u64)) -> Failure![]u8 {
+    let at = try buffer_pop(mut stack)
+    if at as usize > text.len { return fail(Failure.Short()) }
+    return text[at as usize..]
+}
+
+fn entry(text: []u8, stack: mut Buffer(u64)) -> Failure!Entry {
+    try buffer_push(mut stack, 1)
+    let tail = try rest(text, mut stack)
+    return Entry { text: tail, number: stack.len as u64 }
+}
+
+// Several messages: allocation failed, invalid arena size.
+fn next(text: []u8, size: usize) -> Failure!Next {
+    if text.len == 0 { return Next.End }
+    mut space = try arena(size)
+    let copy = try arena_reserve(mut space, u8, 32)
+    return Next.Full(Entry { text: text[1..], number: buffer_capacity(copy) as u64 })
+}
+
+fn maybe(text: []u8, stack: mut Buffer(u64)) -> Failure!option.Option([]u8) {
+    let found = try rest(text, mut stack)
+    if found.len == 0 { return option.Option([]u8).None }
+    return option.Option([]u8).Some(found)
+}
+
+// The bridge to a string.
+fn bridged(text: []u8, stack: mut Buffer(u64)) -> ![]u8 {
+    return rest(text, mut stack) catch |e| { return fail(error_message(e)) }
+}
+
+fn show_next(text: []u8, size: usize) {
+    let found = next(text, size) catch |e| {
+        print(error_name(e), error_message(e))
+        return
+    }
+    match found {
+        Next.Full(full) { print(full.text.len, full.number) }
+        Next.End { print("end") }
+    }
+}
+
+fn show_maybe(text: []u8, stack: mut Buffer(u64)) {
+    let found = maybe(text, mut stack) catch |e| {
+        print(error_name(e), error_message(e))
+        return
+    }
+    print(option.unwrap_or([]u8, found, "nothing").len)
+}
+
+fn show_bridged(text: []u8, stack: mut Buffer(u64)) {
+    let found = bridged(text, mut stack) catch |e| {
+        print(e)
+        return
+    }
+    print(found.len, found[0])
+}
+
+fn run() -> !void {
+    mut stack = try buffer_reserve(u64, 1)
+    show_maybe("abc", mut stack)
+    show_bridged("abc", mut stack)
+    for at in [4]u64 { 2, 3, 9, 1 } {
+        try buffer_push(mut stack, at)
+        show_maybe("abc", mut stack)
+        try buffer_push(mut stack, at)
+        show_bridged("abcd", mut stack)
+    }
+    let first = entry("abcd", mut stack) catch |e| {
+        print(error_name(e))
+        return
+    }
+    print(first.text.len, first.number)
+    try buffer_push(mut stack, 0)
+    let full = entry("abcd", mut stack) catch |e| {
+        print(error_name(e), error_message(e))
+        show_next("", 64)
+        show_next("abc", 64)
+        show_next("abc", 1)
+        show_next("abc", 0)
+        return
+    }
+    print(full.number)
+}
+
+fn main() {
+    run() catch |e| { print(e) }
+    print(live_allocations())
+}
