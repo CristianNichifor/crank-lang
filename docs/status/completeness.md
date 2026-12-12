@@ -44,7 +44,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F15 | Phase 5 exit: WASI with files (path_open, preopens) under Wasmtime in CI on both Wasm backends; C records in `extern`; one component world | ROADMAP phase 5 | partial: WASI preview 1 stdio and exit only (`crank_lang/backends/shared/wasi_target.py`) |
 | F16 | Per-target file variants for `core` modules | A WASI and a native `core:fs` | designed: LANGUAGE-GAPS 4.7 (G7) |
 | F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | partial: the registry is on `dev` (docs/design/design-order.md section 3), no test guards it; E102, E105 and E191 are documented nowhere; wave 2 W0 |
-| F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | open; b is `applications/log_summary` |
+| F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | open; b is `applications/log_summary`, c is `applications/config_check` |
 | F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: four workloads above 1.25x C |
 | F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | open |
 
