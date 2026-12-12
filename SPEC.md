@@ -684,7 +684,8 @@ enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Drop.drop` from source is E333. A value
 whose type has a `Drop` impl, or that contains one, moved on only some paths
 to a join is E332, as is destructuring a value whose own type has a `Drop`
-impl (it is destroyed whole). So at every scope exit each such local is
+impl, or binding its payload in a consuming match (it is destroyed whole, so
+use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
 a `Drop` impl owns, even with no owning field, so `buffer_fill`,
 `buffer_append` and `clone` reject it as an element (E122).
