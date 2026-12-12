@@ -1,0 +1,4 @@
+// expect: E103
+fn check(n: i32) -> !void { if n == 0 { fail "zero" } }
+fn plain() { return check(1) }
+fn main() { plain() }

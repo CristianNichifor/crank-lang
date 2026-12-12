@@ -102,7 +102,11 @@ expected concrete type; without one a byte literal is a `u8`, also beside a plai
 number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit. Fields/bindings
 cannot have `void` or runtime `Type` values. Value-recursive record and enum layouts are
 rejected. All non-void functions require a syntactically provable return; loops are
-handled conservatively. `!void` functions may return without a payload.
+handled conservatively. `!void` functions may return without a payload. `return f()` with a void `f()` is
+`f()` and then a bare `return`, in a function or closure whose result is `void`,
+`!void` or `E!void`; elsewhere it is E103. `f` is called before deferred calls run
+and owners are released. A fallible `f()` needs `try` or `catch` when the result is
+`void` (E103).
 
 `comptime T: Type` and bounded `comptime N: usize` arguments are checked
 symbolically, then specialized into concrete functions in typed IR and checked

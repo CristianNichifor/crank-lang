@@ -252,6 +252,10 @@ class SequenceTests(unittest.TestCase):
                              [K.EMPTY_RETURN, K.CLEANUP_ALL, K.RETURN])
             self.assertEqual(plan[0].target_type, ty)
 
+    def test_returned_void_call_leaves_no_value(self):
+        self.assertEqual([s.kind for s in plan_return(VOID, VOID)], [K.EVALUATE, K.EMPTY_RETURN, K.CLEANUP_ALL, K.RETURN])
+        self.assertIn(K.CAPTURE_RETURN, [s.kind for s in plan_return(VOID, Ty("error", VOID))])
+
     def test_short_circuit_rhs_is_gated_and_scope_local(self):
         for op, gate in (("and", Gate.TRUE), ("or", Gate.FALSE),
                          ("catch", Gate.FAILED)):

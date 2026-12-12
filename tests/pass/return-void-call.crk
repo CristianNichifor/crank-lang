@@ -1,0 +1,80 @@
+// return f() of a void call runs the call and leaves: in a void function, an
+// error function, a closure, a generic and a catch.
+fn add(log: mut i32, n: i32) { log = log * 10 + n }
+
+fn check(n: i32) -> !void {
+    if n == 0 { fail "zero" }
+}
+
+fn plain(log: mut i32, n: i32) {
+    if n > 0 { return add(mut log, 1) }
+    for i in 0..2 { return add(mut log, 2) }
+    add(mut log, 3)
+}
+
+fn fallible(log: mut i32, n: i32) -> !void {
+    if n > 0 { return add(mut log, 4) }
+    return try check(n)
+}
+
+fn fallback(log: mut i32, n: i32) { return check(n) catch add(mut log, 5) }
+
+fn handler(log: mut i32, n: i32) {
+    check(n) catch return add(mut log, 6)
+    return add(mut log, 7)
+}
+
+fn shown(comptime T: Type, value: T) { return print(value) }
+
+fn same(comptime T: Type, a: T, b: T) -> !void { return assert_eq(a, b) }
+
+fn run(f: ref fn(i32)) { return f(3) }
+
+fn through(f: fn(i32)) { return f(4) }
+
+fn show(n: i32) { return print("show", n) }
+
+fn drain(bytes: Buffer(u8)) { return assert_eq(bytes.len, 3) }
+
+// The argument moves, then the deferred call runs, then the other owner is released.
+fn owned() -> !void {
+    let kept = try buffer(u8, 2)
+    let sent = try buffer(u8, 3)
+    defer show(kept.len as i32)
+    return drain(move sent)
+}
+
+test "void and error functions" {
+    mut log = 0
+    plain(mut log, 1)
+    plain(mut log, 0)
+    assert_eq(log, 12)
+    try fallible(mut log, 1)
+    assert_eq(log, 124)
+    let failed = fallible(mut log, 0)
+    assert(failed == check(0) and failed != check(1))
+}
+
+test "in a catch" {
+    mut log = 0
+    fallback(mut log, 0)
+    fallback(mut log, 1)
+    handler(mut log, 0)
+    handler(mut log, 1)
+    assert_eq(log, 567)
+}
+
+test "in a generic, a closure and through a function value" {
+    shown(u8, 7)
+    try same(i64, 5, 5)
+    let factor = 2
+    run(fn [copy factor](x: i32) { return show(x * factor) })
+    through(show)
+}
+
+test "owners and deferred calls" {
+    try owned()
+    assert_eq(live_allocations(), 0)
+}
+
+fn main() { return print("main") }

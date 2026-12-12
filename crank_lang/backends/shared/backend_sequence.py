@@ -33,7 +33,7 @@ Nested expression recipes must not overwrite an outer recipe's checkpoint.
 from dataclasses import dataclass
 from enum import Enum
 
-from crank_lang.frontend.frontend import Ty, BOOL
+from crank_lang.frontend.frontend import Ty, BOOL, VOID
 from crank_lang.semantics.ownership import owns
 
 
@@ -178,6 +178,9 @@ def plan_return(source_type: Ty | None, target_type: Ty) -> tuple[Step, ...]:
     elif target_type.name == "slice":
         steps = (Step(StepKind.BORROW, 0, source_type, target_type),
                  Step(StepKind.CAPTURE_RETURN, 0, target_type, target_type))
+    elif source_type == target_type == VOID:
+        # A void call runs; there is no value to keep.
+        steps = (Step(StepKind.EVALUATE, 0, source_type), Step(StepKind.EMPTY_RETURN, target_type=target_type))
     else:
         steps = (Step(StepKind.EVALUATE, 0, source_type),
                  Step(StepKind.ADAPT, 0, source_type, target_type),
