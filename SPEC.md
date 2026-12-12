@@ -1990,7 +1990,7 @@ like every C form; the types keep the bare spellings already in the tree.
 
 - `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
   declaration order, C padding, never reordered. Fields are C scalars (not
-  `usize`/`isize`), fixed arrays, other C-layout records, pointers and `CFn`.
+  `usize`), fixed arrays, other C-layout records, pointers and `CFn`.
   `module.imports.h` carries the `struct` with `_Static_assert` on size,
   alignment and every offset. Fields have their declared names, so C code
   reads `p.x`; each shares an anonymous union with the backend spelling

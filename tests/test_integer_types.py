@@ -86,7 +86,7 @@ class IntegerTypeTableTests(unittest.TestCase):
     def test_rows_agree_with_themselves(self):
         for name, row in INTEGER_TYPES.items():
             with self.subTest(name):
-                self.assertEqual((name[0] == "i", name.endswith("size") or int(name[1:]) == row.bits), (row.signed, True))
+                self.assertEqual((name[0] == "i", name == "usize" or int(name[1:]) == row.bits), (row.signed, True))
                 self.assertEqual(struct.calcsize(row.struct_code) * 8, row.bits)
                 struct.pack(row.struct_code, row.low), struct.pack(row.struct_code, row.high)
                 for value in (row.low - 1, row.high + 1):

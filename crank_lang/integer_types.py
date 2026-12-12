@@ -35,15 +35,14 @@ INTEGER_TYPES = {row.name: row for row in (
     IntegerType("i8", 8, True, False, "uni_i8", "int8_t", "i32", "i32.load8_s", "i32.store8", "b"),
     IntegerType("i16", 16, True, False, "uni_i16", "int16_t", "i32", "i32.load16_s", "i32.store16", "h"),
     IntegerType("u16", 16, False, False, "uni_u16", "uint16_t", "i32", "i32.load16_u", "i32.store16", "H"),
-    IntegerType("isize", 64, True, False, "uni_i64", "int64_t", "i64", "i64.load", "i64.store", "q"),
 )}
 
 LANGUAGE_INTEGERS = frozenset(row.name for row in INTEGER_TYPES.values() if row.in_language)
 # Inclusive (low, high) of each type a program can compute with.
 INTEGER_RANGES = {row.name: (row.low, row.high) for row in INTEGER_TYPES.values() if row.in_language}
 UNSIGNED_INTEGERS = frozenset(row.name for row in INTEGER_TYPES.values() if not row.signed)
-# The types whose name states the width, the same on every machine: all but usize and isize.
-FIXED_WIDTH_INTEGERS = frozenset(name for name in INTEGER_TYPES if not name.endswith("size"))
+# The types whose name states the width, the same on every machine.
+FIXED_WIDTH_INTEGERS = frozenset(INTEGER_TYPES) - {"usize"}
 # Scalars that cross a C call. Narrow integers stay out because their C argument
 # promotion is not part of the contract (SPEC.md "Native scalar C imports").
 C_CALL_INTEGERS = frozenset(name for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits >= 32)

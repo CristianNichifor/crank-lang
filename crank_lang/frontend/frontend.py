@@ -419,7 +419,7 @@ PTR_SOURCE_OPERATIONS = {"of": ("ref", "Ptr"), "of_mut": ("mut", "MutPtr")}
 # Device registers are integers; a volatile access is exactly one access of that width.
 VOLATILE_SCALARS = FIXED_WIDTH_INTEGERS
 # Target layout of plain scalars; identical on native64 and wasm32 because the
-# language fixes usize and isize at 64 bits.
+# language fixes usize at 64 bits.
 _SCALAR_LAYOUT = {name: row.bits // 8 for name, row in INTEGER_TYPES.items()} | {"bool": 1, "f32": 4, "f64": 8}
 
 
