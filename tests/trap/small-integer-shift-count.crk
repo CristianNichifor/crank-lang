@@ -1,0 +1,3 @@
+// expect: R005
+fn shift(value: i8, count: i8) -> i8 { return value >> count }
+fn main() { print(shift(1, 8)) }

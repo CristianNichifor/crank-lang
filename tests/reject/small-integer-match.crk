@@ -1,0 +1,5 @@
+// expect: E701
+fn main() {
+    let value: i8 = 3
+    match value { 0..=200 { print(1) } -128..=-1 { print(2) } }
+}

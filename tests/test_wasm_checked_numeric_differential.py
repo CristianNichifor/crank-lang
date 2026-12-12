@@ -7,7 +7,7 @@ so one trap cannot mask, or leave state behind for, a later case.
 
 Case enumeration is deterministic (no randomness; every list is sorted):
 
-* Integer types i32, i64, u8, u32, u64, usize. Operand set per type: MIN,
+* Integer types i8, i16, i32, i64, u8, u16, u32, u64, usize. Operand set per type: MIN,
   MIN+1, MAX, MAX-1, 0, 1, 2, -1 and -2 when signed, and for k in
   {w/2-1, w/2, w-2, w-1}: 2**k-1, 2**k, 2**k+1 and their negations when they
   fit. Binary + - * / % & | ^ and comparisons == != < <= > >= run on every
@@ -19,7 +19,7 @@ Case enumeration is deterministic (no randomness; every list is sorted):
   (values rounded to the type). + - * / and all comparisons run on every
   ordered pair; negation on every operand; sqrt on f64, and on f32 through
   sqrt(x as f64) as f32 because the language's sqrt takes f64.
-* Casts: every ordered pair of the eight types. Integer sources use their
+* Casts: every ordered pair of the eleven types. Integer sources use their
   operand set plus each target boundary (MIN-1, MIN, MAX, MAX+1) that the
   source can hold. Float sources use the float operand set plus, for every
   integer type, its exclusive upper bound 2**n and inclusive lower bound and
@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which('node')
 CLANG = shutil.which('clang')
 
-INTEGERS = ('i32', 'i64', 'u8', 'u32', 'u64', 'usize')
+INTEGERS = ('i32', 'i64', 'u8', 'u32', 'u64', 'usize', 'i8', 'i16', 'u16')
 FLOATS = ('f32', 'f64')
 TYPES = INTEGERS + FLOATS
 ARITHMETIC = (('add', '+'), ('sub', '-'), ('mul', '*'), ('div', '/'), ('rem', '%'),

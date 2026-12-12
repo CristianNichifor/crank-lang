@@ -1,0 +1,5 @@
+// expect: E103
+fn main() {
+    let value: u16 = 65536
+    print(value)
+}

@@ -1,0 +1,225 @@
+"""i8, i16 and u16 on four backends against Python integers.
+
+One program exports one function per operation. Every pair of i8 values runs
+through each i8 operation, and every pair of edge values through each 16-bit
+one. A call that must trap has to trap and nothing else may, so the expected
+column comes from Python alone and no backend is the reference.
+"""
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.backends.c.backend import build as c_build
+from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.interpreter.runtime import Cell, Interpreter
+from crank_lang.ir.ir import lower
+
+ROOT = Path(__file__).resolve().parents[1]
+NODE, CLANG = shutil.which("node"), shutil.which("clang")
+SMALL = {"i8": (-128, 127), "i16": (-32768, 32767), "u16": (0, 65535)}
+TRAP = 1 << 30  # no operation on 16 bits gives it
+ARITHMETIC = {"add": "+", "sub": "-", "mul": "*", "div": "/", "rem": "%", "and": "&", "or": "|", "xor": "^",
+              "shl": "<<", "shr": ">>"}
+COMPARISONS = {"eq": "==", "ne": "!=", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
+
+
+def exact(op, a, b, bits):
+    """The mathematical result, or None where the language traps whatever the range is."""
+    if op in "/%":
+        if b == 0: return None
+        quotient = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+        return quotient if op == "/" else a - quotient * b
+    if op in ("<<", ">>"):
+        if not 0 <= b < bits: return None
+        return a << b if op == "<<" else a >> b
+    return {"+": a + b, "-": a - b, "*": a * b, "&": a & b, "|": a | b, "^": a ^ b,
+            "==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
+
+
+def wrapped(value, bits, low):
+    return (value - low) % (1 << bits) + low
+
+
+def edges(low, high, bits):
+    near = {0, 1, 2, 3, 7, 10, bits - 1, bits, 127, 128, 180, 181, 182, 255, 256, 257, low, low + 1, high, high - 1}
+    near |= {sign * (1 << k) + d for k in (bits // 2, bits - 2, bits - 1) for d in (-1, 0, 1) for sign in (1, -1)}
+    return sorted(v for v in near | {-v for v in near} if low <= v <= high)
+
+
+def program():
+    """The source, and for each function its operand list and expected results."""
+    source, plan = [], {}
+
+    def define(name, ty, body, expected, result=None, unary=False):
+        low, high = SMALL[ty]
+        bits = 8 if ty == "i8" else 16
+        values = list(range(low, high + 1)) if bits == 8 else edges(low, high, bits)
+        source.append(f"export fn {name}_{ty}(a: {ty}, b: {ty}) -> {result or ty} {{ {body} }}")
+        second = [0] if unary else values
+        rows = [expected(a, b) for a in values for b in second]
+        plan[f"{name}_{ty}"] = (values, second, [TRAP if row is None else int(row) for row in rows])
+
+    for ty, (low, high) in SMALL.items():
+        bits = 8 if ty == "i8" else 16
+
+        def checked(op, right=None, low=low, high=high, bits=bits):
+            def expected(a, b):
+                value = exact(op, a, b if right is None else right, bits)
+                return value if value is not None and low <= value <= high else None
+            return expected
+        for label, op in ARITHMETIC.items():
+            define(label, ty, f"return a {op} b", checked(op))
+        for label, op in COMPARISONS.items():
+            define(label, ty, f"return a {op} b", checked(op), "bool")
+        define("wrap", ty, "return wrapping_add(a, b)", lambda a, b, bits=bits, low=low: wrapped(a + b, bits, low))
+        # A constant operand, a compound assignment and a proven range take other paths.
+        define("left", ty, "return a << 3", checked("<<", 3), unary=True)
+        define("right", ty, "return a >> 3", checked(">>", 3), unary=True)
+        define("times", ty, "return a * 3", checked("*", 3), unary=True)
+        define("assign", ty, "mut c = a c += b return c", checked("+"))
+        define("bounded", ty, "if a > 100 or a < 0 { return 0 } return a + 27",
+               lambda a, b: a + 27 if 0 <= a <= 100 else 0, unary=True)
+        define("wide", ty, "return (a as i32 + b as i32) as " + ty, checked("+"))
+        define("sign", ty, "return (a as i64) as i32", lambda a, b: a, "i32", unary=True)
+        if low: define("minus", ty, "return -a", lambda a, b, low=low: None if a == low else -a, unary=True)
+    return "\n".join(source), plan
+
+
+DRIVER_C = r"""
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+static sigjmp_buf back;
+static void trapped(int s) { (void)s; siglongjmp(back, 1); }
+#define RUN(T, R, f, values, n, second, m) { extern R f(T, T); for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) { \
+    volatile int32_t out = 1 << 30; if (!sigsetjmp(back, 1)) out = (int32_t)f((T)values[i], (T)second[j]); \
+    int32_t word = out; fwrite(&word, 4, 1, stdout); } }
+int main(void) {
+    signal(SIGILL, trapped); signal(SIGTRAP, trapped);
+"""
+
+DRIVER_JS = r"""
+import {readFile} from 'node:fs/promises';
+const {instantiate} = await import(process.argv[1]);
+const plan = JSON.parse(await readFile(process.argv[3], 'utf8'));
+const manifest = JSON.parse(await readFile(process.argv[2] + '/module.json', 'utf8'));
+const module = new WebAssembly.Module(await readFile(process.argv[2] + '/module.wasm'));
+let {exports} = await instantiate(module, () => {}), traps = 0;
+const out = [];
+for (const [name, values, second] of plan) {
+  let call = exports[manifest[name].symbol];
+  for (const a of values) for (const b of second) {
+    try { out.push(call(a, b)); }
+    catch (error) {
+      // A stack overflow or a wild access is also a RuntimeError, but not a right answer.
+      if (!/error\[R00[235]\]|^(unreachable|divide by zero|remainder by zero)$/.test(error.message)) throw error;
+      out.push(1 << 30);
+      // A trap does not unwind the shadow stack: start again long before it is used up.
+      if (++traps % 256 === 0) { ({exports} = await instantiate(module, () => {})); call = exports[manifest[name].symbol]; }
+    }
+  }
+}
+process.stdout.write(Buffer.from(Int32Array.from(out).buffer));
+"""
+
+
+@unittest.skipUnless(NODE and CLANG, "Node and Clang are required")
+class SmallIntegerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source, cls.plan = program()
+        _, _, cls.checker, diagnostics = compile_source(source)
+        if diagnostics: raise AssertionError("\n".join(d.message for d in diagnostics))
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.path = Path(cls.temp.name)
+
+    def compare(self, data):
+        actual = struct.unpack(f"{len(data) // 4}i", data)
+        self.assertEqual(len(actual), sum(len(rows) for _, _, rows in self.plan.values()))
+        wrong, start = [], 0
+        for name, (values, second, rows) in self.plan.items():
+            got = actual[start:start + len(rows)]
+            start += len(rows)
+            if got != tuple(rows):
+                wrong += [(name, values[i // len(second)], second[i % len(second)], want, have)
+                          for i, (want, have) in enumerate(zip(rows, got)) if want != have][:3]
+        self.assertEqual(wrong, [], "(function, a, b, expected, actual)")
+
+    def wasm(self, build, name, **options):
+        build(self.checker, self.path / name, **options)
+        (self.path / "plan.json").write_text(json.dumps([(fn, values, second) for fn, (values, second, _) in self.plan.items()]))
+        run = subprocess.run([NODE, "--input-type=module", "-e", DRIVER_JS,
+                              (ROOT / "runtime/js/wasm-runtime.mjs").as_uri(), str(self.path / name),
+                              str(self.path / "plan.json")], capture_output=True, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stderr.decode())
+        self.compare(run.stdout)
+
+    def test_direct_wasm(self):
+        for trap_reports in (False, True):
+            with self.subTest(trap_reports=trap_reports):
+                self.wasm(direct_build, f"direct{trap_reports}", trap_reports=trap_reports)
+
+    def test_clang_wasm(self):
+        self.wasm(c_build, "clang", target="wasm")
+
+    def test_native(self):
+        for optimize in (False, True):
+            with self.subTest(optimize=optimize):
+                output = self.path / f"native{optimize}"
+                c_build(self.checker, output, target="native", native_artifact="shared", optimize=optimize)
+                manifest = json.loads((output / "module.json").read_text())
+                spell = {"i8": "int8_t", "i16": "int16_t", "u16": "uint16_t", "i32": "int32_t", "bool": "uint8_t"}
+                calls = []
+                for name, (values, second, _) in self.plan.items():
+                    spec = manifest[name]
+                    calls.append(f"{{ static const int v[] = {{{','.join(map(str, values))}}}, w[] = {{{','.join(map(str, second))}}};\n"
+                                 f"RUN({spell[spec['params'][0]]}, {spell[spec['return']]}, {spec['symbol']}, v, {len(values)}, w, {len(second)}) }}")
+                (output / "driver.c").write_text(DRIVER_C + "\n".join(calls) + "\nreturn 0; }\n")
+                subprocess.run([CLANG, "-O1", str(output / "driver.c"), str(output / "module.so"),
+                                f"-Wl,-rpath,{output}", "-o", str(output / "driver")], check=True, capture_output=True)
+                run = subprocess.run([output / "driver"], capture_output=True, timeout=120)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.compare(run.stdout)
+
+    def test_interpreter(self):
+        typed = lower(self.checker)
+        vm = Interpreter(typed, output=lambda text: None, limit=10000)
+        out = []
+        for name, (values, others, _) in self.plan.items():
+            fn = typed.functions[name]
+            first, second = (p.value for p in fn.attrs["params"])
+            for a in values:
+                for b in others:
+                    vm.steps = 0
+                    try: out.append(int(vm.invoke(fn, {first: Cell(a), second: Cell(b)})))
+                    except Fault as fault:
+                        if fault.diagnostic.code not in ("R002", "R003", "R005"): raise
+                        out.append(TRAP)
+        self.compare(struct.pack(f"{len(out)}i", *out))
+
+
+    def test_a_c_record_compares_its_small_fields(self):
+        source, output = self.path / "record.crk", self.path / "record"
+        source.write_text(
+            'import "base:c"\nextern "C" type Packet { len: u16, kind: i8, delta: i16 }\n'
+            'extern "C" type Mixed { a: i8, b: i16, c: u8, d: u16, e: i32 }\n'
+            "fn main() {\n    let p = Packet { len: 65535, kind: -5, delta: -300 }\n"
+            "    let q = Packet { len: 65535, kind: 5, delta: -299 }\n"
+            "    print(p.len == q.len, p.kind < q.kind, p.delta - q.delta, p.len as i32 + 1, c.size_of(Mixed))\n}")
+        build = subprocess.run([sys.executable, str(ROOT / "crank.py"), "build", str(source), "-o", str(output),
+                                "--target", "native"], capture_output=True, text=True, timeout=120)
+        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+        run = subprocess.run([output / "program"], capture_output=True, text=True, timeout=30)
+        self.assertEqual((run.returncode, run.stdout), (0, "true true -1 65536 12\n"), run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

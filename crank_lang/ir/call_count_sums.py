@@ -11,7 +11,7 @@ additions wrap instead of carrying an overflow check.
 """
 from crank_lang.integer_types import INTEGER_TYPES
 
-WIDE = frozenset(row.name for row in INTEGER_TYPES.values() if row.in_language and row.bits == 64)
+WIDE = frozenset(row.name for row in INTEGER_TYPES.values() if row.bits == 64)
 NONE = frozenset()
 
 

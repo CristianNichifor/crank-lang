@@ -74,6 +74,13 @@ FOREIGN_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in C_CALL_INT
     "f32": "float", "f64": "double", "void": "void"}
 PYCTYPES = {name: getattr(ctypes, "c_" + INTEGER_TYPES[name].public_c_name.removesuffix("_t")) for name in LANGUAGE_INTEGERS} | {
     "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
+# Integers narrower than 32 bits other than u8, which every program has: a program
+# that names none keeps the C text, and so the debug lines, it had without them.
+_SMALL_INTEGERS = {name: row.c_name for name, row in INTEGER_TYPES.items() if row.bits < 32 and name != "u8"}
+def small_integer_typedefs(names):
+    """C definitions of the given small types, which c_runtime.h leaves out, all but uni_i8."""
+    return "".join(f"typedef {'' if INTEGER_TYPES[name].signed else 'unsigned '}short {c_name};\n"
+                   for name, c_name in _SMALL_INTEGERS.items() if name in names and INTEGER_TYPES[name].bits == 16)
 # Integer and bool payloads that make an error result small enough to return by value.
 _INTEGER_RESULTS = frozenset(INTEGER_TYPES) | {"bool"}
 
@@ -290,8 +297,9 @@ class CBackend(NativeBoundsFacts):
             fields = " ".join(self.declaration(f.representation, f.name) + ";" for f in rep.fields)
             return f"{kind} {{ {fields} }} {name}"
         raise ValueError(f"Unsupported representation: {rep}")
+    small_integers = frozenset()  # the types of _SMALL_INTEGERS the emitted text names, set by generate()
     def layout_types(self):
-        return [*(Ty(name) for name in CTYPES if name != "void" and (name != "Arena" or self.arena_enabled) and (name != "NativeAllocator" or self.provider_enabled) and (name not in {"Allocator", "SystemAllocator"} or self.authority_enabled)), *self.types]
+        return [*(Ty(name) for name in CTYPES if name != "void" and (name not in _SMALL_INTEGERS or name in self.small_integers) and (name != "Arena" or self.arena_enabled) and (name != "NativeAllocator" or self.provider_enabled) and (name not in {"Allocator", "SystemAllocator"} or self.authority_enabled)), *self.types]
     def describe_layout(self, rep, layout):
         result = dict(kind=layout.kind, size=layout.size, alignment=layout.alignment)
         if isinstance(rep, Reference):
@@ -2557,6 +2565,10 @@ class CBackend(NativeBoundsFacts):
             header = "#define _DEFAULT_SOURCE 1\n" + header + "\n" + (Path(__file__).parents[3] / "runtime/c/c_dir_runtime.h").read_text()
         if uses_os_host(bodies):
             header += OS_HOST_C
+        structs = ""
+        if self.c_records:
+            from crank_lang.frontend.c_interop import c_struct_definitions
+            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
@@ -2572,14 +2584,18 @@ class CBackend(NativeBoundsFacts):
                 parameter_text = ", ".join(parameters) or "void"
                 from crank_lang.frontend.c_interop import foreign_c_type
                 prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});"
-            if self.c_records:
-                from crank_lang.frontend.c_interop import c_struct_definitions
-                header += "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
-            header += "\n".join(prototypes.values()) + "\n"
+            header += structs + "\n".join(prototypes.values()) + "\n"
+        elif structs:
+            header += "\n#include <stdint.h>\n" + structs
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         tables = self.static_table_definitions()
-        support="\n".join(v[1] for v in self.types.values())+"\n"+tables+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        declared = "\n".join(v[1] for v in self.types.values())+"\n"+tables
+        helpers = self.access_helpers()+"\n"+self.helper_source()+"\n"
+        emitted = [declared, helpers, *signatures, *bodies]
+        self.small_integers = frozenset(name for name, c_name in _SMALL_INTEGERS.items()
+                                        if any(c_name in text for text in emitted))
+        support=small_integer_typedefs(self.small_integers)+declared+self.layout_assertions()+"\n"+helpers
         prints_floats = "uni_float(" in support or any("uni_float(" in body for body in bodies)
         # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
         # multiply, which on wasm32 calls __multi3.

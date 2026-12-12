@@ -1113,8 +1113,9 @@ class FunctionEmitter:
             code = self.eager(args)
             if name == "wrapping_add" and INTEGER_TYPES[ty.name].wasm_value == "i32":
                 row = INTEGER_TYPES[ty.name]
-                # Keeping the low bits is enough for an unsigned type; a signed one would also need its sign extended.
-                return code + OP["i32.add"] + (const(row.high, "i32") + OP["i32.and"] if row.bits < 32 else b"")
+                if row.bits == 32: return code + OP["i32.add"]
+                return code + OP["i32.add"] + (OP[f"i32.extend{row.bits}_s"] if row.signed
+                                               else const(row.high, "i32") + OP["i32.and"])
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
