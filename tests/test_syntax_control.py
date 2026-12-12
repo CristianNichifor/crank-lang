@@ -27,6 +27,14 @@ def emitted(source):
         return c, DirectWasmBackend(checker).generate()[0]
 
 
+def faults(source):
+    """The errors of a program that does not compile."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "main.crk"
+        path.write_text(source)
+        return compile_path(path)[2]
+
+
 LEAVING = """error Fault { Bad, Worse }
 fn read(n: i32) -> Fault!i32 {
     if n < 0 { FAIL_BAD }
@@ -209,6 +217,19 @@ fn main() {}
         checks = [line for line in c.split("\n") if "uni_index(" in line and "static" not in line]
         # values[j] is read under j < i only; values[i + 1] may end outside.
         self.assertEqual(len(checks), 2, checks)
+
+    def test_the_hint_names_the_type_two_literals_count_in(self):
+        cases = [("for i in -3..3 { print(i) }", "Write -3 as i32 to count in i32."),
+                 ("for i in 0..-3 { print(i) }", "Write -3 as i32 to count in i32."),
+                 ("for i in -3..5000000000 { print(i) }", "Write -3 as i64 to count in i64."),
+                 ("for i in 2..5 { let n: i64 = i\nprint(n) }", "Write 2 as i64 in the range of i to count in i64."),
+                 ("for i in -0..5 { let n: i32 = i\nprint(n) }", "Write 0 as i32 in the range of i to count in i32."),
+                 ("for i in 2..size { let n: i32 = i\nprint(n) }", "Use an explicit 'as' conversion if appropriate.")]
+        for loop, hint in cases:
+            with self.subTest(loop=loop):
+                first = faults(f"fn main() {{\nlet size: usize = 4\n{loop}\n}}\n")[0]
+                self.assertEqual(first.code, "E103")
+                self.assertTrue(first.hint.endswith(hint), first.hint)
 
 
 @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Clang and Node required")

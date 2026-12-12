@@ -1870,6 +1870,8 @@ class Binding:
     site: object = field(default=None, compare=False, repr=False)
     # The index of a range loop: only the loop's own step changes it.
     loop_index: bool = False
+    # The start of a range loop over two literals, which counts in usize for want of a type.
+    literal_start: object = None
 
 def error_messages(records, ty):
     """Static messages of the error enum of E!T, indexed by code - 1; None for !T."""
@@ -2541,6 +2543,10 @@ class Checker:
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
                     else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want == _BYTE_VIEW
                     else "Use an explicit 'as' conversion if appropriate.")
+            if node.kind == "name" and want.name in _INTEGER_RANGES and want.elem is None:
+                start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
+                if start is not None:
+                    hint = f"Two literals count in usize. Write {start} as {want} in the range of {node.value} to count in {want}."
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
         found = self.check_program()

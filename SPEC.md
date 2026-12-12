@@ -212,7 +212,8 @@ runs.
 - Both ends have one integer type, which `i` takes; any other type, a float
   included, is E103. An integer literal, or arithmetic on literals, takes the
   type of the other end; two literals give `usize`,
-  or `u8` when one is a byte literal (`for c in 'a'..'z' + 1`).
+  or `u8` when one is a byte literal (`for c in 'a'..'z' + 1`). To count from a
+  negative literal, give it a type: `for i in -3 as i32..3`.
 - `i` is visible in the body only and may hide an outer name, which `a` and `b`
   still see. Assigning it or lending it `mut` is E110; `for mut i in a..b` and
   `a..=b` are E002.

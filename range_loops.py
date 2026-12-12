@@ -29,6 +29,14 @@ def lower_range(checker, n):
     start, end = folded(start), folded(end)
     if untyped(start) and untyped(end): bound_type = BYTE if "byte" in {**start.attrs, **end.attrs} else USIZE
     else: bound_type = USIZE if untyped(end) else stable_type(checker, end, index, body)
+    literals = bound_type == USIZE and untyped(start) and untyped(end)
+    if literals:
+        values = [constant_integer(start), constant_integer(end)]
+        for bound, value in zip((start, end), values):
+            if value < 0 and bound.kind == "prefix" and bound.children[0].kind == "literal":
+                signed = "i32" if all(-(1 << 31) <= v < 1 << 31 for v in values) else "i64"
+                checker.fail("E103", f"Literal {value} is outside the range of usize", bound,
+                             f"Two literals count in usize. Write {value} as {signed} to count in {signed}.")
     statements = []
 
     def declare(name, value, ty, **attrs):
@@ -59,6 +67,7 @@ def lower_range(checker, n):
         if limit is None: bound_type = declare(held, end, None, hidden=True)
         # With two literals, or one, the literal takes the type of the other end.
         ty = declare(index, start, bound_type if untyped(start) else None, loop_index=True)
+        if literals: checker.scopes[-1][index].literal_start = values[0]
         if limit is end and bound_type is None: declare(held, end, ty, hidden=True); limit = None
         if limit is None: limit = Node("name", token, held)
         condition = Node("binary", token, "<", [Node("name", token, index), limit])
