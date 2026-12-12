@@ -1,4 +1,4 @@
 // expect: E713
 enum Shape { Dot, Rect { w: i32, h: i32 }, Text { bytes: Buffer(u8), id: i32 }, One(i32) }
-enum T { Leaf, Node { text: []u8 } }
+enum T { Leaf, Node { text: []u8, owned: Buffer(u8) } }
 fn main() {}

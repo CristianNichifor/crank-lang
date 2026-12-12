@@ -1,0 +1,26 @@
+// expect: E171
+type Entry { service: []u8, n: u64 }
+
+enum Next {
+    Line([]u8),
+    Pair { left: []u8, right: []u8 },
+    Full(Entry),
+    Count(u64),
+    End,
+}
+
+fn next(text: []u8) -> Next {
+    if text.len == 0 { return Next.End }
+    if text.len == 2 { return Next.Pair { left: text[0..1], right: text[1..] } }
+    return Next.Line(text)
+}
+
+fn work() -> !void {
+    match next(view(try buffer_fill(1, 7 as u8))) {
+        Next.Line(line) { print(line[0]) }
+        _ {}
+    }
+    return
+}
+
+fn main() { work() catch return }

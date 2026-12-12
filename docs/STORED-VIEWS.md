@@ -22,7 +22,7 @@ pinned by `origins.py` (slice 2, below).
 
 - A record field may be a view: `text: []u8` (read-only) or
   `out: mut []u8` (elements writable). Such a record is *view-carrying*.
-  Views of owning elements, arrays of views and enum payloads keep E120.
+  Views of owning elements and arrays of views keep E120.
   A generic record may hold `items: []T` (slice 3): each instance is an
   ordinary record, so the field, origin and escape checks run per instance
   and `[]T` over an owning `T` is E120 at the instance.
@@ -32,8 +32,9 @@ pinned by `origins.py` (slice 2, below).
   literal, whose bytes are static and pin nothing. A `mut []T` field needs mutable
   storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
   such as call results are E714.
-- A view-carrying record is not stored in another record, enum, array or
-  buffer (E713), and in an error union only as a result (slice 4, below). It is
+- A view-carrying record is not stored in another record, array or buffer
+  (E713), in an error union only as a result (slice 4, below) and in an enum
+  only with read-only view fields (slice 5, below). It is
   a local (`let` or `mut`), a parameter (`it: mut CodePoints` advances an
   iterator in place), or a result (below).
 - A view field is fixed at construction: assigning it, rebinding the record to
@@ -109,6 +110,32 @@ fallback adds its own. Nothing else changes about how long a view may live.**
   `try`, a fallback or a generic `mut T` parameter cannot hide another source.
 - The result of a spawned task has no known origin, so a view in it cannot be
   bound after `task.join` (E171).
+
+## Slice 5: views in enum payloads
+
+`enum Next { Line([]u8), Pair { left: []u8, right: []u8 }, Full(Entry), End }`
+may hold a read-only view, or a record whose view fields are all read-only.
+
+**The origins of an enum value are those of the payload it was built with; a
+variant without a view borrows nothing. A match arm hands them on to the names
+it binds.** The rules of view-carrying records then apply to the enum:
+
+- It is a local, a parameter, a result or the value of an error union. It is
+  not a field, an element, a context field, a capture or the payload of another
+  enum (E713).
+- While it is live, and while a view an arm bound is live, the storage is
+  pinned (E715, E172). An arm may return its view when a record could (E171).
+- A payload is written as a slice, `Next.Line(a[0..])`: an array or a buffer
+  there would be a value (E714). A string literal is static.
+- A `mut` local is rebound only over the origins it was built with, to static
+  bytes or to a variant without a view (E245). `mut found = Next.End` followed
+  by a variant with a view is therefore E245: it has no origin to keep.
+- An enum with a view payload owns nothing in any variant (E713). An inline
+  payload (`Code([2]u8)`) lives in the enum, so a view of it is not returned.
+
+A read-only view record or enum parameter passed by value hands its views back
+like a `[]T` parameter does when everything in it is a view or a number: no
+other part of it could be borrowed instead.
 
 ## Lowering and cost
 

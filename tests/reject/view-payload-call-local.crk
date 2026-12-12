@@ -1,0 +1,23 @@
+// expect: E171
+type Entry { service: []u8, n: u64 }
+
+enum Next {
+    Line([]u8),
+    Pair { left: []u8, right: []u8 },
+    Full(Entry),
+    Count(u64),
+    End,
+}
+
+fn next(text: []u8) -> Next {
+    if text.len == 0 { return Next.End }
+    if text.len == 2 { return Next.Pair { left: text[0..1], right: text[1..] } }
+    return Next.Line(text)
+}
+
+fn bad() -> !Next {
+    let a = [1]u8 { 1 }
+    return next(a[0..])
+}
+
+fn main() {}

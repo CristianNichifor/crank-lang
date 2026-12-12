@@ -1,0 +1,4 @@
+// expect: E713
+enum Text { Borrowed([]u8), Owned(Buffer(u8)) }
+
+fn main() {}

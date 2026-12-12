@@ -23,6 +23,7 @@ DIRECT_REQUIRED = {
     "tests/pass/catch-fall-through.crk", "tests/trap/catch-fall-through-bounds.crk",
     "tests/pass/fail-statement.crk", "tests/trap/fail-statement-bounds.crk",
     "tests/pass/view-results.crk", "tests/trap/view-results-bounds.crk",
+    "tests/pass/view-payloads.crk", "tests/trap/view-payloads-bounds.crk",
     "tests/pass/syntax-mix-control.crk", "tests/pass/level-report.crk",
     "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/error-bridge.crk",
     "tests/trap/error-include-bounds.crk",

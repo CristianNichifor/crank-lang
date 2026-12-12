@@ -22,8 +22,9 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'stored-view-owned-field-return', 'stored-view-inline-field-return',
             'stored-view-moved-write')
 
-# Every way a view inside E![]T or E!Record could outlive its storage (slice 4).
-RESULT_FIXTURES = tuple(sorted(path.stem for path in REJECTS.glob('view-result-*.crk')))
+# Every way a view inside E![]T, E!Record (slice 4) or an enum (slice 5) could outlive its storage.
+RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('view-result-*.crk', 'view-payload-*.crk')
+                               for path in REJECTS.glob(pattern)))
 
 SUBSLICE = '''
 fn put_digits(out: mut []u8, value: u32) -> usize {
@@ -269,7 +270,7 @@ class StoredViewTests(unittest.TestCase):
         self.compare(GENERIC_VIEW_RECORDS, 8300)
 
     def test_unsound_stored_views_are_rejected(self):
-        self.assertGreaterEqual(len(RESULT_FIXTURES), 31)
+        self.assertGreaterEqual(len(RESULT_FIXTURES), 51)
         for name in (*FIXTURES, 'fallible-view-temporary', *RESULT_FIXTURES):
             path = REJECTS / f'{name}.crk'
             want = re.search(r'expect: (E\d+)', path.read_text())[1]

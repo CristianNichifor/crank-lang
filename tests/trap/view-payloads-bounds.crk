@@ -1,0 +1,18 @@
+// expect: R004
+enum Next { Line([]u8), End }
+
+fn next(text: []u8) -> Next {
+    if text.len == 0 { return Next.End }
+    return Next.Line(text[1..])
+}
+
+fn main() {
+    let text = [3]u8 { 1, 2, 3 }
+    match next(text[0..]) {
+        Next.Line(line) {
+            print(line[1])
+            print(line[line.len])
+        }
+        Next.End {}
+    }
+}

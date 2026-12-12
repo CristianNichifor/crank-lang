@@ -5,7 +5,7 @@ pin all possible backing bindings until their final use. The analysis is deliber
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
 from collections import defaultdict, deque
-from frontend import borrowed_type, fallible_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from liveness import expression_children
 from ownership import owns
 
@@ -30,7 +30,7 @@ class Origins:
         self.info = ir.binding_info
         self.summaries = {name: set() for name, fn in ir.functions.items()
                           if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
-                          or self.view_result(fn.attrs["return"]) or self.view_record(fn.attrs["return"])}
+                          or self.view_result(fn.attrs["return"]) or self.view_value(fn.attrs["return"])}
         self.enforce = False
         self.views = {}
         self.live = set()
@@ -52,9 +52,25 @@ class Origins:
         return (decl is not None and decl.kind == "type"
                 and any(f.attrs["type"].name == "slice" for f in decl.children))
 
+    def view_enum(self, ty):
+        """An enum with a view payload: its origins are those of the payload it holds."""
+        decl = self.ir.records.get(ty.name) if getattr(ty, "name", None) else None
+        return (decl is not None and decl.kind == "enum"
+                and any(v.attrs["type"].name == "slice" or self.view_record(v.attrs["type"]) for v in decl.children))
+
+    def view_value(self, ty):
+        return self.view_record(ty) or self.view_enum(ty)
+
     def view_result(self, ty):
-        """E![]T or E!Record with views: its origins are those of the success value."""
-        return fallible_view(ty) or ty.name == "error" and self.view_record(ty.elem)
+        """E![]T, E!Record or E!Enum with views: its origins are those of the success value."""
+        return fallible_view(ty) or ty.name == "error" and self.view_value(ty.elem)
+
+    def only_views(self, ty):
+        """A view value that holds nothing else a view could be taken of: passed
+        by value, it can be returned, because its origins are the argument's."""
+        if ty.name == "slice" or ty == VOID or ty == BOOL or ty.name in NUMBERS: return True
+        return self.view_value(ty) and not self.mut_view_record(ty) and all(
+            self.only_views(f.attrs["type"]) for f in self.ir.records[ty.name].children)
 
     def mut_view_record(self, ty):
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
@@ -235,6 +251,8 @@ class Origins:
         self.check_iteration_access(roots, node)
         if self.enforce: self.check_path_loans(roots, node)
         through = self.place_identity(node)
+        # Nothing writes static bytes; a view of what the value itself stores names the value.
+        roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
         if self.enforce and roots & (self.loans(self.place_identity(node)) | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
@@ -278,7 +296,7 @@ class Origins:
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
-            if kind == "member" and self.stored_inside(node):
+            if self.stored_inside(node):
                 roots = roots | {self.place_identity(node)} - {None}
             return roots
         if kind == "prefix":
@@ -291,7 +309,7 @@ class Origins:
                         held.update(self.redirects[identity][0])
                 self.check_write(roots, held, exclusive, node.children[0])
                 # The views of a moved record still borrow what they borrowed.
-                return roots if self.view_record(node.children[0].attrs["resolved"]) else {TEMPORARY}
+                return roots if self.view_value(node.children[0].attrs["resolved"]) else {TEMPORARY}
             if node.value == "ref": return roots
             if node.value == "try":
                 self.check_defers(0)
@@ -317,11 +335,17 @@ class Origins:
             if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or self.view_result(left_type)):
                 return left | right
             return set()
-        if kind == "enum_take" and node.attrs["tag"] == "value":
+        if kind == "variant" and self.view_enum(node.attrs["resolved"]):
+            for child in node.children:
+                found = self.expression(child, borrowed, exclusive)
+                if child.attrs["resolved"].name == "slice" or self.view_record(child.attrs["resolved"]): return found
+            # A variant without a view borrows nothing, like a literal.
+            return {STATIC}
+        if kind == "enum_take" and (node.attrs["tag"] == "value" or self.view_enum(node.children[0].attrs["resolved"])):
             # The payload of a held result keeps the roots the result was bound with.
             roots = self.expression(node.children[0], borrowed, exclusive)
             ty = node.attrs["resolved"]
-            return roots if ty.name == "slice" or borrowed_type(ty) or self.view_record(ty) else {TEMPORARY} if ty.name in {"array", "buffer"} else set()
+            return roots if ty.name == "slice" or borrowed_type(ty) or self.view_value(ty) else {TEMPORARY} if ty.name in {"array", "buffer"} else set()
         for child in expression_children(node):
             self.expression(child, borrowed, exclusive)
         if kind == "cast" and node.attrs.get("raw_slice"):
@@ -340,10 +364,12 @@ class Origins:
 
     def stored_inside(self, node):
         # An owned or inline field of a view-carrying record lives in the record,
-        # not in the storage its views borrow.
+        # not in the storage its views borrow. So does a payload matched in place.
+        if node.kind not in {"member", "enum_borrow"}: return False
         base, ty = node.children[0].attrs.get("resolved"), node.attrs.get("resolved")
-        return (base is not None and ty is not None and self.view_record(base)
-                and (ty.name in {"array", "buffer"} or ty.name in self.ir.records or owns(ty, self.ir.records)))
+        return (base is not None and ty is not None and self.view_value(base)
+                and (ty.name in {"array", "buffer"} or owns(ty, self.ir.records)
+                     or ty.name in self.ir.records and not self.view_record(ty)))
 
     def call(self, node, borrowed, exclusive):
         name, arguments = self.ir.call_parts(node)
@@ -442,7 +468,8 @@ class Origins:
             # parameter (frontend E713); the caller pins that argument while it is live.
             return self.mut_view_record(self.function.attrs["return"])
         return (info['kind'] == 'parameter' and not info['mutable']
-                and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters))
+                and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters
+                     or info['type'].name in self.ir.records and self.only_views(info['type'])))
 
     def validate_view(self, roots, node, returned=False):
         if not self.enforce:
@@ -600,7 +627,7 @@ class Origins:
                     self.bind_alias(node, roots)
                 elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
-                elif self.view_record(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
+                elif self.view_value(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
                     if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Arena" and roots:
@@ -632,7 +659,7 @@ class Origins:
                     self.require_writable_redirect(left)
                     self.check_write(roots, set(), set(), left)
                     found = self.expression(right)
-                    if self.enforce and left.kind == "name" and self.view_record(left.attrs["resolved"]) and not found <= roots | {STATIC}:
+                    if self.enforce and left.kind == "name" and self.view_value(left.attrs["resolved"]) and not found <= roots | {STATIC}:
                         self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
@@ -640,7 +667,7 @@ class Origins:
                 if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
                     self.fail("E713", "A returned view-carrying record may borrow only from read-only slice parameters or its function's single mut []T parameter", node)
-                if result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_record(result):
+                if result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result):
                     if roots or result.name != "error": self.validate_view(roots, node, returned=True)
                     self.returned.update(roots)
                 self.check_defers(0)

@@ -2019,6 +2019,13 @@ class Checker:
         """A view-carrying record with only read-only views: a ref to it borrows
         the record for the call, and the views it holds already outlive it."""
         return self.view_record(ty) and not self.mut_view_record(ty)
+    def view_enum(self, ty):
+        """An enum with a payload that is a read-only view or a record of them."""
+        if not isinstance(ty, Ty) or ty.args or ty.name not in self.records: return False
+        decl = self.records[ty.name]
+        return decl.kind == "enum" and any(v.attrs["type"].name == "slice" or self.view_record(v.attrs["type"]) for v in decl.children)
+    def view_value(self, ty):
+        return self.view_record(ty) or self.view_enum(ty)
     def mut_view_record(self, ty):
         """A view-carrying record with a mut []T field: it cannot be returned."""
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
@@ -2026,7 +2033,7 @@ class Checker:
     def view_result(self, ty):
         """E![]T or E!Record whose record has only read-only view fields: the
         success value borrows like the bare view or record (docs/STORED-VIEWS.md)."""
-        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and self.readonly_view_record(ty.elem)
+        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and (self.readonly_view_record(ty.elem) or self.view_enum(ty.elem))
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
         if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
@@ -2242,8 +2249,8 @@ class Checker:
         if ty.name == "error" and allow_fallible_view and self.mut_view_record(ty.elem):
             self.fail("E713", f"View-carrying record {ty.elem} has a mut view field and cannot be the value of an error union", node,
                       "Return the record itself, or give it read-only view fields.")
-        if ty.name in {"buffer", "slice", "array", "error"} and not view_result and self.view_record(ty.elem):
-            self.fail("E713", f"View-carrying record {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
+        if ty.name in {"buffer", "slice", "array", "error"} and not view_result and self.view_value(ty.elem):
+            self.fail("E713", f"View-carrying {'enum' if self.view_enum(ty.elem) else 'record'} {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
             if self.data.depends(ty.elem, self.generics):
                 self.valid_type(ty.elem, node)
@@ -2665,15 +2672,17 @@ class Checker:
                     if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
-                    # Stored views (docs/STORED-VIEWS.md): a record field may be a view.
-                    view_field = (n.kind == "type" and f.attrs["type"].name == "slice"
+                    # Stored views (docs/STORED-VIEWS.md): a record field or a payload may be a view.
+                    view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice"
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.index_sink is not None and n.kind == "type":
                         self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))
-                    if self.view_record(f.attrs["type"]):
+                    if self.mut_view_record(f.attrs["type"]) if n.kind == "enum" else self.view_value(f.attrs["type"]):
                         inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
-                        self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", f)
+                        self.fail("E713", f"View-carrying {'enum' if self.view_enum(f.attrs['type']) else 'record'} {inner} cannot be stored in another value type", f)
+                    if n.kind == "enum" and self.view_enum(f.attrs["type"]):
+                        self.fail("E713", f"View-carrying enum {self.type_name(f.attrs['type'])} cannot be the payload of another enum", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
@@ -2707,6 +2716,12 @@ class Checker:
         for name in self.records:
             try: visit_record(name)
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
+        for name, n in self.records.items():
+            if name not in visited or not self.view_enum(Ty(name)): continue
+            owned = next((v for v in n.children if self.owns_value(v.attrs["type"])), None)
+            if owned is not None:
+                self.diagnostics.append(Diagnostic("E713", f"An enum with a view payload cannot also own storage in {owned.value}", owned.token,
+                                                   "Use one enum for views and another for owned values."))
         from key_policies import validate_declarations
         validate_declarations(self)
         check_exported_pointers(self)
@@ -2785,7 +2800,7 @@ class Checker:
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
                         if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
-                                and not self.readonly_view_record(p.attrs["type"]))):
+                                and not self.readonly_view_record(p.attrs["type"]) and not self.view_enum(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         declared = self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
@@ -4064,7 +4079,11 @@ class Checker:
                 if args and "named_fields" in v.attrs:
                     args[0].value = payload.name
                     if payload.args: args[0].attrs["instance_type"] = payload
-                if args: self.expect_type(payload,self.expr(args[0]),args[0])
+                if args:
+                    got = self.expr(args[0])
+                    if payload.name == "slice" and got.name in {"array", "buffer"}:
+                        self.fail("E714", f"{callee.value} borrows its payload only through a slice", args[0], "Write a[0..] or view(a).")
+                    self.expect_type(payload,got,args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
         if callee.kind == "name" and callee.value == "closure_in" and not any(callee.value in scope for scope in self.scopes):

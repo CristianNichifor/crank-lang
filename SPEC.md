@@ -336,10 +336,10 @@ storage, the destruction is a use of every Arena the old owner may come from:
 each local one must still be live at the assignment (E172).
 
 No partial moves, implicit owner duplication, replacement of owning bindings,
-stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
+slices stored in arrays, buffers or contexts, or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
 below. Mutable returned views are not supported. A function result may be a
-fallible view `![]T` (as `!ref T`) or `!Record` whose view fields are all
+fallible view `![]T` (as `!ref T`), or `!Record` or `!Enum` whose views are all
 read-only: the success value follows the origin rules of the bare `[]T` or
 record, and `try` and every form of `catch` keep those origins, a fallback
 adding its own. A `let` may hold such a result, which pins its origins while it
@@ -551,8 +551,8 @@ fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
 layout, the emitted code and printing are those of `Rect(Rect)` over a separate
 `type Rect { w: i32, h: i32 }`, but that record has no name in source, so the
 variant is the only way to build it; a diagnostic calls its type `Shape.Rect`,
-or `Slot(i32).Full` for a generic enum. Fields cannot be `private` (E206) or views
-(E713), and a variant without fields is declared without braces (E190).
+or `Slot(i32).Full` for a generic enum. Fields cannot be `private` (E206); they
+may be read-only views (below), and a variant without fields is declared without braces (E190).
 
 A match arm names the fields: `Shape.Rect { w, h: height } { ... }` binds `w`
 and `height`. `field: name` is the pattern of the destructuring `let`, and
@@ -596,6 +596,14 @@ Use `_` to ignore the payload without creating a binding; automatic cleanup stil
 applies to any owner. Direct payload field access is prohibited. A view into an
 arm's local payload cannot escape the function. Return, `try`, break, continue,
 and deferred calls retain the existing cleanup and origin rules.
+
+A payload or a named field may be a read-only view `[]T`, and a payload may be a
+record whose view fields are all read-only. The enum borrows what the payload it
+was built with borrows, and the names an arm binds borrow the same: while one of
+them is live the storage is not written, moved or released (E172, E715), and it
+is returned only when it borrows read-only slice or `ref` parameters (E171). Such
+an enum owns nothing and is not stored in another value (E713); a `mut` local of
+it is not rebound to other storage (E245) (docs/STORED-VIEWS.md, slice 5).
 
 `match borrow PLACE` requires a stable local/parameter or scoped alias, with
 optional field/index projections. Its address and indices evaluate once. Calls,
