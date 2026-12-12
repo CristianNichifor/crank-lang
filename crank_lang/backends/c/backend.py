@@ -456,9 +456,15 @@ class CBackend(NativeBoundsFacts):
         # and must not cost it the UNI_SINGLE_CALL mark here.
         if "_single_call" not in self.__dict__:
             from crank_lang.semantics.arena_provenance import walk
-            functions = self.ir.functions
-            calls, referenced_values = {}, set()
+            from crank_lang.semantics.drop_calls import DropCalls
+            functions, drops = self.ir.functions, DropCalls(self.ir)
+            calls, referenced_values, destroying = {}, set(), set()
             for caller in functions.values():
+                # Destroying a value runs its Drop body, so what that body calls is reachable.
+                # One function may destroy at many places, so a Drop body never counts as called once.
+                bodies = drops.of_function(caller)
+                destroying.update(bodies)
+                calls.setdefault(caller.value, []).extend(bodies)
                 for node in walk(caller):
                     if node.kind == "call":
                         callee = self.ir.call_parts(node)[0]
@@ -485,7 +491,7 @@ class CBackend(NativeBoundsFacts):
             # core.text validate (129 IR nodes) cost 1.6M instructions when
             # marked, while fmt-ints' decimal_u64 (84 nodes) saved 3.4M.
             self._single_call = {name for name, count in counts.items()
-                                 if count == 1 and name not in recursive
+                                 if count == 1 and name not in recursive and name not in destroying
                                  and not self.grows_storage(functions[name])
                                  and sum(1 for _ in walk(functions[name])) <= SINGLE_CALL_INLINE_NODES}
         return self._single_call

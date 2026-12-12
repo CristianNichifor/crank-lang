@@ -155,6 +155,20 @@ class NativeLTOTests(unittest.TestCase):
         self.compile(optimize=True, native_lto="thin")
         self.execute(22)
 
+    def test_calls_from_drop_bodies_count(self):
+        self.dep.write_text('import base.drop.{Drop}\n'
+                            'export fn helper(n:i32)->i32 {return n * 2}\n'
+                            'export type N { n: i32 }\n'
+                            'impl Drop for N { fn drop(self: mut Self) { assert(helper(self.n) == 10) } }')
+        self.main.write_text('import dep.{helper,N}\nfn main()->i32 {\nlet n = N { n: 5 }\nreturn helper(11) + n.n - 5}')
+        emitter = CBackend(self.checker())
+        emitter.generate()
+        helper = next(name for name in emitter.ir.functions if name.endswith("helper"))
+        self.assertNotIn(helper, emitter.single_call_functions())
+        self.assertFalse([name for name in emitter.single_call_functions() if "drop" in name])
+        self.compile(optimize=True, native_lto="thin")
+        self.execute(22)
+
     def test_new_shared_function_recompiles_only_units_that_use_it(self):
         other = self.root / "other.crk"
         other.write_text('export fn three()->i32 {return 3}')
