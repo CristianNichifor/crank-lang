@@ -7,7 +7,7 @@ import "core:path"
 // Directories as capabilities: whoever holds a DirCap can read beneath it and
 // nowhere else. Names come as a parsed path.Path, which cannot spell a way
 // out, and the host follows no symbolic link, so the tree cannot hide one.
-// Like a File, a DirCap that is never closed stays open until the exit.
+// Like a File, a DirCap must be consumed on every path: by close or discard.
 
 // The process's working directory, the only root.
 export fn open_working(files: ref Files) -> !DirCap {
@@ -37,6 +37,11 @@ export fn read_file(dir: ref DirCap, space: mut Allocator, at: ref path.Path) ->
 export fn close(dir: DirCap) -> !void {
     try host_file_close(dir_handle(dir))
     return
+}
+
+// Close the handle and ignore the host's status: defer dir.discard(move root).
+export fn discard(dir: DirCap) {
+    host_file_close(dir_handle(dir)) catch assert(true)
 }
 
 // What a name refers to. A symbolic link is reported, never followed.

@@ -1,0 +1,13 @@
+// expect: E331
+import "core:host" as core_host
+import "core:fs"
+fn risky() -> !i32 { return 1 }
+type Session { file: core_host.File, n: i32 }
+fn main(host: core_host.Host) -> !void {
+    mut file = try fs.open_read(host.files, view("x"))
+    let s = Session { file: move file, n: try risky() }
+    let Session { file: f, n: n } = move s
+    fs.discard(move f)
+    print(n)
+    return
+}

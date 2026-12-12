@@ -67,9 +67,16 @@ def lower_matches(ir, checker=None):
                 def reference(): return Node("name",node.token,name,attrs={"resolved":ty})
                 binding = Node("bind",node.token,name,[value],{"resolved":ty,"type":ty,"mutable":False})
                 if borrowed: binding.attrs["borrow_alias"] = True
-                elif any("bindings" in arm.attrs for arm in node.attrs["arms"]):
+                else:
+                    # Payloads no arm binds end with the scrutinee; ownership refuses one that must be consumed.
+                    # A field pattern takes the payload apart, and each field answers for itself.
+                    bound = {arm.value for arm in node.attrs["arms"] if arm.attrs["payload_name"] not in {None,"_"}
+                             or any(field.value != "_" for field in arm.attrs.get("bindings",()))}
+                    unbound = tuple(v.attrs["type"] for v in ir.records[ty.name].children
+                                    if v.value not in bound and v.attrs.get("type") is not None and affine(v.attrs["type"],ir.records))
+                    if unbound: binding.attrs["unbound_payloads"] = unbound
                     # The ownership pass reports a borrowed owner here as a pattern error.
-                    binding.attrs["field_pattern"] = True
+                    if any("bindings" in arm.attrs for arm in node.attrs["arms"]): binding.attrs["field_pattern"] = True
                 branches = []
                 if node.attrs.get("wildcard"):
                     # The wildcard arm is the rest branch; every variant arm keeps its test.

@@ -203,7 +203,7 @@ incidental:
   here every owner already unwinds on `try`. Non-memory rollback is a
   `Drop` type (R4) or a `MustConsume` transaction (R5) whose abandon path
   is the rollback.
-- A defer cannot move an owner, capture a `Task` or `task.Scope`
+- A defer cannot move an owner (a host token is the exception, R5), capture a `Task` or `task.Scope`
   (`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md:137`, E303) or name an
   authority (SPEC.md:842).
 - A defer registered after a `try` that failed never runs: registration
@@ -268,6 +268,10 @@ destructor has no line. So:
   "the scope reports one error and drops the rest"
   (`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md:200-202`), not a
   deferred failure, because nothing is stored for later.
+- A **host token** (`File`, `DirCap`) has no plan and no `Drop` body, so an
+  error path would leak its handle. There E331 applies to `try` and
+  `return fail` too, and `defer fs.discard(move file)` discharges it: a defer
+  may consume a token, since the exit frees nothing of it afterwards.
 - A program that must attempt the fallible step even on an error path writes
   it: `catch` at the failing line, run the consuming call, re-raise.
 - Only the declaring module can destructure a `MustConsume` value (fields
@@ -451,10 +455,11 @@ by this branch; the owner adds the row.
 | Code | Meaning |
 | --- | --- |
 | E330 | invalid `Drop` impl: wrong signature, `try` or a context in the body, moving out of `self`, impl outside the type's module, or a type that cannot have one (R4.1-R4.5) |
-| E331 | a `MustConsume` value is destroyed implicitly on a normal exit, ignored, overwritten, or stored where it would be (R5, R7.5) |
+| E331 | a `MustConsume` value is destroyed implicitly on a normal exit, ignored, overwritten, or stored where it would be (R5, R7.5); for a host token also on an error path |
 | E332 | conditional or partial move of a value whose type has a `Drop` impl (R8.4, R8.5) |
 | E333 | `Drop.drop` called from source (R4.7) |
-| E334-E339 | unassigned |
+| E334 | `MustConsume` on a type that is neither an owner nor a host token |
+| E335-E339 | unassigned |
 | W330 | binding of a `Drop` type never used after its initialiser; destroyed at once (R1) |
 
 Existing codes keep their meaning: E150 for defer form (frontend.py:1372-1377),

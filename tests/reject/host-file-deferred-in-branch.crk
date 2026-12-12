@@ -1,0 +1,8 @@
+// expect: E331
+import "core:host" as core_host
+import "core:fs"
+fn end(file: core_host.File, early: bool) {
+    if early { defer fs.discard(move file) }
+    print(1)
+}
+fn main() {}
