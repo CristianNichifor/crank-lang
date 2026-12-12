@@ -30,8 +30,8 @@ error Failure {
     include map.Error,
     include texts.Error,
     include format.Error,
+    include core_host.Error,
     Usage = "usage: log_summary [FILE]",
-    NoArguments = "command line is not available",
 }
 
 type Service {
@@ -234,7 +234,7 @@ fn path_length(arguments: []u8) -> Failure!usize {
 
 fn run(host: mut core_host.Host) -> Failure!void {
     mut space = system_allocator()
-    let arguments = os.args(host, mut space) catch |_e| { return fail(Failure.NoArguments()) }
+    let arguments = try os.args(host, mut space)
     let length = try path_length(arguments)
     if length == 0 {
         let summary = try summarise(mut host.stdin)
