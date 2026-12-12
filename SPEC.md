@@ -1013,8 +1013,9 @@ The path is opened one name at a time, each relative to the directory before
 it, and no symbolic link is followed, not even one that stays inside: it fails
 with `path crosses a symbolic link`. Every directory on the way must be
 readable. Other failures are `directory open failed` (missing, not a
-directory, denied), `file open failed` (the same, or a directory) and
-`directory read failed`.
+directory, denied), `file open failed` (missing, denied, or not a regular
+file) and `directory read failed`. Only regular files open: a directory, FIFO,
+socket or device fails at once, so an entry in the tree cannot stall a reader.
 
 Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
 The interpreter makes the same calls. Both Wasm backends import `env.dir_open`

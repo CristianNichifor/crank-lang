@@ -6,15 +6,16 @@ import {openSync, readSync, writeSync, closeSync, fstatSync, lstatSync, readdirS
 // so one more name under it is the same race-free step; elsewhere core.dir is
 // unavailable rather than checked by path and raced.
 const openat = process.platform === 'linux' && existsSync('/proc/self/fd');
-const {O_RDONLY, O_DIRECTORY, O_NOFOLLOW} = constants;
+const {O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = constants;
 
 function openName(handle, name, directory) {
   const text = name.toString('latin1');
   if (text === '' || text === '.' || text === '..' || name.includes(0)) return -1;
   const path = Buffer.concat([Buffer.from(`/proc/self/fd/${handle}/`), name]);
   try {
-    const opened = openSync(path, O_RDONLY | O_NOFOLLOW | (directory ? O_DIRECTORY : 0));
-    if (directory || !fstatSync(opened).isDirectory()) return opened;
+    // Only a regular file opens; O_NONBLOCK keeps a FIFO from blocking before the check.
+    const opened = openSync(path, O_RDONLY | O_NOFOLLOW | (directory ? O_DIRECTORY : O_NONBLOCK));
+    if (directory || fstatSync(opened).isFile()) return opened;
     closeSync(opened);
     return -1;
   } catch {

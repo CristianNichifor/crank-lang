@@ -73,6 +73,9 @@ fn main(host: core_host.Host) -> !void {
 
     assert(open_file(root, view("missing")) == no_file())
     assert(open_file(root, view("sub")) == no_file())
+    // Only a regular file opens; a FIFO without a writer must not block.
+    assert(open_file(root, view("zpipe")) == no_file())
+    assert(open_dir(root, view("zpipe")) == no_directory())
     assert(open_dir(root, view("plain.txt")) == no_directory())
     assert(open_file(root, view("plain.txt/x")) == no_file())
     try dir.close(move sub)

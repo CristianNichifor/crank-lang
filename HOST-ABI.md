@@ -40,7 +40,9 @@ themselves; the low-level instance facade does not have manifest type informatio
 The `dir_*` imports exist only in modules that call `core.dir`. The guest sends
 paths `core.path` has parsed, but a host must not rely on that: it opens the
 names one at a time, each relative to the one before, follows no symbolic link
-and refuses an empty name, `.`, `..` and NUL. `file_read` and `file_close` take
+and refuses an empty name, `.`, `..` and NUL. As a file it opens only a regular
+file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
+the type. `file_read` and `file_close` take
 the handles `dir_open` returns.
 
 The `file_*` imports exist only in modules that call `core.fs`, each only when

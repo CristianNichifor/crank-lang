@@ -25,7 +25,7 @@ def open_beneath(root, path, directory):
         following = -1
         if name not in (b"", b".", b"..") and 0 not in name:
             try:
-                following = os.open(name, base | os.O_NOFOLLOW | (os.O_DIRECTORY if wants_directory else 0), dir_fd=current)
+                following = os.open(name, base | os.O_NOFOLLOW | (os.O_DIRECTORY if wants_directory else os.O_NONBLOCK), dir_fd=current)
             except OSError:
                 following = LINK if is_link(name, current) else -1
         if current != root:
@@ -33,7 +33,8 @@ def open_beneath(root, path, directory):
         if following < 0:
             return following
         current = following
-    if not directory and stat.S_ISDIR(os.fstat(current).st_mode):
+    # O_NONBLOCK above kept a FIFO from blocking before this check.
+    if not directory and not stat.S_ISREG(os.fstat(current).st_mode):
         os.close(current)
         return -1
     return current

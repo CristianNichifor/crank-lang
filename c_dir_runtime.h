@@ -1,6 +1,7 @@
 /* Directory handles, emitted only for programs that call core.dir. Every open
    walks the path one name at a time and follows no symbolic link, so the
-   result is beneath the directory it starts from (HOST-ABI.md). */
+   result is beneath the directory it starts from. Only a regular file opens as
+   a file; O_NONBLOCK keeps a FIFO from blocking before that check (HOST-ABI.md). */
 #define UNI_DIR_UNAVAILABLE (-2)
 #define UNI_DIR_LINK (-3)
 #ifdef __wasm__
@@ -31,9 +32,9 @@ static int uni_host_dir_open(int dir, const uni_u8 *path, uni_u32 length, int di
         name[count]=0;
         int last=start+count>=length, next=-1;
         if (count && !(name[0]=='.' && (count==1 || (count==2 && name[1]=='.')))) {
-            next=uni_dir_at(current,name,O_NOFOLLOW|(last && !directory ? 0 : O_DIRECTORY));
+            next=uni_dir_at(current,name,O_NOFOLLOW|(last && !directory ? O_NONBLOCK : O_DIRECTORY));
             if (next<0) next=!fstatat(current,name,&info,AT_SYMLINK_NOFOLLOW) && S_ISLNK(info.st_mode) ? UNI_DIR_LINK : -1;
-            else if (last && !directory && (fstat(next,&info) || S_ISDIR(info.st_mode))) { close(next); next=-1; }
+            else if (last && !directory && (fstat(next,&info) || !S_ISREG(info.st_mode))) { close(next); next=-1; }
         }
         if (current!=dir) close(current);
         if (next<0 || last) return next;

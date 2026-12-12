@@ -1,5 +1,6 @@
 """Directory capabilities: listing agreement and escape attempts on every backend."""
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,8 +18,21 @@ REJECTED = {'host-dir-forged': 'E141', 'host-dir-open-direct': 'E204', 'host-dir
             'host-dir-closed-twice': 'E160', 'path-forged': 'E401'}
 
 
+TIMEOUT = 60
+
+
 def crank(*arguments, cwd=None):
-    return subprocess.run([sys.executable, ROOT / 'crank', *arguments], cwd=cwd, capture_output=True, timeout=300)
+    """Run crank in its own process group, so a program that hangs on a FIFO
+    is stopped with it; otherwise it would hold the output pipes open."""
+    command = [sys.executable, ROOT / 'crank', *arguments]
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True) as process:
+        try:
+            out, err = process.communicate(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, out, err)
 
 
 def build_tree(folder):
