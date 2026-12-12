@@ -1,0 +1,6 @@
+// expect: E220
+import "project:lib"
+
+type Point { x: i32 }
+impl lib.Plain for Point {}
+fn main() {}

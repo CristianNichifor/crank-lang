@@ -1,0 +1,41 @@
+// A trait named through its module: in bounds, impl heads and supertraits.
+import "project:shown"
+import "core:parse"
+
+type Point { x: i32 }
+type Wrapper(comptime T: Type) { value: T }
+
+impl shown.Shown for Point { fn shown(self: ref Self) -> i32 { return self.x } }
+
+impl(comptime T: Type) shown.Shown for Wrapper(T) where T: shown.Shown {
+    fn shown(self: ref Self) -> i32 { return shown.Shown.shown(self.value) + 100 }
+}
+
+trait Ranked: shown.Shown { fn rank(self: ref Self) -> i32 }
+impl Ranked for Point { fn rank(self: ref Self) -> i32 { return 7 } }
+
+// The program may declare a trait of the same name.
+trait Shown { fn shown(self: ref Self) -> i32 }
+impl Shown for Point { fn shown(self: ref Self) -> i32 { return 1000 } }
+
+fn both(comptime T: Type, value: ref T) -> i32 where T: shown.Shown + Shown {
+    return shown.Shown.twice(value) + Shown.shown(value)
+}
+
+fn ranked(comptime T: Type, value: ref T) -> i32 where T: Ranked {
+    return Ranked.rank(value) + shown.Shown.shown(value)
+}
+
+fn read(comptime T: Type, text: []u8) -> parse.Error!T where T: parse.Parse {
+    return parse.value(T, text)
+}
+
+fn main() {
+    let point = Point { x: 3 }
+    let nested = Wrapper(Point) { value: Point { x: 5 } }
+    assert_eq(both(Point, point), 1006)
+    assert_eq(ranked(Point, point), 10)
+    assert_eq(shown.apply(Wrapper(Point), nested), 105)
+    assert_eq(shown.apply(i32, 4), 5)
+    print(both(Point, point) + ranked(Point, point) + (read(i32, view("42")) catch 0))
+}

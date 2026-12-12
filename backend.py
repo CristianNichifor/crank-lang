@@ -3109,7 +3109,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         from c_interop import run_foreign_header_probe
         run_foreign_header_probe(compiler, (output / "module.imports.h").read_text(), emitter.c_records,
                                  foreign_headers, output)
-    common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
+    common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
+            "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     if debug_dir is not None:
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]

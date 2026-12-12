@@ -587,7 +587,8 @@ E350-E359 is free.
 A gap in section 3 that an in-flight design covers takes its codes from
 that design's block above, not from this document. For the gaps no design
 covers (section 4) this document takes **E700-E719 and W700**, except
-E710 and E711, which function values use, and E713 and E714, which stored
+E710 and E711, which function values use, E712, unconditional self recursion
+(SPEC.md, Call depth), and E713 and E714, which stored
 views use (`feat/stored-views`). The trap handler takes E750-E751 and
 destructuring E752-E754 instead, outside every assigned block:
 

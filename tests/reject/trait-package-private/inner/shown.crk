@@ -1,0 +1,1 @@
+pub(package) trait Shown { fn shown(self: ref Self) -> i32 }

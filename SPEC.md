@@ -386,7 +386,12 @@ of that value with the declared type `T` (so `let x = BIG` has type `T`, and
 a use where another type is expected is E103), and an integer constant,
 local or imported, is usable as an array length. Constants and aliases are private to their module
 unless declared with `export`; an importer names them in a selective import
-like any other export. Errors: E705 initialiser or type
+or reads them through the module's namespace (`limits.MAX`, also as an array
+length: `[limits.MAX]u8`; `limits.Row` for an alias), like any other export.
+Both forms emit the same code. A name the module does not export is E204, an
+array length that names another kind of export is E705, and one that is no
+compile-time value (`[x.len]u8`) is E180. An initialiser uses constants of its
+own module only (E705). Errors: E705 initialiser or type
 not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
 E708 owning or capability type. A parameter, `let`, destructuring, `for` or
 match binding of the same name shadows a local or imported constant for the
@@ -470,7 +475,8 @@ fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
 (E103). The payload is one record with those fields in declaration order: the
 layout, the emitted code and printing are those of `Rect(Rect)` over a separate
 `type Rect { w: i32, h: i32 }`, but that record has no name in source, so the
-variant is the only way to build it. Fields cannot be `private` (E206) or views
+variant is the only way to build it; a diagnostic calls its type `Shape.Rect`,
+or `Slot(i32).Full` for a generic enum. Fields cannot be `private` (E206) or views
 (E713), and a variant without fields is declared without braces (E190).
 
 A match arm names the fields: `Shape.Rect { w, h: height } { ... }` binds `w`
@@ -1356,7 +1362,8 @@ the `[collections]` table of `crank.toml`; an invalid table is E296. Enum
 variants, match arms, record literals and type operands are qualified the same
 way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
 `pub(package)` are accepted as synonyms of `export` and `export(core)`;
-`pub(package)` limits importers to the declaring file's directory. A selective
+`pub(package)` limits importers to the declaring file's directory, for a
+constant, type alias or trait too (E204). A selective
 import of a bundled `core.*` module is deprecated (warning E806, shown with
 `--deprecations`). See [collections](docs/COLLECTIONS.md) for the design,
 the migration from selective imports and the slices not yet implemented.
@@ -1457,6 +1464,11 @@ module is told apart only in the second case. A program with C imports, a releas
 worker thread still end with the plain segmentation fault. A program that recurses deeper than 1000 calls is therefore
 not portable across backends.
 
+A function that calls itself on every path is E712 at the function, on every
+backend, since no call of it can return. The rule is per specialised function and
+follows no mutual recursion. It holds only when no path can end first: a `return`,
+an error propagated by `try`, an `assert`, a conditional operand, a loop body that
+may not run and an endless loop without the call all keep the function legal.
 
 ### Tests
 
@@ -2167,10 +2179,12 @@ direct calls.
 
 Traits are module symbols: `export trait` makes one importable, and a trait is
 identified by its declaration, not its spelling, so two modules may each declare
-a trait of the same name. An impl names a trait its module declares or imports
-(E220 otherwise) and is checked against that trait's resolved signature. A
-method is callable where its trait is in scope: declared or imported by the
-calling module. Impls themselves are global and are never imported.
+a trait of the same name. An impl, a bound or a supertrait names a trait that its
+module declares or selects, or one through its module's namespace:
+`where T: parse.Parse`, `impl shapes.Area for Square` (E220 for an unknown
+trait, E204 for one that is not exported). An impl is checked against that
+trait's resolved signature. A method is callable where its trait is in scope:
+declared, imported or named through its namespace by the calling module. Impls themselves are global and are never imported.
 
 Coherence: a program has at most one impl per `(trait, type)`, both resolved to
 their declarations (E226). Orphan rule: an impl lives in the module that

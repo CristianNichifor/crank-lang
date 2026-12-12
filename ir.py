@@ -5,6 +5,7 @@ arguments disappear, and every value has a concrete type. C emission subsequentl
 materializes expression temporaries to enforce left-to-right evaluation.
 """
 from dataclasses import dataclass, field
+from contextlib import contextmanager
 import copy
 import math
 import affine
@@ -139,6 +140,8 @@ class Lowerer:
         self.specialization_sites = {}
         self.active_instantiation = None
         self._active_source_function = None
+        # Functions that call themselves, the only ones E712 examines.
+        self._self_recursive = set()
         self._reuse_target_is_leaf = {}
 
     @property
@@ -391,6 +394,8 @@ class Lowerer:
                 args = [a for a, param in zip(args, params) if not param.comptime]
             n.children = [Node("name", n.token, name), *args]
             n.attrs["callee"] = name
+            if self._active_source_function is not None and name == self._active_source_function.value:
+                self._self_recursive.add(name)
             for i, a in enumerate(args):
                 if i == TYPE_OPERAND_POSITIONS.get(name):
                     element = self.subst(a.attrs.pop("comptime_type", Ty(a.value)), mapping)
@@ -444,6 +449,7 @@ class Lowerer:
             while self.pending:
                 fn, mapping, source_replayed = self.pending.popleft()
                 if source_replayed:
+                    self._self_recursive.add(fn.value)  # its calls were not visited
                     continue
                 self.active_instantiation = self.specialization_sites.get(fn.value)
                 self._active_source_function = fn
@@ -457,6 +463,7 @@ class Lowerer:
                     reused = self._function_reuse.replay(fn, self)
                     if reused is not None:
                         self.ir.functions[fn.value] = reused
+                        self._self_recursive.add(fn.value)
                         continue
                 self.node(fn, mapping)
                 if cacheable:
@@ -482,6 +489,11 @@ class Lowerer:
             raise Fault(d.code, d.message, d.token, d.hint)
         for ty, node in self.data.checked_arguments:
             checked.valid_type(ty, node)
+        endless = None
+        if self._self_recursive:
+            # Read from the matches as written; reported after the ownership and origin errors.
+            from self_recursion import endless_recursion
+            endless = endless_recursion(fn for name, fn in self.ir.functions.items() if name in self._self_recursive)
         from enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
         from ownership import check_ownership, owns
@@ -517,6 +529,7 @@ class Lowerer:
             insert_last_use_drops(self.ir)
         with phase("cleanup verification"):
             verify_arena_cleanup(self.ir)
+        if endless is not None: raise endless
         if self.ir.native_providers:
             from native_callback_effects import analyze_native_callback_effects
             analyze_native_callback_effects(self.ir)
@@ -540,16 +553,27 @@ def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
         raise RuntimeError("Checker was already consumed by owned lowering")
     checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     from compiler_profile import phase
-    with phase("lower"):
+    with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse, _owned_entry=True).lower()
+
+
+@contextmanager
+def _readable_faults(checker):
+    """Spell generated type names in an error of lowering as the source does."""
+    try: yield
+    except Fault as fault:
+        diagnostic, readable = fault.diagnostic, checker.data.readable
+        diagnostic.message, diagnostic.hint = readable(diagnostic.message), readable(diagnostic.hint)
+        fault.args = (diagnostic.message,)
+        raise
 
 
 def lower(checker, *, stable_bindings=False, _function_reuse=None):
     from compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
-    with phase("lower"):
+    with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse).lower()
 
