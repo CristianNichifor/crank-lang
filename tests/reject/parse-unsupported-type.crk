@@ -1,0 +1,6 @@
+// expect: E223
+import "core:parse"
+fn main() {
+    let text = parse.value(str, view("a")) catch "b"
+    print(text)
+}
