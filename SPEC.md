@@ -2263,6 +2263,9 @@ method is a generic function over the impl parameters, specialised per use like
 any other, and an unused impl or bounded function emits no code. A type
 implements the trait only when the impl's own bounds hold for its arguments.
 
+A receiver of type `ref T`, such as the parameter of a closure, calls the method
+of `T`.
+
 Dispatch is static. Each impl method is an ordinary function named
 `Trait__Type__method`, and every trait call is rewritten to a direct call to
 it before IR emission (bounded calls when the generic function is specialised),
