@@ -441,6 +441,7 @@ class ArenaProvenance:
             return self.observe(Value(project(base.pv, ELEMENT))) if owns(ty, self.ir.records) else Value()
         if kind in {'enum_take', 'enum_borrow'}:
             value = self.expr(node.children[0])
+            if node.attrs['tag'] == 'value': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
             return self.observe(Value(project(value.pv, ('variant', node.attrs['tag'])), self.address(node) if kind == 'enum_borrow' else frozenset()))
         if kind == 'slice':
             base_value = self.expr(node.children[0])
@@ -612,7 +613,7 @@ class ArenaProvenance:
             return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
         if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
         known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
-                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_file_open', 'host_file_read', 'host_file_write', 'host_file_close', 'host_stdin_read', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
+                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_file_open', 'host_file_read', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
         return Value()

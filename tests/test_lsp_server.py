@@ -328,6 +328,18 @@ class InProcessTests(unittest.TestCase):
                                       (8, lines[8].index("Size"))])
 
 
+    def test_a_caught_error_resolves_to_its_catch(self):
+        text = ("error E { A }\nfn f() -> E!i32 { return fail(E.A()) }\nfn g(e: E) -> i32 { return 1 }\n"
+                "fn main() -> i32 {\n    let x = f() catch |bad| g(bad)\n"
+                "    let y = f() catch |bad| { return g(bad) }\n    return x + y\n}\n")
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            for line in (4, 5):
+                row = text.split("\n")[line]
+                found = server.definition({"textDocument": {"uri": uri}, "position": {
+                    "line": line, "character": row.rindex("bad")}})
+                self.assertEqual(found[0]["range"]["start"], {"line": line, "character": row.index("bad")})
+
     def test_inlay_hints_show_only_inferred_binding_types(self):
         text = "fn main() -> void {\n    let total = 1 + 2\n    let named: i32 = 3\n    print(total + named)\n}\n"
         with tempfile.TemporaryDirectory() as directory:

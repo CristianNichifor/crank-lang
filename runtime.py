@@ -5,6 +5,8 @@ import copy
 from itertools import islice
 import math
 import struct
+import sys
+import threading
 from frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -247,6 +249,15 @@ class LoopExit(Exception):
 class Break(LoopExit): pass
 class Continue(LoopExit): pass
 
+# Call depth every backend reaches on ordinary functions: a debug Clang Wasm
+# module, the shallowest, has a 64 KiB stack.
+CALL_DEPTH = 1000
+# Calls deeper than this continue on a thread with room for CALL_DEPTH.
+SHALLOW_CALLS = 32
+DEEP_STACK_BYTES = 256 * 1024 * 1024
+DEEP_PYTHON_FRAMES = 200_000
+
+
 class Interpreter:
     def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None,
                  native_evidence=None, memory_limit=None):
@@ -269,6 +280,7 @@ class Interpreter:
         self.steps = 0
         self.limit = limit
         self.depth = 0
+        self.on_deep_stack = False
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
@@ -722,6 +734,14 @@ class Interpreter:
             return EnumValue(n.attrs["tag"],payload)
         if k in {"enum_is","enum_take"}:
             source = self.expr(n.children[0])
+            if type(source) is Result:
+                # A result held by catch |e| (error_handlers).
+                if k == "enum_is": return source.error is not None
+                if n.attrs["tag"] == "error": return copy.deepcopy(source.error)
+                if owns(n.children[0].attrs["resolved"], self.checker.records):
+                    self.ref(n.children[0]).set(None); self.mark_bound(source, False)
+                    return source.value
+                return copy.deepcopy(source.value)
             if k == "enum_is": return source.tag == n.attrs["tag"]
             if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
             value = copy.deepcopy(source.value)
@@ -1212,6 +1232,19 @@ class Interpreter:
             except OSError: return Result(error="input read failed")
             for index, byte in enumerate(raw): into[index] = byte
             return Result(len(raw))
+        if name in {"host_dir_open", "host_dir_open_file"}:
+            import os_dirs
+            directory = name == "host_dir_open"
+            handle = os_dirs.open_beneath(self.expr(args[0]), bytes(self.expr(args[1])), directory)
+            if handle >= 0: return Result(handle)
+            return Result(error=os_dirs.OPEN_ERRORS.get(handle) or ("directory open failed" if directory else "file open failed"))
+        if name == "host_dir_list":
+            import os_dirs
+            handle = self.expr(args[0]); into = self.expr(args[1].children[0])
+            try: raw = os_dirs.listing(handle)
+            except OSError: return Result(error="directory read failed")
+            for index in range(min(len(raw), len(into))): into[index] = raw[index]
+            return Result(len(raw))
         if name == "host_stdin_read":
             into = self.expr(args[0].children[0])
             if self.input_reader is None: return Result(error="input read failed")
@@ -1611,11 +1644,41 @@ class Interpreter:
     def call_count_sums(self, fn):
         if fn.kind != "fn": return frozenset()
         return call_count_additions(fn, self.checker.functions, self.checker.call_parts, self.resolve)
+    def invoke_on_deep_stack(self, fn, bindings, mapping):
+        """Run one call, and all it calls, on a thread whose stack fits CALL_DEPTH.
+
+        The main thread's stack and Python's frame limit are sized for shallow
+        programs; those never reach this and stay on the caller's thread."""
+        outcome = []
+        def body():
+            try: outcome.append((self.invoke(fn, bindings, mapping), None))
+            except RecursionError:
+                outcome.append((None, Fault("R011", "Call stack exhausted", fn.token)))
+            except BaseException as error: outcome.append((None, error))
+        frames, stack = sys.getrecursionlimit(), threading.stack_size()
+        sys.setrecursionlimit(max(frames, DEEP_PYTHON_FRAMES))
+        self.on_deep_stack = True
+        try:
+            threading.stack_size(DEEP_STACK_BYTES)
+            worker = threading.Thread(target=body, name="crank-deep-calls", daemon=True)
+            try: worker.start()
+            finally: threading.stack_size(stack)
+            worker.join()
+        except BaseException:
+            self.limit = -1  # an interrupted caller also stops the worker at its next step
+            raise
+        finally:
+            self.on_deep_stack = False
+            sys.setrecursionlimit(frames)
+        result, error = outcome[0]
+        if error is not None: raise error
+        return result
     def invoke(self, fn, bindings=None, mapping=None):
+        if self.depth == SHALLOW_CALLS and not self.on_deep_stack:
+            return self.invoke_on_deep_stack(fn, bindings, mapping)
+        if self.depth == CALL_DEPTH:
+            raise Fault("R011", f"Call depth exceeded ({CALL_DEPTH})", fn.token)
         self.depth += 1
-        if self.depth > 100:
-            self.depth -= 1
-            raise Fault("R001", "Maximum call depth exceeded (100)", fn.token)
         self.return_scopes.append(self.resource_scopes[-1] if self.resource_scopes else None)
         self.return_types.append(fn.attrs.get("return", VOID))
         old_scopes = self.scopes

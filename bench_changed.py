@@ -79,7 +79,7 @@ FORMAT = 'unified.bench-changed.v1'
 # Compiler stages shared by every backend. A change here can move any compile
 # phase, so it selects the compile suite and the IR-identity checks.
 FRONTEND = ('frontend.py', 'modules.py', 'ir.py', 'ir_verify.py', 'ownership.py', 'liveness*.py',
-            'origins.py', 'affine.py', 'arena_provenance.py', 'enum_lowering.py', 'generic_*.py',
+            'origins.py', 'affine.py', 'arena_provenance.py', 'enum_lowering.py', 'error_handlers.py', 'generic_*.py',
             'function_effects.py', 'allocator_effects.py', 'native_callback_effects.py',
             'key_policies.py', 'checked_dependencies.py', 'compiler_data.py', 'immutable_ir.py',
             'compiler_profile.py', 'crank.py', 'crank')

@@ -293,6 +293,11 @@ class Origins:
             if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or (fallible_view(left_type) and node.attrs["resolved"].name == "slice")):
                 return left | right
             return set()
+        if kind == "enum_take" and node.attrs["tag"] == "value":
+            # The payload of a held result keeps the roots the result was bound with.
+            roots = self.expression(node.children[0], borrowed, exclusive)
+            ty = node.attrs["resolved"]
+            return roots if ty.name == "slice" or borrowed_type(ty) or self.view_record(ty) else {TEMPORARY} if ty.name in {"array", "buffer"} else set()
         for child in expression_children(node):
             self.expression(child, borrowed, exclusive)
         if kind == "cast" and node.attrs.get("raw_slice"):
@@ -353,7 +358,7 @@ class Origins:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
-                inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "host_file_open", "host_file_write"}
+                inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "host_file_open", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
                     place = self.node_path(actual) if self.field_argument(actual) else None

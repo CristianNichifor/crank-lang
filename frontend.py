@@ -289,7 +289,8 @@ ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_file"}
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
-HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read"})
+HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
+                                  "host_dir_open", "host_dir_open_file", "host_dir_list"})
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -329,7 +330,7 @@ TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
 NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
 NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
-RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
+RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
@@ -674,6 +675,8 @@ def lex(source, *, symbols=None, file="", _view=None):
 # Set by the first parsed task_scope or spawn, so a program without them
 # never loads task_forms.
 _TASK_FORMS_PARSED = [False]
+# Set once any source names error_message or error_name (error_handlers).
+_ERROR_TEXT_PARSED = [False]
 
 _MODULE_CONSTANT_KINDS = frozenset({"const", "type_alias"})
 _CONSTANT_OWNING_NAMES = frozenset({"buffer", "ByteBuf", "Slab", "IO"}) | ALLOCATOR_TYPES
@@ -967,6 +970,9 @@ class Parser:
         self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
                                               _view=(self.tokens, self.token_symbols))
         self.pos = 0
+        # Binding catches of the statement being parsed, until error_handlers places them.
+        self.caught = []
+        if "error_message" in source or "error_name" in source: _ERROR_TEXT_PARSED[0] = True
         self.internal_name = None if internal else internal_name_token(source, self.tokens)
     @property
     def t(self): return self.tokens[self.pos]
@@ -1069,7 +1075,11 @@ class Parser:
             start = self.pos
             try:
                 nodes.append(self.decl())
+                if self.caught:
+                    from error_handlers import misplaced
+                    raise misplaced(self.caught[0])
             except Fault as e:
+                self.caught.clear()
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
@@ -1254,8 +1264,16 @@ class Parser:
         stmts = []
         while self.t.kind != "eof" and self.t.text != "}":
             start = self.pos
-            try: stmts.append(self.stmt())
+            outer_caught = len(self.caught)
+            try:
+                statement = self.stmt()
+                if len(self.caught) > outer_caught:
+                    from error_handlers import place_handlers
+                    stmts.extend(place_handlers(statement, self.caught[outer_caught:]))
+                    del self.caught[outer_caught:]
+                stmts.append(statement)
             except Fault as e:
+                del self.caught[outer_caught:]
                 self.diagnostics.append(e.diagnostic)
                 stmts.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
@@ -1610,6 +1628,9 @@ class Parser:
             p = self.PRECEDENCE.get(text, -1)
             if p < minimum: break
             self.take()
+            if text == "catch" and self.t.text == "|":
+                from error_handlers import parse_handler
+                n = parse_handler(self, t, n, record); continue
             n = Node("binary", t, text, [n, self.expr(p + 1, record)])
         return n
 
@@ -1676,6 +1697,10 @@ class Checker:
         self.previous_statement = None
         self.current = None
         self.instances = set()
+        # Names catch |e| bound in the current function, for E314 after the
+        # handler; held catch results whose operand did not check.
+        self.handler_names = set()
+        self.failed_catches = set()
         self.active_iteration = {}
         self.frozen_iteration = frozenset()
         self._disjoint_iteration_names = set()
@@ -1748,11 +1773,14 @@ class Checker:
         if n.kind == "name":
             binding = self.lookup(n.value, n)
             return binding.view_sources if binding.view_sources else frozenset({n.value})
+        if n.kind == "enum_take": return self.view_sources(n.children[0])
         return frozenset()
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
-        names = [k for s in self.scopes for k in s]
+        if name in self.handler_names:
+            self.fail("E314", f"{name!r} is bound only inside its catch handler", node, "Use the error in the handler, or copy what the rest needs into a variable there.")
+        names = [k for s in self.scopes for k in s if not k.startswith("@")]
         import difflib  # only a failed lookup needs suggestions
         suggestion = difflib.get_close_matches(name, names, n=1)
         self.fail("E101", f"Unknown name {name!r}", node, f"Did you mean {suggestion[0]!r}?" if suggestion else "Declare the name before using it.")
@@ -2267,6 +2295,9 @@ class Checker:
             if _TASK_FORMS_PARSED[0]:
                 from task_forms import rewrite
                 rewrite(self.program)
+            if _ERROR_TEXT_PARSED[0]:
+                from error_handlers import add_text_functions
+                add_text_functions(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
         except Fault as error:
@@ -2397,6 +2428,7 @@ class Checker:
         # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
+                self.handler_names = set(); self.failed_catches = set()
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.loop_labels = []; self.unsafe_depth = 0
                 self.previous_statement = None
                 self.active_iteration = {}; self.frozen_iteration = frozenset()
@@ -2505,6 +2537,11 @@ class Checker:
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: closures.report(self, e.diagnostic)
         closures.drop_templates(self)
+        if _ERROR_TEXT_PARSED[0]:
+            # A program with an error enum never skips a source body check, so
+            # every call names its text function by now.
+            from error_handlers import drop_unused_text
+            drop_unused_text(self)
         # Its calls now name the concrete copies, so the unchecked template goes.
         for n in [n for n in self.program.children if n.attrs.get("instance_checked")]:
             self.program.children.remove(n)
@@ -2591,8 +2628,16 @@ class Checker:
                 n = body[index]
                 self.previous_statement = body[index - 1] if index else inherited
                 if iteration_root is not None and n is body[2]: self.frozen_iteration = old | {iteration_root}
+                if n.attrs.get("catch_follow") in self.failed_catches:
+                    # Its catch operand was already reported.
+                    if n.attrs.get("catch_held"): self.failed_catches.add(n.value)
+                    index += 1; continue
                 try: self.stmt(n)
                 except Fault as e:
+                    if "catch_follow" in n.attrs and n.value is not None and str(n.value).startswith("@"):
+                        self.failed_catches.update((n.attrs["catch_follow"], n.value))
+                    elif n.attrs.get("catch_handler") and e.diagnostic.code == "E151":
+                        self.failed_catches.add(n.attrs["catch_handler"])
                     # A statement a task form generated after a spawn fails only when that spawn did.
                     if not (n.attrs.get("task_follow_up") and self.diagnostics):
                         import closures
@@ -2803,7 +2848,9 @@ class Checker:
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             sources = self.view_sources(init) if self.view_record(want) else frozenset()
             bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
-            if self.index_sink is not None: self.index_declaration(n.value, bound, n)
+            if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])
+            if self.index_sink is not None and not n.attrs.get("catch_held"):
+                self.index_declaration(n.attrs.get("caught", n.value), bound, n)
             if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
@@ -2892,6 +2939,11 @@ class Checker:
             else:
                 self.block(n.attrs["body"], n.attrs.get("iteration_root"))
                 self.block(n.attrs["else"])
+                if n.attrs.get("catch_handler"):
+                    from error_handlers import diverges
+                    if not diverges(n.attrs["body"]):
+                        self.fail("E314", "A catch handler block must not fall through", n,
+                                  "End every path with return, break or continue, or give a fallback value: catch |e| value.")
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
@@ -3024,6 +3076,9 @@ class Checker:
             return source.elem
         if k == "static_table":
             return n.attrs["static_table"].ty
+        if k == "enum_is" or k == "enum_take":
+            from error_handlers import check_access
+            return check_access(self, n)
         if k == "literal":
             if "constant_type" in n.attrs:
                 n.attrs["resolved"] = n.attrs["constant_type"]; return n.attrs["constant_type"]
@@ -3045,7 +3100,9 @@ class Checker:
                 return self.function_value(n)
             binding = self.lookup(n.value, n)
             if self.index_sink is not None:
-                self.index_sink.reference(n.token, n.value, binding.site, binding.ty)
+                # A fallback names its caught error by a hidden binding; report the spelling.
+                name = n.value if not n.value.startswith("@caught_") else n.token.text
+                if not name.startswith("@"): self.index_sink.reference(n.token, name, binding.site, binding.ty)
             if binding.borrowed_alias:
                 n.attrs["borrowed_projection"] = True
                 if binding.alias_mutable: n.attrs["alias_mut"] = True
@@ -3646,6 +3703,9 @@ class Checker:
         if name in self.place_functions:
             self.fail("E395", f"{name} returns a mutable alias; bind it with let x = mut {name}(...)", n)
         n.attrs["callee"] = name
+        if name == "error_message" or name == "error_name":
+            from error_handlers import check_text_call
+            return check_text_call(self, n, name, args)
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
         if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)
@@ -4166,6 +4226,9 @@ class Checker:
             return Ty("error", Ty("i32"))
         self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
         if name == "host_file_close": return Ty("error", VOID)
+        if name in {"host_dir_open", "host_dir_open_file"}:
+            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
+            return Ty("error", Ty("i32"))
         if name == "host_file_write":
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
             return Ty("error", VOID)
