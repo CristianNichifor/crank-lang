@@ -502,6 +502,29 @@ def enum_path(node):
     return node.kind == "name" and node.value[:1].isupper()
 
 
+def construct_unit(node, is_enum):
+    """Turn Enum.Variant, a member of a name that is_enum accepts, into the constructor call Enum.Variant()."""
+    head = node.children[0]
+    if head.kind == "call": head = head.children[0]
+    if head.kind != "name" or not is_enum(head.value): return
+    node.children = [Node("member", node.token, node.value, node.children)]
+    node.kind, node.value, node.attrs = "call", None, {}
+
+
+def construct_units(program):
+    """Apply construct_unit to a program that is checked without the module loader."""
+    enums = {n.value for n in program.children if n.kind == "enum"}
+    pending = [(program, False)] if enums else []
+    while pending:
+        node, callee = pending.pop()
+        if node.kind == "member" and not callee: construct_unit(node, enums.__contains__)
+        pending.extend((child, node.kind == "call" and i == 0) for i, child in enumerate(node.children))
+        for value in node.attrs.values():
+            if isinstance(value, dict): value = list(value.values())
+            elif isinstance(value, Node): value = [value]
+            if isinstance(value, list): pending.extend((item, False) for item in value if isinstance(item, Node))
+
+
 def type_operand(node, qualified=False):
     """Read an explicit named type operand from call-shaped syntax.
 
@@ -3812,7 +3835,12 @@ class Checker:
                 if variant is None: self.fail("E190", f"Unknown variant {owner}.{callee.value}",n)
                 tag,v = variant; payload = v.attrs["type"]; args = n.children[1:]
                 if self.index_sink is not None: self.index_sink.reference(callee.token, callee.value, v, owner_type)
-                if len(args) != (0 if payload == VOID else 1): self.fail("E190", "Variant constructor has the wrong payload arity",n)
+                if len(args) != (0 if payload == VOID else 1):
+                    written = f"{self.type_display(owner_type)}.{callee.value}"
+                    if payload == VOID: self.fail("E190", f"{written} has no payload", n, f"Write {written}.")
+                    if args: self.fail("E190", f"{written} takes one payload, found {len(args)} values", n)
+                    if "named_fields" in v.attrs: self.fail("E190", f"{written} needs its fields", n, f"Write {written} {{ {v.attrs['named_fields']} }}.")
+                    self.fail("E190", f"{written} needs a payload of type {self.type_display(payload)}", n, f"Write {written}(value).")
                 if args and ("named_fields" in v.attrs) != args[0].attrs.get("variant_payload", False):
                     self.fail("E190", f"{callee.value} has named fields; construct it with {callee.value} {{ field: value }}"
                               if "named_fields" in v.attrs else f"{callee.value} has no named fields; construct it with {callee.value}(value)", n)
@@ -4596,6 +4624,7 @@ def compile_source(source):
         except RecursionError:
             return program, parser, Checker(program), [Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t)]
         return program, parser, checker, diagnostics
+    construct_units(program)
     checker = Checker(program)
     for node in program.children:
         if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))

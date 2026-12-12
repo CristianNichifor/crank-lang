@@ -33,7 +33,7 @@ _BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.crk").resolve()
 from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
 from affine import Affine
-from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
+from frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # Names every non-core module sees without an import (core.host).
@@ -743,8 +743,10 @@ class ModuleLoader:
         # Parameters of function type are called by name; they are locals, not
         # module functions, so the strict unknown-function check skips them.
         callables = set()
-        def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False):
+        def is_enum(name): return mapping.get(name, name) in self.enums
+        def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False, _callee=False):
             nonlocal certifying, has_calls, callables
+            if n.kind == "member" and not _callee: construct_unit(n, is_enum)
             if n.kind == "fn":
                 callables = {param.value for param in n.attrs["params"] if param.attrs["type"].name == "fn"}
             if n.attrs.get("type_params"):
@@ -822,12 +824,13 @@ class ModuleLoader:
                 has_calls = True
                 # A direct callee is resolved as a function name, not a local
                 # expression. Rewrite it normally without the lexical test.
-                rewrite(n.children[0], parameters, strict, _call_head=True)
+                rewrite(n.children[0], parameters, strict, _call_head=True, _callee=True)
                 for c in n.children[1:]: rewrite(c, parameters, strict)
             else:
                 if certifying and not _call_head and not certify_node(n):
                     certifying = False
-                for c in n.children: rewrite(c, parameters, strict)
+                callee = n.children[0] if n.kind == "call" else None
+                for c in n.children: rewrite(c, parameters, strict, _callee=c is callee)
             for key in ("params", "type_params", "body", "else", "arms"):
                 for c in n.attrs.get(key,[]): rewrite(c, parameters, strict)
             for c in n.attrs.get("fields",{}).values(): rewrite(c, parameters, strict)
