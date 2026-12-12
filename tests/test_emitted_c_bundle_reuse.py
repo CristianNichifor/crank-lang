@@ -12,6 +12,27 @@ sys.path.insert(0, str(ROOT))
 FIXTURE = ROOT / "tests" / "fixtures" / "session_aggregates"
 
 
+MOVED_ROOT = '''
+from pathlib import Path
+from crank_lang.backends.c.emitted_c import CEmissionSession
+
+root = Path(__file__).parent
+for name, value in (('one', 1), ('two', 2)):
+    (root / name).mkdir()
+    (root / name / 'lib.crk').write_text(f'pub fn value() -> i32 {{ return {value} }}')
+config, entry = root / 'crank.toml', root / 'main.crk'
+entry.write_text('import "lib:lib"\\nfn main() { print(lib.value()) }')
+session = CEmissionSession()
+seen = []
+for name in ('one', 'two', 'two'):
+    config.write_text(f'[collections]\\nlib = "{name}"\\n')
+    emission = session.emit(entry)
+    seen.append((emission.bundle_reused, emission.source))
+assert [reused for reused, _ in seen] == [False, False, True], seen
+assert seen[0][1] != seen[1][1]
+'''
+
+
 def bootstrap(script, timeout=300):
     return subprocess.run(
         [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
@@ -306,6 +327,13 @@ class BundleReuseTests(unittest.TestCase):
                            lambda *a: retouched(real_fstat(*a))) == 1
             session.close()
         ''')
+
+    def test_a_moved_collection_root_is_a_miss(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / 'client.py'
+            script.write_text(MOVED_ROOT)
+            done = bootstrap(script)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_backend_data_covers_every_header_the_backend_reads(self):
         import re

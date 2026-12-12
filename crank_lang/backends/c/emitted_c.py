@@ -101,7 +101,7 @@ def _inputs_unchanged(manifest, backend_data):
     caller checks the compiler identity afterwards.
     """
     from crank_lang.frontend.frontend import Fault
-    from crank_lang.incremental.semantic_dependencies import _permissions_identity
+    from crank_lang.incremental.semantic_dependencies import _collection_table, _permissions_identity
     try:
         for probe in manifest.resolution_probes:
             if Path(probe.path).is_file() != probe.is_file:
@@ -119,6 +119,8 @@ def _inputs_unchanged(manifest, backend_data):
         for edge in manifest.imports:
             if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
                 return False
+        if manifest.collections and _collection_table(manifest.entry_path) != manifest.collections:
+            return False
         if _permissions_identity(manifest.resolved_entry) != manifest.permissions:
             return False
         if _backend_data() != backend_data:
