@@ -273,6 +273,13 @@ def _numeric_literal(node):
     return node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES
 
 
+_BYTE_VIEW = Ty("slice", Ty("u8"))
+
+
+def _string_literal(node):
+    return node.kind == "literal" and type(node.value) is str
+
+
 def _integer_range(name):
     bits = 64 if name == "usize" else int(name[1:])
     low = -(1 << (bits - 1)) if name.startswith("i") else 0
@@ -2357,6 +2364,11 @@ class Checker:
             for child in node.children: resolve(child)
         resolve(n)
         return want
+    def literal_view(self, node):
+        """Rewrite a string literal to view("..."), where a []u8 is expected."""
+        node.children = [Node("name", node.token, "view"), Node("literal", node.token, node.value)]
+        node.kind, node.value = "call", None
+        return self.expr(node)
     def expect_type(self, want, got, node):
         if want.name in RAW_POINTER_TYPES or want.name == "CFn":
             from c_interop import nullability_violation, pointer_converts
@@ -2373,6 +2385,9 @@ class Checker:
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
+        if got == STRING and want == _BYTE_VIEW and _string_literal(node):
+            self.literal_view(node)
+            return
         if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and want.size is None and "constant_type" not in node.children[0].attrs:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
@@ -2395,6 +2410,7 @@ class Checker:
                     self.fail("E400", f"Expected {self.type_name(want)}, found {self.type_name(got)}", node, distinct_hint)
             hint = ("Use try or catch to handle this error union." if got.name == "error"
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
+                    else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want == _BYTE_VIEW
                     else "Use an explicit 'as' conversion if appropriate.")
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
@@ -2869,9 +2885,14 @@ class Checker:
             f = next((f for f in self.records[self.caps[-1]].children if f.value == path.value), None)
             if not f or not f.attrs["mutable"]: self.fail("E110", f"Context field {path.value} is immutable", n)
             return
-        if root is None: self.fail("E110", "Mutable access requires a variable, field, or element", n)
+        if root is None:
+            self.fail("E110", "Mutable access requires a variable, field, or element", n,
+                      "The bytes of a string literal are read-only; copy them into an array or a buffer first." if _string_literal(n) else "")
         b = self.lookup(root, n)
-        if not b.mutable: self.fail("E110", f"Cannot mutate immutable binding {root!r}", n, f"Declare '{root}' with mut instead of let.")
+        if not b.mutable:
+            self.fail("E110", f"Cannot mutate immutable binding {root!r}", n,
+                      "It is a read-only view; change the storage it borrows, or a copy of it." if b.ty.name == "slice"
+                      else f"Declare '{root}' with mut instead of let.")
     def check_alias_bind(self, n, init):
         # let a = mut PLACE: a lexically scoped exclusive alias of a stable place.
         if n.attrs["mutable"] or (n.attrs["type"] is not None and not n.attrs.get("alias_mutable")):
@@ -3462,6 +3483,10 @@ class Checker:
             if n.value in {"==", "!="} and any(
                     self.contains_owning_buffer(ty, include_bytebuf=True) for ty in (at, bt)):
                 self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
+            if n.value in {"==", "!="}:
+                def holds_bytes(ty): return ty.name in {"array", "slice", "buffer"} and ty.elem == _BYTE_VIEW.elem
+                if at == STRING and holds_bytes(bt) and _string_literal(a): at = self.literal_view(a)
+                elif bt == STRING and holds_bytes(at) and _string_literal(b): bt = self.literal_view(b)
             if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
                 self.expect_type(at.elem, bt.elem, b)
                 return BOOL
@@ -4317,9 +4342,10 @@ class Checker:
             pending = generic and self.mentions_unbound(p.attrs["type"], unbound)
             want = p.attrs["type"] if pending else self.substitute(p.attrs["type"], mapping)
             readonly = p.attrs.get("readonly", False)
-            if pending and _numeric_literal(actual):
+            untyped = _numeric_literal(actual) or p.attrs["type"].name == "slice" and _string_literal(actual)
+            if pending and untyped:
                 self.fail("E360", f"Comptime parameter {min(self.unbound_in(want, unbound))} of {self.function_display(name)} is not determined by the call's arguments", arg,
-                          "A numeric literal has no type of its own; write the comptime arguments.")
+                          "A literal has no type of its own here; write the comptime arguments.")
             if readonly:
                 got = self.read_through(actual, self.expr(actual, projection_base=True), owning=True)
                 if not pending and self.owns_value(want): self.borrow_place(actual)
@@ -4336,7 +4362,7 @@ class Checker:
                 finally: self.pointer_operand -= 1
             else:
                 got = self.typed_constant(actual, want) or self.expr(actual, readonly_slice=want.name == "slice")
-            if generic and not _numeric_literal(actual):
+            if generic and not untyped:
                 self.infer_comptime(p.attrs["type"], got, mapping, unbound, sources, (p.value, got), name, arg, fn)
             if pending:
                 missing = self.unbound_in(want, unbound)
@@ -4427,11 +4453,13 @@ class Checker:
         """Runtime (parameter, argument) pairs for a call that omits its whole comptime block.
 
         Numeric literals bind nothing (G1.4), so they are checked after the arguments that can.
+        Neither does a string literal for a []T parameter: its []u8 comes from the parameter.
         """
         runtime = [p for p in params if not p.attrs["comptime"]]
         if len(runtime) == len(params) or len(runtime) != len(args) or fn.attrs.get("foreign"): return None
         pairs = list(zip(runtime, args))
-        return [x for x in pairs if not _numeric_literal(x[1])] + [x for x in pairs if _numeric_literal(x[1])]
+        untyped = [_numeric_literal(arg) or p.attrs["type"].name == "slice" and _string_literal(arg) for p, arg in pairs]
+        return [x for x, late in zip(pairs, untyped) if not late] + [x for x, late in zip(pairs, untyped) if late]
     def unbound_in(self, ty, unbound):
         found, pending = set(), [ty]
         while pending:

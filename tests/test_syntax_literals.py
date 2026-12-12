@@ -1,12 +1,14 @@
 """Short literal forms are spellings: they mean, and compile to, the long form."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from frontend import byte_literal, compile_source, lex
+from conformance import checked
+from frontend import Fault, byte_literal, compile_source, lex
 from source_formatter import format_source
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -88,6 +90,74 @@ class ByteLiteralTests(SameCode):
     @unittest.skipUnless(TOOLS, "needs clang and node")
     def test_fixture_on_four_backends(self):
         self.assert_four_backends(ROOT / "tests/pass/byte-literals.crk", 2)
+
+
+class StringBytesTests(SameCode):
+    SHORT = ("enum Level { Info, Warn }\n"
+             "fn count(data: []u8) -> usize { return data.len }\n"
+             "fn name(level: Level) -> []u8 {\n"
+             "    match level { Level.Info { return \"info\" } Level.Warn { return \"warn\" } }\n}\n"
+             "fn quiet(word: []u8) -> bool { return word == \"DEBUG\" or \"TRACE\" == word or word != \"\" }\n"
+             "fn main() {\n"
+             "    print(count(\"three\"))\n"
+             "    print(quiet(name(Level.Warn())))\n"
+             "    let line: []u8 = \"bound\"\n"
+             "    assert_eq(line, \"bound\")\n}\n")
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_same_code_as_view(self):
+        long = re.sub(r'("\w*")', r"view(\1)", self.SHORT)
+        self.assertEqual(long.count("view("), 8)
+        self.assert_same_code(self.SHORT, long)
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_fixture_on_four_backends(self):
+        self.assert_four_backends(ROOT / "tests/pass/string-literal-bytes.crk", 3)
+
+    def test_a_str_variable_names_the_conversion(self):
+        diagnostics = compile_source((ROOT / "tests/reject/string-literal-bytes-variable.crk").read_text())[3]
+        self.assertEqual([(d.code, d.hint) for d in diagnostics], [("E103", "Write view(text) to read the bytes of a str.")])
+
+    def test_no_mutable_route_to_the_bytes(self):
+        declarations = ("type Writer { data: mut []u8 }\ntype Reader { data: []u8 }\n"
+                        "fn clear(data: mut []u8) { for mut b in data { b = 0 } }\n"
+                        "fn greeting() -> []u8 { return \"abc\" }\nfn same(data: []u8) -> []u8 { return data }\n")
+        line = 'let line: []u8 = "abc" '
+        routes = {
+            line + "line[0] = 'x'": "E110", line + "line[0] += 1": "E110", line + "line[0..2][0] = 'x'": "E110",
+            line + "let part = line[0..2] part[0] = 'x'": "E110", "mut line: []u8 = \"abc\" line[0] = 'x'": "E170",
+            "mut line = greeting() line[0] = 'x'": "E170", "greeting()[0] = 'x'": "E110",
+            "let w: mut []u8 = \"abc\" w[0] = 'x'": "E002",
+            'clear("abc")': "E111", 'clear(mut "abc")': "E110", line + "clear(mut line)": "E110",
+            line + "clear(mut line[0..2])": "E110", "clear(mut greeting())": "E110", line + "clear(mut same(line))": "E110",
+            "let w = Writer { data: \"abc\" } w.data[0] = 'x'": "E714", line + "let w = Writer { data: line } w.data[0] = 'x'": "E714",
+            line + "mut w = Writer { data: line[0..2] } w.data[0] = 'x'": "E714",
+            line + "mut r = Reader { data: line } r.data[0] = 'x'": "E245", line + "mut r = Reader { data: line } clear(mut r.data)": "E245",
+            line + "mut r = Reader { data: line } clear(mut r.data[0..2])": "E245",
+            line + "mut r = Reader { data: line } for mut b in r.data { b = 0 }": "E245",
+            line + "for mut b in line { b = 0 }": "E110", line + "for mut b in line[0..2] { b = 0 }": "E110",
+            'for mut b in view("abc") { b = 0 }': "E122", "for mut b in greeting() { b = 0 }": "E122",
+            line + "let p = mut line[0] p = 'x'": "E110", line + "let Reader {data} = Reader { data: line } clear(mut data)": "E110",
+        }
+        for body, code in routes.items():
+            with self.subTest(body): self.assertEqual(codes(f"{declarations}fn main() {{ {body} }}")[:1], [code])
+        for value in ('"abc"', "line", "line[0..2]", "greeting()", "same(line)", 'same("abc")'):
+            with self.subTest(value):
+                source = f"{declarations}fn point(data: mut []u8) {{ {line} data = {value} data[0] = 'x' }}\nfn main() {{}}\n"
+                with tempfile.TemporaryDirectory() as temp:
+                    path = Path(temp) / "main.crk"
+                    path.write_text(source)
+                    with self.assertRaises(Fault) as raised: checked(path)
+                self.assertEqual(raised.exception.diagnostic.code, "E171")
+                self.assertIn("its bytes are read-only", raised.exception.diagnostic.message)
+
+    def test_only_a_literal_in_a_bytes_position(self):
+        for body in ('let a = "x" let b: str = a', 'print("x" == "y")', 'let a: []u8 = "x" let b = a[0..1] print(b.len)',
+                     'let a: []u8 = ("x") print(a == ("x"))'):
+            self.assertEqual(codes(f"fn main() {{ {body} }}"), [], body)
+        for body in ('let s = "x" let a: []u8 = s', 'let a: []u8 = "x" let s = "x" print(a == s)', 'let a: [1]u8 = "x"',
+                     'let a = [1]i32 {1} print(a == "x")', 'let a: i32 = 1 print(a == "x")'):
+            self.assertEqual(codes(f"fn main() {{ {body} }}")[:1], ["E103"], body)
 
 
 if __name__ == "__main__":

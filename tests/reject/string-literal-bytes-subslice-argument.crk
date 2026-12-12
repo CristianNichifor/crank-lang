@@ -1,0 +1,6 @@
+// expect: E110
+fn clear(data: mut []u8) { for mut byte in data { byte = 0 } }
+fn main() {
+    let line: []u8 = "abc"
+    clear(mut line[0..2])
+}

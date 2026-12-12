@@ -1,0 +1,94 @@
+// A string literal is a []u8 where one is expected: view("...") without the call.
+enum Level { Info, Warn }
+
+fn count(data: []u8, wanted: u8) -> usize {
+    mut found: usize = 0
+    for byte in data { if byte == wanted { found += 1 } }
+    return found
+}
+
+fn level_of(word: []u8) -> !Level {
+    if word == "INFO" { return Level.Info() }
+    if "WARN" == word { return Level.Warn() }
+    return fail("unknown level")
+}
+
+fn name(level: Level) -> []u8 {
+    match level {
+        Level.Info { return "info" }
+        Level.Warn { return "warn" }
+    }
+}
+
+fn checked(level: Level) -> ![]u8 {
+    match level {
+        Level.Info { return fail("too quiet") }
+        Level.Warn { return "loud" }
+    }
+}
+
+fn last(comptime T: Type, values: []T, fallback: T) -> T {
+    if values.len == 0 { return fallback }
+    return values[values.len - 1]
+}
+
+fn pick(long: bool, other: []u8) -> []u8 {
+    if long { return other }
+    return "short"
+}
+
+fn append(data: mut Buffer(u8), bytes: []u8) -> !void {
+    for byte in bytes { try buffer_push(mut data, byte) }
+    return
+}
+
+type Word { text: []u8 }
+
+fn stored() -> Word {
+    let line: []u8 = "stored words"
+    return Word { text: line[0..6] }
+}
+
+fn mark() -> u8 { return '!' }
+
+fn main() -> !i32 {
+    let line: []u8 = "let x = 1"
+    mut data = try buffer_reserve(u8, 32)
+    try append(mut data, "# ")
+    try append(mut data, line)
+    print(data.len, count(line, ' '), count("a,b,c", ','), name(try level_of("WARN")))
+    print(line == "let x = 1", "" == line[0..0], line != "let")
+    return 0
+}
+
+test "a literal borrows nothing that ends" {
+    mut kept: usize = 0
+    for round in [2]bool {true, false} {
+        let word: []u8 = "round"
+        let chosen = pick(round, word)
+        kept += chosen.len
+    }
+    assert_eq(kept, 10)
+    assert_eq(stored().text, "stored")
+    let word = stored()
+    assert_eq(word.text.len, 6)
+    let named = name(Level.Info())
+    assert_eq(named, "info")
+    assert_eq(checked(Level.Info()) catch "quiet", "quiet")
+    assert_eq(checked(Level.Warn()) catch "quiet", "loud")
+}
+
+test "a literal decides no type parameter" {
+    assert_eq(last("abc", mark()), 'c')
+    assert_eq(last(u8, "", '-'), '-')
+}
+
+test "bytes, escapes and the empty literal" {
+    let bytes: []u8 = "é\n\t"
+    assert_eq(bytes.len, 4)
+    assert_eq(bytes[2], '\n')
+    let nothing: []u8 = ""
+    assert_eq(nothing.len, 0)
+    let array = [2]u8 {'o', 'k'}
+    assert(array == "ok")
+}

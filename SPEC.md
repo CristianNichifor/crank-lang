@@ -222,6 +222,16 @@ argument (E103), and the source binding cannot be reassigned while the view is
 live (E172). Indexing traps out of bounds as for any slice. A view of a string
 temporary must be passed directly; binding one needs a named `str` (E171).
 
+A string literal where a `[]u8` is expected is `view("...")` and compiles to the
+same code: an argument, a returned value, a `let line: []u8 = "..."`, and either
+side of `==` or `!=` against a `[]u8`, `[N]u8` or `Buffer(u8)`. This is a rule for
+the literal only: a `str` variable there is E103 and needs `view(name)`. The bytes
+of a literal live for the whole program, so a view of one may be bound, kept and
+returned freely. It is still read-only, and a `mut []u8` parameter cannot be
+pointed at it (E171), and no field, subslice or `for mut` reaches it for writing
+(E110, E245, E714). A literal given to a `[]T` parameter binds no comptime
+parameter, like a number (E360).
+
 `str` bytes are immutable on every backend. A `str` comes only from a literal
 or a runtime failure message that is itself a literal; no operation builds a
 `str` from runtime bytes. Native and Clang Wasm emit C string literals, Direct
