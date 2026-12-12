@@ -1498,6 +1498,34 @@ position, name, backend and reason; the status is nonzero if any test failed.
 Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
 `tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`.
 
+### Tests
+
+`crank test FILE` runs the root file's `test "name" { ... }` blocks in order.
+A test passes when its body returns. `test "name" traps R004 { ... }` passes only
+when its body traps with that code; another trap, any other end or a normal return
+fails it and the report says which. The code must be one that every backend
+reports: R002, R004, R005, R006, R010, R011, R030 or R031. Any other is E717, as
+the rest are interpreter limits and interpreter-only checks. `traps` follows the
+`(host: Host)` parameter when there is one and is not a reserved word. A stack
+overflow has no code in a native program with C imports (Call depth), so
+`traps R011` fails there.
+
+`--filter TEXT` runs only the tests whose name contains TEXT and says how many it
+selected; no match is an error with a nonzero status. `--backend` selects the
+interpreter (the default), `native`, `wasm`, `direct-wasm` or `all` four. Under
+`all`, a program that Direct Wasm cannot lower (W001) prints `SKIP [direct-wasm]`
+with the reason and does not fail the run.
+
+Tests are isolated, so a trap, a hang or a crash fails only its own test: the
+interpreter gives each test a fresh state, step budget and output limit, native
+runs each in a forked process, and Wasm gives each a fresh instance. A compiled
+test has 15 seconds. Standard input is empty on compiled backends. The run ends
+with the number passed per backend and one line per failed test with its
+position, name, backend and reason; the status is nonzero if any test failed.
+
+Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
+`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`.
+
 ## Experimental direct-Wasm stages 1–5
 
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
