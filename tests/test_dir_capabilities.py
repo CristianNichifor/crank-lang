@@ -1,0 +1,137 @@
+"""Directory capabilities: listing agreement and escape attempts on every backend."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import os_dirs
+from conformance import checked
+from frontend import Fault
+
+ROOT = Path(__file__).resolve().parents[1]
+BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
+FIXTURE = ROOT / 'tests/fixtures/host-dir.crk'
+REJECTED = {'host-dir-forged': 'E141', 'host-dir-open-direct': 'E204', 'host-dir-raw-path': 'E400',
+            'host-dir-closed-twice': 'E160', 'path-forged': 'E401'}
+
+
+def crank(*arguments, cwd=None):
+    return subprocess.run([sys.executable, ROOT / 'crank', *arguments], cwd=cwd, capture_output=True, timeout=300)
+
+
+def build_tree(folder):
+    """A directory to open and, beside it, a secret its links point at."""
+    outside, root = Path(folder) / 'outside', Path(folder) / 'root'
+    (root / 'sub/inner').mkdir(parents=True)
+    (root / 'empty').mkdir()
+    outside.mkdir()
+    (outside / 'secret').write_text('secret\n')
+    (root / 'plain.txt').write_text('plain\n')
+    (root / 'sub/inner/deep.txt').write_text('deep\n')
+    (root / 'out').symlink_to(outside)
+    (root / 'up').symlink_to('..')
+    (root / 'sub/up').symlink_to('../../outside')
+    (root / 'secret').symlink_to(outside / 'secret')
+    os.mkfifo(root / 'zpipe')
+    # A name path.parse refuses is still listed; a prefix sorts first.
+    (root / 'a:b').write_text('')
+    (root / 'a').write_text('')
+    return root
+
+
+EXPECTED = b"""file 1 97 97
+file 3 97 98
+directory 5 101 121
+link 3 111 116
+file 9 112 116
+link 6 115 116
+directory 3 115 98
+link 2 117 112
+other 5 122 101
+done
+"""
+
+
+class DirCapabilityTests(unittest.TestCase):
+    def test_listing_and_escapes_agree_on_all_backends(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                run = crank('run', '--backend', backend, FIXTURE, cwd=build_tree(folder))
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertEqual(run.stdout, EXPECTED)
+
+    def test_wasi_build_is_refused(self):
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                run = crank('build', '--target', 'wasm', '--wasm-backend', backend, '--wasi', '-o', folder, FIXTURE)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(b'E215 --wasi module imports env.dir_', run.stderr)
+                self.assertNotIn(b'Traceback', run.stderr)
+
+    def test_hosts_refuse_an_unparsed_path(self):
+        # The guest only sends parsed paths; each host still checks the names.
+        with tempfile.TemporaryDirectory() as folder:
+            root = os.open(build_tree(folder), os.O_RDONLY)
+            self.addCleanup(os.close, root)
+            for path in (b'..', b'sub/../plain.txt', b'/etc/passwd', b'', b'./plain.txt', b'plain.txt\0'):
+                self.assertEqual(os_dirs.open_beneath(root, path, False), -1, path)
+            script = ("const {nodeFiles} = await import(process.argv[1]);"
+                      "const root = nodeFiles.openBeneath(-1, new Uint8Array(), true);"
+                      "console.log(['..', 'sub/../plain.txt', '/etc/passwd', '', './plain.txt', 'plain.txt\\0', 'plain.txt']"
+                      ".map(p => Math.sign(nodeFiles.openBeneath(root, Buffer.from(p), false))).join(' '));")
+            run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-node-files.mjs').as_uri()],
+                                 cwd=Path(folder) / 'root', capture_output=True, timeout=60)
+            self.assertEqual(run.stdout, b'-1 -1 -1 -1 -1 -1 1\n', run.stderr.decode())
+
+    def test_listing_lands_in_the_callers_arena(self):
+        source = '''import "core:host" as core_host
+import "core:dir"
+fn main(host: core_host.Host) -> !void {
+    mut space = try arena(4096)
+    let root = try dir.open_working(host.files)
+    let before = arena_remaining(mut space)
+    let list = try dir.entries(root, mut space)
+    print(dir.count(list), before > arena_remaining(mut space))
+    mut small = try arena(32)
+    let missed = dir.entries(root, mut small)
+    try dir.close(move root)
+    let none = try move missed
+    return
+}
+'''
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                tree = build_tree(folder)
+                program = Path(folder) / 'arena.crk'
+                program.write_text(source)
+                run = crank('run', '--backend', backend, program, cwd=tree)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'9 true\nallocation failed\n')
+
+    def test_wasm_host_without_directories_reports_unavailable(self):
+        script = ("import {readFile} from 'node:fs/promises';"
+                  "const [runtime, wasm] = process.argv.slice(1);"
+                  "const {instantiate} = await import(runtime);"
+                  "const instance = await instantiate(await readFile(wasm), t => process.stdout.write(t), {});"
+                  "process.exitCode = instance.exports.uni_run();")
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                built = crank('build', '--target', 'wasm', '--wasm-backend', backend, '-o', folder, FIXTURE)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-runtime.mjs').as_uri(),
+                                      str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'directories are not available\n')
+
+    def test_forging_and_raw_paths_are_rejected(self):
+        for name, code in REJECTED.items():
+            with self.subTest(name=name):
+                with self.assertRaises(Fault) as caught:
+                    checked(ROOT / 'tests/reject' / f'{name}.crk')
+                self.assertEqual(caught.exception.diagnostic.code, code)
+
+
+if __name__ == '__main__':
+    unittest.main()

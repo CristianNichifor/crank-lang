@@ -19,6 +19,8 @@ IMPORTS = {
     "file_read": (("i32", "i32", "i32"), "i32"),
     "file_write": (("i32", "i32", "i32"), "i32"),
     "file_close": (("i32",), "i32"),
+    "dir_open": (("i32", "i32", "i32", "i32"), "i32"),
+    "dir_list": (("i32", "i32", "i32"), "i32"),
     "args": (("i32", "i32"), "i32"),
     "env": (("i32", "i32", "i32", "i32"), "i32"),
 }
@@ -31,6 +33,9 @@ FILE_IMPORTS = {
     "host_file_close": ("file_close", ("file close failed",)),
     "allocator_read_file": ("file_read", ("input read failed", "allocation failed")),
     "host_stdin_read": ("read", ("input read failed",)),
+    "host_dir_open": ("dir_open", ("directories are not available", "path crosses a symbolic link", "directory open failed")),
+    "host_dir_open_file": ("dir_open", ("directories are not available", "path crosses a symbolic link", "file open failed")),
+    "host_dir_list": ("dir_list", ("directory read failed",)),
 }
 OS_MESSAGES = ("environment variable not set", "host query failed", "allocation failed")
 OS_QUERY_ATTEMPTS = 3
@@ -469,6 +474,25 @@ def emit_file(emitter, name, args, result, ty):
     if name == "host_file_close":
         code += emitter.zero(result, ty) + local_get(handle) + call(imports["file_close"])
         return code + OP["if"] + BLOCK_VOID + set_error(backend, result, ty, "file close failed") + OP["end"] + result
+    if name in {"host_dir_open", "host_dir_open_file"}:
+        path_ty = args[1].attrs["resolved"]
+        part, path = emitter.capture(emitter.expr(args[1]), path_ty)
+        opened = emitter.local(Ty("i32"))
+        unavailable, link, failed = FILE_IMPORTS[name][1]
+        code += part + emitter.zero(result, ty) + local_get(handle) + emitter.data(local_get(path), path_ty)
+        code += emitter.length(local_get(path), path_ty) + OP["i32.wrap_i64"] + const(int(name == "host_dir_open"), "i32")
+        code += call(imports["dir_open"]) + local_tee(opened) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID
+        # Status -2: no directory support; -3: a symbolic link (HOST-ABI.md).
+        code += local_get(opened) + const(-2, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
+        code += set_error(backend, result, ty, unavailable) + OP["else"]
+        code += local_get(opened) + const(-3, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
+        code += set_error(backend, result, ty, link) + OP["else"] + set_error(backend, result, ty, failed)
+        code += OP["end"] + OP["end"] + OP["else"]
+        code += result + local_get(opened) + memory_op("i32.store", offset=payload) + OP["end"]
+        return code + result
+    if name == "host_dir_list":
+        return code + read_some(emitter, args[1].children[0], local_get(handle), imports["dir_list"], result, ty, payload,
+                                "directory read failed")
     if name == "host_file_write":
         data_ty = args[1].attrs["resolved"]
         part, data = emitter.capture(emitter.expr(args[1]), data_ty)
@@ -478,7 +502,7 @@ def emit_file(emitter, name, args, result, ty):
     return code + read_some(emitter, args[1].children[0], local_get(handle), imports["file_read"], result, ty, payload)
 
 
-def read_some(emitter, place, handle, read_import, result, ty, payload):
+def read_some(emitter, place, handle, read_import, result, ty, payload, message="input read failed"):
     """One host read of at most min(len, 2^30) bytes into the caller's view."""
     into_ty = place.attrs["resolved"]
     code, into = emitter.capture(emitter.expr(place), into_ty)
@@ -487,7 +511,7 @@ def read_some(emitter, place, handle, read_import, result, ty, payload):
     code += emitter.length(local_get(into), into_ty) + const(1 << 30, "i64") + emitter.length(local_get(into), into_ty)
     code += const(1 << 30, "i64") + OP["i64.lt_u"] + OP["select"] + OP["i32.wrap_i64"]
     code += call(read_import) + local_tee(count) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID
-    code += set_error(emitter.backend, result, ty, "input read failed") + OP["else"]
+    code += set_error(emitter.backend, result, ty, message) + OP["else"]
     code += result + local_get(count) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload) + OP["end"]
     return code + result
 

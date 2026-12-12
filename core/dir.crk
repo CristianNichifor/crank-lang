@@ -1,0 +1,148 @@
+module core.dir
+
+import core.host.{DirCap, File, Files, files_can_read, file_from_handle, dir_from_handle, dir_handle}
+import "core:fs"
+import "core:path"
+
+// Directories as capabilities: whoever holds a DirCap can read beneath it and
+// nowhere else. Names come as a parsed path.Path, which cannot spell a way
+// out, and the host follows no symbolic link, so the tree cannot hide one.
+// Like a File, a DirCap that is never closed stays open until the exit.
+
+// The process's working directory, the only root.
+export fn open_working(files: ref Files) -> !DirCap {
+    if !files_can_read(files) { return fail("files are not readable") }
+    let handle = try host_dir_open(-1, view(""))
+    return dir_from_handle(handle)
+}
+
+export fn open_dir(dir: ref DirCap, at: ref path.Path) -> !DirCap {
+    let handle = try host_dir_open(dir_handle(dir), path.as_bytes(at))
+    return dir_from_handle(handle)
+}
+
+// Open an existing file for reading; use it through core.fs.
+export fn open_read(dir: ref DirCap, at: ref path.Path) -> !File {
+    let handle = try host_dir_open_file(dir_handle(dir), path.as_bytes(at))
+    return file_from_handle(handle, 1)
+}
+
+export fn read_file(dir: ref DirCap, space: mut Allocator, at: ref path.Path) -> !Buffer(u8) {
+    mut file = try open_read(dir, at)
+    let bytes = fs.read_all(mut file, mut space)
+    fs.close(move file) catch assert(true)
+    return move bytes
+}
+
+export fn close(dir: DirCap) -> !void {
+    try host_file_close(dir_handle(dir))
+    return
+}
+
+// What a name refers to. A symbolic link is reported, never followed.
+export enum Kind { File, Directory, Link, Other }
+
+// A snapshot of one directory, sorted by name bytes.
+export type Entries {
+    private bytes: Buffer(u8),
+    private starts: Buffer(usize)
+}
+
+// Every entry except "." and "..". Both blocks live in space.
+export fn entries(dir: ref DirCap, space: mut Allocator) -> !Entries {
+    let bytes = try listing(dir, mut space)
+    mut total: usize = 0
+    for byte in bytes { if byte == 0 { total += 1 } }
+    mut starts = try allocator_reserve(mut space, usize, total)
+    mut start: usize = 0
+    while start < bytes.len {
+        try buffer_push(mut starts, start)
+        start = name_end(bytes, start) + 1
+    }
+    sort_by_name(bytes, mut starts)
+    return Entries { bytes: move bytes, starts: move starts }
+}
+
+export fn count(list: ref Entries) -> usize { return list.starts.len }
+
+// The raw name. A host may hold names that path.parse refuses.
+export fn name(list: ref Entries, index: usize) -> []u8 {
+    let start = list.starts[index]
+    return list.bytes[start + 1..name_end(list.bytes, start)]
+}
+
+export fn kind(list: ref Entries, index: usize) -> Kind {
+    let byte = list.bytes[list.starts[index]]
+    if byte == 102 { return Kind.File() }
+    if byte == 100 { return Kind.Directory() }
+    if byte == 108 { return Kind.Link() }
+    return Kind.Other()
+}
+
+// The host's listing: a kind byte, the name and a NUL for each entry. The
+// first call sizes it; a directory that grows in between is asked again.
+fn listing(dir: ref DirCap, space: mut Allocator) -> !Buffer(u8) {
+    mut none = [1]u8 { 0 }
+    mut size = try host_dir_list(dir_handle(dir), mut none)
+    mut attempt = 0
+    while attempt < 3 {
+        mut bytes = try allocator_reserve(mut space, u8, size)
+        mut i: usize = 0
+        while i < size {
+            try buffer_push(mut bytes, 0)
+            i += 1
+        }
+        let total = try host_dir_list(dir_handle(dir), mut bytes)
+        if total <= size {
+            while bytes.len > total { try buffer_pop(mut bytes) }
+            return move bytes
+        }
+        size = total
+        attempt += 1
+    }
+    return fail("directory read failed")
+}
+
+fn name_end(bytes: []u8, start: usize) -> usize {
+    mut end = start
+    while bytes[end] != 0 { end += 1 }
+    return end
+}
+
+// Whether the entry at a sorts before the entry at b; the NUL ends a prefix.
+fn name_less(bytes: []u8, a: usize, b: usize) -> bool {
+    mut i: usize = 1
+    while bytes[a + i] == bytes[b + i] and bytes[a + i] != 0 { i += 1 }
+    return bytes[a + i] < bytes[b + i]
+}
+
+// Heapsort: core.sort compares elements alone, and an offset needs the bytes.
+fn sort_by_name(bytes: []u8, starts: mut []usize) {
+    let length = starts.len
+    mut root = length / 2
+    while root > 0 {
+        root -= 1
+        sift(bytes, mut starts, root, length)
+    }
+    mut end = length
+    while end > 1 {
+        end -= 1
+        let first = starts[0]
+        starts[0] = starts[end]
+        starts[end] = first
+        sift(bytes, mut starts, 0, end)
+    }
+}
+
+fn sift(bytes: []u8, starts: mut []usize, from: usize, end: usize) {
+    mut root = from
+    while root * 2 + 1 < end {
+        mut child = root * 2 + 1
+        if child + 1 < end and name_less(bytes, starts[child], starts[child + 1]) { child += 1 }
+        if !name_less(bytes, starts[root], starts[child]) { return }
+        let moved = starts[root]
+        starts[root] = starts[child]
+        starts[child] = moved
+        root = child
+    }
+}
