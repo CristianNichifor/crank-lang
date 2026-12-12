@@ -1,0 +1,12 @@
+// expect: E229
+type Result { n: i32 }
+
+fn each(n: i32, f: ref fn(i32)) { f(n) }
+
+fn main() {
+    let k: i32 = 3
+    each(1, fn (x) {
+            let result = Result { n: x * k }
+            print(result.n)
+    })
+}

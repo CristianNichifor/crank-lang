@@ -42,6 +42,7 @@ DIRECT_REQUIRED = {
     "tests/pass/index-by-ref.crk",
     "tests/pass/closure-type-inference.crk",
     "tests/pass/closure-short.crk", "tests/pass/closure-short-escaping.crk", "tests/trap/closure-short-overflow.crk",
+    "tests/pass/closure-in-places.crk", "tests/trap/closure-in-field.crk",
     "tests/pass/clone-slice.crk",
     "tests/pass/bytes-search.crk",
     "tests/pass/bytes-move-places.crk", "tests/pass/bytes-copy-within.crk", "tests/trap/bytes-copy-within.crk",

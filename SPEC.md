@@ -2169,10 +2169,17 @@ inlinable call. The checker runs a probe pass and a check of the rewritten
 program only when the program uses `closure_in` or `own fn`; other programs
 are checked once and compile unchanged.
 
-- Origin: an `own fn` local's origin is every arena named in its
-  initialiser (the `closure_in` arena, or an `Arena` argument of the call
-  that returned it). A call through it after `arena_reset` of an origin, in
-  source order within the function, is E230.
+- `closure_in` may stand wherever a value may: a record field, also of a nested
+  record, a variant's payload, an array element, a record pushed into a buffer,
+  or an argument. A function type is not a generic argument, a field of generic
+  data or the element type of `buffer_reserve` (E130); a record with an `own fn`
+  field is.
+- Origin: a local's origin is every arena named in its initialiser (the
+  `closure_in` arena, or an `Arena` argument of the call that returned it) and
+  the origins of the locals named there, so it follows a closure into a record,
+  a payload or an element and out again; an assignment or a `mut` argument adds
+  to it. A call through it after `arena_reset` of an origin, or passing it to a
+  function then, in source order within the function, is E230.
 
 Not yet enforced: E230 across branches and loops is approximated by source
 order, and an arena moved or destroyed (rather than reset) is not tracked;

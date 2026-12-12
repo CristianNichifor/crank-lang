@@ -78,6 +78,7 @@ def _nodes(roots):
             continue
         yield node
         stack.extend(node.children)
+        stack.extend(node.attrs.get("fields", {}).values())
         for value in node.attrs.values():
             if isinstance(value, Node): stack.append(value)
             elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
@@ -97,6 +98,7 @@ def _free_names(roots):
         if node.kind == "name":
             yield node
         stack.extend(node.children)
+        stack.extend(node.attrs.get("fields", {}).values())
         for value in node.attrs.values():
             if isinstance(value, Node): stack.append(value)
             elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))

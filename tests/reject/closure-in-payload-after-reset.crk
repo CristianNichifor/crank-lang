@@ -1,0 +1,12 @@
+// expect: E230
+enum Action { None, Run(own fn(i32) -> i32) }
+
+fn main() -> !void {
+    mut space = try arena(256)
+    let action = Action.Run(try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 }))
+    arena_reset(mut space)
+    match borrow action {
+        Action.Run(run) { print(run(1)) }
+        Action.None { print(0) }
+    }
+}

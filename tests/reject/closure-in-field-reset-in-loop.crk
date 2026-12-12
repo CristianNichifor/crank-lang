@@ -1,0 +1,12 @@
+// expect: E230
+type Handler { run: own fn(i32) -> i32 }
+
+fn main() -> !void {
+    mut space = try arena(256)
+    let handler = Handler { run: try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 }) }
+    for i in 0 as i32..2 {
+        let run = ref handler.run
+        print(run(i))
+        arena_reset(mut space)
+    }
+}

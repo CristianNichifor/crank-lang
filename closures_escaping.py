@@ -82,6 +82,7 @@ def own_function_type(params, result):
 
 
 def nodes(roots):
+    """Every node below roots, the values of record fields included."""
     stack = list(roots)
     while stack:
         node = stack.pop()
@@ -89,6 +90,7 @@ def nodes(roots):
             continue
         yield node
         stack.extend(node.children)
+        stack.extend(node.attrs.get("fields", {}).values())
         for value in node.attrs.values():
             if isinstance(value, Node): stack.append(value)
             elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
@@ -358,50 +360,90 @@ def _arena_names(expression):
     return names
 
 
-def _yields_own(expression):
-    ty = expression.attrs.get("resolved")
-    if ty is not None and ty.name == "error":
-        ty = ty.elem
-    return is_own_function_type(ty)
+def _root(place):
+    """The name a place or a borrow of it starts at, else None."""
+    while place.kind in {"prefix", "deref", "member", "index", "slice"} and place.children: place = place.children[0]
+    return place if place.kind == "name" else None
+
+
+def _holds_own(probe, ty, seen=frozenset()):
+    """Whether a value of this type can hold an own fn, through fields, payloads and elements."""
+    if not isinstance(ty, Ty) or ty.name in seen: return False
+    if is_own_function_type(ty) or _holds_own(probe, ty.elem, seen) or any(_holds_own(probe, a, seen) for a in ty.args): return True
+    declaration = probe.records.get(ty.name)
+    return declaration is not None and any(_holds_own(probe, part.attrs.get("type"), seen | {ty.name}) for part in declaration.children)
+
+
+def _flows(probe, fn):
+    """(name, expression, id of the statement that makes the name anew, or None) for each way a value enters a local."""
+    for node in nodes(fn.children):
+        if node.kind == "bind" and node.children and isinstance(node.value, str): yield node.value, node.children[0], id(node)
+        elif node.kind == "destructure":
+            for binding in node.attrs["pattern"].values(): yield binding.value, node.children[0], id(node)
+        elif node.kind == "for" and isinstance(node.value, str): yield node.value, node.children[0], id(node)
+        elif node.kind == "match":
+            for arm in node.attrs["arms"]:
+                names = [b.value for b in (arm.attrs.get("pattern") or {}).values()] + [arm.attrs.get("payload_name")]
+                for name in names:
+                    if name is not None: yield name, node.children[0], id(node)
+        elif node.kind == "assign" and len(node.children) > 1:
+            place = _root(node.children[0])
+            if place is not None: yield place.value, node.children[1], None
+        elif node.kind == "call":
+            for arg in node.children[1:]:
+                place = _root(arg) if arg.kind == "prefix" and arg.value == "mut" else None
+                if place is not None and _holds_own(probe, arg.children[0].attrs.get("resolved")): yield place.value, node, None
 
 
 def arena_origins(probe):
     """E230: a closure is used after the arena holding its environment is reset.
 
-    The origin of an own fn local is every arena named in its initialiser
-    (closure_in's arena, or an Arena argument of the call that returned it).
-    Within one function, in source order, a call through the local after
-    arena_reset of one of its origins is rejected. Branches are approximated
-    by source order, which only ever rejects more. A loop that holds both the
-    call and the reset, but not the binding, reaches the call again after the
-    reset whatever their order, so that pair is rejected too.
+    The origin of a local is every arena named in its initialiser (closure_in's
+    arena, or an Arena argument of the call that returned it) and the origins of
+    the locals named there, so it follows a closure into a record, a payload or
+    an element and out again. Assignments and mut arguments add to it. Within one
+    function, in source order, a call through the local, or a call it is passed
+    to, after arena_reset of one of its origins is rejected. Branches are
+    approximated by source order, which only ever rejects more. A loop that
+    holds both the use and the reset, but not the statement that made the
+    value, reaches the use again after the reset whatever their order, so that
+    pair is rejected too.
     """
     from frontend import Fault
     diagnostics = []
     for fn in probe.program.children:
         if fn.kind not in {"fn", "test"}:
             continue
-        origins, binds, resets, uses = {}, {}, [], []
-        loops = [{id(n) for n in nodes([loop])} for loop in nodes(fn.children) if loop.kind in {"while", "for"}]
+        resets, uses = [], []
         for node in nodes(fn.children):
-            if node.kind == "bind" and node.children and isinstance(node.value, str):
-                init = node.children[0]
-                if _yields_own(init) or any(_yields_own(n) for n in nodes([init]) if n.kind == "call"):
-                    origins[node.value] = _arena_names(init)
-                    binds[node.value] = id(node)
-            elif node.kind == "call" and node.children and node.children[0].kind == "name":
-                head = node.children[0]
-                if head.value == "arena_reset" and len(node.children) > 1:
-                    arg = node.children[1]
-                    target = arg.children[0] if arg.kind == "prefix" and arg.children else arg
-                    if target.kind == "name":
-                        resets.append((_position(node), target.value, id(node)))
-                elif is_own_function_type(head.attrs.get("resolved")):
-                    uses.append((_position(node), head.value, node))
+            if node.kind != "call" or not node.children or node.children[0].kind != "name": continue
+            head = node.children[0]
+            if head.value == "arena_reset" and len(node.children) > 1:
+                place = _root(node.children[1])
+                if place is not None: resets.append((_position(node), place.value, id(node)))
+            elif is_own_function_type(head.attrs.get("resolved")):
+                uses.append((_position(node), head.value, node))
+            elif head.value in probe.functions:
+                for arg in node.children[1:]:
+                    place = _root(arg)
+                    if place is not None and any(_holds_own(probe, n.attrs.get("resolved")) for n in (arg, *arg.children, place)): uses.append((_position(node), place.value, node))
+        if not resets or not uses:
+            continue
+        loops = [{id(n) for n in nodes([loop])} for loop in nodes(fn.children) if loop.kind in {"while", "for"}]
+        flows = [(name, made, _arena_names(expression), {n.value for n in nodes([expression]) if n.kind in {"name", "capture"}})
+                 for name, expression, made in _flows(probe, fn)]
+        origins, changed = {}, True    # name -> {(arena, the statement that made the value)}
+        while changed:
+            changed = False
+            for name, made, arenas, sources in flows:
+                found = {(space, made) for space in arenas}.union(*(origins.get(source, ()) for source in sources))
+                if not found <= origins.get(name, set()):
+                    origins[name] = origins.get(name, set()) | found
+                    changed = True
         for where, name, node in uses:
             for reset_at, space, reset in resets:
-                repeated = any(id(node) in loop and reset in loop and binds.get(name) not in loop for loop in loops)
-                if (reset_at < where or repeated) and space in origins.get(name, ()):
+                if any(origin == space and (reset_at < where or any(id(node) in loop and reset in loop and made not in loop for loop in loops))
+                       for origin, made in origins.get(name, ())):
                     diagnostics.append(Fault("E230", f"Closure {name} is used after its arena {space} was reset",
                                              node.token).diagnostic)
                     break
@@ -452,6 +494,7 @@ def _walk(roots, into_closures):
         if node.kind == "closure" and not into_closures:
             continue
         yield from _walk(node.children, into_closures)
+        yield from _walk(node.attrs.get("fields", {}).values(), into_closures)
         for value in node.attrs.values():
             if isinstance(value, Node): yield from _walk([value], into_closures)
             elif isinstance(value, list): yield from _walk([v for v in value if isinstance(v, Node)], into_closures)

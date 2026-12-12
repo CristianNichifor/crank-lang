@@ -1898,6 +1898,9 @@ class Parser:
                 expand_repeat(n)
         elif text == "fn" and self.t.text in {"[", "("}:
             n = self.closure_literal(t)
+        elif text == "own" and self.t.text == "fn" and self.t.line == t.line:
+            raise Fault("E130", "A function type cannot be a generic or element type argument yet", t,
+                        "Put the own fn in a record field and use the record type here.")
         elif kind == "id":
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():

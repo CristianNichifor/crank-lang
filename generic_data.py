@@ -52,6 +52,8 @@ class GenericData(ViewTypes):
 
     def application(self, ty, node):
         declaration = self.templates.get(ty.name)
+        if ty.name == "fn":
+            self.fail("E130", f"{ty} is a function type, which generic data and generic arguments do not take yet", node)
         if declaration is None:
             self.fail("E130", f"{ty.name} is not a generic record or enum", node)
         count = len(self.parameters(declaration))
