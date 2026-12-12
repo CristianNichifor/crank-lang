@@ -140,6 +140,7 @@ class Ownership:
         self.analysis_reuse=analysis_reuse
         self.env={}
         self.loops=[]
+        self.labels=[]
         self.deferred=set()
         self.protected=set()
     def roots(self,n):
@@ -308,7 +309,9 @@ class Ownership:
                 failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
                 if self.must_consume is not None and not failing: self.implicit(n,self.env,"this return")
             elif n.kind in {"break","continue"}:
-                if self.must_consume is not None and self.loops: self.implicit(n,set(self.env)-self.loops[-1],f"this {n.kind}")
+                if self.must_consume is not None and self.loops:
+                    outer=self.loops[self.labels.index(n.value) if n.value is not None else -1]
+                    self.implicit(n,set(self.env)-outer,f"this {n.kind}")
             elif n.kind=="expr":
                 self.unconsumed(n.children[0],"an ignored result")
                 self.expr(n.children[0],self.owned(n.children[0]))
@@ -336,7 +339,7 @@ class Ownership:
                 self.join(yes,no)
             elif n.kind in {"for","while"}:
                 # A condition/body may run repeatedly; neither may consume an outer owner.
-                self.loops.append(set(self.env)); self.expr(n.children[0])
+                self.loops.append(set(self.env)); self.labels.append(n.attrs.get("label")); self.expr(n.children[0])
                 if n.kind=="for":
                     element = n.children[0].attrs["resolved"].elem
                     borrowed = n.attrs.get("borrow_alias", False)
@@ -349,7 +352,7 @@ class Ownership:
                 if n.kind=="for":
                     if previous is None: self.env.pop(n.value,None)
                     else: self.env[n.value] = previous
-                self.loops.pop()
+                self.loops.pop(); self.labels.pop()
             elif n.kind=="unsafe": self.block(n.attrs["body"])
             elif n.kind=="with": self.expr(n.children[0],self.owned(n.children[0])); self.block(n.attrs["body"])
         if self.must_consume is not None and not (body and body[-1].kind in {"return","break","continue"}):
@@ -366,7 +369,7 @@ class Ownership:
             if self.analysis_reuse is not None:
                 self.analysis_reuse.ownership_checks += 1
             self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
-            self.loops=[]; self.deferred=set(); self.protected=set()
+            self.loops=[]; self.labels=[]; self.deferred=set(); self.protected=set()
             self.declared={p.value:p for p in fn.attrs["params"]}
             self.block(fn.children)
             if self.must_consume is not None and not (fn.children and fn.children[-1].kind=="return"):
