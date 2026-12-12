@@ -52,6 +52,8 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
     if not diagnostics:
         checker.program_only = action in PROGRAM_ACTIONS
         checker.include_tests = action in {"check", "test"}
+        permissions = getattr(checker, "permissions", None)
+        if action == "effects": checker.permissions = None  # the report marks what the table refuses
         try: typed, native_evidence = lower_with_native_evidence(checker)
         except Fault as e: diagnostics = [e.diagnostic]
     output = []
@@ -95,6 +97,11 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     report["libraries"] = {
                         library: {use: display_chain(typed, libraries, chain) for use, (chain, _) in found.items()}
                         for library, found in compute_library_uses(typed, libraries).items()}
+                    if permissions is not None:
+                        from crank_lang.frontend.permissions import refusals
+                        refused = report["refused"] = {library: {} for library in report["libraries"]}
+                        for library, use, fault in refusals(typed, permissions):
+                            refused[library][use] = fault.diagnostic.hint
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:
                 vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)

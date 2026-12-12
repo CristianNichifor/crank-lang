@@ -204,6 +204,24 @@ class PermissionsTests(unittest.TestCase):
         self.assertEqual(crank('run', self.entry).returncode, 1)
         self.assertEqual(crank('test', self.entry).returncode, 0)
 
+    def test_the_effects_report_marks_what_the_table_refuses(self):
+        self.program('pub fn act() { print(1) }\n', CALL)
+        def report():
+            done = subprocess.run([sys.executable, ROOT / 'crank', 'effects', self.entry], capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+        self.table('')
+        free = report()
+        self.assertNotIn('refused', free)
+        self.limit(project=[], lib=[])
+        limited = report()
+        refused = limited.pop('refused')
+        self.assertEqual(limited, free)
+        self.assertEqual({name: list(uses) for name, uses in refused.items()}, {'lib': ['output'], 'project': ['output']})
+        self.assertIn('Add "output" there', refused['lib']['output'])
+        self.limit(project=['output'], lib=['output'])
+        self.assertEqual(report()['refused'], {'lib': {}, 'project': {}})
+
     def test_an_edited_table_invalidates_the_sessions(self):
         self.program('pub fn act() { print(1) }\n', CALL)
         for source, session, call in (('crank_lang.incremental.semantic_session', 'SemanticSession', 'compile'),

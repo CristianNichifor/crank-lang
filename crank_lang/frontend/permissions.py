@@ -60,6 +60,11 @@ def parse_permissions(entry, config, raw, token=None):
 
 def enforce(ir, permissions, *, testing=False):
     """E410 when the code of a library reaches what its line does not allow."""
+    for _, _, fault in refusals(ir, permissions, testing=testing): raise fault
+
+
+def refusals(ir, permissions, *, testing=False):
+    """(library, use, E410) for every use that the table does not allow."""
     from crank_lang.frontend.modules import PROJECT_COLLECTION, source_libraries
     from crank_lang.semantics.host_uses import UNKNOWN, compute_library_uses, display_chain
     libraries, limits = source_libraries(dict(permissions.roots)), dict(permissions.limits)
@@ -70,9 +75,10 @@ def enforce(ir, permissions, *, testing=False):
             if use in (allowed or ()): continue
             path = " -> ".join(display_chain(ir, libraries, chain))
             if use == UNKNOWN:
-                raise Fault("E410", f"{library} reaches {chain[-1]}, which the permission check does not know; call chain: {path}",
-                            node.token, "No list can allow it. Remove the use, or the [permissions] table.")
+                yield library, use, Fault("E410", f"{library} reaches {chain[-1]}, which the permission check does not know; call chain: {path}",
+                                          node.token, "No list can allow it. Remove the use, or the [permissions] table.")
+                continue
             listed = ", ".join('"' + name + '"' for name in allowed or ())
             line = f"{library} has no line" if allowed is None else f"{library} = [{listed}] is set"
-            raise Fault("E410", f"{library} uses {use}, which its permissions do not allow; call chain: {path}", node.token,
-                        f'{line} in [permissions] of {permissions.config}. Add "{use}" there, or remove the call.')
+            yield library, use, Fault("E410", f"{library} uses {use}, which its permissions do not allow; call chain: {path}", node.token,
+                                      f'{line} in [permissions] of {permissions.config}. Add "{use}" there, or remove the call.')

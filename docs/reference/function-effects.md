@@ -51,6 +51,11 @@ for the code that supplied the closure, the function or the type argument, not
 for the library that makes the call. Where the compiler cannot tell, it counts
 for both. An entry `unknown` names a builtin that has no name yet.
 
+With a `[permissions]` table in `crank.toml`, `refused` names for each library the
+uses that its list does not allow, each with the help line of E410. The report is
+printed and the exit status is 0 in that case too; `crank check` is the command
+that fails.
+
 ## Command
 
 Run `python crank effects FILE` to print a deterministic JSON report with
