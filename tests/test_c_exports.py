@@ -278,6 +278,10 @@ class SignatureTests(CExportTestCase):
         for name in ('uni_x', 'short', 'crank_x'):
             with self.subTest(name=name):
                 self.rejected(f'export extern "C" fn {name}() {{ }}\n', 'E325', f'Reserved or invalid C symbol {name}')
+        for name, clash in (('short', 'a C keyword'), ('class', 'C or C++'), ('NULL', 'C or C++'), ('write', 'the C library'),
+                            ('malloc', 'the C library'), ('pthread_mine', 'the C library')):
+            with self.subTest(name=name):
+                self.rejected(f'export extern "C" fn {name}() {{ }}\n', 'E325', clash)
         self.source('export extern "C" fn f() { }\npub fn g() { }\n', 'lib.crk')
         self.rejected('import lib.{g}\nexport extern "C" fn f() { g() }\n', 'E210', 'C symbol f is declared twice')
 

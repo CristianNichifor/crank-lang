@@ -203,7 +203,13 @@ def validate_c_export(fn, c_records):
     symbol = fn.attrs["c_export"]
     if (not symbol.isascii() or symbol in _C_KEYWORDS or symbol == "main" or not symbol[0].isalpha()
             or symbol in ("memory", "trap_report") or symbol.startswith(("uni_", "UNI_", "u_function_", "crank_"))):
-        reject(f"Reserved or invalid C symbol {symbol}")
+        reject(f"Reserved or invalid C symbol {symbol}" + (": a C keyword" if symbol in _C_KEYWORDS else ""))
+    from crank_lang.frontend.c_library_names import C_LIBRARY_NAMES
+    rename = f"Give the function another name, such as my_{symbol}."
+    if symbol in _CXX_WORDS:
+        reject(f"C symbol {symbol} is a reserved word or macro of C or C++, so module.h could not declare it", hint=rename)
+    if symbol in C_LIBRARY_NAMES or symbol.startswith("pthread_"):
+        reject(f"C symbol {symbol} is already a name of the C library, which the runtime and the host program call", hint=rename)
     if fn.attrs.get("using") or fn.attrs.get("constraints") or fn.attrs.get("bounds") or fn.attrs.get("mut_return"):
         reject("A C export has no using, where clause or mut result")
     def by_value(ty):

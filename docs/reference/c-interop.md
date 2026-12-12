@@ -133,8 +133,9 @@ C function, pass its old header with `--foreign-header`: the build fails when th
 new definition differs. `tests/test_c_exports.py` calls this library from C, C++,
 Rust, Zig, Go and Python. The rules are in SPEC.md, "C exports".
 
-A symbol that the C library also declares, such as `write`, fails in Clang with a
-conflicting declaration. Choose another name.
+A symbol that the C library also has, such as `write` or `index`, is refused
+(E325): the runtime and the host program would call the Crank function instead.
+`crank fix c-exports` leaves such a function as it is and says why.
 
 ## Names and module visibility
 

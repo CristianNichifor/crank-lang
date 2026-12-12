@@ -2157,7 +2157,8 @@ implementations remain future work.
 `name`, exactly as spelled, in a native build, and an export of that name in a
 Wasm module. Every module of the program may
 define some; two with one symbol are **E210**. A reserved C word, `main`,
-`memory`, `trap_report` and the prefixes `uni_`, `UNI_`, `u_function_` and `crank_` are refused (**E325**).
+`memory`, `trap_report`, a C++ word, a name of the C library such as `write`, and
+the prefixes `uni_`, `UNI_`, `u_function_` and `crank_` are refused (**E325**).
 
 ```text
 export extern "C" fn checksum(data: []u8) -> u32 { ... }
