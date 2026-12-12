@@ -77,18 +77,20 @@ CASES += [(f'truncate_{to}_from_{ty}', (a,)) for to, ty in CUTS for a in cut_val
 ROOTS = (0.0, -0.0, 1.0, 2.0, 0.25, 1e300, 5e-324, -1.0, -1e-300)
 CASES += [(name, (x,)) for name in ('root', 'root_is_nan', 'root_f32') for x in ROOTS]
 CTYPE = {ty: getattr(ctypes, f"c_{'u' if ty[0] == 'u' else ''}int{BITS[ty]}") for ty in INTEGERS}
-# Runs each call in a fork, where a trap exits with the signal's number; prints the calls that returned.
+# Runs each call in a fork, where a trap exits with the signal's number; prints the calls that ended otherwise.
+# The trap instruction raises SIGILL on x86-64 and SIGTRAP on AArch64.
 CHILD = (
     'import ctypes, json, os, signal, sys\n'
     'library, libc = ctypes.CDLL(sys.argv[1]), ctypes.CDLL(None)\n'
     'libc.signal.argtypes = [ctypes.c_int, ctypes.c_void_p]\n'
-    'libc.signal(signal.SIGILL, ctypes.cast(libc._exit, ctypes.c_void_p))\n'
+    'TRAPS = (signal.SIGILL, signal.SIGTRAP)\n'
+    'for number in TRAPS: libc.signal(number, ctypes.cast(libc._exit, ctypes.c_void_p))\n'
     'for symbol, ty, args in json.load(sys.stdin):\n'
     '    f = getattr(library, symbol); t = getattr(ctypes, ty); f.restype, f.argtypes = t, [t] * len(args)\n'
     '    pid = os.fork()\n'
     '    if pid == 0:\n'
     '        os.dup2(os.open(os.devnull, os.O_WRONLY), 2); f(*args); os._exit(0)\n'
-    '    if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) != signal.SIGILL: print(symbol, args)\n')
+    '    if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) not in TRAPS: print(symbol, args)\n')
 
 
 def reference(name, args):
