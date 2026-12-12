@@ -763,6 +763,9 @@ _TASK_FORMS_PARSED = [False]
 _ERROR_TEXT_PARSED = [False]
 # Set once an error enum includes another (error_handlers).
 _ERROR_INCLUDE_PARSED = [False]
+# Set once any source names closure_in or writes an own fn type, so a program
+# without them is not searched for escaping closures (closures_escaping).
+_ESCAPING_PARSED = [False]
 
 _MODULE_CONSTANT_KINDS = frozenset({"const", "type_alias"})
 _CONSTANT_OWNING_NAMES = frozenset({"buffer", "ByteBuf", "Slab", "IO"}) | ALLOCATOR_TYPES
@@ -1181,6 +1184,7 @@ class Parser:
         # Labels of the loops around the statement being parsed.
         self.labels = []
         if "error_message" in source or "error_name" in source: _ERROR_TEXT_PARSED[0] = True
+        if "closure_in" in source: _ESCAPING_PARSED[0] = True
         self.internal_name = None if internal else internal_name_token(source, self.tokens)
     @property
     def t(self): return self.tokens[self.pos]
@@ -1213,6 +1217,7 @@ class Parser:
         if self.t.text == "own" and self.tokens[self.pos + 1].text == "fn":
             self.take()
             thin = self.typ()
+            _ESCAPING_PARSED[0] = True
             return Ty("fn", thin.elem, "own", thin.args)
         if self.accept("fn"):
             self.expect("(")
@@ -2704,7 +2709,7 @@ class Checker(ViewTypes):
             diagnostic.message, diagnostic.hint = self.data.readable(diagnostic.message), self.data.readable(diagnostic.hint)
         return found
     def check_program(self):
-        if not getattr(self, "escaping_done", False) and not getattr(self, "escaping_probe", False):
+        if _ESCAPING_PARSED[0] and not getattr(self, "escaping_done", False) and not getattr(self, "escaping_probe", False):
             from crank_lang.frontend import closures_escaping
             if closures_escaping.uses_escaping(self.program):
                 self.escaping_done = True
