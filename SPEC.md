@@ -231,7 +231,8 @@ live (E172). Indexing traps out of bounds as for any slice. A view of a string
 temporary must be passed directly; binding one needs a named `str` (E171).
 
 A string literal where a `[]u8` is expected is `view("...")` and compiles to the
-same code: an argument, a returned value, a `let line: []u8 = "..."`, and either
+same code: an argument, a returned value, a `let line: []u8 = "..."`, a `[]u8`
+record field as in `Line { text: "..." }` (E714 for a `mut []u8` field), and either
 side of `==` or `!=` against a `[]u8`, `[N]u8` or `Buffer(u8)`. This is a rule for
 the literal only: a `str` variable there is E103 and needs `view(name)`. The bytes
 of a literal live for the whole program, so a view of one may be bound, kept and

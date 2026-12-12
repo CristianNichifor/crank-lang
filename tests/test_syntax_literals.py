@@ -97,22 +97,25 @@ class StringBytesTests(SameCode):
              "fn count(data: []u8) -> usize { return data.len }\n"
              "fn name(level: Level) -> []u8 {\n"
              "    match level { Level.Info { return \"info\" } Level.Warn { return \"warn\" } }\n}\n"
+             "type Line { text: []u8, number: i32 }\n"
+             "fn first() -> Line { return Line { text: \"field\", number: 1 } }\n"
              "fn quiet(word: []u8) -> bool { return word == \"DEBUG\" or \"TRACE\" == word or word != \"\" }\n"
              "fn main() {\n"
              "    print(count(\"three\"))\n"
-             "    print(quiet(name(Level.Warn())))\n"
+             "    print(quiet(name(Level.Warn())), first().text.len)\n"
              "    let line: []u8 = \"bound\"\n"
              "    assert_eq(line, \"bound\")\n}\n")
 
     @unittest.skipUnless(TOOLS, "needs clang and node")
     def test_same_code_as_view(self):
         long = re.sub(r'("\w*")', r"view(\1)", self.SHORT)
-        self.assertEqual(long.count("view("), 8)
+        self.assertEqual(long.count("view("), 9)
         self.assert_same_code(self.SHORT, long)
 
     @unittest.skipUnless(TOOLS, "needs clang and node")
     def test_fixture_on_four_backends(self):
         self.assert_four_backends(ROOT / "tests/pass/string-literal-bytes.crk", 3)
+        self.assert_four_backends(ROOT / "tests/pass/string-literal-field.crk", 3)
 
     def test_a_str_variable_names_the_conversion(self):
         diagnostics = compile_source((ROOT / "tests/reject/string-literal-bytes-variable.crk").read_text())[3]
@@ -135,6 +138,8 @@ class StringBytesTests(SameCode):
             line + "mut r = Reader { data: line } r.data[0] = 'x'": "E245", line + "mut r = Reader { data: line } clear(mut r.data)": "E245",
             line + "mut r = Reader { data: line } clear(mut r.data[0..2])": "E245",
             line + "mut r = Reader { data: line } for mut b in r.data { b = 0 }": "E245",
+            "mut r = Reader { data: \"abc\" } r.data[0] = 'x'": "E245", "mut r = Reader { data: \"abc\" } clear(mut r.data)": "E245",
+            "mut r = Reader { data: \"abc\" } for mut b in r.data { b = 0 }": "E245",
             line + "for mut b in line { b = 0 }": "E110", line + "for mut b in line[0..2] { b = 0 }": "E110",
             'for mut b in view("abc") { b = 0 }': "E122", "for mut b in greeting() { b = 0 }": "E122",
             line + "let p = mut line[0] p = 'x'": "E110", line + "let Reader {data} = Reader { data: line } clear(mut data)": "E110",

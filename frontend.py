@@ -280,6 +280,11 @@ def _string_literal(node):
     return node.kind == "literal" and type(node.value) is str
 
 
+def _literal_bytes(node):
+    """Whether node is view("..."), also when written as the literal alone: static bytes."""
+    return node.kind == "call" and node.children[0].value == "view" and len(node.children) == 2 and _string_literal(node.children[1])
+
+
 def _integer_range(name):
     bits = 64 if name == "usize" else int(name[1:])
     low = -(1 << (bits - 1)) if name.startswith("i") else 0
@@ -3356,6 +3361,11 @@ class Checker:
                 if decl.kind != "type" or f.attrs["type"].name != "slice": continue
                 value = fields[f.value]
                 source = self.view_source(value)
+                if source is None and _literal_bytes(value):
+                    if f.attrs["mutable"]:
+                        self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value,
+                                  "The bytes of a string literal are read-only; copy them into an array or a buffer first.")
+                    continue  # static bytes: nothing to keep alive
                 if source is None:
                     self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
                 if value.kind == "name" and self.lookup(source, value).ty.name == "array":

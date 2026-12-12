@@ -1,0 +1,6 @@
+// expect: E245
+type Reader { data: []u8 }
+fn main() {
+    mut reader = Reader { data: "abc" }
+    reader.data[0] = 'x'
+}
