@@ -1502,7 +1502,7 @@ class CBackend(NativeBoundsFacts):
             return self.swap_buffer_slots(args[0].children[0], args[1], args[2])
         if name == "bytes_move":
             view = args[0].children[0]
-            into = self.temporary(self.ty(view), self.expr(view))
+            into = self.temporary(Ty("slice", Ty("u8")), self.borrow(view))
             start, end, to = [self.temporary(Ty("usize"), value) for value in self.eager(args[1:])]
             self.line(f"if ({end} > {into}.len || {start} > {end} || {to} > {into}.len - ({end} - {start})) {self.trap('R004', 'Range is outside its backing storage')};")
             self.line(f"uni_move({into}.data + {to}, {into}.data + {start}, {end} - {start});")

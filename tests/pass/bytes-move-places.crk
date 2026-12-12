@@ -1,0 +1,21 @@
+// bytes_move borrows its place: a Buffer keeps its storage and frees it once.
+type Row { data: Buffer(u8), tail: [4]u8 }
+
+fn shift(data: mut []u8) { bytes_move(mut data, 0, data.len - 1, 1) }
+
+fn main() -> !void {
+    mut owned = try clone(view("abcdef"))
+    bytes_move(mut owned, 2, 6, 0)
+    print(owned[0], owned[3], owned[5], owned.len)
+    mut row = Row { data: try clone(view("wxyz")), tail: [4]u8 { 1, 2, 3, 4 } }
+    bytes_move(mut row.data, 0, 3, 1)
+    print(row.data[0], row.data[1], row.data[3])
+    bytes_move(mut row.tail, 1, 4, 0)
+    print(row.tail[0], row.tail[2], row.tail[3])
+    mut local = [3]u8 { 7, 8, 9 }
+    bytes_move(mut local, 1, 3, 0)
+    shift(mut local)
+    print(local[0], local[1], local[2])
+    shift(mut owned)
+    print(owned[0], owned[1], owned[5])
+}

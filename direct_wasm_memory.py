@@ -2345,8 +2345,8 @@ class MemoryEmitter(FunctionEmitter):
         return code + self.write(slots[1], local_get(held), ty)
 
     def move_bytes(self, n, view, positions):
-        ty = view.attrs["resolved"]
-        code, into = self.capture(self.expr(view), ty)
+        ty = Ty("slice", Ty("u8"))
+        code, into = self.capture(self.borrow(view), ty)
         bounds = []
         for position in positions:
             part, value = self.capture(self.expr(position), Ty("usize"))

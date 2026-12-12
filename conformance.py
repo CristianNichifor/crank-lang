@@ -37,7 +37,7 @@ DIRECT_REQUIRED = {
     "tests/pass/closure-type-inference.crk",
     "tests/pass/clone-slice.crk",
     "tests/pass/bytes-search.crk",
-    "tests/pass/bytes-copy-within.crk", "tests/trap/bytes-copy-within.crk",
+    "tests/pass/bytes-move-places.crk", "tests/pass/bytes-copy-within.crk", "tests/trap/bytes-copy-within.crk",
     "tests/pass/sort-by.crk",
     "tests/pass/buffer-swap.crk", "tests/trap/buffer-swap.crk", "tests/pass/sort-unstable-owned.crk",
     "tests/pass/generic-view-records.crk", "tests/trap/generic-view-bounds.crk",
