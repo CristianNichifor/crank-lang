@@ -21,6 +21,9 @@ def lower_matches(ir):
                 def reference(): return Node("name",node.token,name,attrs={"resolved":ty})
                 binding = Node("bind",node.token,name,[value],{"resolved":ty,"type":ty,"mutable":False})
                 if borrowed: binding.attrs["borrow_alias"] = True
+                elif any(arm.attrs["payload_name"] not in {None, "_"} for arm in node.attrs["arms"]):
+                    # The ownership pass refuses to take a Drop enum apart.
+                    binding.attrs["payload_taken"] = True
                 branches = []
                 if node.attrs.get("wildcard"):
                     # The wildcard arm is the rest branch; every variant arm keeps its test.

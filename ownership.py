@@ -264,6 +264,9 @@ class Ownership:
                     self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Drop impl and is never used after its initialiser, "
                         "so it is destroyed at once", n.token,
                         "to keep it until the end of the block, end it with a defer that uses it"))
+                if n.attrs.get("payload_taken") and self.has_drop is not None and self.has_drop.direct(n.attrs["resolved"]):
+                    raise Fault("E332","A payload cannot be moved out of an enum whose type has a Drop impl; it is destroyed whole",n.token,
+                                "Read it with match borrow.")
                 self.expr(n.children[0], not borrowed and affine(n.attrs["resolved"],self.ir.records))
                 if n.value in self.env and affine(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
