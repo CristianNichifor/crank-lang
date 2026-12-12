@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 
+from conformance import checked
 from frontend import Fault
 from modules import compile_path
 from source_formatter import format_source
@@ -123,6 +124,66 @@ export fn total(x: i32) -> i32 {
         self.assertEqual(self.diagnostics(source.replace("FIELD", "bytes: move bytes")), [])
         self.assertEqual(self.diagnostics("type P { a: i32, b: i32 }\nfn main() {\n    let a = 1\n    let p = P { a b: 2 }\n}\n")[0][:2],
                          ("E002", "Expected ':', found 'b'"))
+
+    ENDS = """error Refused { Negative }
+fn nothing() -> !void {
+    RETURN
+}
+fn check(value: i32, seen: mut i32) -> Refused!void {
+    if value < 0 { return fail(Refused.Negative) }
+    while seen < value { seen += 1 }
+    RETURN
+}
+fn pick(value: i32, seen: mut i32) -> !void {
+    let bytes = try buffer(u8, 3)
+    match value {
+        0 { return }
+        _ { seen += bytes.len as i32 }
+    }
+    RETURN
+}
+fn keep(comptime T: Type, space: mut Buffer(T), value: T) -> !void {
+    try buffer_push(mut space, value)
+    RETURN
+}
+fn all(value: i32, seen: mut i32) -> !void {
+    mut items = try buffer_reserve(i32, 1)
+    try keep(i32, mut items, value)
+    try nothing()
+    check(value, mut seen) catch |_| { return fail("negative") }
+    try pick(items[0], mut seen)
+    RETURN
+}
+export fn total(value: i32) -> i32 {
+    mut seen = 0
+    all(value, mut seen) catch |_| { return -1 }
+    return seen
+}
+"""
+
+    @unittest.skipUnless(shutil.which("clang"), "needs clang")
+    def test_implicit_success_emits_the_written_return(self):
+        # Blanks keep every offset: generated C names of a lowered match carry one.
+        self.assert_same_code(self.ENDS.replace("RETURN", "      "), self.ENDS.replace("RETURN", "return"))
+
+    def test_only_a_result_without_a_value_is_implicit(self):
+        for result, body, found in (
+                ("!void", "", []), ("E!void", "", []), ("void", "", []),
+                ("!void", "if x > 0 { return fail(\"x\") }", []),
+                ("!void", "while x > 0 { }", []),
+                ("!i32", "", [("E105", "Function f may finish without returning !i32")]),
+                ("!!void", "", [("E105", "Function f may finish without returning !!void")]),
+                ("E!bool", "if x > 0 { return true }", [("E105", "Function f may finish without returning E!bool")])):
+            with self.subTest(result=result, body=body):
+                source = f"error E {{ A }}\nfn f(x: i32) -> {result} {{ {body} }}\nfn main() {{}}\n"
+                self.assertEqual([d[:2] for d in self.diagnostics(source)], found)
+
+    def test_an_owner_left_at_the_implicit_end_is_named_there(self):
+        source = (ROOT / "tests" / "reject" / "implicit-success-must-consume.crk").read_text()
+        path = self.root / "main.crk"
+        path.write_text(source)
+        with self.assertRaises(Fault) as caught: checked(path)
+        self.assertIn("the end of the function", caught.exception.diagnostic.message)
 
 
 if __name__ == "__main__":

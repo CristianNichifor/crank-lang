@@ -1,0 +1,11 @@
+// expect: E331
+import base.drop.{MustConsume}
+type File { data: ByteBuf, fd: i32 }
+impl MustConsume for File {}
+fn open(fd: i32) -> !File {
+    return File { data: try bytebuf_with_capacity(8), fd }
+}
+fn main() -> !void {
+    let f = try open(3)
+    print(f.fd)
+}

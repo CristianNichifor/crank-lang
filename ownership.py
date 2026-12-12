@@ -367,7 +367,8 @@ class Ownership:
                 failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
                 if self.must_consume is not None:
                     if failing: self.abandoned(n,"this failing return")
-                    else: self.implicit(n,set(self.env),"this return")
+                    # The checker places the return that a !void body omits at its closing brace.
+                    else: self.implicit(n,set(self.env),"the end of the function" if n.token.text=="}" else "this return")
             elif n.kind in {"break","continue"}:
                 if self.must_consume is not None and self.loops:
                     outer=self.loops[self.labels.index(n.value) if n.value is not None else -1]

@@ -1300,8 +1300,12 @@ class Parser:
             if getattr(self, "in_trait", False):
                 if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
                 self.in_trait = False
-                return Node("fn", t, name, self.block(), {**attrs, "trait_default": True})
-            return Node("fn", t, name, self.block(), attrs)
+                attrs["trait_default"] = True
+            body = self.block()
+            if ret.name == "error" and ret.elem == VOID and not (body and body[-1].kind == "return"):
+                # The closing brace, where the checker adds the return that the body leaves out.
+                attrs["body_end"] = self.tokens[self.pos - 1]
+            return Node("fn", t, name, body, attrs)
         if t.text == "test":
             label = self.take()
             if label.kind != "string": raise Fault("E002", "Expected a test name string", label)
@@ -2662,8 +2666,12 @@ class Checker:
                         if self._analysis_reuse is not None:
                             self._analysis_reuse.body_checks += 1
                         self.block(n.children)
-                        if self.ret != VOID and not self.returns(n.children):
+                        if not self.void_result(self.ret) and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
+                    if self.ret.name == "error" and self.void_result(self.ret) and not n.attrs.get("instance_checked"):
+                        end = n.attrs.pop("body_end", n.token)
+                        # The end of a body without a result is success, as if it ended with return.
+                        if not self.returns(n.children): n.children.append(Node("return", end))
                 except Fault as e: closures.report(self, e.diagnostic)
         closures.drop_templates(self)
         if _ERROR_TEXT_PARSED[0]:
@@ -2734,6 +2742,10 @@ class Checker:
                 try: self.stmt(statement)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         finally: self.scopes.pop()
+    @staticmethod
+    def void_result(ty):
+        """True for void, !void and E!void: a body with such a result may simply end."""
+        return ty == VOID or ty.name == "error" and ty.elem == VOID
     def returns(self, body):
         for n in body:
             if n.kind == "return": return True
@@ -3033,7 +3045,7 @@ class Checker:
                 self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
                           "Copy the elements into owned storage inside the unsafe block.")
             if n.children: self.expect_type(self.ret, got, n.children[0])
-            elif self.ret != VOID and (self.ret.name != "error" or self.ret.elem != VOID): self.fail("E103", f"Expected a return value of type {self.ret}", n)
+            elif not self.void_result(self.ret): self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind == "expr" and self.sequence_ptr_write(n):
             self.stmt(n)
         elif n.kind in {"expr", "defer"}:

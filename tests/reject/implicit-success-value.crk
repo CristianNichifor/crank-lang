@@ -1,0 +1,5 @@
+// expect: E105
+fn parse(code: i32) -> !i32 {
+    if code > 0 { return code }
+}
+fn main() {}

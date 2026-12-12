@@ -964,6 +964,9 @@ Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
 an error for the enclosing error-returning function. `try` propagates; `catch`
 handles with a lazily evaluated fallback. Ignoring an error-valued expression is
 rejected. Error values may be stored explicitly.
+A function or closure that returns `!void` or `E!void` succeeds when its body ends,
+as if a bare `return` stood before the closing brace; failure is always written.
+One that returns a value must return it on every path (E105).
 Implicit success conversion wraps values at typed value boundaries, including
 arguments, constructors and nested error unions. Returning `!T` as `!!T` produces
 an outer success containing the original result; explicit `try` instead propagates
