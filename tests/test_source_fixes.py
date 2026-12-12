@@ -410,5 +410,36 @@ fn main() { print(total([3]i32 {1, 2, 3}, 1)) }
 """, "nothing here instantiates this function")
 
 
+class TypeArgumentRule(FixCase):
+    def test_type_arguments(self):
+        self.rewrites("type-arguments", """import "core:map"
+
+fn pick(comptime T: Type, a: T, b: T) -> T {
+    if 1 < 2 { return a }
+    return b
+}
+
+fn none(comptime T: Type, n: i32) -> i32 { return n }
+
+fn main() {
+    let wide: i64 = 7
+    print(pick(i64, wide, wide), pick(i64, 1, 2), none(i32, 3))
+}
+""", """import "core:map"
+
+fn pick(comptime T: Type, a: T, b: T) -> T {
+    if 1 < 2 { return a }
+    return b
+}
+
+fn none(comptime T: Type, n: i32) -> i32 { return n }
+
+fn main() {
+    let wide: i64 = 7
+    print(pick(wide, wide), pick(i64, 1, 2), none(i32, 3))
+}
+""")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,7 @@ import re
 
 from error_handlers import nodes_of
 from fix_imports import Refusal, source_files
-from fix_rules import RULES, SYNTAX_RULES, TYPED_RULES, SpanParser
+from fix_rules import RULES, SYNTAX_RULES, TYPED_RULES, SpanParser, type_arguments
 from frontend import Fault, Node, Token
 
 
@@ -96,9 +96,10 @@ class Evidence:
     direct: object = None
     emitted: set = field(default_factory=set)     # numbers of the declarations with emitted code
     shapes: dict = field(default_factory=dict)    # number of a declaration -> its checked trees
+    explicit: dict = field(default_factory=dict)  # "(" of a call -> how many comptime arguments it writes
 
 
-def compile_text(path, text, *, imported=False):
+def compile_text(path, text, *, with_types=False, imported=False):
     """Compile text as the file at path, without writing it, and collect the Evidence.
 
     imported compiles it as a module of an empty program: some modules export
@@ -142,6 +143,13 @@ def compile_text(path, text, *, imported=False):
         found.shapes.setdefault(number(node), []).append(shape(node))
     for i, (_, _, node) in enumerate(parser.declarations):
         if i not in found.shapes: found.shapes[i] = [shape(node)]
+    if with_types:
+        inferred = {token.start for token, _ in checker.inferred_calls if not token.file or Path(token.file).resolve() == path}
+        for node in nodes_of([n for n in bodies if own(n)]):
+            if node.kind != "call" or node.children[0].kind != "name" or node.token.start in inferred or not own(node): continue
+            callee = checker.functions.get(node.children[0].value)
+            count = sum(q.attrs["comptime"] for q in callee.attrs["params"]) if callee is not None else 0
+            if count and len(node.children) - 1 == len(callee.attrs["params"]) > count: found.explicit[node.token.start] = count
     checker.program_only = True
     try:
         emitter = CBackend(checker)
@@ -193,7 +201,8 @@ class FileFix:
     def places(self, rule, text, numbers):
         parser = SpanParser(text, self.path)
         parser.finish()
-        found = list(RULES[rule](parser))
+        if rule == "type-arguments": found = list(type_arguments(parser, self.compile(text, with_types=True)))
+        else: found = list(RULES[rule](parser))
         for place in found: place.line = numbers[place.line - 1]
         return [p for p in found if not p.refused], [p for p in found if p.refused]
 
@@ -256,6 +265,7 @@ class FileFix:
         """Work out the new text; raises Refusal for a file that does not compile."""
         together, found, pending = self.source, [], []
         numbers = whole = list(range(1, self.source.count("\n") + 2))
+        if "type-arguments" in self.rules: self.compile_original()
         try:
             for rule in self.rules:
                 places, refused = self.places(rule, together, numbers)
@@ -268,7 +278,7 @@ class FileFix:
         if not found:
             self.refused = pending
             return self
-        self.compile_original()
+        if self.original is None: self.compile_original()
         if self.original.fault is not None:
             raise Refusal(f"does not compile ({self.original.fault.code}: {self.original.fault.message})")
         if together is not None and self.same(together):

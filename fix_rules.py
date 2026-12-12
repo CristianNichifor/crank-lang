@@ -276,10 +276,25 @@ def range_loops(p):
                 place.refused = "two literals count in usize"
 
 
+def type_arguments(p, evidence):
+    """map.len(i32, mut m) -> map.len(mut m), where the arguments give the types"""
+    for start, count in sorted(evidence.explicit.items()):
+        index = p.at.get(start)
+        if index is None or p.tokens[index].text != "(" or p.tokens[index - 1].kind != "id": continue
+        position, close, left = index + 1, p.match[index], count
+        while position < close and left:
+            if p.tokens[position].text == ",": left -= 1
+            position = p.match.get(position, position) + 1
+        if left or position >= close: continue
+        place = Place("type-arguments", p.tokens[index].line, [(p.tokens[index].end, p.tokens[position].start, "")])
+        if p.commented(p.tokens[index].end, p.tokens[position].start): place.refused = "a comment would be lost"
+        yield place
+
+
 # In the order they run: no rule makes a new place for one before it.
 SYNTAX_RULES = {"fail": fail_statements, "catch-exit": leaving_handlers, "unit-variants": unit_variants,
                 "field-shorthand": field_shorthand, "final-return": final_returns, "byte-strings": byte_strings,
                 "repeat": repeated_values, "range-loops": range_loops}
-RULES = dict(SYNTAX_RULES)
+RULES = {**SYNTAX_RULES, "type-arguments": type_arguments}
 # Whether a place qualifies is the checker's answer, so one it rejects was never a place.
-TYPED_RULES = frozenset({"byte-strings"})
+TYPED_RULES = frozenset({"byte-strings", "type-arguments"})
