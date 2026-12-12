@@ -753,6 +753,8 @@ def _evaluate_constant(node, ty, values, evaluate):
         value = node.value
     elif kind == "name" and node.value in values:
         value = evaluate(node.value, node)
+    elif kind == "member" and qualified_name(node) in values:
+        value = evaluate(qualified_name(node), node)
     elif kind == "prefix" and node.value == "-" and len(node.children) == 1:
         value = -_evaluate_constant(node.children[0], ty, values, evaluate)
     elif kind == "binary" and len(node.children) == 2:
@@ -787,6 +789,51 @@ def _evaluate_constant(node, ty, values, evaluate):
     elif ty != BOOL:
         raise Fault("E705", f"A {ty} constant needs an integer initialiser", node.token)
     return value
+
+
+def _free_names(node, local):
+    """Names, and namespace.NAME spellings, a constant initialiser reads that this module does not declare."""
+    if node.kind == "call": return set()  # a call is E705 whatever it names
+    if node.kind == "name": return {node.value} - local.keys()
+    if node.kind == "member":
+        name = qualified_name(node)
+        if name is not None: return {name} if node.children[0].value not in local else set()
+    found = set()
+    for child in node.children: found |= _free_names(child, local)
+    return found
+
+
+def evaluate_pending_constants(pending, known):
+    """Fold the constants whose initialisers read other modules' constants.
+
+    pending maps a name to its declaration; known maps a name or namespace.NAME
+    to (value, type), the constants this module can already read. The rules are
+    those of a local constant. Returns name -> (value, type) for pending."""
+    results, evaluating = {}, []
+    names = {**known, **pending}
+
+    def evaluate(name, site):
+        if name in results: return results[name][0]
+        if name in known:
+            if isinstance(known[name][0], StaticTable):
+                raise Fault("E705", f"Constant array {name} is not a scalar; index it inside a function", site.token)
+            return known[name][0]
+        if name in evaluating:
+            raise Fault("E707", f"Constants depend on each other: {' -> '.join([*evaluating[evaluating.index(name):], name])}", site.token)
+        declaration = pending[name]
+        ty = declaration.attrs["type"]
+        if ty != BOOL and ty.name not in _INTEGER_NAMES or is_id(ty):
+            raise Fault("E705", f"Constants of type {ty} are not supported; use an integer or bool", declaration.token)
+        evaluating.append(name)
+        try: results[name] = (_evaluate_constant(declaration.children[0], ty, names, evaluate), ty)
+        finally: evaluating.pop()
+        return results[name][0]
+
+    diagnostics = []
+    for name, declaration in pending.items():
+        try: evaluate(name, declaration)
+        except Fault as e: diagnostics.append(e.diagnostic)
+    return results, diagnostics
 
 
 class StaticTable:
@@ -974,12 +1021,29 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         finally: resolving.pop()
         return resolved_aliases[name]
 
+    # A constant that reads a name this module does not declare may be reading an
+    # imported constant, which is known only once the imports are visited. It
+    # and every constant that reads it wait for modules.py.
+    pending = {}
+    if any(n.kind == "import" for n in nodes):
+        waiting = True
+        while waiting:
+            waiting = False
+            for name, declaration in declarations.items():
+                if name in pending or declaration.attrs["type"].name == "array": continue
+                if _free_names(declaration.children[0], {k: 0 for k in declarations if k not in pending}):
+                    pending[name] = declaration
+                    waiting = True
+        # An initialiser that names a pending constant counts as free above, but a
+        # pending name that no import supplies is reported by the module pass.
+        declarations = {k: v for k, v in declarations.items() if k not in pending}
+
     values, evaluating, tables = {}, [], {}
 
     def evaluate(name, site):
         if name in values: return values[name]
         if name in evaluating:
-            raise Fault("E707", f"Constant {name} depends on itself", site.token)
+            raise Fault("E707", f"Constants depend on each other: {' -> '.join([*evaluating[evaluating.index(name):], name])}", site.token)
         declaration = declarations[name]
         if declaration.attrs["type"].name == "array":
             raise Fault("E705", f"Constant array {name} is not a scalar; index it inside a function", site.token)
@@ -1011,6 +1075,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         try:
             if name in TYPES or name in declarations: raise Fault("E709", f"Type alias {name} redeclares a name", declaration.token)
             alias(name, declaration.token)
+        except Fault as e: diagnostics.append(e.diagnostic)
+    for declaration in pending.values():
+        try: declaration.attrs["type"] = substitute_type(declaration.attrs["type"], declaration.token)
         except Fault as e: diagnostics.append(e.diagnostic)
     for name, declaration in declarations.items():
         try:
@@ -1046,6 +1113,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
                           if declarations[name].attrs.get("export")})
         aliases = {name: resolved_aliases[name] for name, node in aliases.items()
                    if node.attrs.get("export") and name in resolved_aliases}
+        if pending:
+            exports["pending_constants"] = pending
+            exports["local_constants"] = {name: (values[name], declarations[name].attrs["type"]) for name in values}
         if constants: exports["exported_constants"] = constants
         if aliases: exports["exported_aliases"] = aliases
         package_only = tuple(sorted(n.value for n in nodes if n.kind in _MODULE_CONSTANT_KINDS and n.attrs.get("export_core")))

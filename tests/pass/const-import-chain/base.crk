@@ -1,0 +1,4 @@
+export const BASE: i32 = 4
+export const WIDE: i64 = 1 << 33
+const SECRET: i32 = 7
+export fn secret() -> i32 { return SECRET }

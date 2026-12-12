@@ -1,0 +1,3 @@
+// expect: E201
+import a.{A}
+fn main() { print(A) }

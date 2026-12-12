@@ -459,8 +459,14 @@ or reads them through the module's namespace (`limits.MAX`, also as an array
 length: `[limits.MAX]u8`; `limits.Row` for an alias), like any other export.
 Both forms emit the same code. A name the module does not export is E204, an
 array length that names another kind of export is E705, and one that is no
-compile-time value (`[x.len]u8`) is E180. An initialiser uses constants of its
-own module only (E705). Errors: E705 initialiser or type
+compile-time value (`[x.len]u8`) is E180. An initialiser may read
+the module's own constants and the exported constants it imports, by name or
+through a namespace (`const NEXT: i32 = BASE + 1`, `limits.MAX * 2`); a
+private constant of another module is not visible (E204 in an import, E705 as
+a bare name), and the imported value obeys the same range and type rules as a
+local one. Modules are folded in import order, so a cycle of constants is E707
+and names the cycle (`A -> B -> A`); one that crosses modules is the import
+cycle E201. Errors: E705 initialiser or type
 not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
 E708 owning or capability type. A parameter, `let`, destructuring, `for` or
 match binding of the same name shadows a local or imported constant for the

@@ -1,0 +1,4 @@
+// expect: E706
+import lib.{BASE}
+const X: i32 = BASE + 1
+fn main() { print(X) }

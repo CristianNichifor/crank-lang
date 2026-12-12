@@ -1,0 +1,3 @@
+import "project:base"
+const HALF: i32 = base.BASE / 2
+export const MID: i32 = base.BASE * 2 + HALF
