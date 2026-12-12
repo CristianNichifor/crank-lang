@@ -1,0 +1,33 @@
+// base: modules kept in base/ are imported like any collection module.
+import "base:atomic"
+import "base:drop"
+import "base:iter"
+import "base:wrapping" as wrap
+
+type Countdown { from: u32 }
+
+impl iter.Iter for Countdown {
+    fn start(self: ref Countdown) -> u32 { return self.from }
+    fn has_item(self: ref Countdown, cursor: u32) -> bool { return cursor > 0 }
+    fn item(self: ref Countdown, cursor: u32) -> u32 { return cursor }
+    fn advance(self: ref Countdown, cursor: u32) -> u32 { return cursor - 1 }
+}
+
+type Guard { id: i32 }
+
+impl drop.Drop for Guard {
+    fn drop(self: mut Guard) { print(self.id) }
+}
+
+fn read(counter: ref atomic.Cell(u32)) -> u32 { return atomic.load(u32, counter, atomic.Order.relaxed) }
+
+fn main() {
+    mut counter: atomic.Cell(u32) = atomic.cell(u32, 1)
+    print(atomic.wrapping_add(u32, mut counter, 2, atomic.Order.seq_cst))
+    print(read(counter))
+    print(wrap.sum(u8, 255, 3))
+    let countdown = Countdown { from: 2 }
+    for n in countdown { print(n) }
+    let guard = Guard { id: 7 }
+    print(guard.id)
+}
