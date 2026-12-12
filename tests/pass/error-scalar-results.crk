@@ -1,0 +1,61 @@
+// A typed result of one scalar keeps its code and its value through a call:
+// narrow and wide, negative and all ones, and a success after a failure.
+error Low { First = "first", Second = "second" }
+
+error High {
+    Own = "own",
+    include Low,
+}
+
+fn nothing(n: i32) -> Low!void {
+    if n == 1 { return fail(Low.First) }
+    if n == 2 { return fail(Low.Second) }
+}
+
+fn narrow(n: i32) -> High!i32 {
+    try nothing(n)
+    if n == 3 { return fail(High.Own) }
+    return 0 - n
+}
+
+fn byte(n: i32) -> High!u8 {
+    let got = try narrow(n)
+    if got == -5 { return 255 }
+    return 0
+}
+
+fn flag(n: i32) -> High!bool { return try byte(n) == 255 }
+
+fn wide(n: i32) -> High!u64 {
+    if try flag(n) { return 18446744073709551615 }
+    return 4294967296
+}
+
+fn signed(n: i32) -> High!i64 {
+    let got = try wide(n)
+    if got == 4294967296 { return -4294967297 }
+    return -1
+}
+
+fn show(n: i32) {
+    nothing(n) catch |e| print(error_name(e))
+    let a = narrow(n) catch |e| {
+        print(error_name(e))
+        let b = signed(n) catch |f| {
+            print(error_message(f))
+            return
+        }
+        print(b)
+        return
+    }
+    print(a, byte(n) catch 7, flag(n) catch false)
+    print(wide(n) catch 7, signed(n) catch 7)
+}
+
+fn main() {
+    mut n: i32 = 0
+    while n < 7 {
+        show(n)
+        n += 1
+    }
+}

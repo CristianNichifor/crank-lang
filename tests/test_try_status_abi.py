@@ -86,6 +86,9 @@ class TryStatusAbiTests(unittest.TestCase):
         # Without it Clang keeps an inlined success value merged with the failure path.
         with tempfile.TemporaryDirectory() as directory:
             c = (self.build(directory, source=TYPED) / 'module.c').read_text()
+            # wasm32 returns a struct through memory, so E!void is packed and a scalar is not.
+            self.assertRegex(c, r'UNI_ERES\(uni_type_\d+\) u_function_low_')
+            self.assertNotRegex(c, r'UNI_ERES\(uni_type_\d+\) u_function_high_')
             self.assertRegex(c, r'\.failed=u_v_\d+\.failed \+ 1u\};\n(?:#line.*\n)?\s*UNI_ASSUME\(u_v_\d+\.failed != 0\);')
 
 

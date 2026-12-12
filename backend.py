@@ -173,6 +173,13 @@ class CBackend(NativeBoundsFacts):
             if name not in external and not fn.attrs.get("c_symbol")
             and fn.attrs["return"].name == "error" and fn.attrs["return"].size is None
             and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in integers)}
+        # An E!void result is its code alone. A typed scalar stays a struct: packing the code
+        # beside the value cost more at an inlined call than the memory return (word-count).
+        self.typed_void_results = {
+            name for name, fn in self.ir.functions.items()
+            if name not in external and not fn.attrs.get("c_symbol")
+            and fn.attrs["return"].name == "error" and fn.attrs["return"].size is not None
+            and fn.attrs["return"].elem == VOID}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
@@ -363,6 +370,8 @@ class CBackend(NativeBoundsFacts):
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results:
             result = f"UNI_IRES({result})"
+        elif fn.value in self.typed_void_results:
+            result = f"UNI_ERES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     # IR nodes of the largest borrowed lookup that is always inlined.
     LOOKUP_NODES = 96
@@ -506,12 +515,14 @@ class CBackend(NativeBoundsFacts):
                 elif hasattr(value, "kind") and hasattr(value, "children"): pending.append(value)
         return True
     def internal_call(self, name, call):
-        if name not in self.internal_results: return call
+        if name in self.internal_results: macro = "UNI_IUNPACK"
+        elif name in self.typed_void_results: macro = "UNI_EUNPACK"
+        else: return call
         ty = self.ir.functions[name].attrs["return"]
-        return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
+        return f"{macro}({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
         if not self.internal_result: return value
-        macro = "UNI_IPACK"
+        macro = "UNI_IPACK" if self.return_type.size is None else "UNI_EPACK"
         return f"{macro}({self.ctype(self.return_type)}, {value})"
     def below(self, index, bound):
         """Loop condition; a zero-length array loop never runs, and i<0 on
@@ -2383,7 +2394,7 @@ class CBackend(NativeBoundsFacts):
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
                 self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
-                self.internal_result = fn.value in self.internal_results
+                self.internal_result = fn.value in self.internal_results or fn.value in self.typed_void_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"

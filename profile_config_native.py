@@ -21,7 +21,7 @@ COUNTERS = (
 
 # Only braces outside C comments and string/character literals delimit blocks.
 C_TOKENS = re.compile(r'''/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]''')
-RETURN = r"^ *return (?:UNI_IPACK\([^,\n]+, )?u_v_\d+\)?;$"
+RETURN = r"^ *return (?:UNI_[IE]PACK\([^,\n]+, )?u_v_\d+\)?;$"
 ENTRY = "int main(void) { return uni_run(); }"
 # The backend marks private functions and unread parameters unused for -Wunused.
 UNUSED_ATTRIBUTE = r"__attribute__\(\(unused\)\)"
@@ -55,7 +55,7 @@ def block_end(source, start):
 
 
 def function_region(source, symbol):
-    header = matches(source, rf"^static (?:inline )?{UNUSED}(?:\w+|UNI_IRES\(\w+\)) {re.escape(symbol)}"
+    header = matches(source, rf"^static (?:inline )?{UNUSED}(?:\w+|UNI_[IE]RES\(\w+\)) {re.escape(symbol)}"
                      rf"\((?:[^()\n]|{UNUSED_ATTRIBUTE})*\)\n\{{",
                      1, f"definition of {symbol}")[0]
     return header.end(), block_end(source, header.end() - 1) - 1
