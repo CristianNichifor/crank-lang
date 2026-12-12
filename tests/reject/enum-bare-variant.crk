@@ -1,0 +1,4 @@
+// expect: E130
+enum Next { Word(i32), End }
+fn f() -> Next { return Next.End }
+fn main() { let x = f() }

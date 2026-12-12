@@ -1,0 +1,4 @@
+// expect: E190
+enum Maybe { Some(i32), None }
+fn f() -> Maybe { return Maybe.Nothing }
+fn main() {}

@@ -1,0 +1,7 @@
+// expect: E108
+type Malformed { line: u32 }
+fn f() -> !void {
+    let x = try buffer(Malformed, 2)
+    return
+}
+fn main() {}

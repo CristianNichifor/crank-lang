@@ -1827,6 +1827,31 @@ class Checker:
         binding.site = site
         self.index_sink.definition(site.token, name, binding.ty)
         self.index_sink.annotation(site.token, name, self.nominal_declarations(binding.ty))
+    def reject_bare_variant(self, n, source):
+        """Enum.Variant as a value lacks its call; only a pattern is written without one."""
+        ty = source.attrs.get("applied_type", Ty(source.value))
+        if any(source.value in scope for scope in self.scopes) or (ty.name not in self.records and ty.name not in self.data.templates): return
+        declaration = self.nominal_declaration(ty, n)
+        if declaration is None or declaration.kind != "enum": return
+        shown = f"{self.type_display(ty)}.{n.value}"
+        variant = next((v for v in declaration.children if v.value == n.value), None)
+        if variant is None: self.fail("E190", f"Unknown variant {shown}", n)
+        fields = variant.attrs.get("named_fields")
+        call = (f"{shown} {{ {re.sub(r'(\w+): [^,]*', r'\1: ...', fields)} }}" if fields
+                else f"{shown}()" if variant.attrs["type"] == VOID else f"{shown}(value)")
+        self.fail("E130", f"Enum variant {shown} is not a value by itself", n, f"Construct it: {call}. Only a pattern names a variant alone.")
+    def unknown_arm(self, arm, arm_type, ty, variants):
+        """E190 for a match arm that names no variant of the matched enum, with the import when that is what is missing."""
+        from pathlib import Path
+        declaration = self.nominal_declaration(ty, arm)
+        owner = self.type_display(ty).split("(")[0]
+        spelled = self.type_display(arm_type)
+        if arm.value in variants and arm_type.name not in self.records and arm_type.name not in self.data.templates and spelled == owner:
+            module = Path(declaration.token.file).stem if declaration.token.file else "module"
+            place = f'import "core:{module}"' if in_core_collection(declaration.token) else f"import {module}.crk, which declares it,"
+            self.fail("E190", f"Enum {spelled} is not in scope; the matched value has type {self.type_display(ty)}", arm,
+                      f"Write {place} and name the variant {module}.{spelled}.{arm.value}.")
+        self.fail("E190", f"Unknown variant {spelled}.{arm.value} for {self.type_display(ty)}", arm)
     def nominal_declarations(self, ty):
         """The record and enum declarations a type names, including inside elements and arguments."""
         found, pending = [], [ty]
@@ -3031,7 +3056,7 @@ class Checker:
                     if ty.args: arm.attrs["enum_type"] = ty
                 arm_type = self.resolve_data_type(arm.attrs.get("enum_type", Ty(arm.attrs["enum"])), arm)
                 if arm_type != ty or arm.value not in variants:
-                    self.fail("E190", f"Unknown variant {self.type_display(arm_type)}.{arm.value} for {self.type_display(ty)}",arm)
+                    self.unknown_arm(arm, arm_type, ty, variants)
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
@@ -3289,6 +3314,7 @@ class Checker:
         if k == "member":
             source = n.children[0]
             self.mark_disjoint_iteration_access(n)
+            if source.kind == "name": self.reject_bare_variant(n, source)
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True
@@ -3972,7 +3998,8 @@ class Checker:
         if name == "buffer":
             if len(args) != 2 or args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics
                                                             and not (self.distinct and self.numeric_distinct(args[0].value))):
-                self.fail("E108", "buffer expects a numeric type and a length", n)
+                self.fail("E108", "buffer expects a numeric type and a length", n,
+                          "For another element type, buffer_reserve(T, capacity) starts empty and buffer_fill(length, value) copies a value.")
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", Ty(args[0].value)))
         if name == "buffer_fill":
