@@ -42,11 +42,21 @@ def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
     return reads
 
 
-def lower_matches(ir, drop_impls=False):
+def lower_matches(ir, checker=None):
     counter = 0; returns_ref = False
+    drop_impls = "drop" in getattr(checker, "trait_methods", {})
+    drops_marked = checker is None
 
     def block(body):
-        nonlocal counter
+        nonlocal counter, drops_marked
+        if any("catch_follow" in node.attrs for node in body):
+            from error_handlers import lower_catches
+            if not drops_marked:
+                # A record that owns only through its Drop impl is moved too.
+                from ownership import drop_predicate
+                drop_predicate(checker, ir.records)
+                drops_marked = True
+            body = lower_catches(body, ir.records)
         result = []
         for node in body:
             if node.kind == "match":

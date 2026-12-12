@@ -34,6 +34,16 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `file_read` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | As `read`, from an open file. |
 | `file_write` | `(i32 handle, i32 pointer, i32 length) -> i32` | As `write_bytes`, to an open file. |
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
+| `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 with an empty path is the working directory. Return a non-negative handle; -2 when the host has no directory support; -3 when a name is a symbolic link; another negative status for any other failure. |
+| `dir_list` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | List an open directory without `.` and `..`: for each entry a kind byte (`f` file, `d` directory, `l` symbolic link, `o` other), the raw name and a NUL, in any order. Return the full length (negative for failure) and copy at most capacity bytes. |
+
+The `dir_*` imports exist only in modules that call `core.dir`. The guest sends
+paths `core.path` has parsed, but a host must not rely on that: it opens the
+names one at a time, each relative to the one before, follows no symbolic link
+and refuses an empty name, `.`, `..` and NUL. As a file it opens only a regular
+file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
+the type. `file_read` and `file_close` take
+the handles `dir_open` returns.
 
 The `file_*` imports exist only in modules that call `core.fs`, each only when
 the program reaches the function that uses it. The handle is the one a
@@ -71,7 +81,9 @@ program order. `print` retains its existing capability-free diagnostic behavior;
 `instantiate(bytes, write, io)` in `wasm-runtime.mjs` accepts a text callback and
 optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
 `io.files` object (`open(pathBytes, write)`, `read(handle, view)`, `write(handle, view)`,
-`close(handle)`; `wasm-node-files.mjs` is the Node adapter). Without `io.files`,
+`close(handle)`, and optionally `openBeneath(handle, pathBytes, directory)` and
+`list(handle)` for `core.dir`; `wasm-node-files.mjs` is the Node adapter, whose
+directory calls need Linux's `/proc/self/fd` because Node has no `openat`). Without `io.files`,
 as in the browser worker (`wasm-worker.mjs`), `file_open` returns -2 and every
 `core.fs` call fails with `files are not available`. It returns an instance facade
 whose exports guard against synchronous same-instance reentry. Every entry releases

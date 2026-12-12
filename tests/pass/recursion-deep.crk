@@ -1,0 +1,24 @@
+fn down(n: i32) -> i32 {
+    if n == 0 { return 0 }
+    return down(n - 1) + 1
+}
+
+fn even(n: i32) -> bool {
+    if n == 0 { return true }
+    return odd(n - 1)
+}
+
+fn odd(n: i32) -> bool {
+    if n == 0 { return false }
+    return even(n - 1)
+}
+
+test "recursion past the old interpreter limit" {
+    assert_eq(down(500), 500)
+    assert(even(900))
+}
+
+fn main() {
+    print(down(500))
+    print(even(900))
+}

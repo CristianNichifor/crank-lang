@@ -1,0 +1,5 @@
+// expect: E204
+fn main() -> !void {
+    let handle = try host_dir_open(-1, view(""))
+    return
+}

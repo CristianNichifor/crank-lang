@@ -63,10 +63,23 @@ def _range_marks(tokens):
     return marks
 
 
-def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset(), ranges=frozenset()):
+def _catch_bars(tokens):
+    """Return the start offsets of the opening and of the closing bars of catch |name|."""
+    opening, closing = set(), set()
+    code = [t for t in tokens if t.kind not in {"space", "nl", "comment"}]
+    for word, left, name, right in zip(code, code[1:], code[2:], code[3:]):
+        if word.text == "catch" and left.text == right.text == "|" and name.kind == "id":
+            opening.add(left.start); closing.add(right.start)
+    return opening, closing
+
+
+def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset(), ranges=frozenset(), bars=(frozenset(), frozenset())):
     """The text between two tokens on one line."""
     a, b = prev.text, cur.text
     if cur.kind == "comment": return " "
+    # catch |name| handler: the bars hug the name.
+    if prev.start in bars[0] or cur.start in bars[1]: return ""
+    if prev.start in bars[1] or cur.start in bars[0]: return " "
     # "..=" is one spelling: nothing on either side of it or inside it.
     if prev.start in ranges or cur.start in ranges: return ""
     if prev.start in binary or cur.start in binary: return " "
@@ -94,7 +107,7 @@ def format_source(source):
         binary, prefix = _operator_roles(tree)
     except RecursionError: return None
     if parser.diagnostics: return None
-    ranges = _range_marks(tokens)
+    ranges, bars = _range_marks(tokens), _catch_bars(tokens)
     out, depth, blank = [], 0, False
     for line in _significant_lines(tokens):
         if not line:
@@ -107,7 +120,7 @@ def format_source(source):
         parts = [INDENT * max(depth - leading, 0)]
         prev = None
         for t, had_space in line:
-            if prev is not None: parts.append(_gap(prev, t, had_space, binary, prefix, ranges))
+            if prev is not None: parts.append(_gap(prev, t, had_space, binary, prefix, ranges, bars))
             parts.append(t.text)
             if t.text in OPENERS: depth += 1
             elif t.text in CLOSERS: depth = max(depth - 1, 0)

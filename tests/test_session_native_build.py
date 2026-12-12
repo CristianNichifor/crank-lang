@@ -40,8 +40,9 @@ class SessionNativeBuildTests(unittest.TestCase):
             def fresh():
                 _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(source)
                 assert not diagnostics
+                # Session bodies outlive line shifts, so they carry no trap sites.
                 fresh_build(lower(checker, stable_bindings=True), fresh_out,
-                            target='native', native_artifact='exe')
+                            target='native', native_artifact='exe', trap_reports=False)
                 return {name: (fresh_out / name).read_bytes() for name in (
                     'module.c', 'module.h', 'module.json', 'module.ir.json',
                     'module.layouts.json')}
