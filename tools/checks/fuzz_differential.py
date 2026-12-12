@@ -203,7 +203,7 @@ class Gen:
 
     def block(self, env, mutable, budget, depth, indent):
         """Return statement lines; env/mutable are copied so scopes stay lexical."""
-        env, mutable = dict(env), set(mutable)
+        env, mutable = dict(env), dict(mutable)
         lines = []
         pad = '    ' * indent
         r = self.rng
@@ -217,7 +217,7 @@ class Gen:
                 lines.append(f'{pad}{keyword} {name}: {ty} = {self.expr(env, ty, 3)}')
                 env[name] = ty
                 if keyword == 'mut':
-                    mutable.add(name)
+                    mutable[name] = None
             elif kind == 'assign':
                 targets = [n for n in mutable if env[n] in INTS + ('bool',)]
                 if not targets:
@@ -256,7 +256,7 @@ class Gen:
                 lines.append(f'{pad}for {"mut " if mutating else ""}{item} in {source} {{')
                 inner = {k: v for k, v in env.items() if not (mutating and k == source)}
                 inner[item] = 'i32'
-                inner_mut = (mutable - {source}) | ({item} if mutating else set())
+                inner_mut = {n: None for n in mutable if n != source} | ({item: None} if mutating else {})
                 lines += self.block(inner, inner_mut, 2, depth - 1, indent + 1)
                 lines.append(f'{pad}}}')
             elif kind == 'field':
@@ -315,10 +315,10 @@ class Gen:
         name = f'h{index}'
         lines = [f'fn {name}({signature}) -> {ret} {{']
         body_env = dict(env)
-        mutable = set()
+        mutable = {}  # ordered: r.choice must not depend on the hash seed
         if r.random() < 0.5:
             body_env['acc'] = ret
-            mutable.add('acc')
+            mutable['acc'] = None
             lines.append(f'    mut acc: {ret} = {self.expr(env, ret, 1)}')
         lines += self.block(body_env, mutable, 5, 2, 1)
         lines.append(f'    return {self.expr(body_env | self._visible(lines, body_env), ret, 2)}')
@@ -351,13 +351,13 @@ class Gen:
         out = [RECORD, ENUM, FALLIBLE]
         for index in range(r.randint(1, 4)):
             out += self.helper(index)
-        env, mutable = {}, set()
+        env, mutable = {}, {}
         main = ['fn main() {']
         main.append(f'    mut rec = {self.record(env, 1)}')
         main.append(f'    mut arr = {self.array(env, 1)}')
         main.append(f'    let fixed = {self.array(env, 1)}')
         env.update(rec='Rec', arr='arr', fixed='arr')
-        mutable.update(('rec', 'arr'))
+        mutable.update(rec=None, arr=None)
         for _ in range(r.randint(3, 7)):
             body = self.block(env, mutable, 3, 2, 1)
             main += body
@@ -370,7 +370,7 @@ class Gen:
                     else:
                         env[name] = parts[2]
                         if parts[0] == 'mut':
-                            mutable.add(name)
+                            mutable[name] = None
             ty = r.choice(INTS + ('bool',))
             main.append(f'    print({self.operand(env, ty, 3) if ty != "bool" else self.expr(env, ty, 3)})')
         traits, calls = self.trait_pair()

@@ -4,8 +4,10 @@ Each seed's program must print the same bytes and reach the same outcome
 (success or trap) on the interpreter, native C, Clang Wasm and Direct Wasm.
 The longer run is `python3 tools/checks/fuzz_differential.py --seeds 0:500 --jobs 4`.
 """
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +22,15 @@ class GeneratorTests(unittest.TestCase):
     def test_generation_is_deterministic(self):
         for seed in SEEDS:
             self.assertEqual(fuzz.generate(seed), fuzz.generate(seed))
+
+    def test_generation_does_not_depend_on_the_hash_seed(self):
+        script = ("import sys; from tools.checks import fuzz_differential as f; "
+                  "sys.stdout.write(''.join(g(s) for g in f.GENERATORS.values() for s in range(60)))")
+        programs = [subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True,
+                                   cwd=Path(__file__).resolve().parents[1], env={**os.environ, "PYTHONHASHSEED": seed}).stdout
+                    for seed in ("1", "2")]
+        self.assertGreater(len(programs[0]), 1000)
+        self.assertEqual(*programs)
 
     def test_generated_programs_check(self):
         from tools.checks.conformance import checked
