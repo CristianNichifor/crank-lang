@@ -1,0 +1,90 @@
+import base.drop.{Drop}
+
+// The success of a catch |e| that owns storage or has a Drop impl: released
+// once, on every way out, also when the handler leaves a loop.
+error Refused { Zero = "zero", Full = "full" }
+
+type Guard { id: i32 }
+impl Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
+
+type Pair { left: Buffer(i32), right: Buffer(i32) }
+
+fn filled(n: i32) -> Refused!Buffer(i32) {
+    if n == 0 { return fail(Refused.Zero()) }
+    mut items = buffer_reserve(i32, 4) catch |_e| { return fail(Refused.Full()) }
+    buffer_push(mut items, n) catch |_e| { return fail(Refused.Full()) }
+    return move items
+}
+
+fn texted(n: i32) -> !Buffer(i32) {
+    if n == 0 { return fail("zero") }
+    mut items = try buffer_reserve(i32, 4)
+    try buffer_push(mut items, n)
+    return move items
+}
+
+fn guarded(id: i32) -> Refused!Guard {
+    if id == 0 { return fail(Refused.Zero()) }
+    return Guard { id: id }
+}
+
+fn paired(n: i32) -> Refused!Pair {
+    let left = filled(n) catch |e| { return fail(e) }
+    let right = filled(n - 1) catch |e| { return fail(e) }
+    return Pair { left: move left, right: move right }
+}
+
+fn first(n: i32) -> i32 {
+    let items = filled(n) catch |e| {
+        print(error_message(e))
+        return -1
+    }
+    return items[0]
+}
+
+fn summed(limit: i32) -> i32 {
+    mut sum = 0
+    mut n = -1
+    while n < limit {
+        n += 1
+        mut items = texted(n) catch |message| {
+            print("skip", message)
+            continue
+        }
+        let other = filled(n) catch |_e| { break }
+        buffer_push(mut items, other[0] * 10) catch |_e| { break }
+        if n == 3 { continue }
+        sum += items[0] + items[1]
+    }
+    return sum
+}
+
+fn held(id: i32) -> i32 {
+    let outer = guarded(id) catch |_e| { return -1 }
+    let inner = guarded(id - 1) catch |_e| { return -2 }
+    print("holding", outer.id, inner.id)
+    return outer.id + inner.id
+}
+
+fn check() {
+    print(first(7), first(0))
+    print(summed(4))
+    print(held(2), held(1), held(0))
+    let pair = paired(5) catch |_e| { return }
+    print(pair.left[0], pair.right[0])
+    let none = paired(1) catch |e| {
+        print(error_name(e))
+        return
+    }
+    print(none.left.len)
+}
+
+fn main() {
+    check()
+    assert_eq(live_allocations(), 0)
+}
+
+test "owned successes are released once" {
+    check()
+    assert_eq(live_allocations(), 0)
+}
