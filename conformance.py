@@ -18,6 +18,8 @@ ROOT=Path(__file__).resolve().parent
 DIRECT_REQUIRED = {
     "tests/pass/pool.crk", "examples/generational-pool.crk",
     "tests/pass/typed-errors.crk", "tests/pass/typed-errors-stored.crk",
+    "tests/pass/catch-binding.crk", "tests/pass/catch-binding-owned.crk",
+    "tests/trap/catch-binding-bounds.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk",
     "examples/owning-slices.crk",
