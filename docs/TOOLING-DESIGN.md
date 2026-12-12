@@ -513,10 +513,6 @@ original before anything is written:
   reason. A place that the checker rejects under `byte-strings` or
   `type-arguments` was never a place of that rule and is not reported.
 
-`catch-exit` changes nothing yet: both backends copy a caught error even when
-nothing reads it, so the short form emits less code and every place is
-reported. The rule starts to apply once `catch |_e|` binds nothing.
-
 `--check` and `--diff` write nothing and prove every place they show.
 Exit status: 0 done; 1 places to change (`--check`); 2 some file does not
 compile and was left alone. Places left unchanged (E816) do not change it.

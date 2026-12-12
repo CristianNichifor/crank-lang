@@ -141,6 +141,7 @@ def place_handlers(statement, pending):
         take = lambda tag: Node("enum_take", node.token, None, [name(node, held)], {"tag": tag})
         bind = caught and Node("bind", caught, caught.text, [take("error")], {"mutable": False, "type": None, "caught": caught.text})
         if handler is not None:
+            if bind and not any(n.kind in {"name", "capture"} and n.value == caught.text for n in nodes_of(handler)): bind.attrs["unread"] = True
             failed = Node("enum_is", node.token, None, [name(node, held)], {"tag": "error"})
             result.append(Node("if", node.token, None, [failed],
                                {"body": [bind, *handler] if bind else handler, "else": [], "catch_handler": held}))
@@ -170,6 +171,11 @@ def place_handlers(statement, pending):
     if waiting: raise misplaced(next(n for n in pending if id(n) in waiting), statement)
     statement.attrs["catch_follow"] = result[-1].attrs["catch_follow"]
     return result
+
+
+def drop_unread(body):
+    """Take the checked binding of a caught error out of its handler when nothing there reads it, so it costs nothing."""
+    if body and body[0].attrs.get("unread"): del body[0]
 
 
 def check_access(checker, node):

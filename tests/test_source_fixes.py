@@ -63,7 +63,8 @@ class StatementRules(FixCase):
 }
 """, "a comment would be lost")
 
-    CAUGHT = """fn half(n: i32) -> !i32 {
+    def test_catch_exit(self):
+        self.rewrites("catch-exit", """fn half(n: i32) -> !i32 {
     if n % 2 == 1 { return fail("odd") }
     return n / 2
 }
@@ -75,8 +76,7 @@ fn quarter(n: i32) -> i32 {
     let second = half(first) catch |_e| { return -1 }
     return second
 }
-"""
-    LEAVING = """fn half(n: i32) -> !i32 {
+""", """fn half(n: i32) -> !i32 {
     if n % 2 == 1 { return fail("odd") }
     return n / 2
 }
@@ -86,23 +86,7 @@ fn quarter(n: i32) -> i32 {
     let second = half(first) catch return -1
     return second
 }
-"""
-
-    def test_catch_exit_finds_its_places(self):
-        path = self.root / "program.crk"
-        path.write_text(self.CAUGHT)
-        result = source_fixes.FileFix(path, ["catch-exit"])
-        places, refused = result.places("catch-exit", self.CAUGHT, list(range(1, 14)))
-        self.assertEqual(refused, [])
-        self.assertEqual(source_fixes.apply(self.CAUGHT, places)[0], self.LEAVING)
-
-    def test_catch_exit_waits_for_unread_bindings_to_cost_nothing(self):
-        # Both backends copy the caught error even when nothing reads it, so
-        # the short form emits less code. This test changes when they stop.
-        result = self.run_rule("catch-exit", self.CAUGHT)
-        self.assertEqual(result.text, self.CAUGHT)
-        self.assertEqual([(p.line, p.refused) for p in result.refused],
-                         [(7, "the emitted C would change"), (10, "the emitted C would change")])
+""")
 
     def test_catch_exit_leaves_handlers_that_do_more(self):
         text = """fn half(n: i32) -> !i32 {
