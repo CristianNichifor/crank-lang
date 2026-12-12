@@ -82,7 +82,11 @@ def verify_wasi_imports(binary):
         if module != WASI_MODULE:
             if (module, name) == ("env", "number"):
                 raise float_output_error()
-            raise ValueError(f"E215 --wasi module imports {module}.{name}, which no WASI host provides")
+            raise unsupported_import(module, name)
+
+
+def unsupported_import(module, name):
+    return ValueError(f"E215 --wasi module imports {module}.{name}, which no WASI host provides")
 
 
 # Clang Wasm: the private host declarations are replaced by C over WASI calls.
@@ -169,6 +173,9 @@ def install_wasi_io(backend, needed, node):
     """Define the private host functions over WASI; returns {name: function index}."""
     # Float output never reaches here: direct_wasm_io compiles core/format_float in.
     assert "number" not in needed
+    # core.fs and core.dir need a directory handle WASI programs do not have yet.
+    for name in sorted(needed):
+        if name.startswith(("file_", "dir_")): raise unsupported_import("env", name)
     # WASI hosts reject an unaligned iovec or result pointer, and interned text has no alignment.
     base, _ = backend.intern_string("\0" * (_SCRATCH + 8) + "uni-wasi-scratch", node)
     base = (base + 7) & ~7

@@ -1317,6 +1317,14 @@ class CBackend(NativeBoundsFacts):
             elif name == "host_file_read":
                 handle=self.expr(args[0]); into=self.expr(args[1].children[0])
                 call=f"uni_file_read_some({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},&{result}.value)"
+            elif name in {"host_dir_open", "host_dir_open_file"}:
+                self.uses_dirs = True
+                handle=self.expr(args[0]); path=self.expr(args[1])
+                call=f"uni_dir_open({handle},{path}.data,{self.length(path,self.ty(args[1]))},{int(name == 'host_dir_open')},&{result}.value)"
+            elif name == "host_dir_list":
+                self.uses_dirs = True
+                handle=self.expr(args[0]); into=self.expr(args[1].children[0])
+                call=f"uni_dir_list({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},&{result}.value)"
             elif name == "host_stdin_read":
                 into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
                 count=self.temporary(Ty("i32"), f"uni_input({into}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length}))")
@@ -2399,6 +2407,9 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + (Path(__file__).parent / "c_arena_read_runtime.h").read_text()
         if getattr(self, "uses_files", False):
             header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
+        if getattr(self, "uses_dirs", False):
+            # -std=c11 hides openat and O_NOFOLLOW unless this precedes the first include.
+            header = "#define _DEFAULT_SOURCE 1\n" + header + "\n" + (Path(__file__).parent / "c_dir_runtime.h").read_text()
         if uses_os_host(bodies):
             header += OS_HOST_C
         if self.foreign_functions:

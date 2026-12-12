@@ -1173,6 +1173,19 @@ class Interpreter:
             except OSError: return Result(error="input read failed")
             for index, byte in enumerate(raw): into[index] = byte
             return Result(len(raw))
+        if name in {"host_dir_open", "host_dir_open_file"}:
+            import os_dirs
+            directory = name == "host_dir_open"
+            handle = os_dirs.open_beneath(self.expr(args[0]), bytes(self.expr(args[1])), directory)
+            if handle >= 0: return Result(handle)
+            return Result(error=os_dirs.OPEN_ERRORS.get(handle) or ("directory open failed" if directory else "file open failed"))
+        if name == "host_dir_list":
+            import os_dirs
+            handle = self.expr(args[0]); into = self.expr(args[1].children[0])
+            try: raw = os_dirs.listing(handle)
+            except OSError: return Result(error="directory read failed")
+            for index in range(min(len(raw), len(into))): into[index] = raw[index]
+            return Result(len(raw))
         if name == "host_stdin_read":
             into = self.expr(args[0].children[0])
             if self.input_reader is None: return Result(error="input read failed")
