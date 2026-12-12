@@ -1,0 +1,5 @@
+// expect: E171
+fn main() {
+    let want = view("abc")
+    print(want.len)
+}

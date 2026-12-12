@@ -165,18 +165,47 @@ def check_access(checker, node):
     return ty.size or STRING
 
 
-def diverges(body):
-    """Whether control never reaches the end of body."""
+def endless(node):
+    """Whether the statement is a loop that only a jump or a return can leave: while true."""
+    return node.kind == "while" and node.children[0].kind == "literal" and node.children[0].value is True
+
+
+def _ends(body, loops):
+    """How control can leave a statement list: "next" at its end, "return", or a (jump, label) of a loop around it.
+
+    Without loops, an endless loop counts as one that may end."""
+    ends = set()
     for n in body:
-        if n.kind in {"return", "break", "continue"}: return True
-        if n.kind == "if":
-            if diverges(n.attrs["body"]) and (diverges(n.attrs["else"]) or n.attrs.get("literal_match")): return True
-        elif n.kind in {"with", "unsafe"}:
-            if diverges(n.attrs["body"]): return True
-        elif n.kind == "match" and (n.attrs["arms"] or n.attrs.get("wildcard")):
-            if all(diverges(a.children) for a in n.attrs["arms"]) and (
-                    not n.attrs.get("wildcard") or diverges(n.attrs["else"])): return True
-    return False
+        reached = _statement_ends(n, loops)
+        ends |= reached - {"next"}
+        if "next" not in reached: return ends
+    return ends | {"next"}
+
+
+def _statement_ends(n, loops):
+    kind, attrs = n.kind, n.attrs
+    if kind == "return": return {"return"}
+    if kind in {"break", "continue"}: return {(kind, n.value)}
+    if kind in {"with", "unsafe"}: return _ends(attrs["body"], loops)
+    if kind == "if":
+        # A match over literals, or one already lowered, always enters its body.
+        always = attrs.get("literal_match") or attrs.get("match_scope")
+        return _ends(attrs["body"], loops) | (set() if always else _ends(attrs["else"], loops))
+    if kind == "match" and (attrs["arms"] or attrs.get("wildcard")):
+        ends = _ends(attrs["else"], loops) if attrs.get("wildcard") else set()
+        for arm in attrs["arms"]: ends |= _ends(arm.children, loops)
+        return ends
+    if kind in {"while", "for"}:
+        ends = _ends(attrs["body"], loops)
+        labels = {None, attrs.get("label")}
+        left = not (loops and endless(n)) or any(("break", label) in ends for label in labels)
+        return {end for end in ends if type(end) is not tuple or end[1] not in labels} - {"next"} | ({"next"} if left else set())
+    return {"next"}
+
+
+def diverges(body, loops=True):
+    """Whether control never reaches the end of body. A break that cannot run does not end its loop."""
+    return "next" not in _ends(body, loops)
 
 
 def lower_catches(body, records):

@@ -33,7 +33,7 @@ _BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.crk").resolve()
 from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
 from affine import Affine
-from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
+from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, OS_INTRINSIC_MEMBERS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # Names every non-core module sees without an import (core.host).
@@ -381,8 +381,8 @@ class ModuleLoader:
 
         E806: a selective import of a bundled core.* module. E807 (only with
         exports): export and export(core), now spelled pub and pub(package).
-        E808: a value.method() call (collected only when record_method_calls
-        was set before discover). E818: a source file named .uni instead of .crk.
+        E808: a value.method() call that method(value) can replace (collected
+        only when record_method_calls was set before discover). E818: a source file named .uni instead of .crk.
         """
         found = self._import_deprecations()
         found.extend(Diagnostic(
@@ -538,6 +538,10 @@ class ModuleLoader:
                     raise ValueError("Stable declaration IDs require parser-token identities")
                 self._stamp_declaration_identities(program, identity)
         index = len(self.modules)
+        if not entry:
+            # Only the root file's tests run (SPEC.md, Tests). Parsing has already
+            # reported syntax errors in an imported test; its body is never checked.
+            program.children = [n for n in program.children if n.kind != "test"]
         for node in program.children: node.attrs["module_id"] = index
         if Path(path).resolve() == _BASE_ATOMIC:
             # Cell access outside the atomic operations is E764, not the generic E206.
@@ -724,6 +728,15 @@ class ModuleLoader:
         trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
         # A method of a trait this module cannot see must not resolve here.
         known_methods = {method for methods in self.trait_table.values() for method in methods}
+        def warns_method_call(callee):
+            """E808 only where method(value, ...) names a function: not for Trait.method(value),
+            an os. or time. operation, or a trait method, which has no plain name."""
+            owner, method = callee.children[0], callee.value
+            if owner.kind == "name" and mapping.get(owner.value, owner.value) in self.trait_table: return False
+            if owner.kind == "name" and owner.value not in local_names and owner.value not in mapping and (
+                    owner.value == "time" or owner.value == "os" and method in OS_INTRINSIC_MEMBERS): return False
+            return (method in mapping and mapping[method] not in self.trait_table or method in RESERVED_DECLARATIONS
+                    or method in NUMERIC_INTRINSICS or method in callables)
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
             if (strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables
@@ -743,6 +756,7 @@ class ModuleLoader:
         # Parameters of function type are called by name; they are locals, not
         # module functions, so the strict unknown-function check skips them.
         callables = set()
+        local_names = set()
         def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False):
             nonlocal certifying, has_calls, callables
             if n.kind == "fn":
@@ -790,7 +804,7 @@ class ModuleLoader:
                         check_function_operands(callee, [owner, *arguments], parameters, strict)
                         if strict:
                             n.attrs["force_ufcs"] = True
-                        if method_calls is not None:
+                        if method_calls is not None and warns_method_call(callee):
                             method_calls.append((callee.token, callee.value))
                 elif callee.kind == "name":
                     check_function_operands(callee, arguments, parameters, strict)
@@ -844,6 +858,7 @@ class ModuleLoader:
             def verify_local(node):
                 if node.kind in {"bind","param","for"} and node.value in mapping:
                     self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
+                if node.kind in {"bind","param","for"}: local_names.add(node.value)
                 if node.kind in {"bind","param","for"} and node.value in namespaces:
                     self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token)
                 if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
@@ -854,6 +869,7 @@ class ModuleLoader:
                 for c in node.children: verify_local(c)
                 for key in ("params","body","else","arms"):
                     for c in node.attrs.get(key,[]): verify_local(c)
+            local_names.clear()
             if n.kind in {"fn","test"}: verify_local(n)
             for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
             if namespaces: bind_namespace_members(n)
