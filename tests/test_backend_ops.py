@@ -134,7 +134,7 @@ class NumericPlanTests(unittest.TestCase):
                 setattr(obj, field, value)
 
     def test_invalid_requests_fail_explicitly(self):
-        for name in ("bool", "str", "i8", "f16", "T", "array"):
+        for name in ("bool", "str", "isize", "f16", "T", "array"):
             with self.assertRaises(ValueError):
                 plan_arithmetic("+", name)
             with self.assertRaises(ValueError):

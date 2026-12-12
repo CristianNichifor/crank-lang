@@ -1,0 +1,3 @@
+// expect: E210
+extern "C" fn bad(value: i16) -> void;
+fn main() {}

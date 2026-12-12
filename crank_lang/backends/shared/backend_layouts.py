@@ -120,7 +120,7 @@ class Layout:
 
 
 SCALARS = {name: Scalar(name, ctype, size, size or 1) for name, ctype, size in (
-    *((row.name, row.c_name, row.bits // 8) for row in INTEGER_TYPES.values() if row.in_language),
+    *((row.name, row.c_name, row.bits // 8) for row in INTEGER_TYPES.values()),
     ('bool', 'uni_u8', 1), ('f32', 'float', 4), ('f64', 'double', 8),
     ('void', 'void', 0), ('Arena', 'uni_u64', 8), ('NativeAllocator', 'uni_u64', 8), ('Allocator', 'uni_u64', 8), ('SystemAllocator', 'uni_u64', 8),
 )}

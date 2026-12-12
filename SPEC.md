@@ -91,7 +91,7 @@ only in a mutable call argument; `move` only in ownership-transfer positions.
 
 Signatures and fields are typed; locals infer. Numeric literal types follow their
 expected concrete type; without one a byte literal is a `u8`, also beside a plain
-number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit. Fields/bindings
+number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit (Integer types). Fields/bindings
 cannot have `void` or runtime `Type` values. Value-recursive record and enum layouts are
 rejected. All non-void functions require a syntactically provable return; loops are
 handled conservatively. `!void` functions may return without a payload.
@@ -104,6 +104,28 @@ even in unused definitions. Genuinely type-dependent operations, buffer eligibil
 and ownership/origins are checked after substitution, before backend emission. Compile-time parameters precede runtime parameters, are immutable, and
 cannot be shadowed. Integer parameters may also be read as runtime `usize` values;
 concrete IR replaces those reads with constants. They are erased from the call ABI.
+
+### Integer types
+
+`i8`, `i16`, `i32` and `i64` are signed, `u8`, `u16`, `u32`, `u64` and `usize`
+unsigned; `usize` has 64 bits on every target. All follow the same rules:
+
+- Arithmetic has the width of its operands. Nothing is promoted: both operands
+  have one type (E103 otherwise), also across widths and signs, and a result
+  outside that type traps R002, as 100 + 100 does in `i8` and `-128 / -1`.
+- A literal takes the type it meets, and one outside its range is E103.
+- `x as T` keeps the value or traps R002.
+- A shift count has the type of the value and must be below its width (R005).
+  `<<` traps R002 when the result does not fit; `>>` keeps the sign of a signed value.
+- Constants compute in the same width (E706), `match` is complete when its arms
+  cover the range of the type, and any integer type may index (a negative index
+  traps R004) or count a range loop.
+- A value is stored in its width, aligned to its width, in records, arrays,
+  buffers and enum payloads: `{ i8, i16, u8, u16, i32 }` takes 12 bytes.
+
+Not yet for `i8`, `i16`, `u16`: the `int.*` functions (E380, also for `u8` and
+`usize`), parameters and results of C functions (E210; fields of an
+`extern "C" type` work), and `core:parse` and `core:sort`.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
@@ -325,14 +347,14 @@ read-only `str` parameter.
 
 ### Hash primitives
 
-Four intrinsics exist for hashing and are the only integer operations that
-do not trap on overflow. `wrapping_add(a: u64, b: u64) -> u64` and
-`wrapping_mul(a: u64, b: u64) -> u64` compute modulo 2^64.
+Four intrinsics exist for hashing. `wrapping_add(a: T, b: T) -> T` takes any
+integer type and keeps the low bits of the sum at its width;
+`wrapping_mul(a: u64, b: u64) -> u64` computes modulo 2^64.
 `load_u64_le(bytes: []u8, at: usize) -> u64` reads eight bytes at any
 alignment as a little-endian word and traps unless `at + 8 <= bytes.len`.
 `load_u32_le(bytes: []u8, at: usize) -> u32` reads four bytes the same way
 and traps unless `at + 4 <= bytes.len`.
-The operands are exactly `u64`, `[]u8` and `usize`; all four backends
+The other operands are exactly `u64`, `[]u8` and `usize`; all four backends
 agree on every result and trap.
 
 ### Byte search and moves
@@ -1915,8 +1937,9 @@ its ordinary parameters. Context frames use the same wasm32 storage layouts.
 scoped storage. Calls select the nearest matching context; deferred calls preserve
 the context bindings at their declaration. Context pointers cannot escape through
 public exports or borrowed returns.
-Storage follows the shared wasm32 layout plans; bool/u8 occupy one byte and usize
-occupies eight bytes. This is not a public aggregate interoperability contract.
+Storage follows the shared wasm32 layout plans; bool/i8/u8 occupy one byte, i16/u16
+two and usize eight. On the stack and in locals a type below 32 bits is an i32
+holding the sign- or zero-extended value. This is not a public aggregate interoperability contract.
 Slice descriptors copy their data pointer and 64-bit length while sharing backing
 storage. Rebinding a mutable slice parameter changes only its local descriptor;
 element writes affect the borrowed storage. Array-to-slice assignment and return
@@ -1933,7 +1956,7 @@ before invoking the host, so callbacks cannot invalidate its pending message.
 
 Public scalar exports and test/main manifest entries match the Clang backend.
 Raw foreign callers must supply valid
-language-typed arguments, including u8 and bool ranges. Main accepts no arguments
+language-typed arguments, including the ranges of bool and of integers below 32 bits. Main accepts no arguments
 and returns void, i32, !void or !i32. The generated uni_run wrapper returns an i32
 exit status. An unhandled language error writes its exact message and a newline,
 then returns 1; success returns 0 or the i32 payload.

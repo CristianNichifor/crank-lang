@@ -1,0 +1,3 @@
+// expect: E706
+const M: i8 = 1 << 7
+fn main() {}

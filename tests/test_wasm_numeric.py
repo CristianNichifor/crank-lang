@@ -277,7 +277,7 @@ class NumericApiTests(unittest.TestCase):
                         lambda: numeric.arithmetic("<<", "f32"),
                         lambda: numeric.arithmetic("**", "i32"),
                         lambda: numeric.cast("bool", "i32"),
-                        lambda: numeric.cast("i32", "i16"),
+                        lambda: numeric.cast("i32", "isize"),
                         lambda: numeric.comparison("and", "i32"),
                         lambda: numeric.sqrt("i32"),
                         lambda: numeric.negate("i64")):

@@ -1,0 +1,3 @@
+// expect: R002
+fn twice(value: i8) -> i8 { return value + value }
+fn main() { print(twice(64)) }

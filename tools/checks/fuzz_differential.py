@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
-RECORD = 'type Rec { x: i32, y: i64, z: u8 }'
+RECORD = 'type Rec { x: i32, y: i64, z: u8, a: i8, b: i16, c: u16 }'
 ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
 # A fallible helper (fail/try) and its caller, called from main through catch.
 FALLIBLE = '''fn check(value: i32, limit: i32) -> !i32 {
@@ -37,13 +37,14 @@ fn checked_pair(a: i32, b: i32) -> !i64 {
     let second = try check(b, first)
     return (first as i64) + (second as i64)
 }'''
-FIELDS = {'x': 'i32', 'y': 'i64', 'z': 'u8'}
+FIELDS = {'x': 'i32', 'y': 'i64', 'z': 'u8', 'a': 'i8', 'b': 'i16', 'c': 'u16'}
 ARRAY_LEN = 4
 # The types programs compute in, with operand masks that keep checked arithmetic
 # in range: sums and differences under the first mask, and products under the
 # second, cannot overflow, so most programs run to the end. The order is part of
 # what a seed means.
-MASKS = {'i32': (0xFFFF, 0x7FFF), 'i64': (0xFFFFFFF, 0x7FFFFFFF), 'u8': (63, 15), 'u64': (0xFFFFFFF, 0x7FFFFFFF)}
+MASKS = {'i32': (0xFFFF, 0x7FFF), 'i64': (0xFFFFFFF, 0x7FFFFFFF), 'u8': (63, 15), 'u64': (0xFFFFFFF, 0x7FFFFFFF),
+         'i8': (63, 7), 'i16': (0x3FFF, 127), 'u16': (0x7FFF, 255)}
 INTS = tuple(MASKS)
 SAFE = 0.96  # chance that an arithmetic, cast, shift or index site is bounded
 
@@ -144,7 +145,7 @@ class Gen:
             call = (f'check({self.expr(env, "i32", depth - 1)}, {self.expr(env, "i32", depth - 1)})' if ty == 'i32'
                     else f'checked_pair({self.expr(env, "i32", depth - 1)}, {self.expr(env, "i32", depth - 1)})')
             return f'({call} catch {self.literal(ty)})'
-        if kind == 'neg' and ty in ('i32', 'i64'):
+        if kind == 'neg' and INTEGER_TYPES[ty].signed:
             return f'-({self.operand(env, ty, depth - 1)})'
         return self.expr(env, ty, 0)
 
@@ -376,7 +377,7 @@ class Gen:
         traits, calls = self.trait_pair()
         out += traits
         main += calls
-        main.append('    print(rec.x) print(rec.y) print(rec.z)')
+        main.append('    print(rec.x) print(rec.y) print(rec.z) print(rec.a) print(rec.b) print(rec.c)')
         main.append('    for item in arr { print(item) }')
         main.append('}')
         return '\n'.join(out + main) + '\n'

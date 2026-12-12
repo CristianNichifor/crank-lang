@@ -25,7 +25,7 @@ must be checked without first narrowing or changing the source signedness.
 from dataclasses import dataclass
 from enum import Enum
 
-from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
+from crank_lang.integer_types import INTEGER_TYPES
 
 
 class OperationKind(Enum):
@@ -107,7 +107,7 @@ class OperationPlan:
 
 _NUMERIC_TYPES = {"f32": NumericType("f32", 32, None), "f64": NumericType("f64", 64, None),
                   **{name: NumericType(name, row.bits, row.signed)
-                     for name, row in INTEGER_TYPES.items() if name in LANGUAGE_INTEGERS}}
+                     for name, row in INTEGER_TYPES.items()}}
 
 
 def numeric_type(name: str) -> NumericType:

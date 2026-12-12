@@ -179,7 +179,7 @@ class BackendLayoutTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
     def test_actual_emitter_layouts_with_clang(self):
-        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.c.backend import CBackend, small_integer_typedefs
         from crank_lang.ir.ir import ProgramIR
         backend = CBackend(ProgramIR(records=fixtures()))
         types = [Ty(n) for n in SCALARS if n != 'void'] + [Ty('str')]
@@ -192,6 +192,7 @@ class BackendLayoutTests(unittest.TestCase):
         # Use the runtime's actual typedefs, without its platform functions.
         runtime = Path(__file__).resolve().parents[1].joinpath('runtime/c/c_runtime.h').read_text()
         prelude = runtime.split('#ifdef __wasm__', 1)[0]
+        prelude += small_integer_typedefs(SCALARS)
         prelude += '\n' + '\n'.join(decl for _, decl in backend.types.values())
 
         def assertions(layout, ctype, path=''):

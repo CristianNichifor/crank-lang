@@ -8,7 +8,7 @@ import struct
 import subprocess
 import unittest
 
-from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
+from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = ROOT / "crank_lang/integer_types.py"
@@ -108,7 +108,7 @@ class IntegerTypeTableTests(unittest.TestCase):
                   "try { return String(scalarArgument(type, text)); } catch { return null; } })));")
         run = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
-        expected = [text if name in LANGUAGE_INTEGERS and INTEGER_RANGES[name][0] <= int(text) <= INTEGER_RANGES[name][1]
+        expected = [text if INTEGER_RANGES[name][0] <= int(text) <= INTEGER_RANGES[name][1]
                     else None for name, text in calls]
         self.assertEqual(json.loads(run.stdout), expected)
 

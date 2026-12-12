@@ -130,7 +130,7 @@ class RegionData:
     Python owner identities; raw representation is inaccessible during a loan,
     and reset/destruction scrub the entire used prefix of the original array.
     """
-    FORMATS = {**{row.name: row.struct_code for row in INTEGER_TYPES.values() if row.in_language},
+    FORMATS = {**{row.name: row.struct_code for row in INTEGER_TYPES.values()},
                'bool': '?', 'f32': 'f', 'f64': 'd'}
 
     def __init__(self, arena, capacity, element, stride):

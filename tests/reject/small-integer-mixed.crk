@@ -1,0 +1,3 @@
+// expect: E103
+fn add(a: i8, b: i16) -> i16 { return a + b }
+fn main() {}
