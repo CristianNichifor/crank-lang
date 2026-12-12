@@ -136,7 +136,7 @@ class AllocatorTests(unittest.TestCase):
             if container=='list':
                 create='mut c=try with_capacity_in(Buffer(u8),mut local,0)'
                 put='try push(Buffer(u8),mut c,try child(mut source))'
-                get='return pop(Buffer(u8),mut c)'
+                get='return try pop(Buffer(u8),mut c)'
             else:
                 create='mut c=try new_in(Buffer(u8),mut local,1)'
                 put='try add_in(Buffer(u8),mut local,mut c,[1]u8{97},try child(mut source))'

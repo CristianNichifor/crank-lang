@@ -40,7 +40,8 @@ class OwningKeyPolicies(unittest.TestCase):
             return 17
         ''','''import core.key_map.{new_in,add_in,len}
 import core.text.{from_slice}
-fn allocation_error()->!void {return fail("allocation failed")}
+import "core:key_map" as keyed
+fn allocation_error()->keyed.Error!void {return fail(keyed.Error.OutOfMemory)}
 '''),17)
 
     def test_fixed_region_owns_map_and_text_keys_with_readonly_lookup(self):

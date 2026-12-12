@@ -813,6 +813,7 @@ class Interpreter:
                 self.consume(v)
                 if v.error is not None:
                     if "error_code" in n.attrs: v = Result(None, EnumValue(n.attrs["error_code"]))
+                    elif "error_codes" in n.attrs: v = Result(None, EnumValue(dict(n.attrs["error_codes"])[v.error]))
                     elif "error_runs" in n.attrs:
                         from error_handlers import mapped_code
                         v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag)))

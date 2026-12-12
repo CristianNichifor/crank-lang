@@ -1,0 +1,149 @@
+import "base:mem"
+import "core:owned_list"
+
+// A builtin with an enum of its own, or with several messages, fails with the
+// variant of the message where the function's enum includes that enum.
+error StackError {
+    Own
+    include mem.PopError
+    include mem.SlabError
+    include mem.ArenaError
+}
+
+type Owner { bytes: Buffer(u8) }
+type Node { left: u64, right: u64 }
+
+fn last(items: mut Buffer(u8)) -> mem.PopError!u8 { return try buffer_pop(mut items) }
+
+fn last_owner(items: mut Buffer(Owner)) -> StackError!Owner {
+    mut held = try buffer(u8, 2)
+    let item = try buffer_pop(mut items)
+    held[0] = 1
+    return move item
+}
+
+// The result is a scalar, so it travels in registers.
+fn budget(bytes: usize) -> StackError!usize {
+    mut space = try arena(bytes)
+    let items = try arena_reserve(mut space, u8, 8)
+    return arena_remaining(mut space)
+}
+
+fn wide(bytes: usize) -> mem.ArenaError!Node {
+    mut space = try arena(bytes)
+    return Node { left: arena_remaining(mut space) as u64, right: 1 }
+}
+
+fn region() -> StackError!usize {
+    mut bytes = [64]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut bytes)
+    let items = try arena_reserve(mut space, u8, 64)
+    return items.len
+}
+
+fn nodes(count: u64) -> StackError!usize {
+    mut items = try slab_reserve(Node, 2)
+    mut n: u64 = 0
+    while n < count {
+        let id = try slab_push(mut items, Node { left: n, right: n })
+        n += 1
+    }
+    return items.len
+}
+
+fn add(items: mut Slab(Node)) -> mem.SlabError!Id(Node) { return try slab_push(mut items, Node { left: 1, right: 2 }) }
+
+fn list() -> StackError!i32 {
+    mut items = try owned_list.new(i32)
+    try owned_list.push(i32, mut items, 7)
+    let first = try owned_list.pop(i32, mut items)
+    print(first)
+    return try owned_list.pop(i32, mut items)
+}
+
+// Beside a string error the message stays what it was.
+fn text(bytes: usize) -> !usize {
+    mut space = try arena(bytes)
+    mut items = try buffer_reserve(u8, 1)
+    let item = try buffer_pop(mut items)
+    return arena_remaining(mut space)
+}
+
+fn show_size(result: StackError!usize) {
+    let size = result catch |e| {
+        print(error_name(e), error_message(e))
+        return
+    }
+    print(size)
+}
+
+fn show_last(items: mut Buffer(u8)) {
+    let byte = last(mut items) catch |e| {
+        match e { mem.PopError.BufferEmpty { print("empty") } }
+        return
+    }
+    print(byte)
+}
+
+fn show_owner(items: mut Buffer(Owner)) {
+    let owner = last_owner(mut items) catch |e| {
+        print(error_name(e))
+        return
+    }
+    print(owner.bytes.len)
+}
+
+fn show_wide(bytes: usize) {
+    let node = wide(bytes) catch |e| {
+        print(error_name(e))
+        return
+    }
+    print(node.left, node.right)
+}
+
+fn show_add(items: mut Slab(Node)) {
+    let id = add(mut items) catch |e| {
+        print(error_name(e), error_message(e))
+        return
+    }
+    print(id_index(id))
+}
+
+fn show_text(bytes: usize) {
+    let left = text(bytes) catch |e| {
+        print(e)
+        return
+    }
+    print(left)
+}
+
+fn run() -> StackError!void {
+    mut items = try buffer_fill(1, 'a')
+    show_last(mut items)
+    show_last(mut items)
+    mut owners = try buffer_reserve(Owner, 1)
+    try buffer_push(mut owners, Owner { bytes: try buffer(u8, 3) })
+    show_owner(mut owners)
+    show_owner(mut owners)
+    show_size(budget(0))
+    show_size(budget(8))
+    show_size(budget(64))
+    show_size(budget(1000000000000))
+    show_size(region())
+    show_size(nodes(2))
+    show_size(nodes(3))
+    show_wide(0)
+    show_wide(64)
+    show_wide(1000000000000)
+    mut pair = try slab_reserve(Node, 1)
+    show_add(mut pair)
+    show_add(mut pair)
+    show_text(0)
+    show_text(64)
+    print(try list())
+}
+
+fn main() {
+    run() catch |e| print(error_name(e))
+    assert_eq(live_allocations(), 0)
+}

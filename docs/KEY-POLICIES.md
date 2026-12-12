@@ -70,7 +70,7 @@ private bytes inside core.text; the table has no permission to mutate them.
 
 `core.key_map.get_ref` borrows a stored V, and `get_key_ref` borrows a stored K.
 `core.key_set.get_ref` borrows the stored K. They take shared table references
-and return `!ref` results with `key not found` on absence. Query keys can expire
+and return `key_map.Error!ref` results with `key not found` on absence. Query keys can expire
 after the call because the result is rooted in the stored table. No key/value
 copy, allocation, or ownership transfer occurs. See
 [the borrowed lookup contract](BORROWED-LOOKUP.md) for status and restrictions.

@@ -1,6 +1,8 @@
 module core.text_builder
 
+import "base:mem"
 import core.text.{Text, from_bytes}
+import "core:utf8"
 
 // Appends bytes into one buffer from an explicit allocation domain and
 // validates UTF-8 once, in finish. Growth stays in that domain.
@@ -8,7 +10,7 @@ export type TextBuilder {
     private bytes: Buffer(u8)
 }
 
-export fn new(space: mut Allocator, capacity: usize) -> !TextBuilder {
+export fn new(space: mut Allocator, capacity: usize) -> mem.Error!TextBuilder {
     return TextBuilder { bytes: try allocator_reserve(mut space, u8, capacity) }
 }
 
@@ -17,28 +19,28 @@ export fn len(builder: ref TextBuilder) -> usize {
 }
 
 // Geometric growth before a push; buffer_push itself never grows.
-fn room(bytes: mut Buffer(u8), extra: usize) -> !void {
+fn room(bytes: mut Buffer(u8), extra: usize) -> mem.Error!void {
     let needed = bytes.len + extra
     let capacity = buffer_capacity(bytes)
     if needed <= capacity { return }
     mut target = capacity * 2
     if target < needed { target = needed }
-    return buffer_grow(mut bytes, target)
+    try buffer_grow(mut bytes, target)
 }
 
-export fn push_byte(builder: mut TextBuilder, value: u8) -> !void {
+export fn push_byte(builder: mut TextBuilder, value: u8) -> mem.Error!void {
     try room(mut builder.bytes, 1)
-    return buffer_push(mut builder.bytes, value)
+    try buffer_push(mut builder.bytes, value)
 }
 
-export fn push_slice(builder: mut TextBuilder, source: []u8) -> !void {
+export fn push_slice(builder: mut TextBuilder, source: []u8) -> mem.Error!void {
     try room(mut builder.bytes, source.len)
     for byte in source { try buffer_push(mut builder.bytes, byte) }
     return
 }
 
 // Decimal digits of value, no sign or padding.
-export fn push_u64(builder: mut TextBuilder, value: u64) -> !void {
+export fn push_u64(builder: mut TextBuilder, value: u64) -> mem.Error!void {
     mut digits = [20]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     mut n: usize = 0
     mut rest = value
@@ -57,7 +59,7 @@ export fn push_u64(builder: mut TextBuilder, value: u64) -> !void {
 }
 
 // Validates the bytes and moves them into a Text; invalid UTF-8 drops them once.
-export fn finish(builder: TextBuilder) -> !Text {
+export fn finish(builder: TextBuilder) -> utf8.Error!Text {
     let TextBuilder { bytes: bytes } = move builder
-    return try from_bytes(move bytes)
+    return from_bytes(move bytes)
 }

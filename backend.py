@@ -987,6 +987,11 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
                 if self.return_type.size is not None:
                     if "error_code" in n.attrs: error = f".failed={n.attrs['error_code']}u"
+                    elif "error_codes" in n.attrs:
+                        (_, code), *others = n.attrs["error_codes"]
+                        code = f"{code}u"
+                        for message, other in others: code = f"{v}.error.data[0] == {ord(message[0])} ? {other}u : {code}"
+                        error = f".failed={code}"
                     else:
                         runs = n.attrs.get("error_runs", ((1, 0),))
                         added = f"{runs[0][1] % 2 ** 32}u"

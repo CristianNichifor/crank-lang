@@ -74,8 +74,7 @@ class TextInternTests(unittest.TestCase):
     def test_empty_name_unknown_lookup_and_invalid_utf8(self):
         self.compare(f'''
             import "core:text_intern"
-            fn missing()->!u32 {{return fail("unknown symbol")}}
-            fn invalid()->!u32 {{return fail("invalid UTF-8")}}
+            fn missing()->text_intern.Error!u32 {{return fail(text_intern.Error.UnknownSymbol)}}
             fn work()->!i32 {{
                 mut space=try arena(4096)
                 mut t=try text_intern.new(mut space,4,16)

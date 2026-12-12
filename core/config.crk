@@ -1,5 +1,6 @@
 module core.config
 
+import "base:mem"
 import "core:bytebuf"
 import "core:owned_list"
 import "core:utf8"
@@ -129,7 +130,7 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
     return scan_assignment(input, name, quote + 1, end)
 }
 
-fn copy_name(input: []u8) -> !Buffer(u8) {
+fn copy_name(input: []u8) -> mem.Error!Buffer(u8) {
     mut name = try buffer(u8, input.len)
     mut cursor: usize = 0
     while cursor < input.len {
@@ -139,7 +140,7 @@ fn copy_name(input: []u8) -> !Buffer(u8) {
     return move name
 }
 
-fn decode_value(input: []u8, length: usize) -> !Buffer(u8) {
+fn decode_value(input: []u8, length: usize) -> mem.Error!Buffer(u8) {
     mut output = try bytebuf.with_capacity(length)
     mut run: usize = 0
     mut cursor: usize = 0
@@ -160,7 +161,7 @@ fn decode_value(input: []u8, length: usize) -> !Buffer(u8) {
 
 fn invalid_utf8() -> utf8.Error!void { return fail(utf8.Error.InvalidUtf8) }
 
-export fn parse(input: []u8) -> !ParseResult {
+export fn parse(input: []u8) -> mem.Error!ParseResult {
     if utf8.validate(input) == invalid_utf8() {
         return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8(), start: 0, end: input.len})
     }

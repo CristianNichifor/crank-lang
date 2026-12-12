@@ -16,7 +16,8 @@ It adds no implicit allocator selection or capability-bundle syntax.
 ## Operations
 
 - `arena(bytes: usize) -> !Arena` creates a positive-size hosted arena. Bind it
-  immediately through `try` to a local. Zero gives `invalid arena size`;
+  immediately through `try` to a local. Zero gives `invalid arena size`
+  (`mem.ArenaError`);
   allocation failure, requests above 64 MiB or exhausted arena slots give
   `allocation failed`.
 - `arena_reserve(mut arena, T, capacity: usize) -> !Buffer(T)` reserves storage

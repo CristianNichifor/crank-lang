@@ -1,18 +1,15 @@
 module core.map
 
 import "base:mem"
+import "core:key_map"
 import "core:option"
 import "core:text" as core_text
 import "core:utf8"
 
 export error Error {
-    include mem.Error,
+    include key_map.Error,
     // A key must be valid UTF-8 to be stored.
     include utf8.Error,
-    KeyNotFound = "key not found",
-    DuplicateKey = "duplicate key",
-    // The limits of 1048576 buckets, and of the entry count.
-    MapTooLarge = "map too large",
 }
 
 // Bounded string-keyed table: keys are validated UTF-8 stored as Text, lookup is

@@ -112,7 +112,7 @@ class CollectionImportTests(unittest.TestCase):
         path = self.write('main.crk', 'import "base:pool"\nimport "core:pool" as hosted\nfn main() {}\n')
         loader = modules.ModuleLoader()
         loader.discover(path)
-        self.assertEqual([p.name for p in loader.modules], ['main.crk', 'pool.crk'])
+        self.assertEqual([p.name for p in loader.modules], ['main.crk', 'pool.crk', 'mem.crk'])
 
     def test_collection_import_ignores_a_local_file_and_records_no_probe(self):
         (self.folder / 'core').mkdir()

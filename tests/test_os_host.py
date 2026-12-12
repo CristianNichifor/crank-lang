@@ -27,7 +27,20 @@ fn show(host: ref core_host.Host) -> !void using IO {
     print("")
     let key = [3]u8 {85, 78, 73}
     if os.env(host, mut system, key) == unset() { print("missing") }
+    print("typed", try typed(host, "UNI_OS_TEST"))
+    let length = typed(host, key) catch |e| {
+        print(error_name(e))
+        return
+    }
     return
+}
+error Failure { Own, include core_host.Error }
+// A try of either query gives the variant of its message.
+fn typed(host: ref core_host.Host, name: []u8) -> Failure!usize {
+    mut system = system_allocator()
+    let args = try os.args(host, mut system)
+    let value = try os.env(host, mut system, name)
+    return value.len
 }
 fn main(host: core_host.Host) -> !void {
     with IO = core_host.stdio(host) { try show(host) }
@@ -38,7 +51,7 @@ fn main(host: core_host.Host) -> !void {
 ARGS = ("a", "b c", "")
 VALUE = b"h\xc3\xa9llo".decode()
 ENV = (("UNI_OS_TEST", VALUE),)
-EXPECTED = b"args 7\na\x00b c\x00\x00env 6\nh\xc3\xa9llo\nmissing\n"
+EXPECTED = b"args 7\na\x00b c\x00\x00env 6\nh\xc3\xa9llo\nmissing\ntyped 6\nFailure.VariableNotSet\n"
 # The env-import runner collects text and byte output in program order.
 ENV_RUNNER = """
 import {instantiate} from %s;
@@ -54,11 +67,14 @@ process.exitCode = status;
 
 
 RACE_PROGRAM = """import core.host.{Host, stdio}
-fn failed() -> !void { return fail("host query failed") }
-fn show(host: ref Host) -> !void using IO {
+import "core:host" as core_host
+import "base:mem"
+error Failure { include core_host.Error, include mem.ArenaError }
+fn failed() -> Failure!void { return fail(Failure.HostQueryFailed) }
+fn show(host: ref Host) -> Failure!void using IO {
     mut space = try arena(256)
     let value = try os.env(host, mut space, "RACE")
-    try write_stdout(value)
+    write_stdout(value) catch assert(false)
     print("")
     return
 }
@@ -115,7 +131,7 @@ class OsHost(unittest.TestCase):
                                 capture_output=True, env=env, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         # The interpreter host has no program arguments.
-        self.assertTrue(result.stdout.startswith(b"args 0\nenv 6\nh\xc3\xa9llo\nmissing\n"), result.stdout)
+        self.assertTrue(result.stdout.startswith(b"args 0\nenv 6\nh\xc3\xa9llo\nmissing\ntyped 6\nFailure.VariableNotSet\n"), result.stdout)
 
     def test_native(self):
         self.assertEqual(build(self.source, self.dir / "native", "--target", "native").returncode, 0)
