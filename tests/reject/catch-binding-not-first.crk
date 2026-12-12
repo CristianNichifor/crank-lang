@@ -1,0 +1,4 @@
+// expect: E314
+fn f() -> !i32 { return fail("no") }
+fn g() -> i32 { return 1 }
+fn main() -> i32 { return g() + (f() catch |e| e.len as i32) }

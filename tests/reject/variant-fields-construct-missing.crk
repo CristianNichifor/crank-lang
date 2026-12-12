@@ -1,0 +1,3 @@
+// expect: E103
+enum Shape { Dot, Rect { w: i32, h: i32 }, Text { bytes: Buffer(u8), id: i32 }, One(i32) }
+fn main() { let s = Shape.Rect { w: 3 } }

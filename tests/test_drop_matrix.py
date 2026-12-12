@@ -1,0 +1,194 @@
+"""Every value with a Drop impl is dropped exactly once, in one order, on four backends.
+
+Each container of a Drop value (record, enum, fixed array, Buffer and nestings,
+with and without owning fields) runs through every event that ends, moves or
+replaces it. A program prints "+ id" where it makes a value and its Drop body
+prints "- id", so an id printed unequally often was leaked or dropped twice.
+"""
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+PRELUDE = '''import base.drop.{Drop}
+type H { id: i32 }
+impl Drop for H { fn drop(self: mut H) { print("-", self.id) } }
+type O { id: i32, data: Buffer(i32) }
+impl Drop for O { fn drop(self: mut O) { print("-", self.id) } }
+enum V { Zero, Full(i32) }
+impl Drop for V { fn drop(self: mut V) { match borrow self { V.Zero { print("- 0") } V.Full(n) { print("-", n) } } } }
+type L { id: i32, inner: H, more: O }
+impl Drop for L { fn drop(self: mut L) { print("-", self.id) } }
+type RH { h: H, n: i32 }
+type RO { n: i32, h: O, g: H }
+enum EH { None, Some(H) }
+enum EO { Some(O), None }
+type REH { a: EH, b: H, n: i32 }
+enum ERH { None, Some(RH) }
+type RA { xs: [2]H, n: i32 }
+type RB { xs: Buffer(H), n: i32 }
+fn reserve(comptime K: Type, n: usize) -> !Buffer(K) { return buffer_reserve(K, n) }
+fn bad(v: i32) -> !i32 { if v > 0 { return fail("bad") } return v }
+fn mk_h(v: i32) -> !H { print("+", v) return H { id: v } }
+fn mk_o(v: i32) -> !O { let d = try buffer(i32, 1) print("+", v) return O { id: v, data: move d } }
+fn mk_v(v: i32) -> !V { print("+", v) return V.Full(v) }
+fn mk_l(v: i32) -> !L { print("+", v) return L { id: v, inner: try mk_h(v + 1), more: try mk_o(v + 2) } }
+fn mk_rh(v: i32) -> !RH { return RH { h: try mk_h(v), n: v } }
+fn mk_ro(v: i32) -> !RO { return RO { n: v, h: try mk_o(v), g: try mk_h(v + 1) } }
+fn mk_eh(v: i32) -> !EH { return EH.Some(try mk_h(v)) }
+fn mk_eo(v: i32) -> !EO { return EO.Some(try mk_o(v)) }
+fn mk_reh(v: i32) -> !REH { return REH { a: try mk_eh(v), b: try mk_h(v + 1), n: v } }
+fn mk_erh(v: i32) -> !ERH { return ERH.Some(try mk_rh(v)) }
+fn mk_ah(v: i32) -> ![2]H { return [2]H {try mk_h(v), try mk_h(v + 1)} }
+fn mk_ao(v: i32) -> ![2]O { let a = try mk_o(v) return [2]O {move a, try mk_o(v + 1)} }
+fn mk_ra(v: i32) -> !RA { return RA { xs: try mk_ah(v), n: v } }
+fn mk_bh(v: i32) -> !Buffer(H) {
+    mut b = try reserve(H, 3)
+    try buffer_push(mut b, try mk_h(v))
+    let second = try mk_h(v + 1)
+    try buffer_push(mut b, move second)
+    return move b
+}
+fn mk_bo(v: i32) -> !Buffer(O) { mut b = try reserve(O, 2) try buffer_push(mut b, try mk_o(v)) try buffer_push(mut b, try mk_o(v + 1)) return move b }
+fn mk_beh(v: i32) -> !Buffer(EH) { mut b = try reserve(EH, 2) try buffer_push(mut b, try mk_eh(v)) try buffer_push(mut b, EH.None()) return move b }
+fn mk_bro(v: i32) -> !Buffer(RO) { mut b = try reserve(RO, 2) try buffer_push(mut b, try mk_ro(v)) try buffer_push(mut b, try mk_ro(v + 2)) return move b }
+fn mk_bbh(v: i32) -> !Buffer(Buffer(H)) { mut b = try reserve(Buffer(H), 2) try buffer_push(mut b, try mk_bh(v)) try buffer_push(mut b, try mk_bh(v + 2)) return move b }
+fn mk_rb(v: i32) -> !RB { return RB { xs: try mk_bh(v), n: v } }
+'''
+CONTAINERS = {
+    "h": "H", "o": "O", "v": "V", "l": "L", "rh": "RH", "ro": "RO", "eh": "EH", "eo": "EO", "reh": "REH", "erh": "ERH",
+    "ah": "[2]H", "ao": "[2]O", "ra": "RA", "bh": "Buffer(H)", "bo": "Buffer(O)", "beh": "Buffer(EH)",
+    "bro": "Buffer(RO)", "bbh": "Buffer(Buffer(H))", "rb": "RB",
+}
+PER = '''type B_X { v: T, n: i32 }
+enum E_X { None, Some(T) }
+fn touch_X(x: ref T) { print("touch") }
+fn take_X(x: T) { print("take") touch_X(x) print("taken") }
+fn two_X(x: T, y: T) { print("two") touch_X(x) touch_X(y) }
+fn with_X(x: T, n: i32) { print(n) touch_X(x) }
+fn no_X(v: i32) -> !T { let x = try mk_X(v) let n = try bad(v) touch_X(x) print(n) return move x }
+'''
+EVENTS = {
+    'last_use': 'let x = try mk_X(1) print("b") touch_X(x) print("end") return',
+    'scope_end': 'let x = try mk_X(1) defer touch_X(x) let y = try mk_X(11) defer touch_X(y) print("end") return',
+    'fall_block': 'if c { let x = try mk_X(1) defer touch_X(x) print("in") } print("end") return',
+    'ignored': 'try mk_X(1) print("end") return',
+    'replace': 'mut b = B_X { v: try mk_X(1), n: 5 } b.v = try mk_X(11) print("mid") touch_X(b.v) print(b.n) print("end") return',
+    'replace_move': 'mut b = B_X { v: try mk_X(1), n: 5 } let y = try mk_X(11) b.v = move y print("mid") defer touch_X(b.v) print("end") return',
+    'replace_fail': 'mut b = B_X { v: try mk_X(1), n: 5 } defer touch_X(b.v) b.v = try no_X(11) print("never") return',
+    'replace_loop': 'mut b = B_X { v: try mk_X(1), n: 5 } defer touch_X(b.v) mut i = 0 while i < 3 { i += 1 b.v = try mk_X(i * 10 + 1) if i == 2 { continue } print(i) } return',
+    'error_exit': 'let x = try mk_X(1) let n = try bad(1) touch_X(x) print(n) return',
+    'error_exit_defer': 'let x = try mk_X(1) defer touch_X(x) let y = try mk_X(11) defer touch_X(y) let n = try bad(1) print(n) return',
+    'early_return': 'let x = try mk_X(1) if c { return } touch_X(x) return',
+    'fail_return': 'let x = try mk_X(1) if c { return fail("f") } touch_X(x) return',
+    'break': 'mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) if i == 2 { break } touch_X(x) } print("end") return',
+    'continue': 'mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) defer touch_X(x) if i == 2 { continue } print(i) } print("end") return',
+    'loop_return': 'let y = try mk_X(1) defer touch_X(y) mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) if i == 2 { return } touch_X(x) } return',
+    'move_call': 'let x = try mk_X(1) take_X(move x) print("end") return',
+    'move_bind': 'let x = try mk_X(1) let z = try mk_X(11) let y = move x defer touch_X(y) defer touch_X(z) print("end") return',
+    'move_branches': 'let x = try mk_X(1) if c { take_X(move x) } else { let y = move x touch_X(y) } print("end") return',
+    'temp_call': 'take_X(try mk_X(1)) print("end") return',
+    'temp_two': 'two_X(try mk_X(1), try mk_X(11)) print("end") return',
+    'pending_arg': 'two_X(try mk_X(1), try no_X(11)) print("never") return',
+    'pending_move': 'let x = try mk_X(1) let z = try mk_X(21) defer touch_X(z) with_X(move x, try bad(1)) print("never") return',
+    'pending_after_error': 'with_X(try mk_X(1), try bad(1)) print("never") return',
+    'record_fail': 'let b = B_X { v: try mk_X(1), n: try bad(1) } touch_X(b.v) return',
+    'record_move_fail': 'let x = try mk_X(1) let z = try mk_X(21) defer touch_X(z) let b = B_X { v: move x, n: try bad(1) } touch_X(b.v) return',
+    'array_fail': 'let b = [2]T {try mk_X(1), try no_X(11)} print(b.len) return',
+    'array_end': 'let b = [2]T {try mk_X(1), try mk_X(11)} defer touch_X(b[0]) print(b.len) return',
+    'enum_end': 'let e = E_X.Some(try mk_X(1)) print("mid") match borrow e { E_X.Some(p) { touch_X(p) } E_X.None { print("none") } } print("end") return',
+    'enum_take': 'let e = E_X.Some(try mk_X(1)) print("mid") match move e { E_X.Some(p) { print("got") touch_X(p) print("arm") } E_X.None { print("none") } } print("end") return',
+    'enum_take_ignored': 'let e = E_X.Some(try mk_X(1)) match move e { E_X.Some(_) { print("arm") } E_X.None { print("none") } } print("end") return',
+    'enum_temp_ignored': 'match E_X.Some(try mk_X(1)) { E_X.None { print("none") } _ { print("arm") } } print("end") return',
+    'enum_take_return': 'let e = E_X.Some(try mk_X(1)) let y = try mk_X(11) match move e { E_X.Some(p) { if c { return } touch_X(p) } E_X.None { print("none") } } touch_X(y) return',
+    'enum_temp': 'match E_X.Some(try mk_X(1)) { E_X.Some(p) { touch_X(p) print("arm") } E_X.None { print("none") } } print("end") return',
+    'enum_take_fail': 'match E_X.Some(try mk_X(1)) { E_X.Some(p) { let n = try bad(1) touch_X(p) print(n) } E_X.None { print("none") } } print("end") return',
+    'enum_take_move': 'match E_X.Some(try mk_X(1)) { E_X.Some(p) { take_X(move p) } E_X.None { print("none") } } print("end") return',
+    'field_temp': 'print((try box_X(1)).n) print("end") return',
+    'field_temp_let': 'let n = (try box_X(1)).n + 1 print(n) print("end") return',
+    'field_temp_if': 'if (try box_X(1)).n > 0 { print("yes") return } print("end") return',
+    'field_temp_while': 'mut i = 1 while (try box_X(i)).n < 3 { print("body") i += 1 } print("end") return',
+    'field_temp_break': 'mut i = 0 while i < 2 { i += 1 defer print("defer") if (try box_X(i)).n == 2 { break } print("body") } print("end") return',
+    'field_temp_fail': 'let n = (try box_X(1)).n + try bad(1) print(n) return',
+    'catch': 'let x = no_X(1) catch try mk_X(11) print("mid") touch_X(x) print("end") return',
+    'catch_ok': 'let x = mk_X(1) catch try mk_X(11) print("mid") touch_X(x) print("end") return',
+    'and_temp': 'if c and (try box_X(1)).n > 0 { print("yes") } print("end") return',
+    'or_temp': 'let q = c or (try box_X(1)).n > 0 print(q) return',
+    'and_temp_loop': 'mut i = 0 while i < 2 and (try box_X(i + 1)).n > 0 { i += 1 print(i) } print("end") return',
+    'catch_temp': 'let q = (bad(1) catch (box_X(1) catch try box_X(11)).n) print(q) return',
+    'catch_fail': 'let x = no_X(1) catch try no_X(11) touch_X(x) return',
+    'defer_temp': 'defer print(size_X(1)) print("end") if c { return } print("more") return',
+    'return_temp': 'if c { return eat_X(try mk_X(1), (try box_X(11)).n) } print("end") return',
+    'nested_exit': 'let a = try mk_X(1) defer touch_X(a) if c { let b = try mk_X(11) defer touch_X(b) let n = try bad(1) print(n) } print("end") return',
+    'stored_result': 'let r = mk_X(1) print("mid") let x = try move r touch_X(x) print("end") return',
+    'unused_result': 'let r = mk_X(1) print("mid") let n = try bad(1) let x = try move r touch_X(x) print(n) return',
+    'destructure': 'let b = B_X { v: try mk_X(1), n: 4 } let B_X { v: x, n: k } = move b print(k) touch_X(x) print("end") return',
+    'destructure_fail': 'let B_X { v: x, n: k } = try box_X(1) let n = try bad(1) touch_X(x) print(n + k) return',
+    'buffer_end': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) print(b.len) print("end") return',
+    'buffer_error': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try no_X(11)) print(b.len) return',
+    'buffer_full': 'mut b = try reserve(T, 1) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) print(b.len) return',
+    'buffer_full_catch': 'mut b = try reserve(T, 1) try buffer_push(mut b, try mk_X(1)) let y = try mk_X(11) buffer_push(mut b, move y) catch print("full") print(b.len) return',
+    'buffer_pop': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) let x = try buffer_pop(mut b) print("popped") touch_X(x) print(b.len) return',
+    'buffer_pop_ignored': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) try buffer_pop(mut b) print("popped") print(b.len) return',
+    'buffer_replace': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) let old = buffer_replace(mut b, 0, try mk_X(11)) print("rep") touch_X(old) print(b.len) return',
+    'buffer_replace_ignored': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) buffer_replace(mut b, 0, try mk_X(11)) print("rep") print(b.len) return',
+    'buffer_swap_remove': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) let old = buffer_swap_remove(mut b, 0) print("rm") touch_X(old) print(b.len) return',
+    'buffer_grow': 'mut b = try reserve(T, 1) try buffer_push(mut b, try mk_X(1)) try buffer_grow(mut b, 4) try buffer_push(mut b, try mk_X(11)) print(b.len) return',
+    'buffer_element_field': 'mut b = try reserve(B_X, 1) try buffer_push(mut b, try box_X(1)) b[0].v = try mk_X(11) print("mid") print(b.len) return',
+    'mut_param_replace': 'mut b = try box_X(1) try swap_X(mut b) print("mid") touch_X(b.v) print("end") return',
+}
+PER += '''fn box_X(v: i32) -> !B_X { return B_X { v: try mk_X(v), n: v } }
+fn size_X(v: i32) -> i32 { let r = sized_X(v) catch 0 return r }
+fn sized_X(v: i32) -> !i32 { return (try box_X(v)).n }
+fn eat_X(x: T, n: i32) -> !void { print(n) touch_X(x) return }
+fn swap_X(b: mut B_X) -> !void { b.v = try mk_X(31) print("in") return }
+'''
+# [N]T is not a type argument, so these events have no Buffer of fixed arrays.
+NO_RESERVE = {"ah", "ao"}
+
+
+def program(container):
+    ty = CONTAINERS[container]
+    def fill(text): return re.sub(r"\bT\b", ty, text.replace("_X", "_" + container))
+    events = {name: fill(text) for name, text in EVENTS.items()
+              if not (container in NO_RESERVE and "reserve(T" in text)}
+    body, calls = PRELUDE + fill(PER), []
+    for name, text in events.items():
+        body += f"fn c_{name}(c: bool) -> !void {{ {text} }}\n"
+        for flag in ("true", "false") if re.search(r"\bc\b", text) else ("true",):
+            calls.append(f'    print("# {name} {flag}")\n    c_{name}({flag}) catch print("error")\n')
+    return body + "fn main() {\n" + "".join(calls) + '    print("# live")\n    print(live_allocations())\n}\n'
+
+
+def sections(output):
+    found, current = {}, None
+    for line in output.decode().splitlines():
+        if line.startswith("# "): current = found.setdefault(line[2:], [])
+        else: current.append(line)
+    return found
+
+
+@unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+class DropMatrixTests(unittest.TestCase):
+    def test_each_container_and_event_drops_each_value_once(self):
+        import fuzz_differential as fuzz
+        for container in CONTAINERS:
+            with self.subTest(container=container), tempfile.TemporaryDirectory() as folder:
+                results = fuzz.execute(program(container), folder)
+                self.assertEqual({r["status"] for r in results.values()}, {"exit:0"}, results)
+                runs = {backend: sections(r["output"]) for backend, r in results.items()}
+                for event, lines in runs["interpreter"].items():
+                    with self.subTest(container=container, event=event):
+                        made = sorted(line[2:] for line in lines if line.startswith("+ "))
+                        dropped = sorted(line[2:] for line in lines if line.startswith("- "))
+                        self.assertEqual(dropped, made, lines)
+                        for backend, run in runs.items(): self.assertEqual(run.get(event), lines, backend)
+                self.assertEqual(runs["native"]["live"], ["0"])
+
+
+if __name__ == "__main__":
+    unittest.main()

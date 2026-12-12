@@ -2,15 +2,61 @@
 
 Each match evaluates its scrutinee once. Consuming matches transfer a scrutinee
 and take its active payload. Borrowed matches capture places for both values.
+An arm with named fields reads them from the payload record: as aliases when
+borrowed, as plain copies when nothing is owned, and otherwise through one
+destructure operation, which transfers every owner at once.
 """
-from frontend import Node, Ty, BOOL
+from frontend import Node, Ty, BOOL, NUMBERS, mentions_ref
+from ownership import affine
 
 
-def lower_matches(ir):
-    counter = 0
+def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
+    """The statements that bind an arm's named fields from its payload access."""
+    payload, token = arm.attrs["type"], arm.token
+    bindings = arm.attrs["bindings"]
+    if all(field.value == "_" for field in bindings): return []  # like Variant(_)
+    # With a Drop impl in the program, a record can own without an owning field;
+    # the ownership pass then corrects the operation's owning mark.
+    if not borrowed and (owning or drop_impls):
+        for field in bindings:
+            # An ignored owner still leaves the enum; unused, it is destroyed at once.
+            if field.value == "_": field.value = f"_@{field.attrs['field']}@{token.start}"
+        return [Node("destructure", token, payload.name, [access],
+                     {"type": payload, "resolved": payload, "pattern": {b.attrs["field"]: b for b in bindings},
+                      "bindings": bindings, "owning": owning})]
+    used = [field for field in bindings if field.value != "_"]
+    name = f"@fields_{token.start}"
+    whole = Node("bind", token, name, [access], {"type": payload, "resolved": payload, "mutable": False})
+    reads = [whole]
+    for field in used:
+        ty = field.attrs["type"]
+        member = Node("member", field.token, field.attrs["field"], [Node("name", token, name, attrs={"resolved": payload})],
+                      {"resolved": ty})
+        reads.append(Node("bind", field.token, field.value, [member], {"type": ty, "resolved": ty, "mutable": False}))
+    if borrowed:
+        for read in reads:
+            # The matched value is frozen in the arm, so a scalar is read once
+            # instead of through its address, unless a ref to it may be returned.
+            scalar = read.attrs["type"].elem is None and (read.attrs["type"].name in NUMBERS or read.attrs["type"] == BOOL)
+            if returns_ref or not scalar: read.attrs["borrow_alias"] = True
+    return reads
+
+
+def lower_matches(ir, checker=None):
+    counter = 0; returns_ref = False
+    drop_impls = "drop" in getattr(checker, "trait_methods", {})
+    drops_marked = checker is None
 
     def block(body):
-        nonlocal counter
+        nonlocal counter, drops_marked
+        if any("catch_follow" in node.attrs for node in body):
+            from error_handlers import lower_catches
+            if not drops_marked:
+                # A record that owns only through its Drop impl is moved too.
+                from ownership import drop_predicate
+                drop_predicate(checker, ir.records)
+                drops_marked = True
+            body = lower_catches(body, ir.records)
         result = []
         for node in body:
             if node.kind == "match":
@@ -21,6 +67,9 @@ def lower_matches(ir):
                 def reference(): return Node("name",node.token,name,attrs={"resolved":ty})
                 binding = Node("bind",node.token,name,[value],{"resolved":ty,"type":ty,"mutable":False})
                 if borrowed: binding.attrs["borrow_alias"] = True
+                elif any("bindings" in arm.attrs for arm in node.attrs["arms"]):
+                    # The ownership pass reports a borrowed owner here as a pattern error.
+                    binding.attrs["field_pattern"] = True
                 branches = []
                 if node.attrs.get("wildcard"):
                     # The wildcard arm is the rest branch; every variant arm keeps its test.
@@ -29,7 +78,12 @@ def lower_matches(ir):
                     arm_body = block(arm.children)
                     payload_name = arm.attrs["payload_name"]
                     access = None
-                    if payload_name not in {None,"_"}:
+                    if "bindings" in arm.attrs:
+                        payload = arm.attrs["type"]
+                        access = Node("enum_borrow" if borrowed else "enum_take", arm.token,
+                                      children=[reference()], attrs={"tag": arm.attrs["tag"], "resolved": payload})
+                        arm_body[:0] = _field_reads(arm, access, borrowed, affine(payload, ir.records), drop_impls, returns_ref)
+                    elif payload_name not in {None,"_"}:
                         payload = arm.attrs["type"]
                         access = Node("enum_borrow" if borrowed else "enum_take", arm.token,
                                       children=[reference()], attrs={"tag": arm.attrs["tag"], "resolved": payload})
@@ -57,4 +111,6 @@ def lower_matches(ir):
                 result.append(node)
         return result
 
-    for fn in ir.functions.values(): fn.children = block(fn.children)
+    for fn in ir.functions.values():
+        returns_ref = mentions_ref(fn.attrs["return"])
+        fn.children = block(fn.children)

@@ -350,7 +350,7 @@ class Lowerer:
                 d = error.diagnostic
                 raise Fault(d.code, d.message, self.active_instantiation,
                             f"While specializing key policy at {n.token.file}:{n.token.line}") from None
-        if n.kind == "destructure":
+        if "bindings" in n.attrs and n.kind in {"destructure", "arm"}:
             for binding in n.attrs["bindings"]: binding.attrs = self.subst(binding.attrs, mapping)
         if n.kind == "record" and "instance_type" in n.attrs:
             n.value = n.attrs.pop("instance_type").name
@@ -483,7 +483,7 @@ class Lowerer:
         for ty, node in self.data.checked_arguments:
             checked.valid_type(ty, node)
         from enum_lowering import lower_matches
-        lower_matches(self.ir)
+        lower_matches(self.ir, self.checker)
         from ownership import check_ownership, owns
         for context in self.ir.contexts.values():
             if owns(Ty(context.value),self.ir.records):

@@ -16,7 +16,8 @@ declaration  = module-line | import-line | ["export"] (record | enum-decl | cont
 record       = "type" identifier [data-params] "{" { field [","] } "}" ;
 enum-decl    = "enum" identifier [data-params] "{" { variant [","] } "}" ;
 data-params  = "(" "comptime" identifier ":" "Type" {"," "comptime" identifier ":" "Type"} ")" ;
-variant      = identifier ["(" type ")"] ;
+variant      = identifier ["(" type ")" | "{" named-field { [","] named-field } [","] "}"] ;
+named-field  = identifier ":" type ;
 context      = "context" identifier "{" { field [","] } "}" ;
 field        = identifier ":" ["mut"] type ;
 function     = "fn" identifier "(" [parameters] ")"
@@ -35,6 +36,7 @@ type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
              | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
+             | "let" type field-pattern "=" expression
              | lvalue assignment-op expression
              | "return" [expression]
              | "if" expression block ["else" (block | if-statement)]
@@ -45,11 +47,13 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "with" identifier "=" expression block
              | "defer" call
              | "break" [identifier] | "continue" [identifier] | expression ;
-match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")"] block
+match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
 match-literal = ["-"] integer | "true" | "false" ;
-variant-pattern = identifier "." identifier ["(" identifier ")"] ;
+variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
+field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
+field-binding = identifier [":" identifier] ;
 ```
 
 Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
@@ -440,9 +444,9 @@ Wasm. A program without a `distinct` declaration is unchanged.
 
 ## Enums and exhaustive matching
 
-An enum declares one or more distinct variants, each with no payload or one typed
-payload. Use a record payload to group fields; use another enum payload and a nested
-match for further variant selection. Enum declarations have no generic parameters.
+An enum declares one or more distinct variants, each with no payload, one typed
+payload, or named fields. Use another enum payload and a nested match for further
+variant selection. Generic enums are described under generic data.
 Payloads must have runtime value types: slices, `void`, and `Type` cannot be stored.
 Value-recursive layouts, including cycles through records and arrays, are rejected.
 
@@ -460,6 +464,28 @@ fn size(message: Message) -> usize {
 
 Constructors are `Message.Empty()` and `Message.Bytes(value)`. Unit constructors
 require empty parentheses; unit declarations and unit match patterns omit them.
+
+**Named fields.** `Rect { w: i32, h: i32 }` declares a variant with named
+fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
+(E103). The payload is one record with those fields in declaration order: the
+layout, the emitted code and printing are those of `Rect(Rect)` over a separate
+`type Rect { w: i32, h: i32 }`, but that record has no name in source, so the
+variant is the only way to build it. Fields cannot be `private` (E206) or views
+(E713), and a variant without fields is declared without braces (E190).
+
+A match arm names the fields: `Shape.Rect { w, h: height } { ... }` binds `w`
+and `height`. `field: name` is the pattern of the destructuring `let`, and
+`field` alone is short for `field: field` in both. Every field is written
+exactly once, in any order: an unknown or missing field is E752 and a field
+written twice is E753. In an arm `field: _` ignores a field, so adding a field
+to a variant stays an error at each pattern until it is handled; there is no
+"rest" form. A field pattern binds names only (E703). The bindings follow the
+payload rules below: in a consuming match every owning field transfers once and
+an ignored one is destroyed at once, and in `match borrow` each is an immutable
+alias. Taking a borrowed value apart, with `match move` or a destructuring
+`let`, is E754. `Shape.Rect(r)` still binds the whole payload, whose fields
+are read as `r.w`, and `Shape.Rect(_)` ignores it.
+
 `match` is a statement and evaluates its scrutinee exactly once. Every variant of
 that enum must appear exactly once, qualified by its enum name. Missing, duplicate,
 and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
@@ -642,7 +668,8 @@ each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
 four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
-   full statement.
+   full statement. Those of an operand that may not run (the right side of
+   `and`, `or` and `catch`) end with that operand.
 2. Locals dying at the same statement: reverse declaration order.
 3. Scope exit (fall-through, `return`, `break`, `continue`, `try` propagation),
    per scope from inner to outer: deferred calls last in, first out, then the
@@ -684,9 +711,11 @@ enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Drop.drop` from source is E333. A value
 whose type has a `Drop` impl, or that contains one, moved on only some paths
 to a join is E332, as is destructuring a value whose own type has a `Drop`
-impl (it is destroyed whole). So at every scope exit each such local is
+impl, or binding its payload in a consuming match (it is destroyed whole, so
+use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
-a `Drop` impl owns, even with no owning field.
+a `Drop` impl owns, even with no owning field, so `buffer_fill`,
+`buffer_append` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves
@@ -695,7 +724,8 @@ temporary, or in the callee it was moved to. It runs on the whole value before
 the value's owning fields are released. A value moved away is not dropped where
 it was. A `let` of a `Drop` value whose binding is never used after its
 initialiser is warning W330, since last-use timing destroys it at once; a
-`defer` that uses it keeps it to the end of the block.
+`defer` that uses it keeps it to the end of the block. Assigning to a field
+that holds a `Drop` value drops the old value once, before the store.
 
 ### Additions bounded by call count
 
@@ -1178,9 +1208,79 @@ and E must be an error enum (E313). In a function returning `E!T`,
 `fail` takes a value of E, a variant constructor or any other expression of
 that type; a string there, or an error enum
 value in a `!T` function, is E312. `try` requires the operand's error type to
-be the enclosing function's error type, with no implicit conversion between
-error enums or to and from `!T` (E311). `catch` is unchanged. `error` is a
-reserved word.
+be the enclosing function's error type, with two exceptions below: an enum the
+function's enum includes, and the migration bridge to `!T`. Anything else is
+E311. `error` is a reserved word.
+
+An error enum may include others:
+
+```text
+error LoadError {
+    include mem.Error,
+    include fs.Error,
+    BadHeader = "bad header",
+}
+```
+
+- `include X` copies the variants of error enum X, with their messages, under
+  the same names. Each included enum is one contiguous block; blocks are numbered
+  first, in order, and the enum's own variants after them, wherever the includes
+  stand. X may itself include others, and may come from another module.
+- `try` of an `X!U` is accepted in a function returning `LoadError!T`, also when
+  X arrived through another include. The failure path adds the offset of X's
+  block to the code, and nothing when that offset is 0; the success path is that
+  of a same-type `try`.
+- `match` arms and constructors name included variants as `LoadError.NotFound`,
+  and `error_name` returns that name. A variant without a message keeps the
+  default of the enum that declares it.
+- Inclusion is one way: a `match` gets an `fs.Error` back.
+- An operand that is not an error enum, a cycle, and a variant name that arrives
+  twice are E310, as is a total above 65535. Messages are text, not identity: an
+  included message may equal any other, so rewording one breaks no including
+  enum. Only two variants declared in the same enum may not share one.
+- `include` is a word only here, before an enum name on the same line; a variant
+  may still be named `include`.
+
+Migration bridge: `try x` of an `E!U` in a `!T` function means
+`x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
+take, and is reported as warning W311. It is meant for code moving from string
+errors to error enums and will be removed. There is no conversion from a string
+to an error enum.
+
+`catch` may bind the error it caught:
+
+```text
+let size = parse_size(text) catch |e| size_for(e)
+let file = open(path) catch |e| {
+    match e {
+        OpenError.Missing { return default_config() }
+        OpenError.Denied { return fail(ConfigError.Unreadable()) }
+    }
+}
+```
+
+- `e` is an immutable value, visible only in the handler: the enum value for
+  `E!T`, the `str` for `!T`. Using it after the handler, or capturing it in a
+  closure inside a fallback expression, is E314.
+- `catch |e| fallback` evaluates the fallback only on failure, like
+  `catch fallback`. The fallback extends as far as it would there.
+- `catch |e| { ... }` runs the block on failure. Every path through it must end
+  in `return`, `break` or `continue`; a block that can fall through is E314. It
+  therefore may move an owner of the enclosing scope that later code also uses,
+  unless the owner's type has a `Drop` impl (E332). The success value does not
+  exist in the block, and leaving it releases live owners and runs `defer` calls
+  as any other exit does.
+- The catch must be the first thing its statement evaluates: the value of a
+  `let`, `return`, assignment or expression statement, an `if` condition, a
+  `match` scrutinee or `for` sequence, or an operand with only literals and
+  variables the caught expression cannot write before it. Anywhere else,
+  including a `while` condition and `defer`, is E314; bind the result with
+  `let` first.
+
+`error_message(e)` returns the static message of an error enum value and
+`error_name(e)` its `Enum.Variant` name, both as `str` and without allocating.
+Their text is emitted only for the enums a program passes to them. Any other
+argument is E103. Both names are reserved.
 
 An error enum value is a `u32` code: variants are numbered from 1 in
 declaration order and 0 means "no error". `E!T` is stored as
@@ -1189,11 +1289,12 @@ is `code != 0`; the interpreter keeps the enum value itself. `E!i32` takes 8
 bytes where `!i32` takes 32. No message is stored, copied or compared.
 
 `main` may return `E!void` or `E!i32`. An unhandled error writes the variant's
-static message and a newline and exits 1, as `!T` does. That is the only reader
-of a message: the messages of main's error enum are emitted only when `main`
-returns `E!T` in the hosted profile, and no other program contains any message
-bytes. Errors do not cross the public C and Wasm ABI: an `export fn` of the
-root module returning `E!T` is E317 on every backend.
+static message and a newline and exits 1, as `!T` does. The messages of an
+error enum are emitted only when `main` returns it in the hosted profile, the
+program passes it to `error_message` or a `try` bridges it to a string; no
+other program contains any message bytes. Errors do not cross the public C and
+Wasm ABI: an `export fn` of the root module returning `E!T` is E317 on every
+backend.
 
 ## Modules and target contract
 
@@ -1704,7 +1805,7 @@ destruction with live dependent owners) still rejects a dangling environment.
 
 ## Concrete generic data
 
-Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the concrete enum. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
+Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
 Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. Arrays and error unions may appear in fields, but raw arrays, errors, slices, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
 Generic functions may use their Type parameters in data applications in signatures,
@@ -1790,6 +1891,14 @@ Exclusive destination/source overlap is rejected even for empty append. Clear
 retains capacity. Consuming finish is non-fallible: transfer nonempty backing into
 prefix-limited Buffer(u8), or release reserved-empty backing and return canonical
 empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.
+
+## Optional values
+
+`core:option` exports `enum Option(comptime T: Type) { None, Some(T) }`, the one
+optional value shared by libraries. `is_some(T, ref value)` tests it without
+consuming it. `unwrap_or(T, value, fallback)` returns the payload or `fallback`
+and drops the other once. `T` follows the generic data rules, so a reference or
+slice payload is rejected. `core.map.find` returns `Option(V)` for copyable `V`.
 
 ## UTF-8 library boundary
 

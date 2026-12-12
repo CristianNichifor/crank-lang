@@ -1,0 +1,9 @@
+// expect: R004
+enum Cell { Empty, Full { data: [2]i32, at: usize } }
+fn read(c: ref Cell) -> i32 {
+    match borrow c {
+        Cell.Full { data, at } { return data[at] }
+        Cell.Empty { return 0 }
+    }
+}
+fn main() { print(read(Cell.Full { data: [2]i32 { 1, 2 }, at: 2 })) }

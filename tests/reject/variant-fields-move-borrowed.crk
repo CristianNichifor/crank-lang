@@ -1,0 +1,5 @@
+// expect: E160
+enum Shape { Dot, Rect { w: i32, h: i32 }, Text { bytes: Buffer(u8), id: i32 }, One(i32) }
+fn eat(b: Buffer(u8)) {}
+fn f(s: ref Shape) -> i32 { match borrow s { Shape.Text { bytes, id } { eat(move bytes) return id } _ { return 0 } } }
+fn main() {}

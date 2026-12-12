@@ -1,0 +1,173 @@
+import base.drop.{Drop, MustConsume}
+
+error OpenError {
+    Missing,
+    Denied = "denied",
+}
+
+type Handle { fd: i32 }
+
+impl Drop for Handle {
+    fn drop(self: mut Self) { print(self.fd) }
+}
+
+type File { data: ByteBuf, fd: i32 }
+
+impl MustConsume for File {}
+
+fn bytes(n: usize) -> OpenError!Buffer(u8) {
+    if n == 0 { return fail(OpenError.Missing()) }
+    if n > 100 { return fail(OpenError.Denied()) }
+    let b = buffer(u8, n) catch |_| { return fail(OpenError.Denied()) }
+    return move b
+}
+
+fn plain(n: usize) -> !Buffer(u8) {
+    if n == 0 { return fail("no bytes") }
+    return try buffer(u8, n)
+}
+
+fn size_for(e: OpenError) -> usize {
+    match e {
+        OpenError.Missing { return 1 }
+        OpenError.Denied { return 2 }
+    }
+}
+
+fn spare(n: usize) -> Buffer(u8) {
+    let b = plain(n) catch |e| {
+        assert(false)
+        return spare(e.len)
+    }
+    return move b
+}
+
+fn fallback(n: usize) -> usize {
+    let held = spare(5)
+    let b = bytes(n) catch |e| spare(size_for(e))
+    return b.len + held.len
+}
+
+fn string_fallback(n: usize) -> usize {
+    let b = plain(n) catch |e| spare(e.len)
+    return b.len
+}
+
+fn leave(n: usize) -> usize {
+    let held = spare(5)
+    let b = bytes(n) catch |e| {
+        let scratch = spare(size_for(e))
+        return scratch.len + held.len
+    }
+    return b.len + held.len
+}
+
+fn drain(b: Buffer(u8)) -> usize { return b.len }
+
+fn give_away(n: usize) -> usize {
+    let held = spare(5)
+    let b = bytes(n) catch |_| { return drain(move held) }
+    return b.len + drain(move held)
+}
+
+fn loops() -> usize {
+    mut total = 0 as usize
+    mut n = 0 as usize
+    while true {
+        let held = spare(3)
+        n += 1
+        let b = bytes((n - 1) * 40) catch |e| {
+            let scratch = spare(2)
+            if e == OpenError.Missing() { total += scratch.len continue }
+            total += held.len
+            break
+        }
+        total += b.len
+    }
+    return total
+}
+
+fn handle(v: i32) -> OpenError!Handle {
+    if v < 0 { return fail(OpenError.Denied()) }
+    return Handle { fd: v }
+}
+
+fn drops(v: i32) -> i32 {
+    let outer = Handle { fd: 50 }
+    let h = handle(v) catch |e| {
+        print(error_message(e))
+        return outer.fd
+    }
+    return h.fd + outer.fd
+}
+
+fn open(fd: i32) -> OpenError!File {
+    if fd < 0 { return fail(OpenError.Missing()) }
+    let data = bytebuf_with_capacity(8) catch |_| { return fail(OpenError.Denied()) }
+    return File { data: move data, fd: fd }
+}
+
+fn close(file: File) -> i32 {
+    let File {data: data, fd: fd} = move file
+    return fd + bytebuf_len(data) as i32
+}
+
+fn consumed(fd: i32) -> i32 {
+    let f = open(fd) catch |e| { return -(size_for(e) as i32) }
+    return close(move f)
+}
+
+fn longest(a: ref Buffer(u8), ok: bool) -> OpenError!ref Buffer(u8) {
+    if !ok { return fail(OpenError.Denied()) }
+    return ref a
+}
+
+fn borrowed(ok: bool) -> usize {
+    let data = spare(6)
+    let seen = longest(data, ok) catch |e| { return size_for(e) }
+    let again = longest(data, ok) catch |_| ref data
+    return seen.len + again.len
+}
+
+test "a borrowed result keeps its origin" {
+    assert_eq(borrowed(true), 12)
+    assert_eq(borrowed(false), 2)
+    assert_eq(live_allocations(), 0)
+}
+
+test "an owning result falls back or leaves" {
+    assert_eq(fallback(7), 12)
+    assert_eq(fallback(0), 6)
+    assert_eq(fallback(101), 7)
+    assert_eq(string_fallback(0), 8)
+    assert_eq(string_fallback(3), 3)
+    assert_eq(leave(7), 12)
+    assert_eq(leave(0), 6)
+    assert_eq(live_allocations(), 0)
+}
+
+test "a handler may move an outer owner" {
+    assert_eq(give_away(7), 12)
+    assert_eq(give_away(0), 5)
+    assert_eq(live_allocations(), 0)
+}
+
+test "loop exits release what is live" {
+    assert_eq(loops(), 125)
+    assert_eq(live_allocations(), 0)
+}
+
+test "Drop and MustConsume payloads" {
+    assert_eq(drops(3), 53)
+    assert_eq(drops(-1), 50)
+    assert_eq(consumed(4), 4)
+    assert_eq(consumed(-1), -1)
+    assert_eq(live_allocations(), 0)
+}
+
+fn main() -> i32 {
+    print(fallback(0), leave(0), loops())
+    print(drops(3))
+    print(drops(-1))
+    return consumed(0)
+}

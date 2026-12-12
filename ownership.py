@@ -128,6 +128,7 @@ def names_used(node):
         if n.kind=="name": found.add(n.value)
         stack.extend(n.children)
         stack.extend(v for v in n.attrs.values() if isinstance(v,(list,Node)))
+        if isinstance(n.attrs.get("fields"),dict): stack.extend(n.attrs["fields"].values())
     return found
 
 class Ownership:
@@ -146,6 +147,12 @@ class Ownership:
         for c in expression_children(n): roots |= self.roots(c)
         return roots
     def fail(self,n,msg): raise Fault("E160",msg,n.token)
+    def borrowed_take(self,n):
+        """E754: a field pattern takes its source apart, so the source must be owned here."""
+        source=n.children[0] if n.kind=="prefix" and n.value=="move" else n
+        if source.kind=="name" and source.value in self.env and self.env[source.value][2] and affine(self.env[source.value][0],self.ir.records):
+            raise Fault("E754",f"Destructuring would move fields out of {source.value}, which is only borrowed",n.token,
+                        "Match it with match borrow, or read its fields by name.")
     def field_place(self,n):
         # A field path, possibly through elements, of a live local, mut parameter
         # or mut alias. The checker already refused read-only and view roots.
@@ -157,7 +164,8 @@ class Ownership:
         for name in sorted(names):
             ty,live,borrowed=self.env[name]
             if live and not borrowed and self.must_consume(ty):
-                raise Fault("E331",f"{name!r} must be consumed, but it is destroyed implicitly at {where}; "
+                shown=f"The ignored field {name.split('@')[1]}" if name.startswith("_@") else repr(name)
+                raise Fault("E331",f"{shown} must be consumed, but it is destroyed implicitly at {where}; "
                             "move it into its consuming function, to the caller or into a container",
                             self.declared.get(name,n).token)
     def unconsumed(self,n,where):
@@ -191,9 +199,16 @@ class Ownership:
         if k == "deref":
             if consume and self.owned(n): self.fail(n, "Cannot consume a borrowed owner")
             self.expr(n.children[0]); return
+        if k=="enum_take" and self.has_drop is not None and self.has_drop.direct(n.children[0].attrs["resolved"]):
+            raise Fault("E332","A payload cannot be moved out of an enum whose type has a Drop impl; it is destroyed whole, so match borrow it",n.token)
         if k in {"member","index"}:
             if consume and self.owned(n): self.fail(n,"Partial moves of fields/elements are not supported; move the whole owner")
             for c in expression_children(n): self.expr(c)
+            return
+        if k=="enum_take" and n.attrs["tag"]=="value":
+            # A catch handled the failure, so the held result gives up its payload here.
+            self.expr(n.children[0]); name=n.children[0].value; ty,live,borrowed=self.env[name]
+            if affine(ty,self.ir.records): self.env[name]=(ty,False,borrowed)
             return
         if k=="call":
             name,args=self.ir.call_parts(n)
@@ -264,6 +279,7 @@ class Ownership:
                     self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Drop impl and is never used after its initialiser, "
                         "so it is destroyed at once", n.token,
                         "to keep it until the end of the block, end it with a defer that uses it"))
+                if n.attrs.get("field_pattern"): self.borrowed_take(n.children[0])
                 self.expr(n.children[0], not borrowed and affine(n.attrs["resolved"],self.ir.records))
                 if n.value in self.env and affine(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
@@ -276,6 +292,7 @@ class Ownership:
                 # A record that owns only through a Drop field is known to own only now.
                 if not n.attrs["owning"] and self.has_drop is not None and self.has_drop(n.attrs["resolved"]):
                     n.attrs["owning"] = True
+                self.borrowed_take(n.children[0])
                 self.expr(n.children[0], n.attrs["owning"])
                 for binding in n.attrs["bindings"]:
                     if binding.value in self.env and affine(self.env[binding.value][0],self.ir.records): self.fail(binding,"Shadowing an owning binding is not supported")
@@ -288,6 +305,8 @@ class Ownership:
                 replaced=self.owned(n.children[0])
                 if replaced:
                     if not self.field_place(n.children[0]) or n.value!="=": self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
+                    # A record that owns only through a Drop field is known to own only now.
+                    n.attrs["replaces_owner"]=True
                 previous=set(self.protected)
                 self.protected |= self.roots(n.children[0])
                 self.expr(n.children[1],replaced)
@@ -307,7 +326,20 @@ class Ownership:
                 if old!=self.env: self.fail(n,"Deferred calls may borrow owners but cannot move them")
                 self.deferred |= self.roots(n.children[0])
             elif n.kind=="if":
+                if n.attrs.get("match_scope"):
+                    # A lowered match always enters its scope: nothing to join.
+                    self.block(n.attrs["body"]); continue
                 self.expr(n.children[0]); branch_initial=dict(self.env)
+                held=n.attrs.get("catch_handler")
+                if held is not None:
+                    # The handler runs only on failure, where the result holds no payload,
+                    # and never falls through, so its moves do not reach what follows.
+                    ty,live,borrowed=self.env[held]
+                    self.env[held]=(ty,live,True)
+                    self.block(n.attrs["body"]); self.env[held]=(ty,live,borrowed)
+                    if self.has_drop is not None: self.join(self.env,branch_initial)
+                    self.env=branch_initial
+                    continue
                 self.block(n.attrs["body"]); yes=dict(self.env)
                 self.env=dict(branch_initial); self.block(n.attrs["else"]); no=dict(self.env)
                 self.join(yes,no)

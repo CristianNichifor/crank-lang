@@ -1,0 +1,9 @@
+// expect: E314
+error E { A }
+fn f() -> E!i32 { return fail(E.A()) }
+fn main() -> i32 {
+    let x = f() catch |e| {
+        if e == E.A() { return 1 }
+    }
+    return x
+}

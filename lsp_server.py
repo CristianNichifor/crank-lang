@@ -146,8 +146,11 @@ def _is_word(source, index):
 
 
 def spell(ty):
-    """A type as the source spells it, without module-renaming prefixes."""
-    return re.sub(r"\bm\d+__", "", str(ty))
+    """A type as the source spells it, without module-renaming prefixes.
+
+    The record behind a variant's named fields (Shape@Rect) shows as Shape.Rect.
+    """
+    return re.sub(r"(?<=\w)@(?=\w)", ".", re.sub(r"\bm\d+__", "", str(ty)))
 
 
 def signature(declaration):
@@ -164,8 +167,9 @@ def _outline(declaration):
     if declaration.kind == "type":
         members = [f"{field.value}: {spell(field.attrs.get('type'))}" for field in declaration.children]
     elif declaration.kind == "enum":
-        members = [variant.value + ("" if str(variant.attrs.get("type", "void")) == "void"
-                                    else f"({spell(variant.attrs.get('type'))})") for variant in declaration.children]
+        members = [f"{variant.value} {{ {variant.attrs['named_fields']} }}" if "named_fields" in variant.attrs
+                   else variant.value + ("" if str(variant.attrs.get("type", "void")) == "void"
+                                         else f"({spell(variant.attrs.get('type'))})") for variant in declaration.children]
     else:
         return f"{declaration.kind} {name}"
     return f"{declaration.kind} {name} {{ {', '.join(members)} }}"
@@ -203,8 +207,10 @@ def _binding_scope_end(source, blocks, start, end):
     """Offset of the closing brace that ends the scope of the binding spelled at source[start:end].
 
     A loop variable (`for x in`) and a match-arm payload (`Variant(x) {`)
-    belong to the block that follows them; any other binding to the
-    innermost block around it. An unclosed scope runs to the end of source.
+    and a match-arm field (`Variant { x } {`) belong to the block that
+    follows them; any other binding to the innermost block around it, where
+    the braces of a `let Type { x } =` pattern do not count. An unclosed scope
+    runs to the end of source.
     """
     line_start = source.rfind("\n", 0, start) + 1
     header = source[line_start:start].split()
@@ -213,6 +219,12 @@ def _binding_scope_end(source, blocks, start, end):
         following = [pair for pair in blocks if pair[0] > end]
         return min(following)[1] if following else len(source)
     around = [pair for pair in blocks if pair[0] < start < pair[1]]
+    pattern = max(around, default=None)
+    if pattern is not None:
+        after = source[pattern[1] + 1:pattern[1] + 64].lstrip(" \t")
+        if after.startswith("{"):
+            return min((pair for pair in blocks if pair[0] > pattern[1]), default=(0, len(source)))[1]
+        if after.startswith("=") and not after.startswith("=="): around.remove(pattern)
     return max(around)[1] if around else len(source)
 
 
@@ -339,6 +351,16 @@ class SymbolIndex:
             where = (file, found.start(), found.start() + len(name))
             self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
 
+    def pattern_field(self, token, name, field, ty):
+        """A field name of a field pattern: "name: binding", or the binding itself in the shorthand."""
+        file = self._file(token)
+        source = self.sources.get(file) if file else None
+        if source is None:
+            return
+        written = re.search(r"\b(" + re.escape(name) + r")\s*:\s*\Z", source[max(token.start - 4096, 0):token.start])
+        start = token.start if written is None else token.start - len(written.group())
+        self.add((file, start, start + len(name)), f"{name}: {spell(ty)}", self.site(field.token, name))
+
     def at(self, file, offset):
         best = None
         for start, end, hover, target in self.occurrences.get(file, ()):
@@ -347,8 +369,12 @@ class SymbolIndex:
         return best
 
 
-def _same_resolution(index, spans, target, new_length):
-    """True when, after renaming spans, exactly the renamed spans resolve to the renamed site."""
+def _same_resolution(before, index, spans, target, new_length):
+    """True when, after renaming spans, exactly those resolve to the renamed site and every other name to its old one.
+
+    The second part matters for a shorthand field pattern: its field name is also
+    a binding, so a use of the old name could fall through to an outer variable.
+    """
     shifted = {}
     for file, start, end in spans:
         shifted.setdefault(file, []).append((start, end))
@@ -363,7 +389,17 @@ def _same_resolution(index, spans, target, new_length):
                 for start, end, _, site in items if site == new_target}
     at_spans = {(file, start, end) for file, items in index.occurrences.items()
                 for start, end, _, _ in items if (file, start, end) in expected}
-    return resolved == expected and at_spans == expected
+    if resolved != expected or at_spans != expected: return False
+
+    def others(items_by_file, place):
+        return {(*place(file, start, end), site and place(*site)) for file, items in items_by_file.items()
+                for start, end, _, site in items}
+
+    renamed = {*spans, target}
+    def shift(file, start, end):
+        return file, moved(file, start), moved(file, start) + (new_length if (file, start, end) in renamed else end - start)
+    kept = {use for use in others(before.occurrences, shift) if use[:3] not in expected}
+    return kept == {use for use in others(index.occurrences, lambda *at: at) if use[:3] not in expected}
 
 
 class OverlayLoader(ModuleLoader):
@@ -445,8 +481,9 @@ class Server:
                     variant_site = index.site(variant.token, variant.value) if variant.value else None
                     if variant_site is not None:
                         index.variant_sites.add(variant_site)
-                        index.add(variant_site, f"{short_name(node.value)}.{variant.value}", variant_site)
-            if node.kind == "type" and site is not None:
+                        fields = f" {{ {variant.attrs['named_fields']} }}" if "named_fields" in variant.attrs else ""
+                        index.add(variant_site, f"{short_name(node.value)}.{variant.value}{fields}", variant_site)
+            if node.kind == "type" and (site is not None or node.attrs.get("variant_record")):
                 for field in node.children:
                     field_site = index.site(field.token, field.value) if field.value else None
                     if field_site is not None:
@@ -676,7 +713,7 @@ class Server:
             if after is None or sum(len(items) for items in after.grouped.values()) > before:
                 raise ValueError(f"renaming to {new_name!r} introduces checker errors")
             seen = [span for span in spans if span[0] in after.sources]
-            if not _same_resolution(after.index, seen, target, len(new_name)):
+            if not _same_resolution(other.index, after.index, seen, target, len(new_name)):
                 raise ValueError(f"renaming to {new_name!r} would change which binding a name refers to")
         changes = {}
         for file, start, end in spans:
@@ -776,7 +813,8 @@ class Server:
         blocks = _brace_pairs(source)
         items, enclosing = {}, 0
         for node in good.program.children:
-            if node.kind not in _DECLARATION_KINDS or not node.value or not node.token.file:
+            if (node.kind not in _DECLARATION_KINDS or not node.value or not node.token.file
+                    or node.attrs.get("variant_record")):
                 continue
             if str(Path(node.token.file).resolve()) != path:
                 continue
@@ -787,7 +825,7 @@ class Server:
                            "detail": signature(node) if node.kind == "fn" else node.kind}
         declared = {}
         for node in good.program.children:
-            if node.kind in _DECLARATION_KINDS and node.value:
+            if node.kind in _DECLARATION_KINDS and node.value and not node.attrs.get("variant_record"):
                 declared.setdefault(short_name(node.attrs.get("display_name", node.value)), node)
         for listed in _IMPORT_LIST.finditer(source):
             for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
