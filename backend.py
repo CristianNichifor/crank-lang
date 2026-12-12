@@ -1344,18 +1344,23 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
-        if name == "allocator_read_stdin":
+        if name in {"allocator_read_stdin", "allocator_read_file"}:
             authority = self.place(args[0].children[0])
+            if name == "allocator_read_file":
+                self.uses_files = True
+                reader=f"uni_read_file_from({authority},{self.expr(args[1])}"
+            else: reader=f"uni_read_all_from({authority}"
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_read_all_from({authority},&{result}.value.data,&{result}.value.len);")
-            self.line(f"{result}.value.capacity={result}.value.len;")
-            self.line(f"{result}.failed={result}.error.len != 0;")
-            return result
-        if name == "allocator_read_file":
-            self.uses_files = True
-            authority = self.place(args[0].children[0])
-            handle=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_read_file_from({authority},{handle},&{result}.value.data,&{result}.value.len);")
+            call=f"{reader},&{result}.value.data,&{result}.value.len)"
+            if ty.size:
+                # The read loops fail with "input read failed" or "allocation
+                # failed" and nothing else, so the first byte tells which.
+                failed, too_large = (cause.attrs["tag"] for cause in args[-2:])
+                error=self.temporary(Ty("str"), call)
+                self.line(f"{result}.failed=!{error}.len ? 0 : {error}.data[0]=='i' ? {failed} : {too_large};")
+                self.line(f"{result}.value.capacity={result}.value.len;")
+                return result
+            self.line(f"{result}.error={call};")
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
