@@ -332,7 +332,8 @@ def mapped_code(runs, code):
 # The bundled enum that says how a builtin fails: its module, its name, and the
 # variant of each message. The builtin's own result is !T; a try of one in a
 # function that fails with that enum, or with one that includes it, returns the
-# variant's code. The first byte tells the messages of one builtin apart.
+# variant's code. The first byte tells the messages of one builtin apart
+# (tests/test_builtin_failures.py holds each entry to the backends' sources).
 BUILTIN_FAILURES = {
     **dict.fromkeys(("buffer", "buffer_fill", "buffer_reserve", "buffer_grow", "buffer_append", "clone",
                      "arena_reserve", "allocator_reserve", "slab_reserve",
@@ -342,11 +343,13 @@ BUILTIN_FAILURES = {
     "buffer_push": ("core.mem", "Error", {"buffer full": "BufferFull"}),
     "buffer_pop": ("core.mem", "PopError", {"buffer empty": "BufferEmpty"}),
     "slab_push": ("core.mem", "SlabError", {"slab full": "SlabFull"}),
-    **dict.fromkeys(("arena", "arena_from_slice", "arena_from_address"),
+    **dict.fromkeys(("arena", "arena_from_slice"),
                     ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory", "invalid arena size": "InvalidArenaSize"})),
-    "os.args": ("core.host", "Error", {"allocation failed": "OutOfMemory", "host query failed": "HostQueryFailed"}),
-    "os.env": ("core.host", "Error", {"allocation failed": "OutOfMemory", "host query failed": "HostQueryFailed",
-                                      "environment variable not set": "VariableNotSet"}),
+    "arena_from_address": ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory"}),
+    # A Wasm host that answers -1 to either query gives the unset message.
+    **dict.fromkeys(("os.args", "os.env"),
+                    ("core.host", "Error", {"allocation failed": "OutOfMemory", "host query failed": "HostQueryFailed",
+                                            "environment variable not set": "VariableNotSet"})),
 }
 
 
