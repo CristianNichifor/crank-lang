@@ -124,6 +124,19 @@ static int uni_host_write_bytes(const uni_u8 *data, uni_u32 count) {
     return uni_wasi_write_all((const char *)data, count);
 }
 """
+# Only for a program that can write to standard error; any other keeps its text.
+C_ENV_WRITE_ERROR = """__attribute__((import_module("env"), import_name("write_error")))
+extern int uni_host_write_error(const uni_u8 *, uni_u32);
+"""
+C_WASI_WRITE_ERROR = """static int uni_host_write_error(const uni_u8 *data, uni_u32 count) {
+    while (count) {
+        uni_wasi_iovec io = { data, count }; uni_u32 done = 0;
+        if (uni_wasi_fd_write(2, &io, 1, &done) || !done) return -1;
+        data += done; count -= done;
+    }
+    return 0;
+}
+"""
 C_WASI_START = """#ifdef __wasm__
 __attribute__((export_name("_start"))) void uni_wasi_start(void) { uni_wasi_proc_exit(uni_run()); }
 #endif
@@ -144,7 +157,10 @@ def wasi_c_source(source, manifest):
     """Rewrite emitted C so its Wasm build is a WASI command module."""
     if "__run" not in manifest:
         raise ValueError("E216 --wasi requires a main function")
-    for old, new in _C_REPLACEMENTS:
+    replacements = _C_REPLACEMENTS
+    # The runtime defines uni_error_output twice, for Wasm and for native builds; the rest are calls.
+    if source.count("uni_error_output(") > 2: replacements += ((C_ENV_WRITE_ERROR, C_WASI_WRITE_ERROR),)
+    for old, new in replacements:
         if source.count(old) != 1:
             raise AssertionError(f"WASI adapter anchor not found once: {old.splitlines()[0]}")
         source = source.replace(old, new)
@@ -180,23 +196,30 @@ def install_wasi_io(backend, needed, node):
     base, _ = backend.intern_string("\0" * (_SCRATCH + 8) + "uni-wasi-scratch", node)
     base = (base + 7) & ~7
     imports = backend.wasi_imports
-    write_all = backend.module.declare_function(("i32", "i32"), "i32")
-    # write_all(data, count) -> 0 or -1: fd_write until every byte is accepted.
-    code = (OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-            + local_get(1) + _op(I32_EQZ) + OP["br_if"] + b"\x01"
-            + const(base + _IOV, "i32") + local_get(0) + memory_op("i32.store")
-            + const(base + _IOV, "i32") + local_get(1) + memory_op("i32.store", offset=4)
-            + const(1, "i32") + const(base + _IOV, "i32") + const(1, "i32") + const(base + _DONE, "i32")
-            + call(imports["fd_write"])
-            + OP["if"] + BLOCK_VOID + const(-1, "i32") + OP["return"] + OP["end"]
-            + const(base + _DONE, "i32") + memory_op("i32.load") + local_set(2)
-            + local_get(2) + _op(I32_EQZ)
-            + OP["if"] + BLOCK_VOID + const(-1, "i32") + OP["return"] + OP["end"]
-            + local_get(0) + local_get(2) + _op(I32_ADD) + local_set(0)
-            + local_get(1) + local_get(2) + _op(I32_SUB) + local_set(1)
-            + OP["br"] + b"\x00" + OP["end"] + OP["end"] + const(0, "i32"))
-    backend.module.define_function(write_all, ("i32",), code)
+
+    def define_write_all(descriptor):
+        """write_all(data, count) -> 0 or -1: fd_write until every byte is accepted."""
+        write_all = backend.module.declare_function(("i32", "i32"), "i32")
+        code = (OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+                + local_get(1) + _op(I32_EQZ) + OP["br_if"] + b"\x01"
+                + const(base + _IOV, "i32") + local_get(0) + memory_op("i32.store")
+                + const(base + _IOV, "i32") + local_get(1) + memory_op("i32.store", offset=4)
+                + const(descriptor, "i32") + const(base + _IOV, "i32") + const(1, "i32") + const(base + _DONE, "i32")
+                + call(imports["fd_write"])
+                + OP["if"] + BLOCK_VOID + const(-1, "i32") + OP["return"] + OP["end"]
+                + const(base + _DONE, "i32") + memory_op("i32.load") + local_set(2)
+                + local_get(2) + _op(I32_EQZ)
+                + OP["if"] + BLOCK_VOID + const(-1, "i32") + OP["return"] + OP["end"]
+                + local_get(0) + local_get(2) + _op(I32_ADD) + local_set(0)
+                + local_get(1) + local_get(2) + _op(I32_SUB) + local_set(1)
+                + OP["br"] + b"\x00" + OP["end"] + OP["end"] + const(0, "i32"))
+        backend.module.define_function(write_all, ("i32",), code)
+        return write_all
+
+    write_all = define_write_all(1)
     functions = {}
+    if "write_error" in needed:
+        functions["write_error"] = define_write_all(2)
     if "write" in needed or "integer" in needed:
         write = backend.module.declare_function(("i32", "i32"), None)
         backend.module.define_function(write, (), local_get(0) + local_get(1) + call(write_all) + OP["drop"])

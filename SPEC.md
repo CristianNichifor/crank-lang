@@ -1174,7 +1174,8 @@ returning the count, 0 at end of input, with the same right and handle checks
 and `InputFailed` (`tests/fixtures/host-stream-read.crk`). It uses the
 `read` import on Wasm and `fd_read` under `--wasi`. Each checks its right first (`NoInputRight`,
 `NoOutputRight`) and then the handle: stdin reads, stdout and stderr
-write. Results that allocate take the allocator explicitly: `read_stream` and
+write. A write to stderr uses the `write_error` import on Wasm and `fd_write` on
+descriptor 2 under `--wasi`. Results that allocate take the allocator explicitly: `read_stream` and
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).

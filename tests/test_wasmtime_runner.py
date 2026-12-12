@@ -36,6 +36,16 @@ class WasmtimeRunnerTests(unittest.TestCase):
         expected=f'readonly input {len(wire)} {sum(wire)%65521}\n'.encode()
         self.assertEqual(expected,runner.READONLY_INPUT_OUTPUT)
 
+    def test_standard_error_is_kept_apart_from_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for backend in ('clang','direct'):
+                with self.subTest(backend=backend):
+                    out=Path(temporary)/backend
+                    runner.build(runner.ROOT,runner.ROOT/'tests/fixtures/host-streams.crk',backend,out)
+                    guest=runner.Guest(out)
+                    self.assertEqual(guest.call(data=b'a\0b'),(0,b'a\0bout\n'))
+                    self.assertEqual(bytes(guest.errors),b'err\n')
+
     def test_readonly_group_real_engines_reuse_input_oom_and_preserve_evidence(self):
         with tempfile.TemporaryDirectory() as temporary:
             dest=Path(temporary)/'evidence'
