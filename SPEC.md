@@ -1683,6 +1683,14 @@ retains capacity. Consuming finish is non-fallible: transfer nonempty backing in
 prefix-limited Buffer(u8), or release reserved-empty backing and return canonical
 empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.
 
+## Optional values
+
+`core:option` exports `enum Option(comptime T: Type) { None, Some(T) }`, the one
+optional value shared by libraries. `is_some(T, ref value)` tests it without
+consuming it. `unwrap_or(T, value, fallback)` returns the payload or `fallback`
+and drops the other once. `T` follows the generic data rules, so a reference or
+slice payload is rejected. `core.map.find` returns `Option(V)` for copyable `V`.
+
 ## UTF-8 library boundary
 
 `core.utf8.validate(bytes: []u8) -> !void` validates a read-only byte slice without

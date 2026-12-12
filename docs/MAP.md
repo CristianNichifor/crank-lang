@@ -14,6 +14,7 @@ ordering guarantee.
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
 | `get(V, mut m, key) -> !V` | Copyable `V` only. `key not found` when absent. |
+| `find(V, m: ref Map(V), key) -> option.Option(V)` | Copyable `V` only. `Option.None` when absent, so a missing key needs no error path. |
 | `add(V, mut m, key, value) -> !void` | Any `V`. Validates the key first (`invalid UTF-8`); an existing key is `duplicate key`. The value is dropped once on every error. |
 | `set(V, mut m, key, value) -> !void` | Any `V`. Insert or overwrite. An overwritten value is dropped once, and every error drops the offered value once. |
 | `increment(V, mut m: Map(V), key, by: V) -> !V` | Counting maps with an integer value type. Adds `by` to the stored count, or inserts the key with `by`, and returns the new count. One hash and one lookup; a key that is already stored is neither validated nor copied, and allocates nothing. An absent invalid key is `invalid UTF-8`. Overflow traps like any checked `u32` addition. |
@@ -24,7 +25,7 @@ ordering guarantee.
 `add`, `set` and `update` reject an invalid key with `invalid UTF-8`; `add` and
 `set` validate only a key they are about to insert, since an invalid key equals
 no stored key. `contains`,
-`get`, `take` and `remove` compare bytes without validating, so an invalid key
+`get`, `find`, `take` and `remove` compare bytes without validating, so an invalid key
 is absent. `update`, `take` and `remove` allocate nothing and retain the
 existing capacity. `take` and `remove` decrement the count on success.
 

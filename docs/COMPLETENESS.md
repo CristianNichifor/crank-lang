@@ -28,7 +28,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | # | Criterion | Reason | Status |
 | --- | --- | --- | --- |
 | F1 | Typed errors (slice T1) merged; `core:fs` and `core:io` return error enums | Fixes the error table before more library signatures (DESIGN-ORDER row 11) | partial: slice T1 (#145). A caught error cannot be bound or matched yet, and `core:fs`/`core:io` still return string errors; wave 2 W1, W2, W7 |
-| F2 | `core:option` `Option(T)`, used by map lookups | One optional shape instead of one per library (STDLIB-DESIGN X-2) | decided only (STDLIB-DESIGN X-2, no written design); generic enums work today, so it is a library type plus shorter patterns; wave 2 W3 |
+| F2 | `core:option` `Option(T)`, used by map lookups | One optional shape instead of one per library (STDLIB-DESIGN X-2) | done in wave 2 W3: `core:option`, `map.find`, and arms that omit type arguments; `Option(ref T)` is open |
 | F3 | Enum variants with named fields, and destructuring in match arms | AST and diagnostic payloads for a compiler | designed: LANGUAGE-GAPS 4.3 (G3); wave 2 W4 |
 | F4 | Labelled `break`/`continue`; call-site inference of comptime arguments | Parser and checker loops; generic calls without repeated type arguments | **met**: labels #146, inference #148 |
 | F5 | `Drop` and `MustConsume`; a token whose close can fail can be closed | Phase 2 exit rule (LANGUAGE-GAPS section 8) | partial: `Drop`, `MustConsume` #150; `core.fs` `File` uses neither, so an unclosed file compiles and leaks its handle; wave 2 W6 |
