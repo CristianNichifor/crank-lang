@@ -2443,6 +2443,9 @@ class CBackend(NativeBoundsFacts):
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
+        if self.trap_reports and self.ir.tests and not (self.foreign_functions or self.c_records):
+            # A test runs inside its host, not under main, and crank test asks for the same watch.
+            bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { uni_watch_stack(); }\n#endif")
         header=(Path(__file__).parent/"c_runtime.h").read_text()
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
