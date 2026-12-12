@@ -1,6 +1,6 @@
 module core.views
 
-import base.iter.{Iter}
+import "base:iter"
 
 export fn take(comptime T: Type, values: []T, count: usize) -> []T {
     return values[0..count]
@@ -34,7 +34,7 @@ export fn chunks(comptime T: Type, values: []T, size: usize) -> Chunks(T) {
     return Chunks(T) { items: values, size: size }
 }
 
-impl(comptime T: Type) Iter for Chunks(T) {
+impl(comptime T: Type) iter.Iter for Chunks(T) {
     fn start(self: ref Chunks(T)) -> usize { return 0 }
     fn has_item(self: ref Chunks(T), cursor: usize) -> bool { return cursor < self.items.len }
     fn item(self: ref Chunks(T), cursor: usize) -> []T {
