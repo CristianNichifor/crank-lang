@@ -1,0 +1,4 @@
+// expect: E141
+import core.host.{DirCap}
+fn forge() -> DirCap { return DirCap { handle: 0 } }
+fn main() {}

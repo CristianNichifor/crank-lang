@@ -17,7 +17,7 @@ _ALLOCATION_INTRINSICS = {
     "slab_reserve", "slab_push", "slab_clear",
     "arena", "arena_reserve", "arena_remaining", "arena_reset",
 } | (BUFFER_MUTATION_INTRINSICS - BUFFER_INDEXED_MUTATION_INTRINSICS)
-_HOST_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read", "__time_monotonic_ns",
+_HOST_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
                     "allocator_read_stdin", "allocator_read_file", "os.args", "os.env"}
 PROFILE_ARTIFACT = "module.profile.json"
 MEMORY_ARTIFACT = "module.memory.json"

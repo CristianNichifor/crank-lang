@@ -1,0 +1,6 @@
+// expect: E401
+import "core:path"
+fn main() -> !void {
+    let forged = path.Path.wrap(try buffer(u8, 2))
+    return
+}

@@ -239,6 +239,16 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     file_close(handle) {
       return io.files ? status(io.files.close(handle)) : -1;
     },
+    // core.dir: optional io.files.openBeneath(handle, pathBytes, directory) and io.files.list(handle).
+    dir_open(handle, ptr, length, directory) {
+      return io.files?.openBeneath ? status(io.files.openBeneath(handle, view(ptr, length).slice(), directory !== 0)) : -2;
+    },
+    dir_list(handle, ptr, capacity) {
+      const payload = io.files?.list?.(handle);
+      if (!payload) return -1;
+      view(ptr, Math.min(payload.length, capacity >>> 0)).set(payload.subarray(0, capacity >>> 0));
+      return payload.length;
+    },
     write(ptr, len) { synchronous(write(decodeOutput(view(ptr, len)))); },
     number(value, precision) { synchronous(write(formatFloat(value, precision))); },
     integer(value, unsigned) { synchronous(write(String(unsigned ? BigInt.asUintN(64, value) : value))); },

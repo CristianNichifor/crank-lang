@@ -66,7 +66,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No optional type; each library invents one | No `Option` in SPEC.md; DESIGN-ORDER.md section 4 row 10 records three competing shapes | `docs/design-stdlib` (one `Option(T)`, stage 1) | E3 |
+| `Option(ref T)` is rejected | `core:option` gives one `Option(T)` for copyable and owning `T`, and `map.find` returns it; a borrowed payload is E130 | **NONE** | E3 |
 | No recursive or linked data in safe code | "Value-recursive record and enum layouts are rejected" (SPEC.md:65) | `docs/design-handles` (`Slab`/`Id`, `Pool`/`Handle`, `Box`); `feat/slab-ids`, `feat/slab-language` | X3 (binary-trees, ROADMAP.md:51-52) |
 | Views are stored only in records that borrow from named bindings; not in mutable bindings, buffers, enum or error payloads | Addressed in part by #122 (stored views slices 1-2) and #129: view fields borrowed from named slice or array bindings and pinned while the record lives (SPEC.md:118-121, docs/STORED-VIEWS.md), disjoint subslices of one root in one call, mut view records tied to one `mut []T` parameter, view fields in generic records, and `![]T` results rooted at a parameter (SPEC.md:180-182). Still rejected: mutable bindings (E170), stored slices in buffers, enum payloads and error payloads (SPEC.md:178, 479) | `docs/STORED-VIEWS.md`; `docs/design-handles` section 4; `feat/stored-views` | X3 for the remainder |
 | Enum variants carry at most one payload type | `variant = identifier ["(" type ")"]` (SPEC.md:19) | **NONE** (4.3) | X3 |

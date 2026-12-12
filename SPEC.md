@@ -442,7 +442,7 @@ Wasm. A program without a `distinct` declaration is unchanged.
 
 An enum declares one or more distinct variants, each with no payload or one typed
 payload. Use a record payload to group fields; use another enum payload and a nested
-match for further variant selection. Enum declarations have no generic parameters.
+match for further variant selection. Generic enums are described under generic data.
 Payloads must have runtime value types: slices, `void`, and `Type` cannot be stored.
 Value-recursive layouts, including cycles through records and arrays, are rejected.
 
@@ -642,7 +642,8 @@ each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
 four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
-   full statement.
+   full statement. Those of an operand that may not run (the right side of
+   `and`, `or` and `catch`) end with that operand.
 2. Locals dying at the same statement: reverse declaration order.
 3. Scope exit (fall-through, `return`, `break`, `continue`, `try` propagation),
    per scope from inner to outer: deferred calls last in, first out, then the
@@ -684,9 +685,11 @@ enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Drop.drop` from source is E333. A value
 whose type has a `Drop` impl, or that contains one, moved on only some paths
 to a join is E332, as is destructuring a value whose own type has a `Drop`
-impl (it is destroyed whole). So at every scope exit each such local is
+impl, or binding its payload in a consuming match (it is destroyed whole, so
+use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
-a `Drop` impl owns, even with no owning field.
+a `Drop` impl owns, even with no owning field, so `buffer_fill`,
+`buffer_append` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves
@@ -695,7 +698,8 @@ temporary, or in the callee it was moved to. It runs on the whole value before
 the value's owning fields are released. A value moved away is not dropped where
 it was. A `let` of a `Drop` value whose binding is never used after its
 initialiser is warning W330, since last-use timing destroys it at once; a
-`defer` that uses it keeps it to the end of the block.
+`defer` that uses it keeps it to the end of the block. Assigning to a field
+that holds a `Drop` value drops the old value once, before the store.
 
 ### Additions bounded by call count
 
@@ -974,6 +978,58 @@ interpreter uses `os.open`. The `host_file_open`, `host_file_read`,
 `core.host.file_from_handle` and `file_handle` are reserved to `core.*`
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`, `tests/reject/host-file-*.crk`.
+
+Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
+only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
+create (`Path.wrap` elsewhere is E401). A Path is one or more names joined by
+`/`; it has no parent, root, current-directory or empty segment, so it is
+always relative and cannot name anything above its starting directory. `parse`
+accepts one spelling and never rewrites it:
+
+- an absolute path or a `..` segment fails with `path escapes directory`;
+- an empty path, an empty segment (`a//b`, `a/`), `.`, a byte below 0x20
+  (NUL included), `\`, `:` and invalid UTF-8 fail with `invalid path segment`.
+
+`path.join(space, base, rest)` appends one Path to another, `path.as_bytes`
+borrows the joined bytes and `path.segments` iterates the names. The module is
+plain Crank and behaves the same on all four backends
+(`tests/pass/path.crk`, `tests/reject/path-forged.crk`).
+
+Directories. `core:dir` reads beneath a directory held as a
+`core.host.DirCap`, a token like `File` (private `handle: i32`, affine,
+E141 to construct). Nothing it offers reaches outside that directory:
+
+- `open_working(ref Files) -> !DirCap` opens the process's working directory,
+  the only root, and needs the read right of `Files`. `open_dir(ref DirCap,
+  ref path.Path) -> !DirCap` opens a directory beneath another.
+- `open_read(ref DirCap, ref path.Path) -> !File` opens an existing file with
+  only the read right, for use through `core:fs`. `read_file(ref DirCap,
+  space: mut Allocator, ref path.Path) -> !Buffer(u8)` reads it whole.
+- `entries(ref DirCap, space: mut Allocator) -> !Entries` lists the directory
+  without `.` and `..`, sorted by name bytes, with both of its blocks in
+  `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
+  `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
+  `path.parse` refuses.
+- `close(DirCap) -> !void` consumes the token. An unclosed one stays open
+  until the process exits.
+
+The path is opened one name at a time, each relative to the directory before
+it, and no symbolic link is followed, not even one that stays inside: it fails
+with `path crosses a symbolic link`. Every directory on the way must be
+readable. Other failures are `directory open failed` (missing, not a
+directory, denied), `file open failed` (missing, denied, or not a regular
+file) and `directory read failed`. Only regular files open: a directory, FIFO,
+socket or device fails at once, so an entry in the tree cannot stall a reader.
+
+Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
+The interpreter makes the same calls. Both Wasm backends import `env.dir_open`
+and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
+other host fails with `directories are not available`. A `--wasi` build of a
+program that uses `core:fs` or `core:dir` is refused with E215. The
+`host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
+`core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
+(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/reject/host-dir-*.crk`,
+`tests/test_dir_capabilities.py`.
 
 Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_stdin(mut space)` and `allocator_read_file(mut space,
@@ -1321,6 +1377,29 @@ become exit status; returned errors print a message and exit 1. Wasm exposes an
 adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
+### Trap reports
+
+A hosted native build without `--release` writes one line to stderr before a
+failed check aborts the process: `file:line:col: error[CODE]: message`. The
+code and position are the interpreter's for the same fault; the message may
+leave out the offending value. Standard output printed before the trap is
+flushed first. The process still ends by the trap signal. Release, freestanding
+and `--no-trap` builds contain no report and no source path. Wasm traps carry no
+code yet, nor do checks inside the runtime itself (a C callback entered outside
+a foreign call, a corrupted block). Native builds from a `CEmissionSession`
+also carry none: a reused function body may have moved to other lines.
+
+### Call depth
+
+The interpreter traps with R011 when a call would be the 1001st one active, counting
+`main`. Compiled backends have no counter: they reach that depth on functions
+with small frames, and how far they go beyond it depends on frame size and on
+the host's stack. In a hosted Linux debug executable, running out of stack on
+the main thread writes `error[R011]: Stack overflow`, without a position, and
+aborts like any other trap. A program with C imports, a release build and a pool
+worker thread still end with the plain segmentation fault. A program that recurses deeper than 1000 calls is therefore
+not portable across backends.
+
 
 ## Experimental direct-Wasm stages 1–5
 
@@ -1666,7 +1745,7 @@ destruction with live dependent owners) still rejects a dangling environment.
 
 ## Concrete generic data
 
-Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the concrete enum. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
+Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
 Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. Arrays and error unions may appear in fields, but raw arrays, errors, slices, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
 Generic functions may use their Type parameters in data applications in signatures,
@@ -1752,6 +1831,14 @@ Exclusive destination/source overlap is rejected even for empty append. Clear
 retains capacity. Consuming finish is non-fallible: transfer nonempty backing into
 prefix-limited Buffer(u8), or release reserved-empty backing and return canonical
 empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.
+
+## Optional values
+
+`core:option` exports `enum Option(comptime T: Type) { None, Some(T) }`, the one
+optional value shared by libraries. `is_some(T, ref value)` tests it without
+consuming it. `unwrap_or(T, value, fallback)` returns the payload or `fallback`
+and drops the other once. `T` follows the generic data rules, so a reference or
+slice payload is rejected. `core.map.find` returns `Option(V)` for copyable `V`.
 
 ## UTF-8 library boundary
 

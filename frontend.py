@@ -289,7 +289,8 @@ ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_file"}
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
-HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read"})
+HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
+                                  "host_dir_open", "host_dir_open_file", "host_dir_list"})
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -2145,6 +2146,7 @@ class Checker:
                 info = ("dependent" if infos[0][0] == "dependent" else "owning", infos[0][1] + 1)
             else:
                 kinds = [kind for kind, _ in infos]
+                if self.nominal_declaration(ty).attrs.get("drop"): kinds.append("owning")
                 info = ("owning" if "owning" in kinds else "dependent" if "dependent" in kinds else "copy",
                         max((height + 1 for _, height in infos), default=0))
             if info is not None:
@@ -2916,8 +2918,17 @@ class Checker:
             variants = {v.value:(i+1,v.attrs["type"]) for i,v in enumerate(declaration.children)}
             seen = set()
             for arm in n.attrs["arms"]:
+                if "enum_type" not in arm.attrs and arm.attrs["enum"] in self.data.templates:
+                    # Omitted type arguments: the arm takes the scrutinee's type.
+                    template = self.data.templates[arm.attrs["enum"]]
+                    if not self.data.is_application_of(ty, template.value):
+                        owner = re.sub(r"\bm\d+__", "", self.data.source_name(template))
+                        self.fail("E190", f"Match arm names {owner}, but the matched value has type {self.type_display(ty)}", arm)
+                    arm.attrs["enum"] = ty.name
+                    if ty.args: arm.attrs["enum_type"] = ty
                 arm_type = self.resolve_data_type(arm.attrs.get("enum_type", Ty(arm.attrs["enum"])), arm)
-                if arm_type != ty or arm.value not in variants: self.fail("E190", f"Unknown variant {arm.attrs['enum']}.{arm.value} for {ty}",arm)
+                if arm_type != ty or arm.value not in variants:
+                    self.fail("E190", f"Unknown variant {self.type_display(arm_type)}.{arm.value} for {self.type_display(ty)}",arm)
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
@@ -4233,6 +4244,9 @@ class Checker:
             return Ty("error", Ty("i32"))
         self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
         if name == "host_file_close": return Ty("error", VOID)
+        if name in {"host_dir_open", "host_dir_open_file"}:
+            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
+            return Ty("error", Ty("i32"))
         if name == "host_file_write":
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
             return Ty("error", VOID)

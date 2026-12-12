@@ -1,0 +1,9 @@
+// expect: E160
+import "core:host" as core_host
+import "core:dir"
+fn main(host: core_host.Host) -> !void {
+    let root = try dir.open_working(host.files)
+    try dir.close(move root)
+    try dir.close(move root)
+    return
+}
