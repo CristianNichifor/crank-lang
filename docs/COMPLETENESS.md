@@ -1,7 +1,8 @@
 # Completeness: what Crank needs before self-hosting
 
-Status: decided gate, 2026-12-11, approved by the owner. Measured against
-`origin/dev` at 6430d82b (#141). This page turns the gap inventory
+Status: decided gate, 2026-12-11, approved by the owner. Checklist statuses
+re-measured 2026-12-12 against `origin/dev` at c5f8b181 (#149); sections 2, 3
+and 5 still describe 6430d82b (#141). This page turns the gap inventory
 ([LANGUAGE-GAPS.md](LANGUAGE-GAPS.md)) and the [roadmap](../ROADMAP.md)
 phases 2-5 into one checkable list.
 
@@ -26,23 +27,23 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 
 | # | Criterion | Reason | Status |
 | --- | --- | --- | --- |
-| F1 | Typed errors (slice T1) merged; `core:fs` and `core:io` return error enums | Fixes the error table before more library signatures (DESIGN-ORDER row 11) | branch: `feat/typed-errors` |
-| F2 | `core:option` `Option(T)`, used by map lookups | One optional shape instead of one per library (STDLIB-DESIGN X-2) | designed: `docs/design-stdlib` |
-| F3 | Enum variants with named fields, and destructuring in match arms | AST and diagnostic payloads for a compiler | designed: LANGUAGE-GAPS 4.3 (G3) |
-| F4 | Labelled `break`/`continue`; call-site inference of comptime arguments | Parser and checker loops; generic calls without repeated type arguments | partial: inference on `feat/generics-g1`, `feat/generics-g2`; labels open |
-| F5 | `Drop` and `MustConsume`; a token whose close can fail can be closed | Phase 2 exit rule (LANGUAGE-GAPS section 8) | branch: `feat/cleanup-s1` |
-| F6 | Explicit allocator arguments for every allocating intrinsic; `bounded` profile | MEMORY-DESIGN D3 and D5, phase 2 exit | partial: host reads take `mut Allocator` (#134); `buffer`, `clone` implicit (SPEC.md, "There is no user allocator interface yet"); `bounded` on `feat/profiles` |
-| F7 | `IO` and `Stream` read real handles at run time | ROADMAP phase 2 exit; fields are still erased (SPEC.md, "Errors, capabilities, and allocation") | open |
-| F8 | Distinct types; `core:path` and `DirCap`/`FileCap` with directory listing; `Files` deprecated | Phase 3 file I/O; logic-flaw rows of LANGUAGE-GAPS 3.15 | designed: DISTINCT-TYPES-DESIGN.md, CAPABILITY-EFFECTS-DESIGN.md |
+| F1 | Typed errors (slice T1) merged; `core:fs` and `core:io` return error enums | Fixes the error table before more library signatures (DESIGN-ORDER row 11) | partial: slice T1 (#145). A caught error cannot be bound or matched yet, and `core:fs`/`core:io` still return string errors; wave 2 W1, W2, W7 |
+| F2 | `core:option` `Option(T)`, used by map lookups | One optional shape instead of one per library (STDLIB-DESIGN X-2) | decided only (STDLIB-DESIGN X-2, no written design); generic enums work today, so it is a library type plus shorter patterns; wave 2 W3 |
+| F3 | Enum variants with named fields, and destructuring in match arms | AST and diagnostic payloads for a compiler | designed: LANGUAGE-GAPS 4.3 (G3); wave 2 W4 |
+| F4 | Labelled `break`/`continue`; call-site inference of comptime arguments | Parser and checker loops; generic calls without repeated type arguments | **met**: labels #146, inference #148 |
+| F5 | `Drop` and `MustConsume`; a token whose close can fail can be closed | Phase 2 exit rule (LANGUAGE-GAPS section 8) | partial: `Drop`, `MustConsume` #150; `core.fs` `File` uses neither, so an unclosed file compiles and leaks its handle; wave 2 W6 |
+| F6 | Explicit allocator arguments for every allocating intrinsic; `bounded` profile | MEMORY-DESIGN D3 and D5, phase 2 exit | partial: `bounded` profile and E740 #152; `buffer`, `clone` still implicit |
+| F7 | `IO` and `Stream` read real handles at run time | ROADMAP phase 2 exit; fields are still erased (SPEC.md, "Errors, capabilities, and allocation") | partial: `File` and stdin streams carry real handles #149; `IO` fields still erased |
+| F8 | Distinct types; `core:path` and `DirCap`/`FileCap` with directory listing; `Files` deprecated | Phase 3 file I/O; logic-flaw rows of LANGUAGE-GAPS 3.15 | partial: distinct types #144; `core:path`, `DirCap`, directory listing open; wave 2 W6 |
 | F9 | Capability effects enforced, not only reported | LANGUAGE-GAPS 3.15 (E3) | designed: CAPABILITY-EFFECTS-DESIGN.md |
-| F10 | `core:fmt` format writer | Every tool prints diagnostics | branch: `feat/format-f2` |
+| F10 | `core:fmt` format writer | Every tool prints diagnostics | **met**: `core.format` writer #151 |
 | F11 | Narrow integers (`i8`, `i16`, `u16`); SPEC text for the numeric intrinsics | C layouts; phase 5 entry | partial: intrinsics in `frontend.py` (`INT_BINARY_INTRINSICS`, `INT_UNARY_INTRINSICS`); types designed in NUMERICS-DESIGN.md |
-| F12 | Stack-overflow trap R011, trap source locations, debug line mapping to `.crk` | A compiler written in Crank must be debuggable | partial: line mapping on `feat/debug-lines`; R011 designed (LANGUAGE-GAPS 4.6) |
-| F13 | Test filter, `traps Rxxx` tests, leak-checked test allocator | Library quality before self-host scale | designed: LANGUAGE-GAPS 4.8 (G6) |
+| F12 | Stack-overflow trap R011, trap source locations, debug line mapping to `.crk` | A compiler written in Crank must be debuggable | partial: the interpreter reports code and location; native and Wasm report neither, and overflow is a raw SIGSEGV; `feat/debug-lines` has line mapping, unmerged; wave 2 W5 |
+| F13 | Test filter, `traps Rxxx` tests, leak-checked test allocator | Library quality before self-host scale | designed: LANGUAGE-GAPS 4.8 (G6); wave 2 W8 |
 | F14 | Phase 4 exit: structured tasks with cancellation run in parallel natively and are defined on Wasm; thread-safe allocator variant | ROADMAP phase 4 | partial: C1, C2 and deadlines in SPEC.md; `--threads` native only |
 | F15 | Phase 5 exit: WASI with files (path_open, preopens) under Wasmtime in CI on both Wasm backends; C records in `extern`; one component world | ROADMAP phase 5 | partial: WASI preview 1 stdio and exit only (`wasi_target.py`) |
 | F16 | Per-target file variants for `core` modules | A WASI and a native `core:fs` | designed: LANGUAGE-GAPS 4.7 (G7) |
-| F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | branch: `docs/design-order` (G0) |
+| F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | partial: the registry is on `dev` (DESIGN-ORDER.md section 3), no test guards it; E102, E105 and E191 are documented nowhere; wave 2 W0 |
 | F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | open |
 | F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: four workloads above 1.25x C |
 | F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | open |
@@ -169,3 +170,78 @@ at costs instructions do not show, such as page faults and cache misses.
 This is an inference, not a measurement. Build time (about 1.0 s per native
 build against 0.1 s for C) is tracked under D4; it is not part of the
 starter gate.
+
+## 6. Wave 2: errors you can handle, traps you can read
+
+Prepared 2026-12-12 against c5f8b181. Not started.
+
+Theme: wave 1 added typed errors, `Drop`, handles and a format writer, but a
+program cannot yet act on an error, name an absent value, or say why it
+stopped. Each is a basic ability in C, Rust, Go, Zig and Odin. Wave 2 closes
+those and ends with showcase b running on four backends.
+
+### 6.1 Probe results
+
+Each row is a small program run on 2026-12-12 at c5f8b181. The trap rows were
+also run on Go 1.27.4, rustc 1.99.0 and Zig 0.17.1 (overflow not run on Zig).
+Other statements about those languages are **(general knowledge)**.
+
+| Probe | Crank today | Competitors | Task |
+| --- | --- | --- | --- |
+| Bind or match a caught error (`catch \|e\|`) | E002; `catch` only substitutes a fallback | all can inspect an error | W1 |
+| `try` an `A!T` inside a `B!T` function | E311, with no conversion form to use instead | Rust `From`, Zig set coercion | W2 |
+| `Option` | users declare their own; arms must repeat the type, `Option(i32).Some(v)`; `Option(ref T)` is E130 | Rust, Zig, Swift built in | W3 |
+| `map.set` with an owning value | E160 reported inside `core/map.crk:200`, not at the call; `map.add` works | all allow overwrite | W3 |
+| Enum variant with named fields | E002 | Rust, Swift, Zig (struct payload) | W4 |
+| Index out of bounds, native | SIGILL, exit 132, no message, in debug and release | Go, Rust, Zig print the index, the length and a location or trace | W5 |
+| Unbounded recursion, native | SIGSEGV, exit 139, no message | Go and Rust name the stack overflow | W5 |
+| Recursion 500 deep | interpreter R001 (limit 100); native, Clang Wasm and Direct Wasm pass | not applicable: a backend disagreement | W5 |
+| `File` never closed | compiles, no diagnostic | Rust closes on drop | W6 |
+| List a directory; build `core:fs` with `--wasi` | no API; E215 | all have both | W6, later |
+| Parse an integer from text | no function in `core` | all have it | W7 |
+| Expected-trap test, test filter | E002; no flag | Go, Rust and Zig filter; Rust `should_panic` | W8 |
+| `i8`, `i16`, `u16`; `int.*` on `u8` | E102; E380 | all have them | later |
+| `Buffer(str)` | E108 | all have it | later |
+| Sort with a comparator | `core.sort` takes `where T: Ord` only | all have it | later |
+
+### 6.2 Tasks
+
+One branch, worktree and pull request each, into `dev`. Effort is an
+**estimate**. "Frontend" marks tasks that edit `frontend.py`; those are
+reviewed one at a time, in the order listed.
+
+| Task | Content | Exit | Frontend | Effort | Depends on |
+| --- | --- | --- | --- | --- | --- |
+| W0 registry test | A test that fails when a code in the tree is missing from the registry; add E102, E105, E191 | removing a registry row fails the test | no | S | none |
+| W1 bind errors (T3) | `catch \|e\|` for `E!T` (enum value) and `!T` (`str`); `error_message`, `error_name`; E314 | the probe passes on four backends; existing Direct Wasm output byte-identical | yes | M | none |
+| W2 compose errors (T4 and the T6 bridge) | `include`; `try` of `E!U` in a `!T` function with W311 | same-type `try` count unchanged; failure path adds one add | yes | M | W1 |
+| W3 `Option(T)` | `core:option`; arms may omit type arguments when the scrutinee type is known; `map.find` for copyable values; `map.set` drops the old owning value | word-count and group-by counts do not rise | yes | M | none |
+| W4 named-field variants (G3) | declaration, construction, destructuring in arms; E710-E712 | layout JSON identical to the single-record form | yes | M | none |
+| W5 traps | debug builds print code and `.crk` line on native and Wasm; R011 on four backends; interpreter depth limit raised to agree with the compiled backends; redo `feat/debug-lines` (conflicts in `backend.py`) | every `tests/trap` fixture reports the same code on four backends; release builds unchanged in size and count | no | M | none |
+| W6 paths and directories | `core:path`, `DirCap`, `FileCap`, `entries`, `open_read` beneath a directory; an unclosed `File` is an error | escape attempts (`..`, absolute, symlink, NUL) fail on every backend with file support | small: let `MustConsume` accept host tokens (E334 today) | L, two PRs | none |
+| W7 typed library | `fs.Error`, `io.Error`; new `core:parse` for integers and bool | program output byte-identical | no | M | W2, W6 |
+| W8 test runner | `--filter`; `test "x" traps R004` | a `traps R004` test passes on four backends | yes | S | W5 |
+| W9 showcase b | log summariser: file argument, parse, `Option` lookups, formatted table, typed errors; in CI with a count-gate row | same output on four backends (stdin on Wasm) | no | S | W1-W3, W7 |
+
+### 6.3 Order
+
+| Stage | In parallel |
+| --- | --- |
+| 1 | W1, W5, W6, W0 |
+| 2 | W2, W3, W8 |
+| 3 | W4, W7 |
+| 4 | W9 |
+
+W1 goes first because W2, W7 and W9 all need it: typing `core:fs` before
+errors can be bound or bridged would break every `!T` caller with E311.
+
+### 6.4 Left for wave 3
+
+- WASI files and per-target core files (F15, F16): they map preopens to
+  `DirCap`, so W6 fixes the shape first.
+- Enforced capability effects (F9): need the W6 capability types.
+- Narrow integers (F11): no showcase needs them; C records in `extern` do.
+- Explicit allocators for `buffer` and `clone` (F6): touches every library
+  signature, so after W7.
+- The register ABI for `E!T` (T2): performance, after the foundation waves.
+- Release-build trap locations, `Buffer(str)` and a sort comparator.
