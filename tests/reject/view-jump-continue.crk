@@ -1,0 +1,15 @@
+// expect: E172
+// Nothing after the continue in its block reads found, but the next step does.
+fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = view(xs)
+    mut i = 0
+    while i < 2 { if i == 1 { print(found[0]) return }
+        i += 1
+        enlarge(mut xs)
+        if i == 1 { continue } return }
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

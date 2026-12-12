@@ -808,7 +808,9 @@ evaluated; if a later argument propagates an error, earlier arguments are cleane
 up instead of leaking.
 
 Deferred calls run in reverse order before destruction of owners retained to that exit. Names bind at
-declaration; values are evaluated at scope exit. Deferred calls must return void,
+declaration; values are evaluated at scope exit. A deferred call may not write or move storage
+that the code reached by that exit still views: what follows the block, the code after the loop
+for `break`, the next step for `continue` (E172, E715). Deferred calls must return void,
 cannot use `try`, and cannot transfer an existing owner (a host token is the
 exception, see "Values that must be consumed"). Runtime traps and process termination bypass guest owner cleanup and defers.
 A trap during a defer stops the remaining cleanup. Use a fresh instance when complete reclamation after a trap is required;

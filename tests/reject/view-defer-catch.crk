@@ -1,0 +1,14 @@
+// expect: E172
+// A catch block ends before found is read.
+fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+fn check(t: []u8) -> !void { if t.len == 9 { fail "nine" } }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = view(xs)
+    check("123456789") catch |e| { defer enlarge(mut xs)
+        print(e) }
+    print(found[0])
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

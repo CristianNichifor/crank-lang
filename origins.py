@@ -577,12 +577,13 @@ class Origins:
         return {key: (roots if roots <= active else (roots & active) | {EXPIRED}, writable)
                 for key, (roots, writable) in self.redirects.items()}
 
-    def check_defers(self, start):
+    def check_defers(self, start, live=()):
+        # live: what the code this exit reaches still uses, beside later defers.
         saved = self.active, self.forced_loans, self.iterations, self.live
         for active, loans, _, deferred in reversed(self.scopes[start:]):
             self.active, self.forced_loans = active, loans
             for node, self.iterations in reversed(deferred):
-                self.live = set(node.attrs["deferred_live"])
+                self.live = {*node.attrs["deferred_live"], *live}
                 self.expression(node.children[0])
         self.active, self.forced_loans, self.iterations, self.live = saved
 
@@ -732,15 +733,15 @@ class Origins:
                 deferred.append((node, self.iterations))
             elif node.kind in {"break", "continue"}:
                 scope, active, jumps, _ = next(frame for frame in reversed(self.loop_exits) if node.value in {None, frame[3]})
-                self.check_defers(scope)
+                self.check_defers(scope, node.attrs["live_before"])
                 jumps[node.kind] = self.join_redirects(jumps[node.kind], self.leave_scope(active))
                 falls_through = False
                 break
             else:
                 for child in node.children:
                     self.expression(child)
-        if falls_through:
-            self.check_defers(len(self.scopes) - 1)
+        if falls_through and deferred:
+            self.check_defers(len(self.scopes) - 1, body[-1].attrs["live_after"])
         self.scopes.pop()
         self.redirects = self.leave_scope(outer_active)
         self.active, self.forced_loans, self.iterations = outer_active, outer_loans, outer_iterations

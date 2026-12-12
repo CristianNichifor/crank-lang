@@ -1,0 +1,66 @@
+// A defer may move a buffer once no view of it is read after the exit that runs it.
+fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+fn check(t: []u8) -> !void { if t.len == 9 { fail "nine" } }
+
+fn after_end() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = view(xs)
+    print(found[0])
+    if xs.len == 3 { defer enlarge(mut xs) }
+    defer enlarge(mut xs)
+    print(xs.len)
+}
+
+fn after_inner() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    if xs.len == 3 { defer enlarge(mut xs)
+        let found = view(xs)
+        print(found[0]) }
+    let later = view(xs)
+    print(later[0])
+}
+
+fn after_return() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = view(xs)
+    if xs.len == 3 { defer enlarge(mut xs)
+        print(found[0]) return }
+    print(found[0])
+}
+
+fn after_try() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = view(xs)
+    if xs.len == 9 { defer enlarge(mut xs)
+        try check(found)
+        return }
+    print(found[0])
+}
+
+fn after_break() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = view(xs)
+    while true { defer enlarge(mut xs)
+        print(found[0])
+        break }
+    print(xs.len)
+}
+
+fn after_other() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    mut ys = try buffer_fill(1, 'b')
+    let found = view(xs)
+    for i in 0..2 { defer enlarge(mut ys)
+        print(i) }
+    print(found[0], ys.len)
+}
+
+fn main() {
+    after_end() catch |e| { print("error", e) }
+    after_inner() catch |e| { print("error", e) }
+    after_return() catch |e| { print("error", e) }
+    after_try() catch |e| { print("error", e) }
+    after_break() catch |e| { print("error", e) }
+    after_other() catch |e| { print("error", e) }
+    print(live_allocations())
+}

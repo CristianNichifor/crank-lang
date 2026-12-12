@@ -129,7 +129,8 @@ class Bindings:
         return self.info
 
 
-def live_block(body, live_out=(), pending_deferred=()):
+def live_block(body, live_out=(), pending_deferred=(), loops=()):
+    """`loops` holds (label, live after the loop, live at its head), innermost last."""
     deferred = set(pending_deferred)
     for node in body:
         if node.kind == "defer":
@@ -139,14 +140,14 @@ def live_block(body, live_out=(), pending_deferred=()):
         node.attrs["live_after"] = sorted(live)
         node.attrs["deferred_live"] = sorted(deferred)
         if node.kind == "if":
-            yes = live_block(node.attrs["body"], live, deferred)
-            no = live_block(node.attrs["else"], live, deferred)
+            yes = live_block(node.attrs["body"], live, deferred, loops)
+            no = live_block(node.attrs["else"], live, deferred, loops)
             live = yes | no | uses(node)
         elif node.kind in {"for", "while"}:
             iterator_uses = uses(node)
             head = live | iterator_uses
             while True:
-                body_live = live_block(node.attrs["body"], head, deferred)
+                body_live = live_block(node.attrs["body"], head, deferred, (*loops, (node.attrs.get("label"), live, head)))
                 if node.kind == "for":
                     body_live.discard(node.attrs["binding"])
                 updated = live | iterator_uses | body_live
@@ -155,9 +156,13 @@ def live_block(body, live_out=(), pending_deferred=()):
                 head = updated
             live = head
         elif node.kind in {"with", "unsafe"}:
-            live = live_block(node.attrs["body"], live, deferred) | uses(node)
+            live = live_block(node.attrs["body"], live, deferred, loops) | uses(node)
         elif node.kind == "return":
             live = uses(node) | deferred
+        elif node.kind in {"break", "continue"}:
+            # What follows in the block may return; the jump reaches the code after or at the head of its loop.
+            _, after, head = next(loop for loop in reversed(loops) if node.value in {None, loop[0]})
+            live = set(after if node.kind == "break" else head) | deferred
         else:
             if node.kind == "bind":
                 live.discard(node.attrs["binding"])
