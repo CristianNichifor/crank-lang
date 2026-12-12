@@ -184,6 +184,105 @@ overlap. A design takes new codes only from its own range.
 | D6 | E800 invalid `crank.toml` outside `[collections]`; E802 lock missing, stale or a file digest differs; E805 `unsafe` or `extern` in a pinned root not listed in `allow-unsafe`; E806 warning: legacy selective `core.*` import (`crank fix imports`); E807 warning: `export` or `export(core)` (`crank fix visibility`); E808 warning: `value.method()` call (`crank fix method-calls`); E809 invalid profile, target or profile and backend combination; E810 `bounded` without a valid memory limit, or conflicting limit flags; E811 `vendor.toml` invalid or a vendored file digest differs; E812 vendor binding has no artifact for this target or backend; E813 invalid test declaration; E814 test context not grantable under the profile; E815 `core:testing` reachable from a non-test entry point; E816 `crank fix` left a site unchanged; E817 `--reproduce-check` found differing artifacts. E801, E803 and E804 are released |
 | Atomics | E760 `atomic.Cell(T)` with an unsupported `T`; E761 copy or `clone` of a cell; E762 ordering not a compile-time `atomic.Order` constant; E763 ordering not valid for the operation, or a non-safe ordering outside `unsafe`; E764 cell value accessed other than through `base:atomic`; E765 raw pointer to a cell; E766 cell not lock-free on the target; E767 `base:atomic` in the kernel target or mixed with `vendor:linux` marked accesses; E768 cell in an `extern "C"` signature or C-ABI record field; E769 reserved |
 
+Codes assigned before the design ranges, one row each. The test
+`tests/test_diagnostic_registry.py` fails when a code used in a non-test
+Python source has no row here and falls in no "Assigned" cell above.
+
+| Code | Meaning |
+| --- | --- |
+| E001 | unexpected character or invalid string escape |
+| E002 | parser expected a specific token or an identifier |
+| E003 | source, type or expression nesting exceeds the prototype limit |
+| E101 | unknown name, or unknown `base:c` operation |
+| E102 | unknown type |
+| E103 | type mismatch, including a non-pointer given to a pointer operation |
+| E104 | reserved or duplicate declaration name |
+| E105 | function or closure may finish without returning a value |
+| E106 | `break` or `continue` outside a loop |
+| E107 | record has no such field |
+| E108 | wrong number of arguments, or an unsupported call form |
+| E109 | `break` or `continue` names no enclosing loop |
+| E110 | mutation of an immutable binding, read-only property or read-only projection |
+| E111 | `mut` alias in an untyped `let`, or `mut` outside call arguments |
+| E112 | overlapping access to one collection, or mutation of a collection being iterated |
+| E113 | loop label already used by an enclosing loop |
+| E114 | label does not precede a `while` or `for` loop |
+| E120 | view embedded in a record, array or error union |
+| E121 | recursive value type with no finite size |
+| E122 | unsupported `Buffer` element, or a view of an owning element without a storable pointee |
+| E130 | generic type or comptime argument misuse (also a Direct Wasm `ptr` cast with no lowering, see below) |
+| E140 | unknown context, or a call whose `using` context is not bound |
+| E150 | invalid `defer`: not a call, or the deferred call propagates an error |
+| E151 | unhandled error union, or `try` on a value that is not an error union |
+| E160 | use that would copy an owning closure |
+| E170 | local view is read-only: bound with `let` required |
+| E171 | slice or view does not refer to live, stable backing storage |
+| E172 | borrowed result, arena or allocation authority used where its provenance rules forbid |
+| E180 | array length uses a non-integer or non-comptime parameter |
+| E181 | compile-time value outside its proven range |
+| E182 | unsatisfied or unprovable compile-time `where` constraint |
+| E183 | storage, generic specialization or owner analysis exceeds its bounded nesting or work budget |
+| E184 | key policy does not declare `hash` and `equal` exactly once |
+| E185 | key-policy function has no checked body |
+| E190 | malformed enum declaration: no variants, or parentheses on a payload-free variant |
+| E191 | duplicate `match` arm |
+| E192 | non-exhaustive `match` |
+| E193 | value cannot be printed: a field or variant payload is not printable |
+| E199 | unsupported expression |
+| E201 | import cycle, or import nesting beyond 128 modules |
+| E202 | module file not found |
+| E203 | import form not supported: non-selective import, or an import without file-based compilation |
+| E204 | name reserved to `core.*` modules, or removed host builtin |
+| E205 | local name shadows a module symbol |
+| E206 | private enum variant or context field |
+| E207 | identifier reserved for compiler-generated names |
+| E210 | invalid `extern` ABI, C signature conflict or native allocator descriptor |
+| E211 | foreign call outside a lexical `unsafe` block |
+| E212 | C interop or native allocator on a non-native target |
+| E232 | closure capture mode not available, or copy-capture of an owner |
+| E233 | parameter takes only a closure literal or named function, or a `ref fn` template limit |
+| E234 | closure or function argument does not match the parameter's function type |
+| E235 | duplicate capture, or a capture that is not a local of the enclosing function |
+| E236 | name internal to the closure lowering used in source |
+| E246 | `slab_reserve` element type not copyable |
+| E247 | slab operation applied to a value that is not a `Slab` (or a `Buffer` where required) |
+| E248 | `id_index` applied to a value that is not an `Id` |
+| E249 | `Id` used as a number |
+| E309 | task-scope or `time` form outside the slice implemented so far |
+| E390 | `for` over an `Iter` type that iterates a named place |
+| E391 | `for mut` without `IterMut` in scope, or over a type parameter |
+| E392 | type has no such associated type |
+| E393 | `mut` return without exactly one `mut` parameter to borrow from, or place not rooted there |
+| E394 | `mut` return with extra parameters or a body that is not one `return mut PLACE` |
+| E395 | call returning a mutable alias not bound with `let x = mut f(...)` |
+| E396 | arguments beside the borrowed one in a `mut` return call are not names or literals |
+| E397 | trait impl disagrees with its trait about returning `mut` |
+| E400 | type mismatch involving a distinct type |
+| E401 | distinct type member private to its declaring module |
+| E402 | generic distinct type (not supported yet) |
+| E403 | operation not exportable from a distinct type, or listed twice |
+| E404 | operator, indexing, iteration or `match` on a distinct type |
+| E405 | builtin applied to a value of a distinct type |
+| P001 | freestanding profile violation in a reachable function |
+| R001 | interpreter resource limit exceeded: steps, call depth or output (64 KiB) |
+| R002 | integer overflow, or non-finite float converted to an integer |
+| R003 | no runtime binding, or malformed borrowed-result reference (interpreter internal) |
+| R004 | index or range outside its backing storage |
+| R005 | division by zero, or shift amount out of range |
+| R006 | invalid enum payload access |
+| R010 | assertion failed |
+| R099 | unsupported runtime expression or unknown operator (interpreter internal) |
+| W001 | unsupported lowering on Direct Wasm; never a silent fallback |
+
+Codes found with two unrelated meanings, not renumbered: E130 (generic
+type misuse in `frontend.py` and `generic_data.py`; a `ptr` raw cast with no
+Direct Wasm lowering in `direct_wasm.py`), E214 (raw pointer in an export, per
+D5; `--wasi` needs `--target wasm` and the hosted profile in
+`wasi_target.py`), E216 (`take`/`give` contract, per D5; `--wasi` needs a
+`main` function in `direct_wasm.py` and `wasi_target.py`) and E320 (`extern
+"wasm"` import, per D5; `--foreign-bitcode` needs a native target in
+`crank.py`, `backend.py` and `native_build.py`).
+
 E120 (narrowed) and E121 (relaxed) keep their numbers in D2. D4's
 "unreadable after a failed scope" rule (D4-4) takes E308 when slice C2
 specifies it.
