@@ -256,9 +256,12 @@ def lower_catches(body, records):
 def expand_includes(program):
     """Replace "include X" in each error enum by X's variants, numbered before its own.
 
-    included maps every error enum whose variants arrived this way, directly or
-    through another include, to the offset of its block: a code of that enum
-    plus the offset is the same variant's code here.
+    An enum that arrives more than once, directly and through another include,
+    keeps its first place, so its variants are the same ones whichever way they
+    came. included maps every error enum whose variants arrived to its runs:
+    (first code, offset) pairs in ascending order, where a code of that enum
+    plus the offset of the last run that starts at or below it is the same
+    variant's code here. There is one run unless a repeat split the block.
     """
     declared = {n.value: n for n in program.children if n.kind in {"enum", "type", "context"}}
     expanding = []
@@ -268,15 +271,20 @@ def expand_includes(program):
         if not includes: return
         expanding.append(enum.value)
         variants, included = [], {}
-        names = {}
+        names = {}  # variant name -> (the enum that declares it, its code here)
 
         def add(variant, origin, site):
+            """The variant's code here, the earlier one if the same variant has already arrived."""
             name = variant.value
+            origin = variant.attrs.get("origin", origin)
             if name in names:
-                raise Fault("E310", f"Variant {name} of {origin} clashes with {names[name]}.{name}", site,
-                            "An included variant keeps its name, so each name may arrive only once.")
-            names[name] = origin
+                first, code = names[name]
+                if first == origin and origin != enum.value: return code
+                raise Fault("E310", f"Variant {name} of {origin} clashes with {first}.{name}", site,
+                            "An included variant keeps its name, so two enums that declare the same name cannot both arrive.")
             variants.append(variant)
+            names[name] = origin, len(variants)
+            return len(variants)
 
         for node in includes:
             ty = node.attrs["type"]
@@ -288,11 +296,14 @@ def expand_includes(program):
                 cycle = [*expanding[expanding.index(source.value):], source.value]
                 raise Fault("E310", "Error enums include each other: " + " -> ".join(cycle), node.token)
             expand(source)
-            offset = len(variants)
+            codes = []
             for variant in source.children:
-                add(Node("variant_decl", variant.token, variant.value, attrs=dict(variant.attrs)), source.value, node.token)
-            for name, inner in source.attrs.get("included", {}).items(): included[name] = offset + inner
-            included[source.value] = offset
+                attrs = {"origin": source.value, **variant.attrs}
+                codes.append(add(Node("variant_decl", variant.token, variant.value, attrs=attrs), source.value, node.token))
+            for name, inner in source.attrs.get("included", {}).items():
+                size = len(declared[name].children)
+                included[name] = _runs([codes[mapped_code(inner, code) - 1] for code in range(1, size + 1)])
+            included[source.value] = _runs(codes)
         for variant in enum.children:
             if variant.kind != "include": add(variant, enum.value, variant.token)
         if len(variants) > 65535:
@@ -305,10 +316,23 @@ def expand_includes(program):
         if enum.attrs.get("error_enum"): expand(enum)
 
 
+def _runs(codes):
+    """The (first code, offset) pairs that take code i + 1 to codes[i]."""
+    runs = []
+    for code, target in enumerate(codes, 1):
+        if not runs or runs[-1][1] != target - code: runs.append((code, target - code))
+    return tuple(runs)
+
+
+def mapped_code(runs, code):
+    """The code an including enum gives to a code of the enum its runs describe."""
+    return code + next(offset for first, offset in reversed(runs) if first <= code)
+
+
 def convert_try(checker, node, ty):
     """Accept a try whose operand fails with another error type, or report E311.
 
-    An including enum adds error_offset to the code. The migration bridge keeps
+    An including enum maps the code by its runs, error_runs. The migration bridge keeps
     a call of the enum's message function as a second child; its argument stands
     for the caught error. Either runs on the failure path only.
     """
@@ -316,9 +340,9 @@ def convert_try(checker, node, ty):
     if len(node.children) > 1 and node.children[1].children[0].value.startswith(TEST_FAILED):
         return  # the IR's recheck of a test body: report_try settled this one
     if ty.size and target.size:
-        offset = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
-        if offset is not None:
-            node.attrs["error_offset"] = offset
+        runs = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
+        if runs is not None:
+            node.attrs["error_runs"] = runs
             return
         handle = f"handle the error with catch |e| and fail with a value of {target.size}."
         if target.size.name in checker.records[ty.size.name].attrs.get("included", {}):

@@ -971,8 +971,10 @@ class CBackend(NativeBoundsFacts):
             if n.value == "try":
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
                 if self.return_type.size is not None:
-                    offset = n.attrs.get("error_offset")
-                    error = f".failed={v}.failed" + (f" + {offset}u" if offset else "")
+                    runs = n.attrs.get("error_runs", ((1, 0),))
+                    added = f"{runs[0][1] % 2 ** 32}u"
+                    for first, offset in runs[1:]: added = f"({v}.failed >= {first}u ? {offset % 2 ** 32}u : {added})"
+                    error = f".failed={v}.failed" + (f" + {added}" if added != "0u" else "")
                 elif len(n.children) > 1:
                     from error_handlers import Node, bridge_call
                     caught = n.children[1].children[1]

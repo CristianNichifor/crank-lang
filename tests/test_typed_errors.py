@@ -25,6 +25,20 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
                                  b'13 2 AppError.InvalidSize MemError.InvalidSize\nLoadError.OutOfMemory 1\n',
             'error-include-same-message.crk': b'1 StreamError.Closed stream closed\n3 StreamError.Broken stream closed\n'
                                               b'4 StreamError.Gone stream closed\n8\n',
+            'error-include-diamond.crk':
+            b'0 0\n0 0\n1 2 AppError.OutOfMemory allocation failed\n'
+            b'Outer.OutOfMemory allocation failed\n1 2 AppError.OutOfMemory allocation failed\n'
+            b'Outer.OutOfMemory allocation failed\n2 3 AppError.Full Memory.Full\n'
+            b'Outer.Full Memory.Full\n2 3 AppError.Full Memory.Full\nOuter.Full Memory.Full\n'
+            b'3 6 AppError.BadDigit ParseError.BadDigit\nOuter.BadDigit ParseError.BadDigit\n'
+            b'3 6 AppError.BadDigit ParseError.BadDigit\nOuter.BadDigit ParseError.BadDigit\n'
+            b'4 7 AppError.TooLong line too long\nOuter.TooLong line too long\n'
+            b'4 7 AppError.TooLong line too long\nOuter.TooLong line too long\n5 5\n'
+            b'5 4 AppError.NoKey TableError.NoKey\nOuter.NoKey TableError.NoKey\n6 6\n'
+            b'6 5 AppError.SameKey TableError.SameKey\nOuter.SameKey TableError.SameKey\n'
+            b'7 8 AppError.Own AppError.Own\nOuter.Own AppError.Own\n'
+            b'7 8 AppError.Own AppError.Own\nOuter.Own AppError.Own\n8 8\nOuter.Last\n8 8\n'
+            b'Outer.Last\n',
             'error-bridge.crk': b'1 stream closed\n2 other\n3 stream closed\n4 ReadError.Short\n5\n5 stream closed\n'
                                 b'6 ReadError.Short\n7 plain string\n8 37\nstream closed\n'}
 TWINS = ROOT / 'benchmarks' / 'programs' / 'typed-errors'

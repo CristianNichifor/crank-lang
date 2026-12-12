@@ -718,9 +718,14 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(node) + load(Ty("u32"))
 
     def included_code(self, node, code):
-        """The propagated code: the operand's, plus the offset of its block in an including enum."""
-        offset = node.attrs.get("error_offset")
-        return code + const(offset, "i32") + OP["i32.add"] if offset else code
+        """The propagated code: the operand's, plus the offset of its run in an including enum."""
+        runs = node.attrs.get("error_runs", ((1, 0),))
+        offset = const(runs[0][1], "i32")
+        if len(runs) == 1: return code + offset + OP["i32.add"] if runs[0][1] else code
+        part, tag = self.capture(code, Ty("u32"))
+        for first, added in runs[1:]:
+            offset = const(added, "i32") + offset + local_get(tag) + const(first, "i32") + OP["i32.ge_u"] + OP["select"]
+        return part + local_get(tag) + offset + OP["i32.add"]
 
     def propagate_message(self, node, code):
         """Return from a !T function with the message of a typed error's code (W311),

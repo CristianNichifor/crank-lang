@@ -1098,14 +1098,11 @@ same cause gives the same variant on all four backends:
 `core:io` fails with `io.Error`: `NoInputRight`, `NoOutputRight`,
 `InputTooLarge`, `InputFailed` and `OutputFailed`. The variants of `fs.Error`,
 `io.Error` and `parse.Error` have different names, so one error enum may
-include all three. `core:dir` has no enum of its own: an enum that included
-both would receive each `fs.Error` variant twice (E310). For the same reason an
-enum includes `fs.Error` directly or through another enum, not both ways.
+include all three. `core:dir` has no enum of its own.
 
 A function that still returns `!T` writes
 `catch |e| { return fail(error_message(e)) }`; a bare `try` there is W311.
-Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`,
-`tests/reject/host-errors-diamond.crk`.
+Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`.
 
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
 only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
@@ -1327,19 +1324,23 @@ error LoadError {
 ```
 
 - `include X` copies the variants of error enum X, with their messages, under
-  the same names. Each included enum is one contiguous block; blocks are numbered
-  first, in order, and the enum's own variants after them, wherever the includes
-  stand. X may itself include others, and may come from another module.
+  the same names. Included blocks are numbered first, in order, and the enum's
+  own variants after them, wherever the includes stand. X may itself include
+  others, and may come from another module.
+- An enum that arrives more than once, directly or through other enums, is there
+  once, at its first place. So `include map.Error` and `include text.Error` bring
+  one `OutOfMemory`, and adding `include mem.Error` changes nothing.
 - `try` of an `X!U` is accepted in a function returning `LoadError!T`, also when
   X arrived through another include. The failure path adds the offset of X's
-  block to the code, and nothing when that offset is 0; the success path is that
-  of a same-type `try`.
+  block to the code, and nothing when that offset is 0; a block that a repeat
+  split takes one more comparison per part. The success path is that of a
+  same-type `try`.
 - `match` arms and constructors name included variants as `LoadError.NotFound`,
   and `error_name` returns that name. A variant without a message keeps the
   default of the enum that declares it.
 - Inclusion is one way: a `match` gets an `fs.Error` back.
-- An operand that is not an error enum, a cycle, and a variant name that arrives
-  twice are E310, as is a total above 65535. Messages are text, not identity: an
+- An operand that is not an error enum, a cycle, and a variant name that two
+  enums declare are E310, as is a total above 65535. Messages are text, not identity: an
   included message may equal any other, so rewording one breaks no including
   enum. Only two variants declared in the same enum may not share one.
 - `include` is a word only here, before an enum name on the same line; a variant

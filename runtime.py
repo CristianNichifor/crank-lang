@@ -787,7 +787,9 @@ class Interpreter:
             if n.value == "try":
                 self.consume(v)
                 if v.error is not None:
-                    if "error_offset" in n.attrs: v = Result(None, EnumValue(v.error.tag + n.attrs["error_offset"]))
+                    if "error_runs" in n.attrs:
+                        from error_handlers import mapped_code
+                        v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag)))
                     elif len(n.children) > 1:
                         from error_handlers import Node, bridge_call
                         caught = Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)
