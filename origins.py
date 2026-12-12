@@ -643,21 +643,11 @@ class Origins:
                    for takes, uses in ((first[1], second[0]), (second[1], first[0])) for a, p in takes for b, q in uses)
 
     def end_task_batch(self, node, pending):
-        """Pooled spawns of one batch run together, and after every spawn the caller runs itself.
-        task_forms ends a batch where two spawns share a name; here a spawn that shares storage
+        """task_forms ends a batch where two spawns share a name; here a spawn that shares storage
         with a pending one through a view ends it too."""
-        waited = node.attrs.get("task_wait")
-        if waited:
-            left = [handle for handle, _ in pending if handle in waited]
-            if left: node.attrs["task_wait"] = left
-            else: del node.attrs["task_wait"]
-            pending = []
-        if node.kind != "bind": return pending
-        uses = self.task_uses(node.children[0])
-        if any(self.task_conflict(uses, other) for _, other in pending):
-            node.attrs["task_wait"] = [handle for handle, _ in pending]
-            pending = []
-        return [*pending, (node.value, uses)] if node.attrs.get("task_parallel") else pending
+        from task_forms import end_batch
+        self.ir.task_functions.add(self.function.value)  # arena_provenance.py ends batches on shared allocators
+        return end_batch(node, pending, self.task_uses, self.task_conflict)
 
     def check_defers(self, start, live=()):
         # live: what the code this exit reaches still uses, beside later defers.

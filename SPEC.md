@@ -2388,7 +2388,13 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
 - A native build with `--threads N` may run consecutive spawns together. A
   spawn that writes, moves or is lent `mut` storage that a pending one uses,
   by name or through a view, a view-carrying record or an enum, first waits
-  for the pending ones, so the result is the sequential one.
+  for the pending ones, so the result is the sequential one. So does a spawn
+  given an `Arena`, an `Allocator` or an owner allocated from the arena of a
+  pending one, or that reads `live_allocations()`; a parameter stands for
+  every arena the program passes it. The system heap is thread-safe: spawns
+  that use only it, or arenas of their own, stay together. With
+  `--memory-limit` every task runs on the caller, since which allocation meets
+  the bound depends on their order.
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.

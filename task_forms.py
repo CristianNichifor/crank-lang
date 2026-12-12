@@ -71,6 +71,26 @@ def _conflict(first, second):
     return bool(first_takes & second_reads or second_takes & first_reads)
 
 
+def end_batch(node, pending, uses_of, conflict):
+    """The pooled spawns still pending after a statement of a scope body, as (handle, uses) pairs.
+
+    Pooled spawns of one batch run together, and after every spawn the caller runs itself. A bind
+    whose uses conflict with a pending spawn waits for all of them first, as rewriting does for a
+    shared name; the waits written further on lose the handles that ended here."""
+    waited = node.attrs.get("task_wait")
+    if waited:
+        left = [handle for handle, _ in pending if handle in waited]
+        if left: node.attrs["task_wait"] = left
+        else: del node.attrs["task_wait"]
+        pending = []
+    if node.kind != "bind": return pending
+    uses = uses_of(node.children[0])
+    if any(conflict(uses, other) for _, other in pending):
+        node.attrs["task_wait"] = [handle for handle, _ in pending]
+        pending = []
+    return [*pending, (node.value, uses)] if node.attrs.get("task_parallel") else pending
+
+
 def _moved_name(argument):
     return argument.kind == "prefix" and argument.value == "move" and argument.children[0].kind == "name"
 

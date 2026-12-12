@@ -68,6 +68,7 @@ class ProgramIR:
     program: Node | None = None
     binding_info: dict = field(default_factory=dict)
     analysis_stats: dict = field(default_factory=dict)
+    task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     source_native_only_token: object | None = None
 
     @staticmethod

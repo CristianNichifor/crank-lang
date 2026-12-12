@@ -1,0 +1,126 @@
+// Pooled spawns that allocate, grow or release in one arena end the batch: an arena has no lock, and
+// which request finds it full depends on the order. Spawns on their own arenas or the heap stay together.
+type Batch { items: Buffer(u8), n: usize }
+
+fn extend(items: Buffer(u8), rounds: usize) -> !Buffer(u8) {
+    mut grown = move items
+    for i in 0..rounds { try buffer_grow(mut grown, 16 * (i + 1)) try buffer_push(mut grown, (i % 200) as u8) }
+    return move grown
+}
+fn extended(items: Buffer(u8), rounds: usize) -> !usize {
+    let grown = try extend(move items, rounds)
+    return grown.len
+}
+fn extend_batch(batch: Batch, rounds: usize) -> !Batch {
+    let Batch { items, n } = move batch
+    return Batch { items: try extend(move items, rounds), n: n + rounds }
+}
+fn filled(count: usize, value: u8) -> !Buffer(u8) {
+    mut items = try buffer(u8, count)
+    for i in 0..count { items[i] = value }
+    return move items
+}
+// Allocates and releases on the system heap only.
+fn churn(rounds: usize) -> !usize {
+    mut sum: usize = 0
+    for i in 0..rounds {
+        let items = try filled(i % 8 + 1, 1 as u8)
+        sum += items.len
+    }
+    return sum
+}
+fn passed(items: Buffer(u8)) -> Buffer(u8) { return move items }
+fn taken(space: mut Arena, size: usize) -> !Buffer(u8) { return arena_reserve(mut space, u8, size) }
+fn counted(base: usize) -> usize { return live_allocations() - base }
+
+fn both(left: Buffer(u8), right: Buffer(u8)) -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, extend(move left, 20)
+        let b = try spawn tasks, extend(move right, 20)
+        let x = try task.join(move a)
+        let y = try task.join(move b)
+        print("both", x.len, y.len, x[19], y[19])
+    }
+}
+
+fn shared_arena() -> !void {
+    mut space = try arena(1000000)
+    let first = try arena_reserve(mut space, u8, 4)
+    let second = passed(try arena_reserve(mut space, u8, 4))
+    let third = Batch { items: try arena_reserve(mut space, u8, 4), n: 1 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, extend(move first, 50)
+        let b = try spawn tasks, extend(move second, 50)
+        let c = try spawn tasks, extend_batch(move third, 50)
+        let d = try spawn tasks, taken(mut space, 100)
+        let x = try task.join(move a)
+        let y = try task.join(move b)
+        let z = try task.join(move c)
+        let w = try task.join(move d)
+        print("shared", x.len, y.len, z.items.len, z.n, buffer_capacity(w))
+    }
+}
+
+// The arena holds the growth of one task only: the first spawn gets it.
+fn full_arena() -> !void {
+    mut space = try arena(700)
+    let first = try arena_reserve(mut space, u8, 4)
+    let second = try arena_reserve(mut space, u8, 4)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, extended(move first, 6)
+        let b = try spawn tasks, extended(move second, 6)
+        let x = task.join(move a) catch 0
+        let y = task.join(move b) catch 0
+        print("full", x, y)
+    }
+}
+
+// The parameters of both() stand for the two arenas, or for one, as the program passes them.
+fn through_parameters() -> !void {
+    mut one = try arena(100000)
+    mut two = try arena(100000)
+    let a = try arena_reserve(mut one, u8, 4)
+    let b = try arena_reserve(mut two, u8, 4)
+    try both(move a, move b)
+    let c = try arena_reserve(mut one, u8, 4)
+    let d = try arena_reserve(mut one, u8, 4)
+    try both(move c, move d)
+}
+
+fn own_arenas() -> !void {
+    mut one = try arena(100000)
+    mut two = try arena(100000)
+    let left = try arena_reserve(mut one, u8, 4)
+    let right = try arena_reserve(mut two, u8, 4)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, extend(move left, 40)
+        let b = try spawn tasks, extend(move right, 40)
+        let c = try spawn tasks, filled(500, 3 as u8)
+        let d = try spawn tasks, churn(300)
+        let e = try spawn tasks, churn(400)
+        let x = try task.join(move a)
+        let y = try task.join(move b)
+        let z = try task.join(move c)
+        let w = try task.join(move d)
+        let v = try task.join(move e)
+        print("own", x.len, y.len, z.len, w, v)
+    }
+}
+
+fn count_follows(base: usize) -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, filled(100, 3 as u8)
+        let b = try spawn tasks, counted(base)
+        let x = try task.join(move a)
+        print("count", x.len, try task.join(move b))
+    }
+}
+
+fn main() {
+    shared_arena() catch |e| { print("error", e) }
+    full_arena() catch |e| { print("error", e) }
+    through_parameters() catch |e| { print("error", e) }
+    own_arenas() catch |e| { print("error", e) }
+    count_follows(live_allocations()) catch |e| { print("error", e) }
+    print(live_allocations())
+}
