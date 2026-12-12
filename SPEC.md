@@ -695,7 +695,8 @@ temporary, or in the callee it was moved to. It runs on the whole value before
 the value's owning fields are released. A value moved away is not dropped where
 it was. A `let` of a `Drop` value whose binding is never used after its
 initialiser is warning W330, since last-use timing destroys it at once; a
-`defer` that uses it keeps it to the end of the block.
+`defer` that uses it keeps it to the end of the block. Assigning to a field
+that holds a `Drop` value drops the old value once, before the store.
 
 ### Additions bounded by call count
 

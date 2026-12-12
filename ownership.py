@@ -288,6 +288,8 @@ class Ownership:
                 replaced=self.owned(n.children[0])
                 if replaced:
                     if not self.field_place(n.children[0]) or n.value!="=": self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
+                    # A record that owns only through a Drop field is known to own only now.
+                    n.attrs["replaces_owner"]=True
                 previous=set(self.protected)
                 self.protected |= self.roots(n.children[0])
                 self.expr(n.children[1],replaced)
