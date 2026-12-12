@@ -1,0 +1,48 @@
+// try in a test: the test fails at the first error, here none does.
+import "core:parse"
+
+error LimitError { include parse.Error, TooBig = "too big" }
+enum Kind { Small, Large }
+
+fn limited(text: []u8) -> LimitError!u32 {
+    let number = try parse.value(u32, text)
+    if number > 100 { return fail(LimitError.TooBig()) }
+    return number
+}
+
+fn named(text: []u8) -> !Kind {
+    if text == "small" { return Kind.Small() }
+    if text == "large" { return Kind.Large() }
+    return fail("unknown kind")
+}
+
+fn checked(ok: bool) -> !void {
+    if ok { return }
+    return fail("not ok")
+}
+
+test "values of different error types" {
+    let first = try limited("42")
+    assert_eq(first + try parse.value(u32, "8"), 50)
+    match try named("large") { Kind.Large {} Kind.Small { assert(false) } }
+    try checked(true)
+}
+
+test "owners and early returns" {
+    mut data = try buffer_reserve(u8, 4)
+    defer print("cleaned", live_allocations() > 0)
+    try buffer_push(mut data, 'a')
+    let sum = try int.checked_add(data[0] as u32, 1)
+    assert_eq(sum, 'b')
+    if data.len == 1 { return }
+    assert(false)
+}
+
+test "loops" {
+    mut total: u32 = 0
+    for text in [2]str {"1", "2"} { total += try limited(view(text)) }
+    while try limited("7") < total { total -= 1 }
+    assert_eq(total, 3)
+}
+
+fn main() { print("tests only") }

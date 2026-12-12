@@ -24,6 +24,7 @@ DIRECT_REQUIRED = {
     "tests/trap/error-include-bounds.crk",
     "tests/pass/byte-literals.crk", "tests/trap/byte-literal-underflow.crk",
     "tests/pass/string-literal-bytes.crk", "tests/trap/string-literal-bytes-bounds.crk",
+    "tests/pass/test-try.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk", "tests/pass/self-recursion.crk",
     "examples/owning-slices.crk",

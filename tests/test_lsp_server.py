@@ -260,6 +260,19 @@ class InProcessTests(unittest.TestCase):
             self.assertIn("type Point { x: i32, y: i32 }", server.hover(at)["contents"]["value"])
             self.assertEqual(server.definition(at)[0]["range"]["start"], {"line": 0, "character": 5})
 
+    def test_try_in_a_test_shows_nothing_generated(self):
+        source = ('fn read(word: []u8) -> !u8 { if word == "go" { return \'g\' } return fail("bad") }\n'
+                  'test "reads" { let first = try read("go") assert_eq(first, \'g\') }\n')
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, source)
+            document = {"textDocument": {"uri": uri}}
+            line = source.split("\n")[1]
+            self.assertIsNone(server.hover({**document, "position": {"line": 1, "character": line.index("try") + 1}}))
+            self.assertEqual([s["name"] for s in server.document_symbols(document)], ["read"])
+            hints = server.inlay_hints({**document, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 2, "character": 0}}})
+            self.assertEqual([(h["position"], h["label"]) for h in hints],
+                             [({"line": 1, "character": line.index("first") + 5}, ": u8")])
+
     def test_workspace_symbols_and_folding(self):
         with tempfile.TemporaryDirectory() as directory:
             server, uri, _ = self.serve_text(directory, self.POINT)

@@ -1,0 +1,77 @@
+// Every test but the last two fails on purpose, by an error that reaches the test.
+error Fault { Broken = "it broke", Late }
+
+type Noisy { id: i32 }
+
+fn typed(id: i32) -> Fault!i32 {
+    if id > 1 { return fail(Fault.Late()) }
+    if id == 1 { return fail(Fault.Broken()) }
+    return id
+}
+
+fn text(ok: bool) -> !i32 {
+    if ok { return 7 }
+    return fail("no luck")
+}
+
+fn held(ok: bool) -> !Buffer(u8) {
+    if ok { return buffer(u8, 2) }
+    return fail("two\nlines")
+}
+
+test "typed" {
+    print("heard")
+    defer print("cleanup")
+    let owned = try held(true)
+    print(owned.len, try typed(0))
+    let lost = try typed(1)
+    print("never", lost)
+}
+
+test "string in a loop" {
+    mut i: i32 = 0
+    while i < 3 {
+        print(i, 1 + try text(i < 1))
+        i += 1
+    }
+}
+
+test "held result" {
+    let result = text(false)
+    print("before")
+    let value = try result
+    print("never", value)
+}
+
+test "owner" { let data = try held(false) print(data.len) }
+
+test "builtin" {
+    mut data = try buffer_reserve(u8, 1)
+    try buffer_push(mut data, 1)
+    try buffer_push(mut data, 2)
+}
+
+test "slab" {
+    mut slab = try slab_reserve(i32, 1)
+    let first = try slab_push(mut slab, 1)
+    print(slab[first])
+    let second = try slab_push(mut slab, 2)
+    print(slab[second])
+}
+
+test "checked arithmetic" {
+    let big: u32 = 4294967295
+    let sum = try int.checked_add(big, 1)
+    print(sum)
+}
+
+test "an error is not the trap" traps R010 {
+    print(try typed(2))
+}
+
+test "passes" { assert_eq(try text(true), 7) }
+
+test "a trap is still a trap" traps R004 {
+    let values = [1]i32 {1}
+    print(values[try text(true)])
+}

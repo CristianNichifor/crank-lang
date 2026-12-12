@@ -1834,6 +1834,10 @@ class Checker:
         self.distinct = {}
         self.inferred_calls = []
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def in_fallible_test(self):
+        """Whether the code being checked belongs to a test that uses try."""
+        from error_handlers import TEST_RESULT
+        return self.ret is TEST_RESULT
     def error_enum(self, ty, node):
         """The declaration behind the E of a typed union E!T; None for !T."""
         if not ty.size: return None
@@ -2572,6 +2576,9 @@ class Checker:
                 self._disjoint_iteration_names = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
+                if n.kind == "test":
+                    from error_handlers import TEST_RESULT, uses_try
+                    if uses_try(n): self.ret = TEST_RESULT
                 if self.ret.name == "error" and self.ret.size:
                     try:
                         self.error_enum(self.ret, n)
@@ -2670,7 +2677,9 @@ class Checker:
                         if self._analysis_reuse is not None:
                             self._analysis_reuse.body_checks += 1
                         self.block(n.children)
-                        if self.ret != VOID and not self.returns(n.children):
+                        if n.kind == "test" and self.ret != VOID:
+                            n.attrs["test_try"] = "returns" if self.returns(n.children) else "falls through"
+                        elif self.ret != VOID and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: closures.report(self, e.diagnostic)
         closures.drop_templates(self)
@@ -3046,7 +3055,7 @@ class Checker:
             if n.children and self.raw_derived_slice(n.children[0]):
                 self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
                           "Copy the elements into owned storage inside the unsafe block.")
-            if n.children: self.expect_type(self.ret, got, n.children[0])
+            if n.children: self.expect_type(VOID if self.in_fallible_test() else self.ret, got, n.children[0])
             elif self.ret != VOID and (self.ret.name != "error" or self.ret.elem != VOID): self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind == "expr" and self.sequence_ptr_write(n):
             self.stmt(n)
@@ -3452,7 +3461,10 @@ class Checker:
             if n.value == "try":
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
                 if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
-                if ty.size != self.ret.size:
+                if self.in_fallible_test():
+                    from error_handlers import report_try
+                    report_try(self, n, ty)
+                elif ty.size != self.ret.size:
                     from error_handlers import convert_try
                     convert_try(self, n, ty)
                 return ty.elem
@@ -4261,7 +4273,7 @@ class Checker:
                     self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
                 self.expect_type(types[0], types[1], args[1]); return VOID
             if name == "fail" and len(args) == 1:
-                if self.ret.name != "error": self.fail("E151", "fail requires an error-returning function", n)
+                if self.ret.name != "error" or self.in_fallible_test(): self.fail("E151", "fail requires an error-returning function", n)
                 given = self.records.get(types[0].name)
                 if self.ret.size:
                     declaration = self.error_enum(self.ret, n)

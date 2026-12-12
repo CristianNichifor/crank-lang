@@ -1529,6 +1529,14 @@ the rest are interpreter limits and interpreter-only checks. `traps` follows the
 overflow has no code in a native program with C imports (Call depth), so
 `traps R011` fails there.
 
+A test may use `try` on any error union, whatever its error type and without
+W311. The first error ends the test: owners are released and `defer` calls run as
+on any error return, then the test fails with the position of the `try` and the
+`Enum.Variant` name of the error, or the message of a string error
+(`main.crk:12:17: error: LineError.BadLevel`). It is an error, not a trap, so it
+fails a `traps` test too. `try` inside a closure belongs to the closure, and
+`fail` in a test stays E151: use `assert`. A test without `try` compiles as before.
+
 `--filter TEXT` runs only the tests whose name contains TEXT and says how many it
 selected; no match is an error with a nonzero status. `--backend` selects the
 interpreter (the default), `native`, `wasm`, `direct-wasm` or `all` four. Under
@@ -1543,6 +1551,7 @@ with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
 
 Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
+`tests/fixtures/test-try-failures.crk`, `tests/pass/test-try.crk`, `tests/reject/test-try-*.crk`,
 `tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`.
 
 ## Experimental direct-Wasm stages 1–5

@@ -443,8 +443,13 @@ class Lowerer:
                 fn.kind = "fn"
                 fn.attrs.update({"params": [], "return": VOID, "using": None, "test_name": test.value})
                 fn.value = f"__test_{i}"
+                entry = fn
+                if "test_try" in fn.attrs:
+                    from error_handlers import split_test
+                    entry = split_test(fn, f"__test_{i}_body")
+                    self.ir.functions[entry.value] = entry
                 self.ir.functions[fn.value] = fn
-                self.ir.tests.append(fn)
+                self.ir.tests.append(entry)
                 self.pending.append((fn, {}, False))
             while self.pending:
                 fn, mapping, source_replayed = self.pending.popleft()
