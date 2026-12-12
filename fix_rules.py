@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from error_handlers import nodes_of
 from fix_imports import Refusal
-from frontend import LEAVING, VOID, Node, Parser, enum_path
+from frontend import LEAVING, VOID, Node, Parser, Ty, enum_path
 
 CLOSE = {"(": ")", "[": "]", "{": "}"}
 
@@ -197,9 +197,89 @@ def final_returns(p):
         yield Place("final-return", p.tokens[final.first].line, [p.removal(final.first, final.last)])
 
 
+def byte_strings(p):
+    """view("literal") -> "literal", where []u8 is expected"""
+    for node in p.calls:
+        callee = node.children[0]
+        if len(node.children) != 2 or callee.kind != "name" or callee.value != "view": continue
+        literal = node.children[1]
+        index = p.at.get(node.token.start)
+        if literal.kind != "literal" or type(literal.value) is not str or index is None: continue
+        if [t.text for t in p.tokens[index - 1:index + 1]] != ["view", "("] or p.tokens[index + 2].text != ")": continue
+        if p.tokens[index - 2].text == "." or p.tokens[index + 3].text in {".", "["}: continue
+        start, end = p.tokens[index - 1].start, p.tokens[index + 2].end
+        place = Place("byte-strings", callee.token.line, [(start, p.tokens[index + 1].start, ""), (p.tokens[index + 1].end, end, "")])
+        if p.commented(start, end): place.refused = "a comment would be lost"
+        yield place
+
+
+def repeated_values(p):
+    """[4]i32 { 0, 0, 0, 0 } -> [4]i32 { repeat 0 }"""
+    def plain(n):
+        return n.kind == "literal" or n.kind == "prefix" and n.value == "-" and n.children[0].kind == "literal"
+    for node in p.arrays:
+        first = p.at.get(node.token.start)
+        if len(node.children) < 3 or "repeat" in node.attrs or first is None or not all(map(plain, node.children)): continue
+        # The brace after the array's type; the type itself holds none.
+        while p.tokens[first].text != "{": first += 1
+        last = p.match[first]
+        values, value = [], []
+        for t in p.tokens[first + 1:last]:
+            if t.text == ",": values.append(value); value = []
+            else: value.append(t.text)
+        if value: values.append(value)
+        if len(values) != len(node.children) or any(v != values[0] for v in values): continue
+        start, end = p.tokens[first].end, p.tokens[last].start
+        place = Place("repeat", node.token.line, [(start, end, " repeat " + "".join(values[0]) + " ")])
+        if p.commented(start, end): place.refused = "a comment would be lost"
+        yield place
+
+
+def range_loops(p):
+    """mut i = a, while i < b { ... i += 1 } -> for i in a..b { ... }"""
+    from range_loops import continues_loop, may_change, untyped
+    for _, close, statements in p.blocks:
+        for at, (bind, loop) in enumerate(zip(statements, statements[1:])):
+            if bind.node.kind != "bind" or not bind.node.attrs["mutable"] or loop.node.kind != "while": continue
+            name, condition = bind.node.value, loop.node.children[0]
+            if condition.kind != "binary" or condition.value != "<" or condition.children[0].kind != "name" or condition.children[0].value != name: continue
+            entry = p.by_body.get(id(loop.node.attrs["body"]))
+            if entry is None or not entry[0][2]: continue
+            (first, _, inner), body = entry
+            step = inner[-1].node
+            if step.kind != "assign" or step.value != "+=" or step.children[0].kind != "name" or step.children[0].value != name: continue
+            if step.children[1].kind != "literal" or step.children[1].value != 1: continue
+            less = p.at[condition.token.start]
+            while_token = p.at[loop.node.token.start]
+            stop = bind.last - (p.tokens[bind.last].text == ";")
+            equals = next(i for i in range(bind.first, stop) if p.tokens[i].text == "=")
+            start = p.source[p.tokens[equals + 1].start:p.tokens[stop].end]
+            end = p.source[p.tokens[less + 1].start:p.tokens[first - 1].end]
+            place = Place("range-loops", loop.node.token.line, [
+                p.removal(bind.first, bind.last),
+                (p.tokens[while_token].start, p.tokens[first - 1].end, f"for {name} in {start}..{end}"),
+                p.removal(inner[-1].first, inner[-1].last)])
+            yield place
+            rest = p.tokens[loop.last + 1:close]
+            again = next((i for i, t in enumerate(rest) if t.kind == "id" and t.text == name), None)
+            declared_type = bind.node.attrs["type"]
+            if any(t.text == "catch" for t in p.tokens[equals:bind.last + 1]) or "\n" in start + end: place.refused = "its ends do not fit on one line"
+            elif p.commented(p.tokens[equals].start, p.tokens[stop].end) or p.commented(p.tokens[while_token].start, p.tokens[first].start):
+                place.refused = "a comment would be lost"
+            elif continues_loop(body, loop.node.attrs.get("label")): place.refused = "continue skips the step of the while loop"
+            elif any(may_change([n], name) for n in body[:-1]): place.refused = f"{name} changes in the body"
+            elif again is not None and (again == 0 or rest[again - 1].text not in {"let", "mut", "for", ".", "|"}):
+                place.refused = f"{name} is used after the loop"
+            elif any(may_change(body[:-1], n.value) for n in nodes_of(condition.children[1]) if n.kind == "name"):
+                place.refused = "the end changes in the body"
+            elif untyped(bind.node.children[0]) and untyped(condition.children[1]) and declared_type != Ty("usize"):
+                place.refused = "two literals count in usize"
+
+
 # In the order they run: no rule makes a new place for one before it.
 SYNTAX_RULES = {"fail": fail_statements, "catch-exit": leaving_handlers, "unit-variants": unit_variants,
-                "field-shorthand": field_shorthand, "final-return": final_returns}
+                "field-shorthand": field_shorthand, "final-return": final_returns, "byte-strings": byte_strings,
+                "repeat": repeated_values, "range-loops": range_loops}
 RULES = dict(SYNTAX_RULES)
 # Whether a place qualifies is the checker's answer, so one it rejects was never a place.
-TYPED_RULES = frozenset()
+TYPED_RULES = frozenset({"byte-strings"})

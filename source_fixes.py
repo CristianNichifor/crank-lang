@@ -306,7 +306,7 @@ def chosen_rules(name):
 def list_rules(out=print):
     out('imports          import core.text.{len} -> import "core:text" (E806); also crank fix-imports')
     out("method-calls     value.method(x) -> method(value, x) (E808), after imports")
-    out("syntax           the rules below up to final-return, in this order")
+    out("syntax           the rules below up to range-loops, in this order")
     for name, rule in RULES.items(): out(f"{name:<16} {' '.join(rule.__doc__.split())}")
     return 0
 

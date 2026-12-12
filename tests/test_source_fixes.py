@@ -309,5 +309,106 @@ class ProofTests(FixCase):
         self.assertEqual(result.refused, [])
 
 
+class ValueAndLoopRules(FixCase):
+    def test_byte_strings(self):
+        self.rewrites("byte-strings", """fn known(level: []u8) -> bool { return level == view("INFO") or level == view("WARN") }
+
+fn main() {
+    let name: []u8 = view("WARN")
+    print(known(name), known(view("x")), view("text").len)
+}
+""", """fn known(level: []u8) -> bool { return level == "INFO" or level == "WARN" }
+
+fn main() {
+    let name: []u8 = "WARN"
+    print(known(name), known("x"), view("text").len)
+}
+""")
+
+    def test_repeat(self):
+        self.rewrites("repeat", """fn main() {
+    let zeros = [4]u8 {
+        0, 0,
+        0, 0,
+    }
+    let low = [3]i32 {-1, -1, -1}
+    let two = [2]i32 {0, 0}
+    let mixed = [3]i32 {0, 0, 1}
+    print(zeros, low, two, mixed)
+}
+""", """fn main() {
+    let zeros = [4]u8 { repeat 0 }
+    let low = [3]i32 { repeat -1 }
+    let two = [2]i32 {0, 0}
+    let mixed = [3]i32 {0, 0, 1}
+    print(zeros, low, two, mixed)
+}
+""")
+
+    def test_range_loops(self):
+        self.rewrites("range-loops", """fn total(values: []i32, from: usize) -> i32 {
+    mut sum = 0
+    // Every value.
+    mut i: usize = from
+    while i < values.len {
+        sum += values[i] // one
+        i += 1
+    }
+    mut row: usize = 0
+    rows: while row < 3 {
+        mut column: usize = 0
+        while column < 2 {
+            if sum > 100 { break rows }
+            sum += 1
+            column += 1
+        }
+        row += 1
+    }
+    return sum
+}
+
+fn main() { print(total([3]i32 {1, 2, 3}, 1)) }
+""", """fn total(values: []i32, from: usize) -> i32 {
+    mut sum = 0
+    // Every value.
+    for i in from..values.len {
+        sum += values[i] // one
+    }
+    rows: for row in 0..3 {
+        for column in 0..2 {
+            if sum > 100 { break rows }
+            sum += 1
+        }
+    }
+    return sum
+}
+
+fn main() { print(total([3]i32 {1, 2, 3}, 1)) }
+""")
+
+    def loop(self, body, after="", start="mut i: usize = 0", end="n"):
+        return f"fn run(size: usize) {{\n    mut n = size\n    {start}\n    while i < {end} {{\n        {body}\n        i += 1\n    }}\n{after}    print(n)\n}}\n\nfn main() {{ run(3) }}\n"
+
+    def test_loops_that_are_not_ranges(self):
+        for text, reason in (
+                (self.loop("print(i)", after="    print(i)\n"), "i is used after the loop"),
+                (self.loop("if i == 1 { i += 1 }"), "i changes in the body"),
+                (self.loop("n -= 1"), "the end changes in the body"),
+                (self.loop("if i == 1 { i += 1; continue }"), "continue skips the step"),
+                (self.loop("print(i)", start="mut i: i32 = 0", end="3"), "two literals count in usize"),
+                (self.loop("print(i)", start="mut i: usize = // first\n        0"), "a comment would be lost")):
+            with self.subTest(reason): self.keeps("range-loops", text, reason)
+        # The end is read every round today and once by a range.
+        self.keeps("range-loops", self.loop("print(i)", end="n / 2"), "the emitted C would change")
+        self.keeps("range-loops", """fn count(comptime T: Type, items: []T) {
+    mut i: usize = 0
+    while i < items.len {
+        print(i)
+        i += 1
+    }
+}
+""", "nothing here instantiates this function")
+
+
 if __name__ == "__main__":
     unittest.main()
