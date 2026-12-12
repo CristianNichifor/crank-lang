@@ -1,0 +1,4 @@
+// expect: E204
+import "project:lib"
+
+fn main() { print([lib.HIDDEN]u8 { 1, 2 }.len) }

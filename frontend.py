@@ -829,10 +829,12 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
     if isinstance(value, dict): return {k: replace_constant_names(v, constants, substitute_type, shadowed) for k, v in value.items()}
     if not isinstance(value, Node): return value
     node = value
-    if node.kind == "name" and node.value in constants and node.value not in shadowed:
+    # namespace.NAME has a dotted key; nothing shadows a namespace (E293).
+    name = node.value if node.kind == "name" else qualified_name(node) if node.kind == "member" else None
+    if name is not None and name in constants and name not in shadowed:
         # A constant reads as a literal of its declared type: the
         # declaration, not the use site, decides the type.
-        literal, ty = constants[node.value]
+        literal, ty = constants[name]
         if isinstance(literal, StaticTable): return static_table_node(node, literal)
         node.kind, node.value, node.children = "literal", literal, []
         if ty != BOOL: node.attrs["constant_type"] = ty
@@ -960,6 +962,8 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
                    if node.attrs.get("export") and name in resolved_aliases}
         if constants: exports["exported_constants"] = constants
         if aliases: exports["exported_aliases"] = aliases
+        package_only = {n.value for n in nodes if n.kind in _MODULE_CONSTANT_KINDS and n.attrs.get("export_core")}
+        if package_only: exports["package_constants"] = package_only
     return kept
 
 
@@ -2374,6 +2378,11 @@ class Checker:
                     else "Use an explicit 'as' conversion if appropriate.")
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
+        found = self.check_program()
+        for diagnostic in [*found, *self.warnings] if getattr(self, "data", None) is not None else ():
+            diagnostic.message, diagnostic.hint = self.data.readable(diagnostic.message), self.data.readable(diagnostic.hint)
+        return found
+    def check_program(self):
         if not getattr(self, "escaping_done", False) and not getattr(self, "escaping_probe", False):
             import closures_escaping
             if closures_escaping.uses_escaping(self.program):

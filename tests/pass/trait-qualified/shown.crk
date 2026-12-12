@@ -1,0 +1,8 @@
+export trait Shown {
+    fn shown(self: ref Self) -> i32
+    fn twice(self: ref Self) -> i32 { return Shown.shown(self) * 2 }
+}
+
+impl Shown for i32 { fn shown(self: ref Self) -> i32 { return self + 1 } }
+
+export fn apply(comptime T: Type, value: ref T) -> i32 where T: Shown { return Shown.shown(value) }

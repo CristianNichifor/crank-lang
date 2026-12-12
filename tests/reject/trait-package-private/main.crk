@@ -1,0 +1,7 @@
+// expect: E204
+// pub(package) keeps a trait inside its own directory.
+import inner.shown.{Shown}
+
+type Point { x: i32 }
+impl Shown for Point { fn shown(self: ref Self) -> i32 { return self.x } }
+fn main() { print(Shown.shown(Point { x: 1 })) }

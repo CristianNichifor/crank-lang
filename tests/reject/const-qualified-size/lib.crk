@@ -1,0 +1,2 @@
+const HIDDEN: usize = 2
+export fn get() -> usize { return HIDDEN }

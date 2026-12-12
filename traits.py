@@ -10,12 +10,18 @@ import re
 from frontend import Diagnostic, Fault, Node, Ty, VOID
 
 
+def trait_path(parser):
+    """Name, or namespace.Name bound by a collection import; module resolution reads the dot."""
+    name = parser.ident().text
+    return f"{name}.{parser.ident().text}" if parser.accept(".") else name
+
+
 def parse_trait(parser, token):
     name = parser.ident()
     supers = []
     if parser.accept(":"):
-        supers.append(parser.ident().text)
-        while parser.accept("+"): supers.append(parser.ident().text)
+        supers.append(trait_path(parser))
+        while parser.accept("+"): supers.append(trait_path(parser))
     if parser.t.text != "{":
         raise Fault("E220", "Malformed trait declaration: trait parameters are not supported yet", parser.t)
     parser.expect("{")
@@ -52,7 +58,7 @@ def parse_impl(parser, token):
             generics.append(name)
             if not parser.accept(","): break
         parser.expect(")")
-    trait = parser.ident()
+    trait = trait_path(parser)
     parser.expect("for")
     self_type = parser.typ()
     if parser.accept("where"):
@@ -67,15 +73,15 @@ def parse_impl(parser, token):
             raise Fault("E220", "An impl body contains only methods", parser.t)
         methods.append(parser.decl())
     parser.expect("}")
-    return Node("impl", token, trait.text, methods, {"self_type": self_type, "generics": generics, "bounds": bounds})
+    return Node("impl", token, trait, methods, {"self_type": self_type, "generics": generics, "bounds": bounds})
 
 
 def parse_bound(parser, bounds):
     name = parser.ident()
     parser.expect(":")
     traits = bounds.setdefault(name.text, [])
-    traits.append(parser.ident().text)
-    while parser.accept("+"): traits.append(parser.ident().text)
+    traits.append(trait_path(parser))
+    while parser.accept("+"): traits.append(trait_path(parser))
 
 
 def _subst(ty, self_type):
@@ -171,7 +177,7 @@ def _finish_method(m, impl, head):
         for name, traits in impl.attrs["bounds"].items(): merged.setdefault(name, []).extend(traits)
     m.attrs["trait_self"] = head
     m.attrs["trait_generic"] = bool(impl.attrs["generics"])
-    m.value = f"{impl.value}__{head.name}__{m.value}"
+    m.value = f"{impl.value.replace('.', '__')}__{head.name}__{m.value}"
 
 
 def _type_parameter(token, name):

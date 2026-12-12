@@ -32,6 +32,7 @@ def source_file(stem, observe=None):
 _BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.crk").resolve()
 from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
+from affine import Affine
 from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
@@ -436,7 +437,7 @@ class ModuleLoader:
             return
         raise ValueError("Syntax identity has declarations absent from the parsed program")
 
-    def _resolve_traits(self, program, index, entry, decls, renamed, imported, mapping, public, builtin_module=None):
+    def _resolve_traits(self, program, index, entry, decls, renamed, imported, mapping, public, qualified, builtin_module=None):
         """Give traits and impls declaration identity, as symbols have.
 
         A trait is m{index}__Name; impl tags, bounds and call scopes carry
@@ -453,6 +454,10 @@ class ModuleLoader:
         mapping.update(ids)
         scope = {name: trait for name, trait in mapping.items() if trait in self.trait_table}
         def resolve(name, token):
+            if "." in name and name not in scope:
+                # A trait named through its module is in scope here, as a selected one is.
+                trait = qualified(*name.split(".", 1), token)
+                if trait in self.trait_table: scope[name] = trait
             if name not in scope: self.error("E220", f"Unknown trait {name}", token)
             return scope[name]
         for n in program.children:
@@ -565,7 +570,8 @@ class ModuleLoader:
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
             if (n.attrs.get("foreign") or n.attrs.get("c_layout")) and in_core:
                 self.error("E374", 'core: modules cannot declare extern "C" functions or types', n.token)
-        self.core_only[path] = {name for name, n in decls.items() if n.attrs.get("export_core")}
+        self.core_only[path] = {name for name, n in [*decls.items(), *program.attrs.get("traits", {}).items()]
+                                if n.attrs.get("export_core")} | program.attrs.get("package_constants", set())
         for name, node in decls.items():
             if node.kind == "fn":
                 self.type_operands[renamed[name]] = [i for i, p in enumerate(node.attrs["params"])
@@ -600,6 +606,12 @@ class ModuleLoader:
                     self.error("E293", f"Namespace {namespace} conflicts with another module symbol", n.token,
                                f'Rename it: import "{module_name}" as other_name')
                 namespaces[namespace] = (module_name, symbols, package_only, scope)
+                if module_name not in COMPILER_MODULES:
+                    # Constants and aliases are read through the namespace under their dotted spelling.
+                    resolved_target = Path(target).resolve()
+                    for exported, found in ((self.exported_constants, constant_imports), (self.exported_aliases, alias_imports)):
+                        found.update({f"{namespace}.{name}": value for name, value in exported.get(resolved_target, {}).items()
+                                      if name not in package_only})
             for name in names:
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
                 if name in package_only:
@@ -662,7 +674,7 @@ class ModuleLoader:
             for key in ("params", "type_params", "body", "else", "arms"):
                 for c in n.attrs.get(key, []): bind_namespace_members(c)
             for c in n.attrs.get("fields", {}).values(): bind_namespace_members(c)
-        trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public,
+        trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public, qualified,
                                                          builtin_module_name(path))
         trait_ids = tuple(sorted(trait_scope.values()))
         # for-in over a user type resolves the Iter trait this module can see.
@@ -672,7 +684,15 @@ class ModuleLoader:
         siblings = {trait[:-len("IterMut")] + "Iter" for trait in iter_ids if trait.endswith("__IterMut")}
         iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
         def ty(t, context, parameters, strict=False, argument=False):
-            if not isinstance(t,Ty): return t
+            if not isinstance(t,Ty):
+                for symbol in sorted(t.symbols) if isinstance(t, Affine) else ():
+                    if "." in symbol:  # every exported integer constant is replaced by now
+                        if symbol.split(".", 1)[0] not in namespaces:
+                            self.error("E180", f"Array length {symbol} is not a compile-time value", context.token,
+                                       "Use a literal, a constant, a comptime parameter or a constant of an imported module")
+                        qualified(*symbol.split(".", 1), context.token)
+                        self.error("E705", f"{symbol} is not an integer constant", context.token)
+                return t
             if t.name in alias_imports and t.name not in parameters and t.elem is None and t.size is None and not t.args:
                 return alias_imports[t.name]
             if "." in t.name and t.name.split(".")[0] not in parameters:

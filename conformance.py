@@ -23,7 +23,7 @@ DIRECT_REQUIRED = {
     "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/error-bridge.crk",
     "tests/trap/error-include-bounds.crk",
     "tests/pass/graph-analyzer.crk",
-    "tests/pass/identity-token.crk",
+    "tests/pass/identity-token.crk", "tests/pass/self-recursion.crk",
     "examples/owning-slices.crk",
     "examples/borrowed-lookup.crk",
     "examples/fallible-views.crk",

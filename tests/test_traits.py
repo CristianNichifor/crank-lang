@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from direct_wasm import DirectWasmBackend
 from frontend import Fault
 from ir import lower
 from modules import compile_path
@@ -47,6 +48,20 @@ def run_main(ir):
 
 
 class StaticTraitTests(unittest.TestCase):
+    def test_a_trait_named_through_its_module_lowers_like_a_selected_one(self):
+        library = {"lib.crk": "export trait Area { fn area(self: ref Self) -> i32 }\n"}
+        built = []
+        for imported, name in (("import lib.{Area}", "Area"), ('import "project:lib"', "lib.Area")):
+            ir = compile_source(f"""{imported}
+type Square {{ side: i32 }}
+impl {name} for Square {{ fn area(self: ref Self) -> i32 {{ return self.side * self.side }} }}
+fn total(comptime T: Type, a: ref T) -> i32 where T: {name} {{ return {name}.area(a) + 1 }}
+fn main() {{ print(total(Square, Square {{ side: 3 }})) }}
+""", library)
+            self.assertEqual(run_main(ir), ["10"])
+            built.append(DirectWasmBackend(ir).generate()[0])
+        self.assertEqual(built[0], built[1])
+
     def test_calls_become_direct_calls_to_impl_functions(self):
         ir = compile_source(HEAD + """fn main() {
     let a = Uid { raw: 1 }

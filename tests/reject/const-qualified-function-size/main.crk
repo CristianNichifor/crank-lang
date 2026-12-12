@@ -1,0 +1,4 @@
+// expect: E705
+import "project:lib"
+
+fn main() { print([lib.get]u8 { 1, 2 }.len) }

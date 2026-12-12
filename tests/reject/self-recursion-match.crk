@@ -1,0 +1,9 @@
+// expect: E712
+enum Step { Down(i32), Stop }
+fn walk(step: Step) -> i32 {
+    match step {
+        Step.Down(n) { return walk(Step.Down(n - 1)) }
+        _ { return walk(Step.Stop()) }
+    }
+}
+fn main() { print(walk(Step.Stop())) }
