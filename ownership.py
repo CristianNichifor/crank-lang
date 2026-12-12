@@ -4,6 +4,7 @@ No partial moves: a move consumes a complete local/parameter binding. Loops may
 borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
+from error_handlers import diverges
 from frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
 
 def owns(ty, records):
@@ -420,7 +421,7 @@ class Ownership:
                 self.loops.pop(); self.labels.pop()
             elif n.kind=="unsafe": self.block(n.attrs["body"])
             elif n.kind=="with": self.expr(n.children[0],self.owned(n.children[0])); self.block(n.attrs["body"])
-        if self.must_consume is not None and not (body and body[-1].kind in {"return","break","continue"}):
+        if self.must_consume is not None and not diverges(body):
             self.implicit(body[-1] if body else None,set(self.env)-before,"the end of its scope")
         for name in set(self.env)-before: self.env.pop(name)
         for name in shadowed: self.env[name]=initial[name]

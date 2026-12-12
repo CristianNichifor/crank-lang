@@ -43,8 +43,8 @@ class Origins:
         self.access_paths = {}
         self.iteration_paths = {}
 
-    def fail(self, code, message, node):
-        raise Fault(code, message, node.token)
+    def fail(self, code, message, node, hint=""):
+        raise Fault(code, message, node.token, hint)
 
     def view_record(self, ty):
         """A record with a []T field (docs/STORED-VIEWS.md): its origins are its views'."""
@@ -419,7 +419,8 @@ class Origins:
         if not self.enforce:
             return
         if not roots or roots & {TEMPORARY, CONTEXT, EXPIRED}:
-            self.fail("E171", "A view must refer to stable local storage or a read-only slice parameter, not a temporary or context", node)
+            self.fail("E171", "A view must refer to stable local storage or a read-only slice parameter, not a temporary or context", node,
+                      "" if returned else "Bind the value to a local of its own first, as in let text = name(), then view that local.")
         if returned:
             for root in roots - {STATIC}:
                 if root == UNSAFE_BLOCK:

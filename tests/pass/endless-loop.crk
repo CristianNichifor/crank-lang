@@ -1,0 +1,85 @@
+import base.drop.{Drop, MustConsume}
+type Token { bytes: Buffer(u8) }
+impl MustConsume for Token {}
+type Noisy { bytes: Buffer(u8), id: i32 }
+impl Drop for Noisy { fn drop(self: mut Noisy) { print(self.id) } }
+fn finish(t: Token) -> usize {
+    let Token { bytes } = move t
+    return bytes.len
+}
+// The token never reaches the end of its scope, so it needs no consumer.
+fn forever() -> !void {
+    let t = Token { bytes: try buffer(u8, 1) }
+    while true { if t.bytes.len > 5 { say(1) } }
+}
+fn say(n: i32) { print(n) }
+fn count(limit: u32) -> u32 {
+    mut i: u32 = 0
+    while true {
+        if i > limit { return i }
+        i += 1
+    }
+}
+fn nested(limit: u32) -> u32 {
+    mut i: u32 = 0
+    outer: while true {
+        while true {
+            i += 1
+            if i == 3 { continue outer }
+            if i > limit { return i }
+            if i > 100 { break }
+        }
+    }
+}
+fn cleaned(limit: i32) -> !i32 {
+    defer say(100)
+    let held = Noisy { bytes: try buffer(u8, 4), id: 7 }
+    mut i: i32 = 0
+    while true {
+        defer say(i)
+        let inner = Noisy { bytes: try buffer(u8, 1), id: 50 + i }
+        i += 1
+        if i == limit { return inner.id + held.id }
+    }
+}
+fn consumed(limit: i32) -> !usize {
+    mut i: i32 = 0
+    while true {
+        let t = Token { bytes: try buffer(u8, 4) }
+        i += 1
+        let size = finish(move t)
+        if i == limit { return size }
+    }
+}
+fn handled(n: i32) -> i32 {
+    let v = number(n) catch |_e| { while true { return 5 } }
+    return v
+}
+fn number(n: i32) -> !i32 {
+    if n < 0 { return fail("negative") }
+    return n
+}
+fn unreached(n: i32) -> i32 {
+    while true {
+        return n
+        break
+    }
+}
+fn main() {
+    if count(1) > 100 { forever() catch say(3) }
+    print(count(4))
+    print(nested(9))
+    print(cleaned(2) catch 0)
+    print(consumed(3) catch 0)
+    print(handled(0 - 1))
+    print(unreached(8))
+    print(live_allocations())
+}
+test "a loop without a reachable break ends every path" {
+    assert_eq(count(4), 5)
+    assert_eq(nested(9), 10)
+    assert_eq(cleaned(2) catch 0, 58)
+    assert_eq(consumed(3) catch 0, 4)
+    assert_eq(unreached(8), 8)
+    assert_eq(live_allocations(), 0)
+}

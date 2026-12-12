@@ -295,17 +295,44 @@ class TypedErrors(unittest.TestCase):
                     with self.subTest(engine=engine, call=call):
                         self.assertEqual([text for text in texts if text in emitted], list(present))
 
-    def test_root_export_of_a_typed_result_is_rejected_everywhere(self):
+    def test_every_build_rejects_a_root_export_of_a_typed_result(self):
+        with tempfile.TemporaryDirectory() as root:
+            for visibility in ('export', 'pub', 'pub(package)'):
+                source = Path(root) / 'main.crk'
+                source.write_text(f'error A {{ X }}\n{visibility} fn f() -> A!i32 {{ return fail(A.X()) }}\nfn main() -> i32 {{ return 0 }}\n')
+                for engine, flags in ENGINES.items():
+                    ran = crank('build', source, *flags, '-o', Path(root) / engine, check=False)
+                    with self.subTest(engine=engine, visibility=visibility):
+                        self.assertNotEqual(ran.returncode, 0)
+                        self.assertIn(b'error[E317]', ran.stdout + ran.stderr)
+
+    def test_a_module_with_exports_outside_the_abi_can_be_checked_tested_and_run(self):
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / 'main.crk'
-            source.write_text('error A { X }\nexport fn f() -> A!i32 { return fail(A.X()) }\nfn main() -> i32 { return 0 }\n')
-            commands = {'interpreter': ('run', source), 'check': ('check', source)}
-            commands.update({engine: ('build', source, *flags, '-o', Path(root) / engine) for engine, flags in ENGINES.items()})
-            for engine, command in commands.items():
-                ran = crank(*command, check=False)
-                with self.subTest(engine=engine):
-                    self.assertNotEqual(ran.returncode, 0)
-                    self.assertIn(b'error[E317]', ran.stdout + ran.stderr)
+            source.write_text(textwrap.dedent('''
+                error A { X }
+                type Point { x: i32 }
+                pub(package) fn parse(line: []u8) -> A!usize {
+                    if line.len == 0 { return fail(A.X()) }
+                    return line.len
+                }
+                pub fn grow(point: mut Point) { point.x += 1 }
+                pub fn read(point: ref Point) -> i32 { return point.x }
+                pub fn double(n: i32) -> i32 { return n * 2 }
+                test "parses" {
+                    assert_eq(parse(view("abc")) catch 0, 3)
+                    mut point = Point { x: double(2) }
+                    grow(mut point)
+                    assert_eq(read(point), 5)
+                }
+                fn main() { print(parse(view("")) catch 9) }
+            '''))
+            crank('check', source)
+            tested = crank('test', '--backend', 'all', source)
+            self.assertEqual(tested.stdout.count(b'1/1 tests passed'), 4, tested.stdout + tested.stderr)
+            for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+                with self.subTest(backend=backend):
+                    self.assertEqual(crank('run', '--backend', backend, source).stdout.splitlines()[0], b'9')
 
     def test_exported_error_enum_crosses_modules_on_four_backends(self):
         with tempfile.TemporaryDirectory() as root:

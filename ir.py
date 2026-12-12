@@ -20,6 +20,13 @@ def _mentions_raw_pointer(ty):
 _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
 
 
+def _crosses_public_abi(fn):
+    """Whether a C or Wasm caller can call the function: scalars by value and no capability."""
+    scalars = NUMBERS | {"bool"}
+    return not fn.attrs.get("using") and (fn.attrs["return"] == VOID or fn.attrs["return"].name in scalars) and all(
+        p.attrs["type"].name in scalars and not p.attrs["mutable"] and not p.attrs.get("readonly") for p in fn.attrs["params"])
+
+
 def _validate_literals(function):
     def validate_literal(node):
         if node.kind=="literal" and type(node.value) in {int,float}:
@@ -416,7 +423,9 @@ class Lowerer:
         from compiler_profile import phase
         symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
         with phase("specialization"):
+            include_tests = getattr(self.checker, "include_tests", True)
             for name, fn in self.checker.functions.items():
+                if fn.attrs.get("test_only") and not include_tests: continue
                 if fn.attrs.get("foreign"):
                     symbol = fn.attrs["c_symbol"]
                     signature = (tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"])
@@ -431,12 +440,19 @@ class Lowerer:
                     if fn.attrs.get("callback"): self.specialize(name, {})
                     continue
                 if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
+                    if fn.attrs.get("export") and self.checker.program_only and not _crosses_public_abi(fn):
+                        fn.attrs["export"] = False
                     self.specialize(name, {})
                     if fn.attrs.get("export"):
+                        returned = fn.attrs["return"]
+                        if returned.name == "error" and returned.size:
+                            raise Fault("E317", f"An exported function cannot return {returned}", fn.token,
+                                        "Errors do not cross the C boundary; export a scalar adapter that catches the error.")
                         if any(p.attrs.get("readonly") or borrowed_type(p.attrs["type"]) for p in fn.attrs["params"]) or borrowed_type(fn.attrs["return"]):
                             raise Fault("E172", "Public borrowed parameters/results require a scalar adapter", fn.token)
                         self.ir.exports[fn.attrs.get("public_name", name)] = name
-            for i, test in enumerate(n for n in self.checker.program.children if n.kind == "test"):
+            for i, test in enumerate(n for n in self.checker.program.children
+                                     if n.kind == "test" and include_tests):
                 fn = copy.deepcopy(test)
                 self._attach_function_instance_id(
                     fn, test, _FunctionSignature((), False, VOID), {})

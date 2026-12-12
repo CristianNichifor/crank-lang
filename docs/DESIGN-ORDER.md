@@ -176,7 +176,7 @@ overlap. A design takes new codes only from its own range.
 | --- | --- |
 | D3 | E141 capability constructed, zeroed, cast or compared outside `core.host` (later `IO {}`); E142 `Writer` leaves scope without `flush` or `move`; E143 invalid `main` signature or `Host` in an export; E144 capability in element storage or escaping an export; W140 deprecated `IO {}` |
 | D5 | E213 invalid C layout; E214 raw pointer outside `unsafe` or in a safe signature; E215 invalid callback; E216 `take`/`give` contract violation; E217 WIT construct with no mapping; E218 nullable pointer used where a non-null pointer is required; E219 `c.errno()` not directly after the foreign call it reports on; E320 malformed or duplicate `extern "wasm"` import; E321 user Wasm import on an engine that cannot supply it; E322 foreign bitcode does not match the pinned compiler, target or data layout, or is supplied without `--native-lto`; E323 vendor manifest invalid, or a listed input is missing, unlisted or has the wrong hash; E324 generated bindings do not match their recorded header, compiler or flags |
-| TE | E310 malformed error enum; E311 `try` would change the error type; E312 `fail` argument is not a value of the function's error type; E313 `E!T` where E is not an error enum; E314 `catch` block can fall through, or the binding escapes; E315 invalid `via` target; E316 `!T` in an exported signature of `base:` or `core:`; E317 error enum in a C signature; W310 as E316, during migration |
+| TE | E310 malformed error enum; E311 `try` would change the error type; E312 `fail` argument is not a value of the function's error type; E313 `E!T` where E is not an error enum; E314 `catch` block can fall through, or the binding escapes; E315 invalid `via` target; E316 `!T` in an exported signature of `base:` or `core:`; E317 error enum in a C signature, reported when a build exports it; W310 as E316, during migration |
 | D1 | E220 malformed trait or impl; E221 impl signature mismatch; E222 missing or extra impl method; E223 type does not implement trait; E224 ambiguous method; E225 operation not provided by bounds; E226 conflicting impls; E227 orphan impl; E228 not object-safe; E229 local missing from capture list; E230 closure or `dyn` view outlives a capture's origin; E231 erased owning closure or `dyn` needs an allocator |
 | D2 | E240 id not of this slab or brand ambiguous (was E220); E241 stored value links outside its slab or arena (E221); E242 id used after slab cleared, moved or destroyed (E222); E243 ids cannot be stored here (E223); E244 export must declare each id's slab (E224); E245 view-carrying record mutated (E225) |
 | Collections | E290 malformed collection import, including a selective form; E291 unknown collection; E292 module is not part of `base:`; E293 namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it; E294 namespace used as a value, or `ns.Type` names an unbound namespace; E295 reserved: `value.method()` call syntax (calls are qualified); E296 invalid `[collections]` table in `crank.toml` |
@@ -211,7 +211,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E120 | view embedded in a record, array or error union |
 | E121 | recursive value type with no finite size |
 | E122 | unsupported `Buffer` element, or a view of an owning element without a storable pointee |
-| E130 | generic type or comptime argument misuse (also a Direct Wasm `ptr` cast with no lowering, see below) |
+| E130 | generic type or comptime argument misuse, or a type or bare enum variant used as a value (also a Direct Wasm `ptr` cast with no lowering, see below) |
 | E140 | unknown context, or a call whose `using` context is not bound |
 | E150 | invalid `defer`: not a call, or the deferred call propagates an error |
 | E151 | unhandled error union, or `try` on a value that is not an error union |
@@ -225,7 +225,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E183 | storage, generic specialization or owner analysis exceeds its bounded nesting or work budget |
 | E184 | key policy does not declare `hash` and `equal` exactly once |
 | E185 | key-policy function has no checked body |
-| E190 | malformed enum declaration: no variants, or parentheses on a payload-free variant |
+| E190 | malformed enum declaration: no variants, or parentheses on a payload-free variant; unknown variant, or a match on an enum out of scope |
 | E191 | duplicate `match` arm |
 | E192 | non-exhaustive `match` |
 | E193 | value cannot be printed: a field or variant payload is not printable |

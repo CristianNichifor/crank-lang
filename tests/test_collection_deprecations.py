@@ -52,6 +52,35 @@ class CollectionDeprecationTests(unittest.TestCase):
         self.assertEqual([w[1:3] for w in found], [('entry.crk', 7)])
         self.assertIn('double(value, ...)', found[0][3])
 
+    def test_calls_without_a_plain_form_do_not_warn(self):
+        self.entry.write_text("""import "core:host" as core_host
+import "project:library"
+trait Source { fn fill(self: mut Self) -> u32 }
+type One { n: u32 }
+impl Source for One { fn fill(self: mut One) -> u32 { return self.n } }
+fn args(n: u32) -> u32 { return n + 1 }
+fn through(comptime T: Type, x: mut T) -> u32 where T: Source { return Source.fill(mut x) }
+fn local(os: u32) -> u32 { return os.args() }
+fn main(host: Host) -> !void {
+    mut space = system_allocator()
+    let found = try os.args(host, mut space)
+    mut one = One { n: local(1) }
+    print(Source.fill(mut one) + through(One, mut one))
+    print(time.now(time.test_clock()))
+    print(library.double(2))
+    return
+}
+""")
+        self.assertEqual([w[1:3] for w in self.warnings() if w[0] == 'E808'], [('entry.crk', 8)])
+        checked = subprocess.run([sys.executable, str(ROOT / 'crank'), 'check', str(self.entry)],
+                                 capture_output=True, text=True)
+        self.assertEqual((checked.returncode, checked.stderr.count('E808')), (0, 1), checked.stdout + checked.stderr)
+        rewritten = subprocess.run([sys.executable, str(ROOT / 'crank'), 'fix-imports', '--calls', str(self.entry)],
+                                   capture_output=True, text=True)
+        self.assertEqual(rewritten.returncode, 0, rewritten.stdout + rewritten.stderr)
+        self.assertIn('return args(os)', self.entry.read_text())
+        self.assertIn('Source.fill(mut one)', self.entry.read_text())
+
     def test_export_core_suggests_pub_package(self):
         source = 'export(core) fn hidden() -> i32 { return 1 }\n'
         loader = modules.ModuleLoader()

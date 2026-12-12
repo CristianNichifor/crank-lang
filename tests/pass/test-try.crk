@@ -38,6 +38,14 @@ test "owners and early returns" {
     assert(false)
 }
 
+test "an endless loop left by return" {
+    mut rounds: u32 = 0
+    while true {
+        rounds += try limited("1")
+        if rounds == 3 { return }
+    }
+}
+
 test "loops" {
     mut total: u32 = 0
     for text in [2]str {"1", "2"} { total += try limited(view(text)) }

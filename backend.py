@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 from tempfile import TemporaryDirectory
+from error_handlers import diverges
 from frontend import (Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
 from ir import lower, _lower_owned_fresh
@@ -2384,6 +2385,9 @@ class CBackend(NativeBoundsFacts):
                 self.public_entry = fn.value in self.external_functions
                 self.line(signature)
                 self.block(fn.children)
+                if self.return_type != VOID and diverges(fn.children) and not diverges(fn.children, loops=False):
+                    # Only a while true keeps control from the end, which C cannot see through the emitted test.
+                    self.lines.insert(-1, "    __builtin_unreachable();")
                 body = mark_unused_names("\n".join(self.lines))
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(

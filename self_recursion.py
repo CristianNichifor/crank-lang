@@ -7,6 +7,7 @@ when it is sure: a path that may return, propagate an error, fail an assertion o
 loop forever before the call keeps the function legal. Mutual recursion is not
 followed.
 """
+from error_handlers import endless
 from frontend import Fault
 
 # What evaluating an expression does first: call the function again, or possibly
@@ -37,8 +38,7 @@ def _evaluate(node, name):
 
 def _loop(node, name):
     ends = _block(node.attrs["body"], name)
-    forever = node.kind == "while" and node.children[0].kind == "literal" and node.children[0].value is True
-    if not forever: return {NEXT} | (ends & {EXIT})
+    if not endless(node): return {NEXT} | (ends & {EXIT})
     # An endless iteration that never calls the function is a path of its own.
     return ({NEXT} if BREAK in ends else set()) | ({EXIT} if ends - {BREAK} else set())
 

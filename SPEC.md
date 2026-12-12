@@ -206,6 +206,14 @@ starts with no labels in scope, so a jump never leaves a function. Errors:
 - E114: a label precedes a statement other than `while` or `for`.
 - E307: the jump would leave a `task_scope` block.
 
+### Endless loops
+
+`while true`, with the literal as its whole condition, ends only by a jump or a
+`return`. Without a reachable `break` that names it, control never passes the loop:
+a function may end in one without a `return` (E105), a `catch |e| { ... }` block may
+end in one (E314), and a `MustConsume` value declared before it does not reach the
+end of its scope (E331). Any other condition may be false, so it may fall through.
+
 A labelled jump runs the same cleanup as an unlabelled one, for every scope it
 leaves: deferred calls in reverse order, then owners, innermost scope first.
 Emitted C uses `break`/`continue` for the innermost loop and a `goto` to a label
@@ -1344,7 +1352,7 @@ let file = open(path) catch |e| {
 - `catch |e| fallback` evaluates the fallback only on failure, like
   `catch fallback`. The fallback extends as far as it would there.
 - `catch |e| { ... }` runs the block on failure. Every path through it must end
-  in `return`, `break` or `continue`; a block that can fall through is E314. It
+  in `return`, `break`, `continue` or an endless loop; a block that can fall through is E314. It
   therefore may move an owner of the enclosing scope that later code also uses,
   unless the owner's type has a `Drop` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
@@ -1372,8 +1380,11 @@ static message and a newline and exits 1, as `!T` does. The messages of an
 error enum are emitted only when `main` returns it in the hosted profile, the
 program passes it to `error_message` or a `try` bridges it to a string; no
 other program contains any message bytes. Errors do not cross the public C and
-Wasm ABI: an `export fn` of the root module returning `E!T` is E317 on every
-backend.
+Wasm ABI: `crank build` of a root module that exports a function returning `E!T`
+is E317 on every backend, unless a comptime parameter keeps the function out of
+the ABI. `crank check`, `crank test` and `crank run` enter only `main` and the
+tests, so there an exported function that no C or Wasm caller could use (E317,
+E172, B001) is an ordinary internal function.
 
 ## Modules and target contract
 
@@ -1550,9 +1561,17 @@ test has 15 seconds. Standard input is empty on compiled backends. The run ends
 with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
 
+Only the root file's tests exist in a program. A `test` block of an imported
+module is parsed, so a syntax error in it is reported when the module is imported,
+but it is not checked, lowered or compiled: it adds no function, specialisation or
+byte to any backend, and a type error in it is reported only when that module is
+the root of `crank check` or `crank test`. The root file's own tests are
+compiled only by `crank test`; `crank build` and `crank run` leave them out on
+every backend. A program without tests is unchanged.
+
 Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
 `tests/fixtures/test-try-failures.crk`, `tests/pass/test-try.crk`, `tests/reject/test-try-*.crk`,
-`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`.
+`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`, `tests/test_imported_tests.py`.
 
 ## Experimental direct-Wasm stages 1–5
 
