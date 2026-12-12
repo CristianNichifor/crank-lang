@@ -383,7 +383,8 @@ below. Mutable returned views are not supported. A function result may be a
 fallible view `![]T` (as `!ref T`), or `!Record` or `!Enum` whose views are all
 read-only: the success value follows the origin rules of the bare `[]T` or
 record, and `try` and every form of `catch` keep those origins, a fallback
-adding its own. A `let` may hold such a result, which pins its origins while it
+adding its own. A fallback may not view a temporary it makes, which ends with
+the fallback (E171). A `let` may hold such a result, which pins its origins while it
 is live (E172, E715); a `mut` local is E170, and parameters, fields and elements
 of these types stay E120 or E713 (docs/STORED-VIEWS.md, slice 4).
 `clone(source)` explicitly allocates an independent owner of copyable elements

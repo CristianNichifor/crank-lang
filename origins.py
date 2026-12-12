@@ -383,6 +383,8 @@ class Origins:
                             or self.view_result(left_type) or owns(left_type, self.ir.records)) else set()
             right = self.expression(node.children[1], borrowed | keep, exclusive)
             if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or self.view_result(left_type)):
+                if self.enforce and TEMPORARY in right:
+                    self.fail("E171", "A view of a temporary made in a catch fallback ends with the fallback; bind its owner with let first", node.children[1])
                 return left | right
             return set()
         if kind == "variant" and self.view_enum(node.attrs["resolved"]):

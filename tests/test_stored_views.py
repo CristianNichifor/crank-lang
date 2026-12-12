@@ -29,7 +29,7 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
 # Every way a view inside E![]T, E!Record (slice 4), an enum (slice 5) or a type argument (slice 6) could outlive its storage,
 # then the statements and operators that could release the storage of a view still in use.
 RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('view-result-*.crk', 'view-payload-*.crk', 'view-option-*.crk', 'view-generic-*.crk',
-                                                         'view-operand-*.crk', 'view-temporary-*.crk', 'view-defer-*.crk', 'view-jump-*.crk',
+                                                         'view-operand-*.crk', 'view-temporary-*.crk', 'view-catch-*.crk', 'view-defer-*.crk', 'view-jump-*.crk',
                                                          'view-assign-*.crk', 'view-redirect-*.crk')
                                for path in REJECTS.glob(pattern)))
 
