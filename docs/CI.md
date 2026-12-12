@@ -280,3 +280,44 @@ error, about 1.5 percentage points of the total at 1000 samples; the
 `gap sampling` row gives the sample, lost and throttled counts. Kernel
 throttling (`kernel.perf_event_max_sample_rate`) drops some samples on short
 runs, so treat groups under a few percent as noise.
+
+### Compiler throughput gate
+
+The `compiler throughput` job (same workflow, `benchmark-changes.yml`; not a
+required check, the owner's setting) runs
+`bench_changed.py --suites compiler-throughput --max-compiler-increase 2`. It
+counts user-space instructions of the Python compiler with
+`native_instruction_profile.count` (`perf_event_open`; when the counter is
+refused the report says `compiler counts: unavailable`, the job warns and no
+gate applies) for `crank check`, emitting C (no Clang) and emitting Direct
+Wasm, on `examples/numeric.crk` (small),
+`applications/graph_analyzer/main.crk` (largest application on `dev`) and
+`tests/pass/collection-imports.crk` (import-heavy), and divides by the
+non-blank lines of every source the program loads, library included. Base and
+candidate run on the same machine in the same job; no stored numbers.
+
+What is fixed so the count repeats: `PYTHONHASHSEED=0`; address-space
+randomization off (`setarch -R`: with it on, one tree spreads 0.5%, off it
+spreads 0.0003%); both trees copied to one path (the path is in the emitted C
+and in string hashes: 0.5% between two directory names); byte-code cached
+under a fixed prefix after one uncounted run of the same command, so no side
+pays for compiling the compiler's own modules; no compiler cache is read
+(each run parses afresh).
+
+Limit: instructions per line may rise 2% over base in any of the nine
+metrics. A pull request whose features justify more adds a line
+`PERCENT% reason` to `benchmarks/compiler-throughput/accepted.txt`; the job
+allows the limit plus the percent of the lines the pull request adds (lines
+already on `dev` do not count), and the report lists them, so the rise is
+argued in the diff. Local run, about 45 s:
+
+```sh
+python3 bench_changed.py --base origin/dev --suites compiler-throughput --max-compiler-increase 2
+python3 bench_changed.py --suites compiler-throughput --spread 10   # repeatability
+```
+
+Evidence behind 2%: 10 repeated runs of one tree differ by at most 0.0003%.
+Between the last 10 commits on `dev`, the largest rise of any metric was
++1.31% (trap reports in Direct Wasm), then +0.84% and +0.70%; rises of
+0.4-0.8% in `emit-c` also appear without compiler changes, because the order
+of names in sets moves with the program's identifiers.
