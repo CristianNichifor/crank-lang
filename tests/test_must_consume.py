@@ -72,7 +72,8 @@ class MustConsumeTests(unittest.TestCase):
                 path = Path(folder) / "main.crk"
                 path.write_text(text)
                 typed = checked(path)
-                build(typed, Path(folder) / "clang")
+                # Trap sites name source lines, which removing the marker line moves.
+                build(typed, Path(folder) / "clang", trap_reports=False)
                 build_direct(typed, Path(folder) / "direct")
                 files = sorted(p for p in Path(folder).rglob("module.*") if p.suffix in {".c", ".wasm"})
                 self.assertTrue(any(p.suffix == ".c" for p in files) and any(p.suffix == ".wasm" for p in files))
