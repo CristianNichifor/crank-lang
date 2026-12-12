@@ -253,12 +253,24 @@ class LeakTests(unittest.TestCase):
                 with self.subTest(backend=backend, test=name):
                     self.assertIn(f"  {self.LEAKS}:{position}: {name} [{backend}]: {reason}\n", listed + "\n")
 
-    def forgetful(self, *args):
-        """crank test in this process, with a compiler that forgets to destroy Lost."""
+    def faulty(self, patches, *args):
+        """crank test of LOST in this process, with the given faults in the compiler."""
         import contextlib
         import io
-        import backend_cleanup
         import crank
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as faults:
+            source = Path(temporary) / "faulty.crk"
+            source.write_text(LOST)
+            for fault in patches: faults.enter_context(fault)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(sys, "argv", ["crank", "test", "--backend", "all", *args, str(source)]):
+                status = crank.main()
+        return status, out.getvalue()
+
+    def forgetful(self, *args):
+        """A compiler that forgets to destroy Lost."""
+        import backend_cleanup
         import runtime
         plan, release = backend_cleanup.DestructionPlans._plan, runtime.Interpreter.release
 
@@ -268,16 +280,43 @@ class LeakTests(unittest.TestCase):
         def keep_lost(vm, value, ty=None):
             if not (isinstance(value, runtime.Buffer) and len(value.data) == 40): release(vm, value, ty)
 
-        out = io.StringIO()
-        with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary) / "forgetful.crk"
-            source.write_text(LOST)
-            with patch.object(backend_cleanup.DestructionPlans, "_plan", without_lost), \
-                    patch.object(runtime.Interpreter, "release", keep_lost), \
-                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
-                    patch.object(sys, "argv", ["crank", "test", "--backend", "all", *args, str(source)]):
-                status = crank.main()
-        return status, out.getvalue()
+        return self.faulty([patch.object(backend_cleanup.DestructionPlans, "_plan", without_lost),
+                            patch.object(runtime.Interpreter, "release", keep_lost)], *args)
+
+    def eager(self, count_only):
+        """A compiler that releases Lost twice, or only counts its release twice."""
+        import backend
+        import direct_wasm_memory
+        import runtime
+        from frontend import Ty
+        from wasm_binary import OP, call, const, global_get, global_set
+        release = runtime.Interpreter.release
+        emit, destroy = backend.CBackend.emit_destruction, direct_wasm_memory.MemoryEmitter.destroy
+
+        def release_twice(vm, value, ty=None):
+            # Buffer.released makes a second release do nothing, so only the count can fall here.
+            vm.live -= isinstance(value, runtime.Buffer) and not value.released and len(value.data) == 40
+            release(vm, value, ty)
+
+        def emit_twice(emitter, value, plan):
+            if plan.ty.name == "Lost":
+                data = f"({value}).f_data.data"
+                emitter.line(f"if ({data}) --uni_live_allocations;" if count_only else f"uni_release({data});")
+            emit(emitter, value, plan)
+
+        def destroy_twice(emitter, address, ty, *args, **kwargs):
+            code = b""
+            if ty.name == "Lost":
+                allocator = emitter.backend.allocator
+                field = direct_wasm_memory.add_offset(address, emitter.layout(ty).offset("f_data"))
+                data = emitter.data(field, Ty("buffer", Ty("u8")))
+                code = (global_get(allocator.live) + data + const(0, "i32") + OP["i32.ne"] + OP["i64.extend_i32_u"]
+                        + OP["i64.sub"] + global_set(allocator.live)) if count_only else data + call(allocator.release)
+            return code + destroy(emitter, address, ty, *args, **kwargs)
+
+        return self.faulty([patch.object(runtime.Interpreter, "release", release_twice),
+                            patch.object(backend.CBackend, "emit_destruction", emit_twice),
+                            patch.object(direct_wasm_memory.MemoryEmitter, "destroy", destroy_twice)])
 
     def test_four_backends_give_one_verdict(self):
         for limited in (False, True):
@@ -293,6 +332,25 @@ class LeakTests(unittest.TestCase):
                     with self.subTest(backend=backend, test=name, limited=limited):
                         self.assertIn(f": {name} [{backend}]: {reason}\n", out)
                 self.assertRegex(out, rf"lost before an error \[{backend}\]: .*: error: refused\n")
+
+    def test_a_count_below_the_start_fails(self):
+        status, out = self.eager(count_only=True)
+        self.assertEqual(status, 1)
+        self.assertEqual(out.count("3/7 tests passed"), 4, out)
+        for backend in BACKENDS:
+            for name, count in (("lost", "1 allocation"), ("lost in a container", "2 allocations"),
+                                ("lost in an arena", "1 allocation")):
+                with self.subTest(backend=backend, test=name):
+                    self.assertIn(f": {name} [{backend}]: released {count} more than it made\n", out)
+
+    def test_a_second_release_fails_the_test_on_compiled_backends(self):
+        status, out = self.eager(count_only=False)
+        self.assertEqual(status, 1)
+        for backend in BACKENDS[1:]:
+            for name in ("lost", "lost in a container", "lost in an arena"):
+                with self.subTest(backend=backend, test=name):
+                    self.assertIn(f"FAIL [{backend}] {name}\n", out)
+            for name in ("kept", "kept again"): self.assertIn(f"PASS [{backend}] {name}\n", out)
 
     def test_only_a_test_build_has_the_readers(self):
         with tempfile.TemporaryDirectory() as temporary:

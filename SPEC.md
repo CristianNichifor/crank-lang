@@ -1715,6 +1715,9 @@ with fails on every backend: `leaked 2 allocations (96 bytes)`. The bytes are th
 lost heap blocks, each rounded to 16; the interpreter always knows them, a compiled
 backend only under `--memory-limit`. A test that traps, fails a `try` or should have
 trapped is not judged, as its end is already decided and a trap releases nothing.
+No allocation is live before a test, so a count that ends lower means storage was
+released twice, which only a fault can do: `released 1 allocation more than it made`.
+An allocator that notices the second release traps there instead.
 Ownership frees every allocation of safe code, whatever exit it takes, so a leak comes
 from unsafe code that overwrites an owner, such as a raw write into the backing of a
 live `arena_from_slice` region, which the interpreter stops with R035, or from a

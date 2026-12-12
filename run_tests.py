@@ -38,7 +38,8 @@ class Outcome:
     code: str | None = None
     output: str = ""
     errors: str = ""
-    # Allocations the test left live and their heap bytes, None where not known.
+    # Allocations the test left live and their heap bytes, None where not known;
+    # negative when it released more than it made.
     # Only a test that returned is judged: a trap releases nothing.
     leaked: int | None = None
     leaked_bytes: int | None = None
@@ -76,10 +77,12 @@ def failure(case, outcome):
 
 
 def leak(outcome):
-    """What a test that returned left allocated, or None."""
-    if not outcome.leaked or outcome.leaked < 0: return None
-    size = f" ({outcome.leaked_bytes} bytes)" if outcome.leaked_bytes else ""
-    return f"leaked {outcome.leaked} allocation{'s' if outcome.leaked > 1 else ''}{size}"
+    """How a test that returned left the live count other than it found it, or None."""
+    if not outcome.leaked: return None
+    count = f"{abs(outcome.leaked)} allocation{'s' if abs(outcome.leaked) > 1 else ''}"
+    # Nothing is live before a test, so a lower count is storage released twice.
+    if outcome.leaked < 0: return f"released {count} more than it made"
+    return f"leaked {count}" + (f" ({outcome.leaked_bytes} bytes)" if outcome.leaked_bytes else "")
 
 
 def failure_line(case, reason, backend):
@@ -109,7 +112,7 @@ def _native_child(library, symbol, output, errors, leaks):
     # The bytes have a reader only under --memory-limit.
     readers = [getattr(module, name, None) for name in ("crank_live_allocations", "crank_live_bytes")]
     for read in readers:
-        if read is not None: read.restype = ctypes.c_uint64
+        if read is not None: read.restype = ctypes.c_int64  # a count below zero wraps
     before = [read and read() for read in readers]
     test()
     os.write(leaks, json.dumps([read and read() - start for read, start in zip(readers, before)]).encode())
