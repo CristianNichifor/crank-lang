@@ -1,16 +1,23 @@
 """Which outside facilities a function can reach, by name, and through which calls.
 
 The names are those of rule 2 in docs/design/enforced-effects-design.md. Naming a
-function counts as using it, so a plain fn value is charged where it is written
-and a call through it adds nothing. Lowering turns ref fn and own fn calls into
-direct ones, which count here too: nothing marks them as made through a parameter.
+function counts as using it, so a function value is charged where it is written.
+Lowering turns calls through a parameter into direct ones and marks them, so the
+report per library can leave them to the code that supplied the argument.
 """
 from collections import deque
+import re
 
 from crank_lang.frontend.frontend import Node, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
+from crank_lang.semantics.function_effects import _KNOWN_INTRINSICS, _KNOWN_NODES as _EFFECT_NODES
 
 NAMES = ("files", "input", "output", "args", "env", "clock", "extern", "unsafe")
+# A builtin or syntax this module has no entry for. No list can allow it.
+UNKNOWN = "unknown"
+# The library of a source file whose owner is not certain. No table can name it, so nothing is allowed to it.
+UNOWNED = "(no library)"
+_KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
 # Every intrinsic that reaches the host has exactly one name here.
 HOST_FUNCTIONS = {
     "host_file_open": "files", "host_file_read": "files", "host_file_write": "files", "host_file_close": "files",
@@ -22,35 +29,112 @@ HOST_FUNCTIONS = {
 }
 
 
-def _direct(function, ir, drops):
-    """(name -> the first host function used here, the functions named here in source order)."""
-    uses, named = {}, {}
-    pending = list(reversed(function.children))
-    while pending:
-        node = pending.pop()
-        if not isinstance(node, Node): continue
-        target = None
-        if node.kind == "unsafe": uses.setdefault("unsafe", "unsafe")
-        elif node.kind == "function_ref": target = node.value
-        elif node.kind == "call" and not node.attrs.get("indirect"): target = ir.call_parts(node)[0]
-        if target in ir.functions: named[target] = None
-        elif target in ir.foreign_functions: uses.setdefault("extern", target)
-        elif target in HOST_FUNCTIONS: uses.setdefault(HOST_FUNCTIONS[target], target)
-        nested = [*expression_children(node)]
-        for key in ("body", "else", "arms"): nested.extend(node.attrs.get(key, ()))
-        pending.extend(reversed(nested))
-    named.update(dict.fromkeys(drops.of_function(function)))
-    return uses, named
+# How a call was chosen. Unmarked edges were chosen by the function itself, so an
+# edge that no pass marks is charged: a missing mark can only refuse too much.
+_CLOSURE, _TYPE, _VALUE = "closure", "type", "value"
+
+
+class _Edge:
+    """One way a function names another one."""
+    __slots__ = ("target", "node", "supplied", "forwards_closures", "forwards_types")
+
+    def __init__(self, target, node, supplied=None, attrs=None):
+        self.target, self.node, self.supplied = target, node, supplied
+        self.forwards_closures = bool(attrs and attrs.get("forwards_closures"))
+        self.forwards_types = bool(attrs and attrs.get("forwards_types"))
+
+
+class HostUses:
+    """The host functions each function of one lowered program uses directly, and the functions it names."""
+    def __init__(self, ir):
+        self.ir = ir
+        self.drops = DropCalls(ir)
+        self.known = {}
+
+    def direct(self, name):
+        """({use: (host function, node)}, [edges]) of one function, in source order."""
+        if name not in self.known: self.known[name] = self._scan(self.ir.functions[name])
+        return self.known[name]
+
+    def _scan(self, function):
+        ir, uses, edges = self.ir, {}, []
+        pending = list(reversed(function.children))
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, Node): continue
+            target = None
+            if node.kind not in _KNOWN_NODES: uses.setdefault(UNKNOWN, (node.kind, node))
+            if node.kind == "unsafe": uses.setdefault("unsafe", ("unsafe", node))
+            elif node.kind == "function_ref": target = node.value
+            elif node.kind == "c_function": target = node.attrs["callee"]
+            elif node.kind == "call" and not node.attrs.get("indirect"): target = ir.call_parts(node)[0]
+            if target in ir.functions:
+                attrs = node.attrs
+                edges.append(_Edge(target, node, attrs.get("supplied"), attrs))
+                if "names_function" in attrs:
+                    if attrs["names_function"] in ir.functions: edges.append(_Edge(attrs["names_function"], node))
+                    else: uses.setdefault(UNKNOWN, (attrs["names_function"], node))
+            elif target in ir.foreign_functions: uses.setdefault("extern", (target, node))
+            elif target in HOST_FUNCTIONS: uses.setdefault(HOST_FUNCTIONS[target], (target, node))
+            elif target is not None and target not in _KNOWN_INTRINSICS: uses.setdefault(UNKNOWN, (target, node))
+            nested = [*expression_children(node)]
+            for key in ("body", "else", "arms"): nested.extend(node.attrs.get(key, ()))
+            pending.extend(reversed(nested))
+        supplied = self.drops.supplied_to(function)
+        edges += [_Edge(name, node, _TYPE if name in supplied else None)
+                  for name, node in self.drops.of_function(function).items()]
+        return uses, edges
+
+    def reachable(self, roots):
+        """Every function the roots can run, whoever chose it."""
+        pending = [name for name in dict.fromkeys(roots) if name in self.ir.functions]
+        seen = set(pending)
+        while pending:
+            for edge in self.direct(pending.pop())[1]:
+                if edge.target not in seen: seen.add(edge.target); pending.append(edge.target)
+        return seen
+
+    def charged(self, starts):
+        """use -> (chain, node in the first function): what the code of starts answers for.
+
+        A call that the function's own caller chose (through a ref fn, own fn or type
+        parameter) is not followed from a start, because the code that supplied the
+        choice has an unmarked edge of its own. A state is therefore a function plus
+        whether its closure and its type choices were made on the way here."""
+        found, parents = {}, {}
+        pending = deque()
+        for name in starts:
+            state = (name, False, False)
+            if state not in parents: parents[state] = None; pending.append(state)
+        while pending:
+            state = pending.popleft()
+            name, closures, types = state
+            uses, edges = self.direct(name)
+            for use, (host, node) in uses.items():
+                if use in found: continue
+                chain, first, at = [name], node, state
+                while parents[at] is not None:
+                    at, first = parents[at]
+                    chain.append(at[0])
+                found[use] = ([*reversed(chain), host], first)
+            for edge in edges:
+                if edge.supplied == _VALUE or edge.supplied == _CLOSURE and not closures or edge.supplied == _TYPE and not types:
+                    continue
+                following = (edge.target, closures or not edge.forwards_closures, types or not edge.forwards_types)
+                if following not in parents:
+                    parents[following] = (state, edge.node)
+                    pending.append(following)
+        return {use: found[use] for use in (*NAMES, UNKNOWN) if use in found}
 
 
 def compute_host_uses(ir):
     """Function -> name -> a shortest call chain from that function to the host function."""
-    drops = DropCalls(ir)
-    direct, callers = {}, {name: [] for name in ir.functions}
-    for name in sorted(ir.functions):
-        direct[name], named = _direct(ir.functions[name], ir, drops)
-        for target in named: callers[target].append(name)
-    result = {name: {} for name in sorted(ir.functions)}
+    graph = HostUses(ir)
+    callers = {name: [] for name in ir.functions}
+    direct = {name: graph.direct(name)[0] for name in sorted(ir.functions)}
+    for name in direct:
+        for target in dict.fromkeys(edge.target for edge in graph.direct(name)[1]): callers[target].append(name)
+    result = {name: {} for name in direct}
     for use in NAMES:
         # Breadth first from the functions that use the host directly, so each chain is a shortest one.
         following = {name: None for name in direct if use in direct[name]}
@@ -62,5 +146,60 @@ def compute_host_uses(ir):
         for name in following:
             chain = [name]
             while following[chain[-1]] is not None: chain.append(following[chain[-1]])
-            result[name][use] = [*chain, direct[chain[-1]][use]]
+            result[name][use] = [*chain, direct[chain[-1]][use][0]]
     return result
+
+
+def library_roots(ir):
+    """(entry points that count for the project, the same plus the tests, which count for every library).
+
+    C may call a callback by its symbol, so each one is an entry point."""
+    entries = [name for name in ("main", *sorted(ir.exports.values())) if name in ir.functions]
+    entries += sorted(name for name, fn in ir.foreign_functions.items() if fn.attrs.get("callback") and name in ir.functions)
+    return entries, [*entries, *(name for name in ir.functions if name.startswith("__test_"))]
+
+
+class Libraries:
+    """Which library owns a source file (frontend/modules.module_owners)."""
+    def __init__(self, owners, bundled):
+        self.owners, self.bundled = owners, {str(folder) for folder in bundled}
+
+    def owner(self, file):
+        """The library name; None for base: and core:, whose uses count for the code that calls them;
+        UNOWNED, which no table can allow anything, for a file that no import explains."""
+        return self.owners.get(file) or (None if file and file.rpartition("/")[0] in self.bundled else UNOWNED)
+
+
+def readable(name):
+    """A lowered function name as the source spells it: no module, instance or closure number."""
+    name = re.sub(r"__(?:ct_\d+_*|closure\d+|for_mut_\d+_*)$", "", re.sub(r"(^|__)m\d+__", r"\1", name))
+    if name.startswith(("closure_body_", "closure_entry_")) or re.match(r"closure\d+__", name): return "closure"
+    method = re.fullmatch(r"([\w.]+?)__([\w.]+)__(\w+)", name)
+    return f"{method[1]}.{method[3]} of {method[2]}" if method and not name.startswith("__") else name
+
+
+def display_chain(ir, libraries, chain):
+    """The chain of a report, each function with the library that owns it; compiler helpers are left out."""
+    shown = []
+    for name in chain[:-1]:
+        if name.startswith(("__task_", "__time_", "closure_call_", "closure_make_", "closure_entry_")): continue
+        library = libraries.owner(getattr(ir.functions[name].token, "file", "") or "")
+        text = readable(name)
+        shown.append(text if library in {None, "project"} else f"{library}.{text}")
+    return [*shown, chain[-1]]
+
+
+def compute_library_uses(ir, libraries):
+    """library -> use -> (chain, node): what the reachable code of each library answers for."""
+    graph = HostUses(ir)
+    entries, tested = library_roots(ir)
+    project, every = graph.reachable(entries), graph.reachable(tested)
+    starts = {}
+    for name, function in ir.functions.items():
+        file = getattr(function.token, "file", "") or ""
+        library = libraries.owner(file)
+        # A helper the compiler wrote answers only for what it does itself: its callers are charged for the rest.
+        if function.attrs.get("compiler_helper") or not file and not graph.direct(name)[0]: continue
+        if library is not None and name in (project if library == "project" else every):
+            starts.setdefault(library, []).append(name)
+    return {library: graph.charged(starts[library]) for library in sorted(starts)}

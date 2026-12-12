@@ -29,6 +29,7 @@ class DropCalls:
     def __init__(self, ir):
         self.ir = ir
         self.known = {}
+        self.chosen = {}
         self.plans = None
         # A program without a Drop impl pays this one pass over its records.
         if any(isinstance(record.attrs.get("drop"), str) for record in ir.records.values()):
@@ -44,27 +45,39 @@ class DropCalls:
         if self.plans is None: return {}
         if function.value not in self.known:
             found = self.known[function.value] = {}
-            for node, ty in self._destroyed(function):
-                for name in self.of_type(ty): found.setdefault(name, node)
+            supplied, chosen = set(), set()
+            for node, ty, typed in self._destroyed(function):
+                for name in self.of_type(ty):
+                    found.setdefault(name, node)
+                    if typed.attrs.get("supplied_type"): supplied.add(name)
+                    elif node.kind != "drop": chosen.add(name)  # a drop node repeats the type of its binding
+            self.chosen[function.value] = supplied - chosen
         return self.known[function.value]
 
+    def supplied_to(self, function):
+        """The names of of_function whose type came only from a type argument of the caller."""
+        self.of_function(function)
+        return self.chosen.get(function.value, frozenset())
+
     def _destroyed(self, function):
+        """(node, type it may destroy, node the type was read from)."""
         for parameter in function.attrs.get("params", ()):
             if not parameter.attrs.get("readonly") and not parameter.attrs.get("mutable"):
-                yield parameter, parameter.attrs.get("type")
+                yield parameter, parameter.attrs.get("type"), parameter
         for node in _nodes(function):
             kind = node.kind
-            if kind == "bind" and not node.attrs.get("borrow_alias"): yield node, node.attrs.get("resolved")
+            if kind == "bind" and not node.attrs.get("borrow_alias"): yield node, node.attrs.get("resolved"), node
             elif kind == "destructure":
-                for binding in node.attrs.get("bindings", ()): yield node, binding.attrs.get("resolved")
-            elif kind == "drop": yield node, node.attrs.get("type")
-            elif kind == "assign": yield node, node.children[0].attrs.get("resolved")
+                for binding in node.attrs.get("bindings", ()): yield node, binding.attrs.get("resolved"), binding
+            elif kind == "drop": yield node, node.attrs.get("type"), node
+            elif kind == "assign": yield node, node.children[0].attrs.get("resolved"), node.children[0]
             elif kind in _VALUE_NODES and not (kind == "prefix" and node.value in {"ref", "mut"}):
-                yield node, node.attrs.get("resolved")
+                yield node, node.attrs.get("resolved"), node
             if kind == "call" and self.ir.call_parts(node)[0] not in self.ir.functions:
                 # slab_clear(mut slab) ends the elements of a slab that its caller still owns.
                 for argument in node.children[1:]:
-                    if argument.kind == "prefix" and argument.value == "mut": yield node, argument.children[0].attrs.get("resolved")
+                    if argument.kind == "prefix" and argument.value == "mut":
+                        yield node, argument.children[0].attrs.get("resolved"), argument.children[0]
 
 
 def keep_drop_effects_on_caller(ir):

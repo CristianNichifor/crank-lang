@@ -211,7 +211,7 @@ class ArenaProvenance:
             node = pop()
             attrs = node.attrs
             if node.kind == 'call':
-                if node.children[0].value in summaries: found.add(node.children[0].value)
+                if 'indirect' not in attrs and node.children[0].value in summaries: found.add(node.children[0].value)
                 extend(expression_children(node))
             else:
                 extend(node.children)

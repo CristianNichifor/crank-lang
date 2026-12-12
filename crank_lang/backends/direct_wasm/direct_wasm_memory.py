@@ -261,7 +261,8 @@ def call_cycle_functions(ir):
                 if id(item) in seen:
                     continue
                 seen.add(id(item))
-                if item.kind == "call" and item.children and item.children[0].value in ir.functions:
+                if (item.kind == "call" and "indirect" not in item.attrs and item.children
+                        and item.children[0].value in ir.functions):
                     targets.add(item.children[0].value)
                 pending.extend(item.children)
                 pending.extend(item.attrs.values())

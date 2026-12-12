@@ -38,10 +38,24 @@ host function. The names are `files`, `input`, `output`, `args`, `env`,
 
 A function counts where it is called or named as a value, and a `Drop` body
 where a value may be destroyed. A call through a plain `fn` value adds nothing,
-because the code that named the function already counts. A call through an
-`own fn` or `ref fn` value still counts as a call of the closures it may run.
-Functions are listed by their lowered names, and nothing is grouped by library
-yet.
+because the code that named the function already counts. In this list a call
+through an `own fn` or `ref fn` value also counts as a call of the closures it
+may run. Functions are listed by their lowered names.
+
+`libraries` groups the uses by the library that owns the source: one entry per
+collection of `crank.toml`, and `project` for the rest. The import decides the
+owner (SPEC.md, "Permissions per library"); `(no library)` marks an unclear one. `base:` and
+`core:` have no entry, because what they do counts for the code that calls them.
+Only code reachable from `main`, an export, a C callback or a test is grouped,
+and tests do not count for `project`. A call made through a parameter counts
+for the code that supplied the closure, the function or the type argument, not
+for the library that makes the call. Where the compiler cannot tell, it counts
+for both. An entry `unknown` names a builtin that has no name yet.
+
+With a `[permissions]` table in `crank.toml`, `refused` names for each library the
+uses that its list does not allow, each with the help line of E410. The report is
+printed and the exit status is 0 in that case too; `crank check` is the command
+that fails.
 
 ## Command
 

@@ -1691,7 +1691,8 @@ once they take an allocator parameter. Both import forms may appear in one file 
 Malformed imports are E290, unknown collections E291, non-base modules E292,
 namespace conflicts and shadowing E293, and a namespace used as a value or an
 unbound namespace E294. Further roots are named with `--collection name=dir` or
-the `[collections]` table of `crank.toml`; an invalid table is E296. Enum
+the `[collections]` table of `crank.toml`; an invalid table is E296 (the
+`[permissions]` table beside it is in "Permissions per library"). Enum
 variants, match arms, record literals and type operands are qualified the same
 way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
 `pub(package)` are accepted as synonyms of `export` and `export(core)`;
@@ -1867,6 +1868,81 @@ Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
 `tests/fixtures/test-try-failures.crk`, `tests/fixtures/test-leaks.crk`, `tests/pass/test-try.crk`,
 `tests/pass/test-leaks.crk`, `tests/reject/test-try-*.crk`,
 `tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`, `tests/test_imported_tests.py`.
+
+## Permissions per library
+
+The nearest `crank.toml` at or above the entry file may limit what each library
+of a program touches:
+
+```toml
+[permissions]
+project = ["files", "output", "extern", "unsafe"]
+codec = []
+```
+
+| Name | Covers |
+| --- | --- |
+| `files` | `core:fs`, `core:dir` |
+| `input` | standard input |
+| `output` | standard output and error, `print` included |
+| `args`, `env` | `os.args`, `os.env` |
+| `clock` | reading the clock, also by `time.cancel_after` |
+| `extern` | any call into C and any native allocator |
+| `unsafe` | any `unsafe` block |
+
+- A library is a name of `[collections]`. The import decides what it owns:
+  `"codec:bits"` belongs to `codec`, also through a symbolic link, and a module
+  found beside its importer belongs to the library of the importer. `project` owns
+  the entry file and what it imports that way or with `project:`. `base:` and
+  `core:` take no line: what they do counts for the code that calls them.
+- A module without a certain owner is E414: one that two libraries import as
+  theirs, or a file below the directory of one library that is imported as part of
+  another or of `project`.
+- **With the table, every library is limited, `project` included.** A missing line
+  is an empty list. Without the table nothing is limited.
+- A library uses everything its reachable code can reach through the functions it
+  names: a call, a spawned task, a function value, a C callback or a closure it
+  writes, and the `Drop` body of a value it may destroy. More than its list allows
+  is **E410**, with the call chain.
+- A call that a library makes through a parameter (a `ref fn`, `fn` or `own fn`
+  value, or a trait method or `Drop` body of a type parameter) counts for the code
+  that supplied the closure, the function or the type, not for the library.
+- Reachable means from `main`, an export, a C callback or a test. A branch that
+  never runs counts. Code that only tests reach does not count for `project`, and
+  `crank test` does not limit `project` at all; libraries stay limited.
+- A bad table is **E414**: an unknown permission or library, a line for `base` or
+  `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse. So is a
+  table other than `[collections]` and `[permissions]`, because a misspelled
+  `[permission]` would limit nothing. `process`, `network` and `random` do not
+  exist yet, so they are unknown permissions.
+- The check runs once, on the lowered program: the four backends report the same
+  error, and an accepted program has the same output bytes as without the table.
+  An edited table is a new input of the incremental sessions and of the language
+  server.
+- `crank fix permissions ENTRY...` writes the table that the programs need today
+  into their `crank.toml`, next to the entry file when there is none, with a line
+  for every library. It never changes an existing table and takes `--check` and
+  `--diff`.
+
+**The check fails closed.** What it cannot follow is refused, never allowed: a
+builtin or a syntax form it has no entry for is E410 under every list. Where it
+cannot tell whether a library or its caller made a choice, both answer for it, so
+it may refuse a library that only forwards: a generic library function that passes
+`Box(T)`, or `T` beside another type, to a second generic function answers for what
+the methods of `T` do, and so does a generic function with a `ref fn` parameter
+that passes `T` on.
+
+**What it cannot promise.**
+
+- `extern`: C can do anything, even at load time without a call. The list says
+  that C is used, never what it does.
+- `unsafe`: a wrong pointer can break any rule, this one included. The strong
+  promise holds only when no list contains `extern` or `unsafe`.
+- Hard links: two names of one file are two modules, each with the owner that its
+  import gives it.
+- Which file: `files` is yes or no. The token a library receives limits where.
+- Resources and secrets: a library with `[]` can still loop forever, trap, use
+  memory or return a secret. A bug in the compiler or in `core:` stays a bug.
 
 ## Experimental direct-Wasm stages 1–5
 
