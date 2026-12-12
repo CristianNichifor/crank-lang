@@ -12,8 +12,9 @@ A policy declares one non-generic hash function returning u64 and one equality
 function returning bool. Their operands must all use the same mode: by value for
 copyable K, or `ref K` for read-only borrowing. K must be a concrete storable
 type. Owning K requires `ref` operands; copyable policies written by value remain
-supported. Values may own storage; `get` and `set` require copyable values, while
-`add`, `take`, `update` and `remove` support owning values.
+supported. Values may own storage; `get` requires copyable values, while `add`, `set`,
+`take`, `update` and `remove` support owning values. `set` drops an overwritten
+value once.
 
 For Text keys, the module provides read-only policy adapters:
 

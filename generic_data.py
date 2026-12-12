@@ -289,6 +289,11 @@ class GenericData:
                                                      **_atomic_mark(declaration)})
         return instance
 
+    def is_application_of(self, ty, template):
+        """True if ty applies the generic declaration named template, concretely or symbolically."""
+        return (bool(ty.args) and ty.name == template
+                or any(name == template and instance == ty for (name, _), instance in self.instances.items()))
+
     def rewrite(self, node, symbolic=frozenset()):
         if node.kind == "fn":
             symbolic = {p.value for p in node.attrs["params"]
@@ -306,9 +311,10 @@ class GenericData:
                 if ty.args:
                     node.attrs["instance_type"] = ty
         if node.kind == "arm":
+            # A bare generic name stays as written: checking reads its arguments from the scrutinee.
             instance = node.attrs.pop("enum_type", None)
-            if instance is not None or node.attrs["enum"] in self.templates:
-                ty = self.resolve(instance or Ty(node.attrs["enum"]), node, {}, symbolic)
+            if instance is not None:
+                ty = self.resolve(instance, node, {}, symbolic)
                 node.attrs["enum"] = ty.name
                 if ty.args:
                     node.attrs["enum_type"] = ty
