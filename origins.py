@@ -278,6 +278,8 @@ class Origins:
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
+            if kind == "member" and self.stored_inside(node):
+                roots = roots | {self.place_identity(node)} - {None}
             return roots
         if kind == "prefix":
             roots = self.expression(node.children[0], borrowed, exclusive)
@@ -288,7 +290,8 @@ class Origins:
                     if identity in self.redirects:
                         held.update(self.redirects[identity][0])
                 self.check_write(roots, held, exclusive, node.children[0])
-                return {TEMPORARY}
+                # The views of a moved record still borrow what they borrowed.
+                return roots if self.view_record(node.children[0].attrs["resolved"]) else {TEMPORARY}
             if node.value == "ref": return roots
             if node.value == "try":
                 self.check_defers(0)
@@ -334,6 +337,13 @@ class Origins:
         if kind == "record":
             return {TEMPORARY}
         return set()
+
+    def stored_inside(self, node):
+        # An owned or inline field of a view-carrying record lives in the record,
+        # not in the storage its views borrow.
+        base, ty = node.children[0].attrs.get("resolved"), node.attrs.get("resolved")
+        return (base is not None and ty is not None and self.view_record(base)
+                and (ty.name in {"array", "buffer"} or ty.name in self.ir.records or owns(ty, self.ir.records)))
 
     def call(self, node, borrowed, exclusive):
         name, arguments = self.ir.call_parts(node)
@@ -457,6 +467,15 @@ class Origins:
         # arguments of any helper forwarding a slice.
         self.iteration_places[identity] = {iterator for iterator, backing in self.iterations.items()
                                           if roots & backing}
+
+    def bind_field(self, binding, roots):
+        # A view taken out of a record by a pattern borrows what the record did.
+        identity = binding.attrs["binding"]
+        if self.info[identity]["type"].name != "slice": return
+        if not str(binding.value).startswith("_@"): self.validate_view(roots, binding)
+        self.views[identity] = roots
+        self.info[identity]["origins"] = set(roots)
+        self.iteration_places[identity] = {iterator for iterator, backing in self.iterations.items() if roots & backing}
 
     def bind_mutable_alias(self, node):
         place = node.children[0]
@@ -590,8 +609,9 @@ class Origins:
                     self.info[node.attrs["binding"]]["origins"] = set(roots)
                 self.active.add(node.attrs["binding"])
             elif node.kind == "destructure":
-                self.expression(node.children[0])
+                roots = self.expression(node.children[0])
                 for binding in node.attrs["bindings"]:
+                    self.bind_field(binding, roots)
                     self.active.add(binding.attrs["binding"])
             elif node.kind == "assign":
                 left, right = node.children

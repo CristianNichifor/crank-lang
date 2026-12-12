@@ -1,0 +1,9 @@
+// expect: E171
+type Entry { service: []u8, code: [2]u8 }
+
+fn bad(line: []u8) -> []u8 {
+    let found = Entry { service: line, code: [2]u8 { 7, 8 } }
+    return found.code[0..]
+}
+
+fn main() {}

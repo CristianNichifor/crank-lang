@@ -17,7 +17,10 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds',
             'stored-view-return-mut-pinned', 'stored-view-return-mut-alias', 'stored-view-return-mut-local',
             'stored-view-generic-owning', 'stored-view-generic-nested', 'stored-view-generic-local-write',
-            'stored-view-generic-field-assign', 'stored-view-generic-enum')
+            'stored-view-generic-field-assign', 'stored-view-generic-enum',
+            'stored-view-destructure-write', 'stored-view-destructure-temporary',
+            'stored-view-owned-field-return', 'stored-view-inline-field-return',
+            'stored-view-moved-write')
 
 # Every way a view inside E![]T or E!Record could outlive its storage (slice 4).
 RESULT_FIXTURES = tuple(sorted(path.stem for path in REJECTS.glob('view-result-*.crk')))

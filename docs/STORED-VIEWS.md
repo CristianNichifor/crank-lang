@@ -56,6 +56,10 @@ pinned by `origins.py` (slice 2, below).
   scope), its origins are pinned: writing or `mut`-passing them other than
   through the record itself is E715. Two live records over one root cannot
   both write it, and a read-only record sees no writes behind it.
+- **Taking a record apart.** A view field bound by a destructuring `let` keeps
+  the record's origins, and so does a moved record. An owned or inline field
+  (`Buffer(T)`, `[N]T`, a record) lives in the record: a view of it has the
+  record as an origin too, so it is not returned with the borrowed views.
 - **Outliving.** A record is a local declared after its sources, so it cannot
   outlive them; rebinding it to other storage is already E245.
 - **Returning.** `fn skip(text: []u8, n: usize) -> Cursor` may return a
