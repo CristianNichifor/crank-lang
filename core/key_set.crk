@@ -2,28 +2,30 @@ module core.key_set
 
 import "core:key_map"
 
+// Every function fails with key_map.Error.
+
 export type Set(comptime K: Type, comptime P: Type) {
     private members: key_map.Map(K, bool, P)
 }
 
-fn duplicate() -> !void { return fail("duplicate key") }
+fn duplicate() -> key_map.Error!void { return fail(key_map.Error.DuplicateKey) }
 
-export fn create(comptime K: Type, comptime P: Type, buckets: usize) -> !Set(K, P) {
+export fn create(comptime K: Type, comptime P: Type, buckets: usize) -> key_map.Error!Set(K, P) {
     return Set(K, P) { members: try key_map.new(K, bool, P, buckets) }
 }
 
-export fn create_in(comptime K: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> !Set(K, P) {
+export fn create_in(comptime K: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> key_map.Error!Set(K, P) {
     return Set(K, P) { members: try key_map.new_in(K, bool, P, mut a, buckets) }
 }
 
-export fn insert(comptime K: Type, comptime P: Type, set: mut Set(K, P), key: K) -> !bool {
+export fn insert(comptime K: Type, comptime P: Type, set: mut Set(K, P), key: K) -> key_map.Error!bool {
     let added = key_map.add(K, bool, P, mut set.members, move key, true)
     if added == duplicate() { return false }
     try added
     return true
 }
 
-export fn insert_in(comptime K: Type, comptime P: Type, a: mut Allocator, set: mut Set(K, P), key: K) -> !bool {
+export fn insert_in(comptime K: Type, comptime P: Type, a: mut Allocator, set: mut Set(K, P), key: K) -> key_map.Error!bool {
     let added = key_map.add_in(K, bool, P, mut a, mut set.members, move key, true)
     if added == duplicate() { return false }
     try added
@@ -42,6 +44,6 @@ export fn size(comptime K: Type, comptime P: Type, set: mut Set(K, P)) -> usize 
     return key_map.len(K, bool, P, mut set.members)
 }
 
-export fn get_ref(comptime K: Type, comptime P: Type, set: ref Set(K, P), key: ref K) -> !ref K {
+export fn get_ref(comptime K: Type, comptime P: Type, set: ref Set(K, P), key: ref K) -> key_map.Error!ref K {
     return key_map.get_key_ref(K, bool, P, set.members, key)
 }

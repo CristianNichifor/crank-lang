@@ -1111,9 +1111,10 @@ create (`Path.wrap` elsewhere is E401). A Path is one or more names joined by
 always relative and cannot name anything above its starting directory. `parse`
 accepts one spelling and never rewrites it:
 
-- an absolute path or a `..` segment fails with `path escapes directory`;
+- an absolute path or a `..` segment fails with `path.Error.PathEscapes`, `path escapes directory`;
 - an empty path, an empty segment (`a//b`, `a/`), `.`, a byte below 0x20
-  (NUL included), `\`, `:` and invalid UTF-8 fail with `invalid path segment`.
+  (NUL included), `\`, `:` and invalid UTF-8 fail with
+  `path.Error.InvalidSegment`, `invalid path segment`.
 
 `path.join(space, base, rest)` appends one Path to another, `path.as_bytes`
 borrows the joined bytes and `path.segments` iterates the names. The module is
@@ -1353,7 +1354,6 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 | `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `allocator_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
 | `BufferFull` | `buffer full` | `buffer_push` |
 
-These builtins still return `!T` with those strings, so a `!T` function and
 A builtin that fails in a way of its own has an enum of its own:
 
 | Enum | Variants and messages | Fails with it |
@@ -1363,6 +1363,7 @@ A builtin that fails in a way of its own has an enum of its own:
 | `mem.ArenaError` | `mem.Error`, `InvalidArenaSize` `invalid arena size` | `arena`, `arena_from_slice`, `arena_from_address` |
 | `host.Error` of `core:host` | `mem.Error`, `HostQueryFailed` `host query failed`, `VariableNotSet` `environment variable not set` | `os.args`, `os.env` |
 
+These builtins still return `!T` with those strings, so a `!T` function and
 `catch |e|` see what they did before. A `try` written directly on such a call in
 a function whose enum is the builtin's, or includes it, returns the variant
 instead: the code is a constant on the failure path, or chosen by the message
@@ -1378,16 +1379,20 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:arena_bytebuf`, `format.drain_to_bytebuf` |
-| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes` |
+| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:arena_bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
+| `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
+| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text`, `core:arena_text` |
-| `map.Error` | `mem.Error`, `utf8.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:map`, `core:set` |
+| `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
+| `map.Error` | `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
+| `pool.Error` | `mem.Error`, `PoolFull`, `InvalidHandle` | the rest of `core:pool` |
+| `path.Error` | `mem.Error`, `PathEscapes`, `InvalidSegment` | `path.parse` |
+| `text_intern.Error` | `mem.Error`, `utf8.Error`, `InternerTooLarge`, `UnknownSymbol` | `core:text_intern` |
 | `format.Error` | `NoRoom`, `InvalidScalar`, `FillNotAscii` | `core:format`; the first two are `format_digits.Error` |
 
 Their messages are the strings these modules failed with before, and no name is
 used by two enums, so one error enum may include all of them together with
-`fs.Error`, `io.Error` and `parse.Error`. `owned_list.pop` still fails with a
-string, `buffer empty`. Fixtures: `tests/pass/*-errors.crk`.
+`fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
 Migration bridge: `try x` of an `E!U` in a `!T` function means
 `x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
