@@ -34,8 +34,9 @@ def _significant_lines(tokens):
 
 
 def _operator_roles(root):
-    """Return the start offsets of binary and of symbolic prefix operator tokens in the syntax tree."""
-    binary, prefix = set(), set()
+    """Return the start offsets of binary operator tokens, of symbolic prefix operator tokens and of
+    the fn of each closure literal in the syntax tree."""
+    binary, prefix, closures = set(), set(), set()
     stack = [root]
     while stack:
         v = stack.pop()
@@ -44,12 +45,13 @@ def _operator_roles(root):
             # literal token, not an operator token; those are not spaced.
             if v.kind == "binary" and v.token.text == v.value: binary.add(v.token.start)
             elif v.kind == "prefix" and v.token.text in {"-", "!"}: prefix.add(v.token.start)
+            elif v.kind == "closure": closures.add(v.token.start)
             stack.extend(v.children)
             stack.extend(v.attrs.values())
             stack.append(v.value)
         elif isinstance(v, (list, tuple)): stack.extend(v)
         elif isinstance(v, dict): stack.extend(v.values())
-    return binary, prefix
+    return binary, prefix, closures
 
 
 def _range_marks(tokens):
@@ -73,7 +75,8 @@ def _catch_bars(tokens):
     return opening, closing
 
 
-def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset(), ranges=frozenset(), bars=(frozenset(), frozenset())):
+def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset(), ranges=frozenset(), bars=(frozenset(), frozenset()),
+         closures=frozenset()):
     """The text between two tokens on one line."""
     a, b = prev.text, cur.text
     if cur.kind == "comment": return " "
@@ -86,6 +89,8 @@ def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset(), ranges=fr
     # A space after unary - or ! goes; before another operator it stays so
     # that the two never lex as one token (- > is not ->).
     if prev.start in prefix and cur.kind != "op": return ""
+    # fn (a, b) { ... } is a literal; fn(i32) is a type.
+    if prev.start in closures and b == "(": return " "
     if a in SPACED or b in SPACED: return " "
     if a in {",", ":"}: return "" if b in CLOSERS else " "
     if a == "." and b == "{": return ""
@@ -104,7 +109,7 @@ def format_source(source):
     except Fault: return None
     try:
         tree = parser.program()
-        binary, prefix = _operator_roles(tree)
+        binary, prefix, closures = _operator_roles(tree)
     except RecursionError: return None
     if parser.diagnostics: return None
     ranges, bars = _range_marks(tokens), _catch_bars(tokens)
@@ -120,7 +125,7 @@ def format_source(source):
         parts = [INDENT * max(depth - leading, 0)]
         prev = None
         for t, had_space in line:
-            if prev is not None: parts.append(_gap(prev, t, had_space, binary, prefix, ranges, bars))
+            if prev is not None: parts.append(_gap(prev, t, had_space, binary, prefix, ranges, bars, closures))
             parts.append(t.text)
             if t.text in OPENERS: depth += 1
             elif t.text in CLOSERS: depth = max(depth - 1, 0)

@@ -45,6 +45,11 @@ class FormatterTests(unittest.TestCase):
         src = "\n\nfn main() {\n  if true {\n  print(1)\n      }\n\n\n  print(2)\n}\n\n"
         self.assertEqual(format_source(src), "fn main() {\n    if true {\n        print(1)\n    }\n\n    print(2)\n}\n")
 
+    def test_closure_literal_without_captures_is_spaced(self):
+        source = "fn f(g: ref fn(i32)) { g(1) }\nfn main() { f(fn(a){ print(a) }) f(fn  [](a) { print(a) }) }\n"
+        self.assertEqual(format_source(source),
+                         "fn f(g: ref fn(i32)) { g(1) }\nfn main() { f(fn (a) { print(a) }) f(fn [](a) { print(a) }) }\n")
+
     def test_operator_spacing_follows_the_syntax_tree(self):
         src = "fn f(a: i32, b: i32) -> i32 {\n    let c = a-  -b*2\n    let d = - c\n    if !(d<0)and a>=b { return -(a%b) }\n    return c<<1\n}\n"
         self.assertEqual(format_source(src), "fn f(a: i32, b: i32) -> i32 {\n    let c = a - -b * 2\n    let d = -c\n"
