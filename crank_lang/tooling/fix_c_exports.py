@@ -1,8 +1,8 @@
 """crank fix c-exports: export fn NAME in an entry file -> export extern "C" fn NAME.
 
 The emitted code changes on purpose: C callers use NAME where they used
-uni_NAME, and a Wasm module no longer exports it. So the rule is its own
-command and takes entry files, not directories.
+uni_NAME, and so do Wasm hosts. So the rule is its own command and takes entry
+files, not directories.
 """
 import difflib
 from pathlib import Path
@@ -55,5 +55,5 @@ def fix_c_exports(paths, *, check=False, diff=False, out=print):
         if check or diff: out(f"to rewrite: {path} ({', '.join(done)})")
         else:
             entry.write_text(new)
-            out(f"rewritten: {path} ({', '.join(done)}); C callers drop the uni_ prefix, and Wasm hosts lose these exports")
+            out(f"rewritten: {path} ({', '.join(done)}); C and Wasm callers drop the uni_ prefix")
     return 2 if failed else 1 if check and pending else 0

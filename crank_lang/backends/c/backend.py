@@ -2403,22 +2403,26 @@ class CBackend(NativeBoundsFacts):
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
 
     def c_export_wrappers(self):
-        """The C entry points of export extern "C" fn. A Wasm module keeps only the ordinary functions."""
-        from crank_lang.frontend.c_interop import c_export_wrapper
+        """The entry points of export extern "C" fn: C symbols natively, exports of the same name in a Wasm module."""
+        from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_export_wrapper, wasm_export_uses_memory,
+                                                   wasm_export_wrapper)
         guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
                  "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
-        wrappers = []
-        for name in self.c_exports:
-            fn = self.ir.functions[name]
+        functions = [self.ir.functions[name] for name in self.c_exports]
+        native, wasm = [], []
+        for fn in functions:
             lent = next((p for p in fn.attrs["params"] if p.attrs["type"].name == "slice"), None)
             if self.no_trap and lent is not None:
                 raise Fault("E720", f"C export {fn.attrs['c_export']} traps when C passes a null {lent.value} with a length", lent.token,
                             "A --no-trap build cannot export a slice parameter.")
             self.trap_site = fn
-            wrappers.append(c_export_wrapper(fn, self.function_symbols[name], self.ctype, guard,
-                                             lambda message: self.trap("R012", message)))
+            def trap(message): return self.trap("R012", message)
+            native.append(c_export_wrapper(fn, self.function_symbols[fn.value], self.ctype, guard, trap))
+            # Pointers, and so C imports, are native-only.
+            if not self.foreign_functions: wasm.append(wasm_export_wrapper(fn, self.function_symbols[fn.value], self.ctype, trap))
             self.trap_site = None
-        return "#ifndef __wasm__\n#include <stddef.h>\n#include <stdint.h>\n" + "\n".join(wrappers) + "\n#endif"
+        if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
+        return "\n".join(["#include <stddef.h>", "#include <stdint.h>", "#ifndef __wasm__", *native, "#else", *wasm, "#endif"])
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -2518,6 +2522,9 @@ class CBackend(NativeBoundsFacts):
             if fn.attrs.get("using") or any(p.attrs["mutable"] or p.attrs.get("readonly") or p.attrs["type"].name not in PYCTYPES for p in fn.attrs["params"]) or fn.attrs["return"].name not in PYCTYPES:
                 self.fail(fn,"Public exports currently require scalar parameters/results and no using capability; export a scalar adapter.")
             manifest[public]={"symbol":"uni_"+name,"params":[str(p.attrs["type"]) for p in fn.attrs["params"]],"return":str(fn.attrs["return"])}
+        if self.c_exports:
+            from crank_lang.frontend.c_interop import add_c_exports
+            add_c_exports(manifest, self.ir)
         if "main" in self.ir.functions:
             fn=self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
@@ -2603,7 +2610,8 @@ class CBackend(NativeBoundsFacts):
         structs = ""
         if self.c_records:
             from crank_lang.frontend.c_interop import c_struct_definitions
-            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
+            # usize has 64 bits on wasm32 too, where size_t has 32.
+            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)).replace("{ size_t ", "{ uint64_t ").replace("; size_t ", "; uint64_t ") + "\n"
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
@@ -3216,7 +3224,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     declarations=[]
     for name,spec in manifest.items():
-        if name.startswith("__"): continue
+        if name.startswith("__") or "c_export" in spec: continue
         parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
         declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
@@ -3256,7 +3264,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_dest = output/"module.wasm"
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
-                        *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
+                        *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
         if emitter.trap_reports:
             # crank_trap_report tells an exhausted stack by its place at address 0.
             wasm_command.append("-Wl,--stack-first")

@@ -2154,9 +2154,10 @@ implementations remain future work.
 ### C exports
 
 `export extern "C" fn name(params) -> result { ... }` defines the C symbol
-`name`, exactly as spelled, in a native build. Every module of the program may
-define some; two with one symbol are **E210**. A reserved C word, `main` and the
-prefixes `uni_`, `UNI_`, `u_function_` and `crank_` are refused (**E325**).
+`name`, exactly as spelled, in a native build, and an export of that name in a
+Wasm module. Every module of the program may
+define some; two with one symbol are **E210**. A reserved C word, `main`,
+`memory`, `trap_report` and the prefixes `uni_`, `UNI_`, `u_function_` and `crank_` are refused (**E325**).
 
 ```text
 export extern "C" fn checksum(data: []u8) -> u32 { ... }
@@ -2177,9 +2178,11 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
   an `extern "C" fn` with a body and no `export`, a callback, may be called there.
 - `module.h` declares the exports and their records for C and C++.
   `--foreign-header` checks them against an existing header (**E213**).
-- For Crank code, and on the interpreter and both Wasm backends, it is an
-  ordinary function: `crank test` runs the file, and calls need no `unsafe`. A
-  Wasm module does not export it.
+- For Crank code it is an ordinary function on every backend: `crank test` runs
+  the file, and calls need no `unsafe`.
+- A Wasm host passes a slice as an address and an i32 count and a record as an
+  address, with the same checks. [HOST-ABI.md](HOST-ABI.md), "C exports", has the
+  signatures and how a host gets memory for them.
 
 ### base:c types, pointers and callbacks
 

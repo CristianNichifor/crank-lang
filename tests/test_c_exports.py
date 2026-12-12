@@ -304,6 +304,10 @@ class MigrationTests(CExportTestCase):
         self.assertIn('short: E325', self.crank('fix', 'c-exports', path))
         self.assertEqual(path.read_text(), self.OLD.replace('export fn add', 'export extern "C" fn add'))
         self.crank('fix', 'c-exports', path, '--check')
+        self.crank('build', path, '--target', 'wasm', '--wasm-backend', 'direct', '-o', self.out)
+        binary = (self.out / 'module.wasm').read_bytes()
+        self.assertIn(b'\x03add\x00', binary)  # still an export, under its own name
+        self.assertIn(b'\x09uni_short\x00', binary)
         self.assertIn('not a file', self.crank('fix', 'c-exports', self.root, status=1))
 
 

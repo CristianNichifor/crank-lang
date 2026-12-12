@@ -202,7 +202,7 @@ def validate_c_export(fn, c_records):
     def reject(message, node=fn, hint=""): raise Fault("E325", message, node.token, hint)
     symbol = fn.attrs["c_export"]
     if (not symbol.isascii() or symbol in _C_KEYWORDS or symbol == "main" or not symbol[0].isalpha()
-            or symbol.startswith(("uni_", "UNI_", "u_function_", "crank_"))):
+            or symbol in ("memory", "trap_report") or symbol.startswith(("uni_", "UNI_", "u_function_", "crank_"))):
         reject(f"Reserved or invalid C symbol {symbol}")
     if fn.attrs.get("using") or fn.attrs.get("constraints") or fn.attrs.get("bounds") or fn.attrs.get("mut_return"):
         reject("A C export has no using, where clause or mut result")
@@ -383,11 +383,69 @@ def c_export_wrapper(fn, inner_symbol, slice_type, guard, trap):
             arguments.append(f"a{i}")
             continue
         names.append(f"n{i}")
-        checks.append(f"    if (!a{i} && n{i}) {trap(f'{param.value} is null but its length is not 0')};")
+        checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
         arguments.append(f"({slice_type(param.attrs['type'])}){{(void *)a{i}, n{i}}}")
     result = "" if fn.attrs["return"] == VOID else "return "
     return "\n".join([foreign_prototype(fn, fn.attrs["c_export"], names) + " {",
                       *([f"    {guard}"] if guard else []), *checks, f"    {result}{inner_symbol}({', '.join(arguments)});", "}"])
+
+
+def add_c_exports(manifest, ir):
+    """List the C exports in module.json; a uni_ export of the same name keeps its entry."""
+    for name in ir.c_exports:
+        fn = ir.functions[name]
+        manifest.setdefault(fn.attrs["c_export"], {
+            "symbol": fn.attrs["c_export"], "params": [str(p.attrs["type"]) for p in fn.attrs["params"]],
+            "return": str(fn.attrs["return"]), "c_export": True})
+
+
+def null_slice(param): return f"{param.value} is null but its length is not 0"
+
+
+def null_record(name): return f"the pointer for {name} is null"
+
+
+def wasm_export_uses_memory(fn):
+    """Whether the Wasm signature of an export has an address, so that its host must place bytes in memory."""
+    return any(ty != VOID and ty.name not in C_SCALAR_TYPES for ty in (fn.attrs["return"], *(p.attrs["type"] for p in fn.attrs["params"])))
+
+
+def wasm_export_wrapper(fn, inner_symbol, slice_type, trap):
+    """The same entry point for a Wasm host (HOST-ABI.md, "C exports").
+
+    A record crosses as an address, a record result through a leading one, and
+    usize stays 64 bits wide while addresses and counts have 32.
+    """
+    def spelling(ty): return "uint64_t" if ty.name == "usize" else c_type_name(ty, None)
+    parameters, arguments, checks = [], [], []
+    for i, param in enumerate(fn.attrs["params"]):
+        ty, const = param.attrs["type"], "" if param.attrs["mutable"] else "const "
+        if ty.name == "slice":
+            parameters += [f"{const}{spelling(ty.elem)} *a{i}", f"uint32_t n{i}"]
+            checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
+            arguments.append(f"({slice_type(ty)}){{(void *)a{i}, n{i}}}")
+        elif ty.name in C_SCALAR_TYPES:
+            parameters.append(f"{spelling(ty)} a{i}")
+            arguments.append(f"a{i}")
+        else:
+            parameters.append(f"const {spelling(ty)} *a{i}")
+            checks.append(f"    if (!a{i}) {trap(null_record(param.value))};")
+            arguments.append(f"*a{i}")
+    result, call = fn.attrs["return"], f"{inner_symbol}({', '.join(arguments)})"
+    if result != VOID and result.name not in C_SCALAR_TYPES:
+        parameters.insert(0, f"{spelling(result)} *r")
+        checks.insert(0, f"    if (!r) {trap(null_record('the result'))};")
+        result, call = VOID, f"*r = {call}"
+    symbol = fn.attrs["c_export"]
+    return "\n".join([f'__attribute__((export_name("{symbol}")))',
+                      f"{spelling(result)} uni_export_{symbol}({', '.join(parameters) or 'void'}) {{", *checks,
+                      f"    {'' if result == VOID else 'return '}{call};", "}"])
+
+
+# The host's way to place arguments: the guest allocator owns the memory, so a
+# host that grew the memory itself would meet the next guest allocation there.
+WASM_EXPORT_ALLOCATOR = """__attribute__((export_name("crank_alloc"))) void *uni_export_alloc(uint32_t size) { return uni_allocate(size); }
+__attribute__((export_name("crank_free"))) void uni_export_free(void *address) { uni_release(address); }"""
 
 
 def c_declarator(ty, name, c_records):
