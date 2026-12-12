@@ -919,6 +919,9 @@ def main(argv=None):
     parser.add_argument('--max-compiler-increase', type=float, metavar='PCT',
                         help='fail when compiler instructions per source line rise by more than PCT percent '
                              f'(plus the percent the change adds to {ACCEPTED})')
+    parser.add_argument('--max-compiler-total-increase', type=float, default=5.0, metavar='PCT',
+                        help='with --max-compiler-increase, also fail when the compiler instructions of a whole '
+                             'program rise by more than PCT percent (default 5, plus the accepted percent)')
     parser.add_argument('--counter', choices=('auto', 'perf', 'valgrind'), default='auto',
                         help='instruction counter of the compiler-throughput suite: perf_event_open, '
                              'Valgrind, or auto (perf when it counts, else Valgrind, else fail)')
@@ -968,7 +971,7 @@ def main(argv=None):
                                                    args.cached_base, work, tools)
         rows += suite_rows
         evidence += suite_evidence
-    allowance, accepted = accepted_increase(base_commit, cand_tree) if 'compiler-throughput' in names else (0.0, [])
+    allowances, accepted = accepted_increase(base_commit, cand_tree) if 'compiler-throughput' in names else ([], [])
     report = {'format': FORMAT, 'base': base_commit, 'compiler_accepted': accepted, 'candidate': candidate_commit or str(candidate_dir),
               'changed': changed, 'suites': names, 'samples': args.samples, 'cached_base': args.cached_base,
               'loadavg_before': load, 'loadavg_after': os.getloadavg(), 'tools': tools,
@@ -979,13 +982,15 @@ def main(argv=None):
     print(f"\nload average {load[0]:.1f} -> {report['loadavg_after'][0]:.1f}; "
           f"{report['elapsed_seconds']}s; {(CACHE / 'last.json').relative_to(ROOT)}")
     regressions = count_regressions(evidence, args.max_count_increase)
-    regressions += compiler_regressions(evidence, args.max_compiler_increase, allowance)
+    regressions += compiler_regressions(evidence, args.max_compiler_increase, allowances,
+                                        args.max_compiler_total_increase)
     if args.markdown:
         args.markdown.write_text(render_markdown(report, regressions))
+    compiler_keys = (COMPILER_KEY, COMPILER_TOTAL_KEY)
     for item in regressions:
-        rise = f" (+{(item['candidate'] / item['base'] - 1) * 100:.2f}%)" if item['key'].endswith(COMPILER_KEY) else ''
+        rise = f" (+{(item['candidate'] / item['base'] - 1) * 100:.2f}%)" if item['key'].endswith(compiler_keys) else ''
         print(f"count regression: {item['suite']} {item['key']} {item['base']} -> {item['candidate']}{rise}")
-    if any(item['key'].endswith(COMPILER_KEY) for item in regressions):
+    if any(item['key'].endswith(compiler_keys) for item in regressions):
         print(f'A justified rise is accepted by adding a line "PERCENT% reason" to {ACCEPTED} in the same pull request.')
     # A workload new in the candidate has no base result to differ from.
     wrong = any(not item['same'] for item in evidence if 'result' in item['key'] and item['base'] is not None)
@@ -994,21 +999,27 @@ def main(argv=None):
 
 ACCEPTED = 'benchmarks/compiler-throughput/accepted.txt'
 COMPILER_KEY = ' compiler instructions/line'
+COMPILER_TOTAL_KEY = ' compiler instructions'
+ACCEPTED_SCOPE = re.compile(r'\[([^\]]*)\]')
 
 
 def accepted_increase(base_commit, cand_tree):
-    """(percent, lines) a change accepts by adding lines "PERCENT% reason" to ACCEPTED.
+    """([(scope, percent)], lines) a change accepts by adding lines "PERCENT% reason" to ACCEPTED.
 
-    Only lines the candidate adds to the base's file count, so each rise is
-    argued once, in the diff of the pull request that causes it.
+    "PERCENT% [imports check total] reason" accepts the rise of one metric; any
+    of the words may be left out, so [imports total] covers the three modes.
+    Without brackets the line covers every metric. Only lines the candidate
+    adds to the base's file count, so each rise is argued once, in the diff of
+    the pull request that causes it.
     """
+    words = {*(label for label, _ in THROUGHPUT_SOURCES), *THROUGHPUT_MODES, 'total', 'per-line'}
     path = Path(cand_tree) / ACCEPTED
     now = path.read_text().splitlines() if path.exists() else []
     try:
         before = collections.Counter(_git('show', f'{base_commit}:{ACCEPTED}').splitlines())
     except subprocess.CalledProcessError:
         before = collections.Counter()
-    total, added = 0.0, []
+    allowances, added = [], []
     for line in now:
         if before[line] > 0:
             before[line] -= 1
@@ -1020,20 +1031,45 @@ def accepted_increase(base_commit, cand_tree):
             value = float(percent)
         except ValueError:
             value = 0.0
-        if value <= 0 or not reason.strip():
+        reason = reason.strip()
+        found = ACCEPTED_SCOPE.match(reason)
+        scope = frozenset(found[1].split()) if found else frozenset()
+        if found:
+            reason = reason[found.end():].strip()
+        if value <= 0 or not reason:
             raise SystemExit(f'{ACCEPTED}: expected "PERCENT% reason" with a positive percent, got: {line!r}')
-        total += value
+        if found and (not scope or scope - words):
+            raise SystemExit(f'{ACCEPTED}: the brackets name a source, a mode, and total or per-line '
+                             f'({", ".join(sorted(words))}), got: {line!r}')
+        allowances.append((scope, value))
         added.append(line)
-    return total, added
+    return allowances, added
 
 
-def compiler_regressions(evidence, limit, allowance=0.0):
-    """Compiler instructions per source line that rose by more than LIMIT plus the accepted percent."""
+def compiler_allowance(key, allowances):
+    """Percent the accepted lines add to the limit of one metric."""
+    name = key.removesuffix(COMPILER_KEY).removesuffix(COMPILER_TOTAL_KEY)
+    words = {*name.split(), 'per-line' if key.endswith(COMPILER_KEY) else 'total'}
+    return sum(percent for scope, percent in allowances if scope <= words)
+
+
+def compiler_regressions(evidence, limit, allowances=(), total_limit=None):
+    """Compiler instructions that rose by more than their limit plus the accepted percent.
+
+    LIMIT holds per source line and TOTAL_LIMIT for the whole program: loading
+    more library lowers the first while the build gets slower.
+    """
     if limit is None:
         return []
-    return [item for item in evidence if item['key'].endswith(COMPILER_KEY)
-            and _number(item['base']) and _number(item['candidate'])
-            and item['candidate'] > item['base'] * (1 + (limit + allowance) / 100)]
+    found = []
+    for item in evidence:
+        key = item['key']
+        most = limit if key.endswith(COMPILER_KEY) else total_limit if key.endswith(COMPILER_TOTAL_KEY) else None
+        if most is None or not _number(item['base']) or not _number(item['candidate']):
+            continue
+        if item['candidate'] > item['base'] * (1 + (most + compiler_allowance(key, allowances)) / 100):
+            found.append(item)
+    return found
 
 
 def print_spread(tree, runs):

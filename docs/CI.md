@@ -285,7 +285,8 @@ runs, so treat groups under a few percent as noise.
 
 The `compiler throughput` job (same workflow, `benchmark-changes.yml`; not a
 required check, the owner's setting) runs
-`bench_changed.py --suites compiler-throughput --max-compiler-increase 2`. It
+`bench_changed.py --suites compiler-throughput --max-compiler-increase 2
+--max-compiler-total-increase 5`. It
 counts user-space instructions of the Python compiler for `crank check`, emitting C (no Clang) and emitting Direct
 Wasm, on `examples/numeric.crk` (small),
 `applications/graph_analyzer/main.crk` (largest application on `dev`) and
@@ -310,12 +311,16 @@ under a fixed prefix after one uncounted run of the same command, so no side
 pays for compiling the compiler's own modules; no compiler cache is read
 (each run parses afresh).
 
-Limit: instructions per line may rise 2% over base in any of the nine
-metrics. A pull request whose features justify more adds a line
-`PERCENT% reason` to `benchmarks/compiler-throughput/accepted.txt`; the job
-allows the limit plus the percent of the lines the pull request adds (lines
-already on `dev` do not count), and the report lists them, so the rise is
-argued in the diff. Local run, about 45 s:
+Limits: instructions per line may rise 2% over base in any of the nine
+metrics, and the total of a source 5%. The total is gated too because loading
+more library lowers the figure per line while the build gets slower. A pull
+request whose features justify more adds a line
+`PERCENT% [imports check total] reason` to
+`benchmarks/compiler-throughput/accepted.txt`. The brackets name a source, a
+mode, and `total` or `per-line`; a word left out covers all of them, and a
+line without brackets covers every metric. The job allows the limit plus the
+percent of the lines the pull request adds (lines already on `dev` do not
+count), and the report lists them, so the rise is argued in the diff. Local run, about 45 s:
 
 ```sh
 python3 bench_changed.py --base origin/dev --suites compiler-throughput --max-compiler-increase 2

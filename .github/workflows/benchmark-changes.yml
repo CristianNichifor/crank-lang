@@ -80,6 +80,8 @@ jobs:
       # Percent the compiler may execute more instructions per source line than
       # the base commit; see docs/CI.md before changing it.
       COMPILER_LIMIT_PERCENT: '2'
+      # The same for a whole program, so that loading more library cannot hide it.
+      COMPILER_TOTAL_LIMIT_PERCENT: '5'
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -113,6 +115,7 @@ jobs:
         run: >-
           python bench_changed.py --base "$BASE_SHA" --candidate HEAD
           --suites compiler-throughput --max-compiler-increase "$COMPILER_LIMIT_PERCENT"
+          --max-compiler-total-increase "$COMPILER_TOTAL_LIMIT_PERCENT"
           --markdown "$RUNNER_TEMP/compiler-throughput.md"
       - name: Add report to workflow summary
         if: ${{ !cancelled() && steps.docs.outputs.docs-only != 'true' }}

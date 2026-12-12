@@ -179,10 +179,27 @@ class CompilerThroughputTests(unittest.TestCase):
                     {'suite': 'compiler-throughput', 'key': 'application source lines', 'base': 5, 'candidate': 9,
                      'same': False}]
         self.assertEqual(bench_changed.compiler_regressions(evidence, 2.0), evidence[:1])
-        self.assertEqual(bench_changed.compiler_regressions(evidence, 2.0, 1.0), [])
+        self.assertEqual(bench_changed.compiler_regressions(evidence, 2.0, [(frozenset(), 1.0)]), [])
         self.assertEqual(bench_changed.compiler_regressions(evidence, None), [])
         evidence[0]['candidate'] = 900.0
         self.assertEqual(bench_changed.compiler_regressions(evidence, 0.0), [])
+
+    def test_a_slower_build_behind_more_library_fails_by_its_total(self):
+        def row(key, base, candidate):
+            return {'suite': 'compiler-throughput', 'key': key, 'base': base, 'candidate': candidate, 'same': False}
+
+        evidence = [row('imports source lines', 100, 126), row('imports check compiler instructions', 1000, 1126),
+                    row('imports check compiler instructions/line', 10.0, 8.9),
+                    row('small check compiler instructions', 1000, 1050)]
+        regressions = bench_changed.compiler_regressions
+        self.assertEqual(regressions(evidence, 2.0), [])
+        self.assertEqual(regressions(evidence, 2.0, (), 5.0), [evidence[1]])
+        self.assertEqual(regressions(evidence, None, (), 5.0), [])
+        for scope, found in ((('imports', 'check', 'total'), []), (('imports', 'total'), []), ((), []),
+                             (('imports', 'check', 'per-line'), [evidence[1]]), (('small', 'total'), [evidence[1]]),
+                             (('imports', 'emit-c', 'total'), [evidence[1]])):
+            with self.subTest(scope=scope):
+                self.assertEqual(regressions(evidence, 2.0, [(frozenset(scope), 8.0)], 5.0), found)
 
     def test_only_lines_added_to_the_accepted_file_count(self):
         old = '2% first feature\n'
@@ -191,11 +208,17 @@ class CompilerThroughputTests(unittest.TestCase):
             path.parent.mkdir(parents=True)
             with mock.patch.object(bench_changed, '_git', lambda *args: old):
                 path.write_text(old)
-                self.assertEqual(bench_changed.accepted_increase('base', directory), (0.0, []))
+                self.assertEqual(bench_changed.accepted_increase('base', directory), ([], []))
                 path.write_text('# comment\n' + old + '1.5% option(T) matching\n2% first feature\n')
                 self.assertEqual(bench_changed.accepted_increase('base', directory),
-                                 (3.5, ['1.5% option(T) matching', '2% first feature']))
-                for bad in ('3%\n', 'x% reason\n', '-1% reason\n', 'no percent\n'):
+                                 ([(frozenset(), 1.5), (frozenset(), 2.0)],
+                                  ['1.5% option(T) matching', '2% first feature']))
+                line = '7% [imports check total] a module moved'
+                path.write_text(old + line + '\n')
+                self.assertEqual(bench_changed.accepted_increase('base', directory),
+                                 ([(frozenset({'imports', 'check', 'total'}), 7.0)], [line]))
+                for bad in ('3%\n', 'x% reason\n', '-1% reason\n', 'no percent\n',
+                            '3% [imports total]\n', '3% [] reason\n', '3% [import total] reason\n'):
                     path.write_text(old + bad)
                     with self.assertRaises(SystemExit):
                         bench_changed.accepted_increase('base', directory)
@@ -209,7 +232,7 @@ class CompilerThroughputTests(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_text('1% a reason\n')
             with mock.patch.object(bench_changed, '_git', no_file):
-                self.assertEqual(bench_changed.accepted_increase('base', directory), (1.0, ['1% a reason']))
+                self.assertEqual(bench_changed.accepted_increase('base', directory), ([(frozenset(), 1.0)], ['1% a reason']))
 
     def test_probe_counts_each_mode_per_source_line(self):
         def run(count, tree, work, mode, source):
