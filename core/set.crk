@@ -21,7 +21,7 @@ export fn create(buckets: usize) -> map.Error!Set {
 // An invalid UTF-8 key is the error "invalid UTF-8" and changes nothing; so does
 // allocation failure ("allocation failed"), which preserves the logical contents.
 export fn insert(set: mut Set, key: []u8) -> map.Error!bool {
-    let added = map.add(bool, mut set.members, key, true)
+    let added = map.add(mut set.members, key, true)
     if added == duplicate() { return false }
     try added
     return true
@@ -29,16 +29,16 @@ export fn insert(set: mut Set, key: []u8) -> map.Error!bool {
 
 // Bytewise lookup; an invalid slice is simply absent.
 export fn has(set: mut Set, key: []u8) -> bool {
-    return map.contains(bool, mut set.members, key)
+    return map.contains(mut set.members, key)
 }
 
 // All present entries store true; an absent or invalid key returns false.
 export fn remove(set: mut Set, key: []u8) -> bool {
-    return map.take(bool, mut set.members, key) catch false
+    return map.take(mut set.members, key) catch false
 }
 
 export fn size(set: mut Set) -> usize {
-    return map.len(bool, mut set.members)
+    return map.len(mut set.members)
 }
 
 // Fresh storage uses a; grown slabs keep their original allocation domain.
@@ -48,7 +48,7 @@ export fn create_in(a: mut Allocator, buckets: usize) -> map.Error!Set {
 }
 
 export fn insert_in(a: mut Allocator, set: mut Set, key: []u8) -> map.Error!bool {
-    let added = map.add_in(bool, mut a, mut set.members, key, true)
+    let added = map.add_in(mut a, mut set.members, key, true)
     if added == duplicate() { return false }
     try added
     return true
@@ -56,5 +56,5 @@ export fn insert_in(a: mut Allocator, set: mut Set, key: []u8) -> map.Error!bool
 
 // Borrow the stored Text. Missing/invalid query bytes give "key not found".
 export fn get_ref(set: ref Set, key: []u8) -> map.Error!ref text.Text {
-    return map.get_key_ref(bool, set.members, key)
+    return map.get_key_ref(set.members, key)
 }

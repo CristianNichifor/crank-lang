@@ -6,16 +6,16 @@ import "core:map"
 fn missing_error() -> !void { fail "key not found" }
 
 fn check_missing(table: ref map.Map(text.Text)) -> !void {
-    let absent = try map.get_ref(text.Text, table, [1]u8 {120})
+    let absent = try map.get_ref(table, [1]u8 {120})
     assert(text.as_bytes(absent).len == 1000)
 }
 
 fn work() -> !usize {
     mut table = try map.new(text.Text, 1)
     let value = try text.from_slice([5]u8 {104, 101, 108, 108, 111})
-    try map.add(text.Text, mut table, [1]u8 {97}, move value)
+    try map.add(mut table, [1]u8 {97}, move value)
     let empty = try text.from_slice([0]u8 {})
-    try map.add(text.Text, mut table, [1]u8 {98}, move empty)
+    try map.add(mut table, [1]u8 {98}, move empty)
     let before = live_allocations()
     let first = try map.get_ref(text.Text, table, [1]u8 {97})
     let second = try map.get_ref(text.Text, table, [1]u8 {97})

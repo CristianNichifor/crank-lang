@@ -39,7 +39,7 @@ export fn tokenize(data: []u8) -> !owned_list.List(Token) {
             i += 1
         }
         let spelling = try text.from_slice(data[start..i])
-        try owned_list.push(Token, mut tokens, Token { kind, spelling: move spelling, value })
+        try owned_list.push(mut tokens, Token { kind, spelling: move spelling, value })
     }
     return move tokens
 }

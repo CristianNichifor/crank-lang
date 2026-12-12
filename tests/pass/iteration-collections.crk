@@ -26,7 +26,7 @@ fn main() -> !void {
     let none = try core_map.new(i32, 0)
     for entry in none { print(entry.value) }
     for k in 0..5 {
-        try core_map.add(i32, mut map, word[0..k + 1], (k as i32) + 1)
+        try core_map.add(mut map, word[0..k + 1], (k as i32) + 1)
     }
     mut keys: usize = 0
     mut values: i32 = 0
@@ -38,5 +38,5 @@ fn main() -> !void {
     }
     print(keys)
     print(values)
-    print(seen == core_map.len(i32, mut map))
+    print(seen == core_map.len(mut map))
 }

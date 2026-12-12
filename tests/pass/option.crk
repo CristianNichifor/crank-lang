@@ -11,22 +11,22 @@ fn describe(value: option.Option(i32)) -> i32 {
 }
 fn lookups() -> !i32 {
     mut table = try map.new(i32, 1)
-    try map.set(i32, mut table, key(97), 7)
-    try map.set(i32, mut table, key(98), 8)
-    try map.set(i32, mut table, key(97), 70)
+    try map.set(mut table, key(97), 7)
+    try map.set(mut table, key(98), 8)
+    try map.set(mut table, key(97), 70)
     assert_eq(describe(map.find(i32, table, key(97))), 70)
     assert_eq(describe(map.find(i32, table, key(99))), -1)
     let hit = map.find(i32, table, key(98))
     assert(option.is_some(i32, hit))
-    assert(option.is_some(i32, map.find(i32, table, key(99))) == false)
-    return option.unwrap_or(i32, hit, 1) + option.unwrap_or(i32, map.find(i32, table, key(99)), 1)
+    assert(option.is_some(map.find(i32, table, key(99))) == false)
+    return option.unwrap_or(i32, hit, 1) + option.unwrap_or(map.find(table, key(99)), 1)
 }
 fn owned() -> !usize {
     let some = option.Option(Buffer(u8)).Some(try buffer(u8, 2))
     let none = option.Option(Buffer(u8)).None
-    assert(option.is_some(Buffer(u8), some))
-    let first = option.unwrap_or(Buffer(u8), move some, try buffer(u8, 4))
-    let second = option.unwrap_or(Buffer(u8), move none, try buffer(u8, 4))
+    assert(option.is_some(some))
+    let first = option.unwrap_or(move some, try buffer(u8, 4))
+    let second = option.unwrap_or(move none, try buffer(u8, 4))
     return first.len * 10 + second.len
 }
 fn probe() -> i32 {

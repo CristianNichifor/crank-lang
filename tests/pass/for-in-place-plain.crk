@@ -42,7 +42,7 @@ fn main() -> !i32 {
     try buffer_push(mut items, Slot(u64) { tag: 1, item: 100 })
     try buffer_push(mut items, Slot(u64) { tag: 2, item: 200 })
     let slots = Slots(u64) { items: move items, bias: 1 }
-    print(try item_ref(u64, slots, 3))
+    print(try item_ref(slots, 3))
     print(sum(table))
     return 0
 }

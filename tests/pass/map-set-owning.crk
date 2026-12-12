@@ -18,17 +18,17 @@ fn filled(count: usize, value: i32) -> !Buffer(i32) { return buffer_fill(count, 
 // Drops print 1 and 3 when replaced, then 2 and 4 with the maps.
 fn drops() -> !void {
     mut table = try map.new(Handle, 1)
-    try map.set(Handle, mut table, key(97), try handle(1))
-    try map.set(Handle, mut table, key(97), try handle(2))
+    try map.set(mut table, key(97), try handle(1))
+    try map.set(mut table, key(97), try handle(2))
     mut keyed = try key_map.new(i32, Handle, IntKey, 1)
-    try key_map.set(i32, Handle, IntKey, mut keyed, 5, try handle(3))
-    try key_map.set(i32, Handle, IntKey, mut keyed, 5, try handle(4))
+    try key_map.set(mut keyed, 5, try handle(3))
+    try key_map.set(mut keyed, 5, try handle(4))
     print(100)
 }
 // An invalid key returns an error and drops the offered value.
 fn invalid() -> !void {
     mut table = try map.new(Buffer(i32), 1)
-    try map.set(Buffer(i32), mut table, key(255), try filled(1, 1))
+    try map.set(mut table, key(255), try filled(1, 1))
 }
 fn buffers() -> !i32 {
     mut table = try map.new(Buffer(i32), 1)
@@ -37,14 +37,14 @@ fn buffers() -> !i32 {
     while round < 3 {
         mut i: i32 = 0
         while i < 12 {
-            try map.set(Buffer(i32), mut table, key((97 + i) as u8), try filled(2, round * 100 + i))
-            try key_map.set(i32, Buffer(i32), IntKey, mut keyed, i, try filled(2, round * 100 + i))
+            try map.set(mut table, key((97 + i) as u8), try filled(2, round * 100 + i))
+            try key_map.set(mut keyed, i, try filled(2, round * 100 + i))
             i += 1
         }
         round += 1
     }
-    assert_eq(map.len(Buffer(i32), mut table), 12)
-    assert_eq(key_map.len(i32, Buffer(i32), IntKey, mut keyed), 12)
+    assert_eq(map.len(mut table), 12)
+    assert_eq(key_map.len(mut keyed), 12)
     let one = try map.get_ref(Buffer(i32), table, key(100))
     let two = try key_map.get_ref(i32, Buffer(i32), IntKey, keyed, 4)
     return one[1] + two[0]
@@ -55,8 +55,8 @@ fn in_arena() -> !i32 {
     mut keyed = try key_map.new_in(i32, Buffer(i32), IntKey, mut space, 1)
     mut round: i32 = 1
     while round < 4 {
-        try map.set_in(Buffer(i32), mut space, mut table, key(97), try filled(1, round))
-        try key_map.set_in(i32, Buffer(i32), IntKey, mut space, mut keyed, 6, try filled(1, round * 10))
+        try map.set_in(mut space, mut table, key(97), try filled(1, round))
+        try key_map.set_in(mut space, mut keyed, 6, try filled(1, round * 10))
         round += 1
     }
     let one = try map.get_ref(Buffer(i32), table, key(97))

@@ -45,7 +45,7 @@ fn length(side: Either([]u8, u64)) -> u64 {
 test "an optional view" {
     let text = [4]u8 { 'a', 'b', ' ', 'c' }
     let found = word(text[0..])
-    assert(option.is_some([]u8, found))
+    assert(option.is_some(found))
     assert(option.unwrap_or([]u8, found, "none") == "ab")
     assert(option.unwrap_or([]u8, word(text[3..]), "none") == "none")
     assert(option.unwrap_or(word(text[3..]), text[3..]) == "c")
@@ -54,10 +54,10 @@ test "an optional view" {
 test "an optional record with a view" {
     let text = [4]u8 { 'a', 'b', ' ', 'c' }
     let missing = Entry { service: "-", number: 0 }
-    let first = option.unwrap_or(Entry, entry(text[0..]), missing)
+    let first = option.unwrap_or(entry(text[0..]), missing)
     assert(first.service == "ab")
     assert_eq(first.number, 4)
-    let second = option.unwrap_or(Entry, entry(text[3..]), missing)
+    let second = option.unwrap_or(entry(text[3..]), missing)
     assert(second.service == "-")
 }
 
@@ -66,14 +66,14 @@ test "a fallible optional view" {
     let found = checked(text[0..]) catch option.Option([]u8).None
     assert(option.unwrap_or([]u8, found, "x") == "a")
     let none = checked(text[0..0]) catch option.Option([]u8).None
-    assert(!option.is_some([]u8, none))
+    assert(!option.is_some(none))
 }
 
 test "generic functions hand a view on" {
     mut text = [3]u8 { 'a', 'b', 'c' }
-    assert(same([]u8, text[1..]) == "bc")
+    assert(same(text[1..]) == "bc")
     assert(same(text[2..]) == "c")
-    let pair = tagged([]u8, text[0..2], 7)
+    let pair = tagged(text[0..2], 7)
     assert(pair.value == "ab")
     assert_eq(pair.tag, 7)
     assert(apply([]u8, fn [](t: []u8) -> []u8 { return t[1..] }, text[0..]) == "bc")

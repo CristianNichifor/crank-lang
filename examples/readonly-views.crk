@@ -28,7 +28,7 @@ fn work() -> !i32 {
     assert_eq(a[0], 7 as u8)
 
     mut entries = try owned_list.with_capacity(Entry, 1)
-    try owned_list.push(Entry, mut entries, Entry {bytes: try buffer_fill(1, 9 as u8)})
+    try owned_list.push(mut entries, Entry {bytes: try buffer_fill(1, 9 as u8)})
     assert_eq(owned_list.len_readonly(Entry, entries), 1)
     assert_eq(owned_list.len_readonly(Entry, entries), 1)
 

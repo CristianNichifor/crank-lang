@@ -50,6 +50,6 @@ export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, d
 
 export fn wrapping_add(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {
     let previous = target.value
-    target.value = sum(T, previous, value)
+    target.value = sum(previous, value)
     return previous
 }

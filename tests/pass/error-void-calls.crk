@@ -92,7 +92,7 @@ fn changing(n: i32) -> i32 {
 
 fn method(n: i32) -> i32 {
     let gate = Gate { limit: 3 }
-    generic(Gate, gate, n) catch |e| { return high_code(e) }
+    generic(gate, n) catch |e| { return high_code(e) }
     return 0
 }
 

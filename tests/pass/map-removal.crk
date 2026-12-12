@@ -8,10 +8,10 @@ fn bytes(value: u8) -> !Buffer(u8) {
 fn missing() -> !void { fail "key not found" }
 fn invalid() -> !void { fail "invalid UTF-8" }
 fn attempt_update(map: mut core_map.Map(Buffer(u8)), key: []u8) -> !void {
-    let previous = try core_map.update(Buffer(u8), mut map, key, try bytes(99))
+    let previous = try core_map.update(mut map, key, try bytes(99))
 }
 fn attempt_take(map: mut core_map.Map(Buffer(u8)), key: []u8) -> !void {
-    let previous = try core_map.take(Buffer(u8), mut map, key)
+    let previous = try core_map.take(mut map, key)
 }
 fn work() -> !i32 {
     mut map = try core_map.new(Buffer(u8), 1)
@@ -20,34 +20,34 @@ fn work() -> !i32 {
     let c = [1]u8 {99}
     let d = [1]u8 {100}
     let bad = [1]u8 {255}
-    try core_map.add(Buffer(u8), mut map, a, try bytes(7))
-    try core_map.add(Buffer(u8), mut map, b, try bytes(8))
-    try core_map.add(Buffer(u8), mut map, c, try bytes(9))
-    let previous = try core_map.update(Buffer(u8), mut map, b, try bytes(22))
+    try core_map.add(mut map, a, try bytes(7))
+    try core_map.add(mut map, b, try bytes(8))
+    try core_map.add(mut map, c, try bytes(9))
+    let previous = try core_map.update(mut map, b, try bytes(22))
     assert_eq(previous[0], 8)
-    assert_eq(core_map.len(Buffer(u8), mut map), 3)
+    assert_eq(core_map.len(mut map), 3)
     let live = live_allocations()
     assert(attempt_update(mut map, d) == missing())
     assert_eq(live_allocations(), live)
     assert(attempt_update(mut map, bad) == invalid())
     assert_eq(live_allocations(), live)
     assert(attempt_take(mut map, bad) == missing())
-    assert(!core_map.remove(Buffer(u8), mut map, bad))
-    assert(!core_map.remove(Buffer(u8), mut map, d))
-    assert_eq(core_map.len(Buffer(u8), mut map), 3)
+    assert(!core_map.remove(mut map, bad))
+    assert(!core_map.remove(mut map, d))
+    assert_eq(core_map.len(mut map), 3)
     assert_eq(live_allocations(), live)
-    let value = try core_map.take(Buffer(u8), mut map, b)
+    let value = try core_map.take(mut map, b)
     assert_eq(value[0], 22)
-    assert(!core_map.contains(Buffer(u8), mut map, b))
-    assert_eq(core_map.len(Buffer(u8), mut map), 2)
-    assert(core_map.remove(Buffer(u8), mut map, a))
-    assert(!core_map.remove(Buffer(u8), mut map, a))
-    assert_eq(core_map.len(Buffer(u8), mut map), 1)
-    let final = try core_map.take(Buffer(u8), mut map, c)
+    assert(!core_map.contains(mut map, b))
+    assert_eq(core_map.len(mut map), 2)
+    assert(core_map.remove(mut map, a))
+    assert(!core_map.remove(mut map, a))
+    assert_eq(core_map.len(mut map), 1)
+    let final = try core_map.take(mut map, c)
     assert_eq(final[0], 9)
-    assert_eq(core_map.len(Buffer(u8), mut map), 0)
-    try core_map.add(Buffer(u8), mut map, a, try bytes(42))
-    let again = try core_map.take(Buffer(u8), mut map, a)
+    assert_eq(core_map.len(mut map), 0)
+    try core_map.add(mut map, a, try bytes(42))
+    let again = try core_map.take(mut map, a)
     return again[0] as i32
 }
 export fn probe() -> i32 {

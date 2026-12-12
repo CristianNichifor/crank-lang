@@ -9,7 +9,7 @@ export type Node { kind: u8, name: text.Text, left: usize, right: usize, value: 
 fn append(nodes: mut owned_list.List(Node), kind: u8, name: []u8, left: usize, right: usize, value: u64) -> !usize {
     let index = nodes.storage.len
     let owned = try text.from_slice(name)
-    try owned_list.push(Node, mut nodes, Node { kind, name: move owned, left, right, value })
+    try owned_list.push(mut nodes, Node { kind, name: move owned, left, right, value })
     return index
 }
 fn atom(tokens: []Token, pos: mut usize, nodes: mut owned_list.List(Node)) -> !usize {

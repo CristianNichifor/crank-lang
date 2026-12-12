@@ -95,7 +95,7 @@ fn main() -> !void {
     assert_eq(live_allocations(), 0)
     let used = Entry(i32).Used { key: try buffer(u8, 4), value: 21 }
     assert_eq(key_length(used), 4)
-    assert_eq(value(i32, move used, 0) + value(i32, Entry(i32).Free, 7), 28)
+    assert_eq(value(move used, 0) + value(Entry(i32).Free, 7), 28)
     assert_eq(live_allocations(), 0)
     assert_eq(token(Token.Operator(Op.Shift { by: 5, wide: true })) + token(Token.Operator(Op.Neg)), 4)
     assert_eq(grid(Grid.Cells { data: [3]i32 { 1, 2, 3 }, scale: 2 }) + grid(Grid.None), 12)

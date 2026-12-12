@@ -45,7 +45,7 @@ fn leaves_loop(n: i32) -> i32 {
 }
 
 fn generic(comptime T: Type, value: T, n: i32) -> T {
-    if n > 0 { return generic(T, value, n - 1) } else { return value }
+    if n > 0 { return generic(value, n - 1) } else { return value }
 }
 
 fn even(n: i32) -> bool { return n == 0 or odd(n - 1) }

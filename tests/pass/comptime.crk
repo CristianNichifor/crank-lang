@@ -24,11 +24,11 @@ fn fill(comptime N: usize, data: mut [N]i32) {
 fn main() {}
 test "mixed type and integer parameters import and preserve value semantics" {
     mut data = [3]i32 {1, 2, 3}
-    let copied = identity(i32, 3, data)
-    fill(3, mut data)
+    let copied = identity(data)
+    fill(mut data)
     assert(copied == [3]i32 {1, 2, 3})
     assert(data == [3]i32 { repeat 7 })
-    assert(shapes.array_sum(3, copied) == 6)
+    assert(shapes.array_sum(copied) == 6)
     assert(normalized(1, copied) == copied)
 }
 test "constraints use intervals and matching relations" {

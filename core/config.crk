@@ -200,7 +200,7 @@ export fn parse(input: []u8) -> mem.Error!ParseResult {
                 let stored_section = try copy_name(section_bytes)
                 let stored_key = try copy_name(key_bytes)
                 let stored_value = try decode_value(input[pair.contents.start..pair.contents.end], pair.decoded_length)
-                try owned_list.push(Entry, mut entries, Entry {
+                try owned_list.push(mut entries, Entry {
                         section: move stored_section, key: move stored_key, value: move stored_value
                 })
             }

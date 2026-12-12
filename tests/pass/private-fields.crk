@@ -19,7 +19,7 @@ fn work() -> !i32 {
     assert_eq(balance(mut a), 15)
     assert_eq(entries(mut a), 2)
     assert_eq(weighted(u8, mut a, 3), 30)
-    assert_eq(weighted(bool, mut a, true), 30)
+    assert_eq(weighted(mut a, true), 30)
     mut b = handoff(move a)
     mut c = try open(2, 15)
     try deposit(mut c, 0)
@@ -29,9 +29,9 @@ fn work() -> !i32 {
     mut rows = try buffer_reserve(Account, 1)
     try buffer_push(mut rows, try open(3, 1))
     mut list = try owned_list.new(Account)
-    try owned_list.push(Account, mut list, move b)
+    try owned_list.push(mut list, move b)
     assert_eq(live_allocations(), 5)
-    let back = try owned_list.pop(Account, mut list)
+    let back = try owned_list.pop(mut list)
     assert_eq(live_allocations(), 5)
     let s = stamp(9)
     let t = move s
@@ -40,7 +40,7 @@ fn work() -> !i32 {
     let legacy = Legacy {private: 4}
     let named = private(legacy)
     mut back_mut = move back
-    return balance(mut back_mut) + held.note + named + (rows.len as i32) + (owned_list.len(Account, mut list) as i32)
+    return balance(mut back_mut) + held.note + named + (rows.len as i32) + (owned_list.len(mut list) as i32)
 }
 fn negative() -> !void { fail "negative amount" }
 

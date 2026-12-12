@@ -78,14 +78,14 @@ fn main() {
         print(n, total)
         n += 1
     }
-    print(generic(u32, 7, 2) catch 0, generic(bool, true, 1) catch 0)
+    print(generic(u32, 7, 2) catch 0, generic(true, 1) catch 0)
     print(error_name_of(3))
     in_arena() catch assert(false)
     assert_eq(live_allocations(), 0)
 }
 
 fn error_name_of(times: i32) -> str {
-    let n = generic(Pair, Pair { a: 1, b: 2 }, times) catch |e| { return error_name(e) }
+    let n = generic(Pair { a: 1, b: 2 }, times) catch |e| { return error_name(e) }
     return "none"
 }
 

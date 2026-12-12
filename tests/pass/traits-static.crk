@@ -19,7 +19,7 @@ impl Area for Shape {
 }
 fn not_equal(a: ref UserId, b: ref UserId) -> bool { return Eq.eq(a, b) == false }
 fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
-fn twice(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return same(T, a, b) }
+fn twice(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return same(a, b) }
 fn mix(comptime T: Type, a: ref T) -> u64 where T: Hash + Eq {
     if Eq.eq(a, a) { return Hash.hash(a) }
     return 0
@@ -65,10 +65,10 @@ test "bounded generic functions call the impl of each instance" {
     let a = UserId { raw: 7 }
     let b = UserId { raw: 9 }
     let n: i32 = 6
-    assert(same(i32, n, 6))
-    assert(twice(UserId, a, b) == false)
-    assert(twice(UserId, a, a))
-    assert(mix(UserId, a) == 7)
-    assert(mix(i32, n) == 186)
-    print(mix(i32, n))
+    assert(same(n, 6))
+    assert(twice(a, b) == false)
+    assert(twice(a, a))
+    assert(mix(a) == 7)
+    assert(mix(n) == 186)
+    print(mix(n))
 }

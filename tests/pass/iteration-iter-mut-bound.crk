@@ -12,5 +12,5 @@ fn main() -> !void {
     mut items = try buffer_reserve(i64, 2)
     try buffer_push(mut items, 1)
     let stack = Stack(i64) { items: move items, len: 1 }
-    print(pick(Stack(i64), stack, 7))
+    print(pick(stack, 7))
 }

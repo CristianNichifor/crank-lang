@@ -24,9 +24,9 @@ export fn evaluate(nodes: []Node) -> !u64 {
             value = a * b
         } else if node.kind == 5 {
             let name = text.as_bytes(node.name)
-            if map.contains(u32, mut symbols, name) { fail "duplicate symbol" }
+            if map.contains(mut symbols, name) { fail "duplicate symbol" }
             value = values[node.left]
-            try map.add(u32, mut symbols, name, value)
+            try map.add(mut symbols, name, value)
             digest = (digest * 131 + value as u64) % 2147483647
             for byte in name { digest = (digest * 131 + byte as u64) % 2147483647 }
         }

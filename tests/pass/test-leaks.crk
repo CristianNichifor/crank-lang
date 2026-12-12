@@ -82,9 +82,9 @@ test "a pool" {
     mut slots = try pool.new(Buffer(u8))
     let first = try pool.insert(Buffer(u8), mut slots, try buffer(u8, 2))
     let second = try pool.insert(Buffer(u8), mut slots, try buffer(u8, 3))
-    let removed = try pool.remove(Buffer(u8), mut slots, first)
+    let removed = try pool.remove(mut slots, first)
     assert_eq(removed.len, 2)
-    assert(pool.contains(Buffer(u8), ref slots, second))
+    assert(pool.contains(ref slots, second))
 }
 
 test "an arena and its carves" {

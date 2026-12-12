@@ -17,9 +17,9 @@ fn fill(t: mut Table, name: []u8, n: u64) -> Failure!u64 {
     if !try set.insert(mut t.names, text.as_bytes(owned)) and n == 0 { fail Failure.Other }
     try map.add(mut t.slots, name, n)
     try map.set(mut t.slots, name, n + 1)
-    let total = try map.increment(u64, mut t.slots, name, 2)
-    assert_eq(try map.get(u64, mut t.slots, name), total)
-    return try map.take(u64, mut t.slots, "key")
+    let total = try map.increment(mut t.slots, name, 2)
+    assert_eq(try map.get(mut t.slots, name), total)
+    return try map.take(mut t.slots, "key")
 }
 
 fn status(t: mut Table, name: []u8, n: u64) -> str {
@@ -34,7 +34,7 @@ fn in_arena() -> !void {
     mut m = try map.new_in(u64, mut space, 1)
     mut n: u64 = 0
     while n < 100 {
-        map.add_in(u64, mut space, mut m, [2]u8 { (65 + n / 10) as u8, (48 + n % 10) as u8 }, n) catch |e| {
+        map.add_in(mut space, mut m, [2]u8 { (65 + n / 10) as u8, (48 + n % 10) as u8 }, n) catch |e| {
             print(error_name(e), n > 1)
             return
         }

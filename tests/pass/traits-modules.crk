@@ -12,7 +12,7 @@ impl Area for Shape {
         }
     }
 }
-fn both(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return same(T, a, b) and Eq.eq(b, a) }
+fn both(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return same(a, b) and Eq.eq(b, a) }
 fn main() {
     let a = Uid { raw: 7 }
     let b = Uid { raw: 9 }
@@ -20,16 +20,16 @@ fn main() {
     let n: i32 = 6
     print(Eq.eq(a, b))
     print(Eq.eq(a, a))
-    print(same(Uid, a, a))
-    print(both(Uid, a, b))
-    print(same(i32, n, n))
+    print(same(a, a))
+    print(both(a, b))
+    print(same(n, n))
     print(Eq.eq(n, 5))
-    print(same(Tag, t, t))
+    print(same(t, t))
     print(Hash.hash(t))
     let s = Shape.Square(4)
     let d = Shape.Dot
-    print(area_or(Shape, s, -1))
-    print(area_or(Shape, d, -1))
+    print(area_or(s, -1))
+    print(area_or(d, -1))
     print(Area.area(s) catch 0)
 }
 

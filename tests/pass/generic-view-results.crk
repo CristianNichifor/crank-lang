@@ -33,23 +33,23 @@ fn left(comptime T: Type, c: ref Cursor(T)) -> usize { return c.items.len - c.at
 
 // A mut cursor may be rebound through try to one over the same storage.
 fn walked(comptime T: Type, items: []T) -> Bad!usize {
-    mut c = try cursor(T, items, 0)
+    mut c = try cursor(items, 0)
     mut total: usize = 0
-    while left(T, c) > 0 {
-        total += size(T, step(T, items, c.at))
+    while left(c) > 0 {
+        total += size(step(items, c.at))
         let next = c.at + 1
-        c = try cursor(T, items, next)
+        c = try cursor(items, next)
     }
-    let last = cursor(T, items, 1) catch |e| { fail e }
+    let last = cursor(items, 1) catch |e| { fail e }
     return total * 10 + last.at
 }
 
 fn held(comptime T: Type, items: []T) -> option.Option(Cursor(T)) {
-    let c = cursor(T, items, 1) catch return option.Option(Cursor(T)).None
+    let c = cursor(items, 1) catch return option.Option(Cursor(T)).None
     return option.Option(Cursor(T)).Some(c)
 }
 
-fn some(comptime T: Type, items: []T) -> bool { return option.is_some(Cursor(T), held(T, items)) }
+fn some(comptime T: Type, items: []T) -> bool { return option.is_some(held(items)) }
 fn paired(comptime T: Type, items: []T, b: i32) -> Pair([]T, i32) { return Pair([]T, i32) { a: items, b } }
 
 // The value of key in "a=1,b=22".
@@ -80,18 +80,18 @@ fn grown() -> !usize {
     mut xs = try buffer_reserve(u8, 8)
     try buffer_push(mut xs, 'a')
     try buffer_push(mut xs, '=')
-    let first = cursor(u8, view(xs), 1) catch fail "empty"
+    let first = cursor(view(xs), 1) catch fail "empty"
     let end = first.items.len
     try buffer_push(mut xs, end as u8)
-    try buffer_push(mut xs, option.unwrap_or(usize, bytes.index_of(view(xs), '='), 9) as u8)
+    try buffer_push(mut xs, option.unwrap_or(bytes.index_of(view(xs), '='), 9) as u8)
     return xs[2] as usize * 10 + xs[3] as usize
 }
 
 fn main() {
     let numbers = [4]i32 { 1, 2, 3, 4 }
-    print(walked(i32, numbers[0..]) catch 0, walked(u8, "ab") catch 0, walked(u8, "") catch 7)
-    print(some(i32, numbers[0..]), some(u8, ""))
-    let pair = paired(i32, numbers[1..], 5)
+    print(walked(numbers[0..]) catch 0, walked(u8, "ab") catch 0, walked(u8, "") catch 7)
+    print(some(numbers[0..]), some(u8, ""))
+    let pair = paired(numbers[1..], 5)
     print(pair.a.len, pair.a[0], pair.b)
     shown("a=1,bc=22", "bc")
     shown("a=1,bc=22", "d")

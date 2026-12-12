@@ -46,9 +46,9 @@ fn main() -> !void {
     assert_eq(live_allocations(), 0)
     let Row {id: only, cells: c1, tags: t1} = try row(2)
     assert_eq(live_allocations(), 0)
-    let boxed = unwrap(Buffer(u8), Box(Buffer(u8)) {item: try buffer(u8, 1), n: 5})
+    let boxed = unwrap(Box(Buffer(u8)) {item: try buffer(u8, 1), n: 5})
     assert_eq(live_allocations(), 0)
-    assert_eq(unwrap(i32, Box(i32) {item: 8, n: 6}), 6)
+    assert_eq(unwrap(Box(i32) {item: 8, n: 6}), 6)
     assert_eq(early(true) catch -1, -1)
     assert_eq(live_allocations(), 0)
     mut i = 0

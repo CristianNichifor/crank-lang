@@ -13,7 +13,7 @@ fn row(id: u64) -> Failure!Row {
 fn rows(count: u64) -> Failure!owned_list.List(Row) {
     mut list = try owned_list.new(Row)
     for id in 0..count {
-        try owned_list.push(Row, mut list, try row(id))
+        try owned_list.push(mut list, try row(id))
     }
     return move list
 }
@@ -31,7 +31,7 @@ fn in_arena(bytes: usize) -> !void {
     }
     mut n: u64 = 0
     while n < 100 {
-        owned_list.push(u64, mut list, n) catch |e| {
+        owned_list.push(mut list, n) catch |e| {
             print(n, error_message(e))
             return
         }

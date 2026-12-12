@@ -112,7 +112,7 @@ fn break_patterns(comptime T: Type, items: mut []T, lo: usize, hi: usize) {
     while k < 3 {
         state = (state % 2147483648 * 1103515245 + 12345) % 2147483648
         let other = lo + (state % (count as u64)) as usize
-        swap(T, mut items, mid - 1 + k, other)
+        swap(mut items, mid - 1 + k, other)
         k += 1
     }
 }

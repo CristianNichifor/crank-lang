@@ -48,10 +48,10 @@ fn main() {
     print(e)
     print(Default.count(Uid))
     print(Default.count(i32))
-    let m = largest(Uid, a, b)
+    let m = largest(a, b)
     print(m.raw)
-    print(above(Uid, b, a))
-    print(tagged(Uid, a))
+    print(above(b, a))
+    print(tagged(a))
 }
 
 test "default methods run the impl of each type" {
@@ -60,7 +60,7 @@ test "default methods run the impl of each type" {
     assert(Eq.ne(a, b))
     assert(Ord.greater(b, a))
     assert(Ord.less_or_equal(a, a))
-    assert(above(Uid, b, a))
+    assert(above(b, a))
     let n: i32 = 4
     assert(Eq.ne(n, 4) == false)
     print(Eq.ne(a, a))
@@ -72,6 +72,6 @@ test "associated functions are chosen by the type operand" {
     assert(e == 7)
     assert(Default.count(Uid) == 1)
     assert(Default.count(i32) == 2)
-    assert(tagged(Uid, d) == 1)
-    print(largest(Uid, d, d).raw)
+    assert(tagged(d) == 1)
+    print(largest(d, d).raw)
 }

@@ -28,14 +28,14 @@ fn keys(step: i32) -> Failure!u64 {
     mut table = try key_map.new(u64, u64, Number, if_huge(step == 1))
     mut n: u64 = 0
     while n < 40 {
-        try key_map.add(u64, u64, Number, mut table, n, n * 2)
+        try key_map.add(mut table, n, n * 2)
         n += 1
     }
     let absent: u64 = 99
     let present: u64 = 7
-    if step == 2 { try key_map.add(u64, u64, Number, mut table, 7, 1) }
-    if step == 3 { return try key_map.take(u64, u64, Number, mut table, absent) }
-    return try key_map.get(u64, u64, Number, mut table, present)
+    if step == 2 { try key_map.add(mut table, 7, 1) }
+    if step == 3 { return try key_map.take(mut table, absent) }
+    return try key_map.get(mut table, present)
 }
 
 fn if_huge(yes: bool) -> usize {
@@ -45,17 +45,17 @@ fn if_huge(yes: bool) -> usize {
 
 fn members() -> key_map.Error!bool {
     mut set = try key_set.create(u64, Number, 1)
-    let first = try key_set.insert(u64, Number, mut set, 5)
-    let again = try key_set.insert(u64, Number, mut set, 5)
+    let first = try key_set.insert(mut set, 5)
+    let again = try key_set.insert(mut set, 5)
     return first and !again
 }
 
 fn pooled(step: i32) -> Failure!i32 {
     mut items = try pool.new(i32)
-    let handle = try pool.insert(i32, mut items, 4)
-    let old = try pool.replace(i32, mut items, handle, 5)
-    let last = try pool.remove(i32, mut items, handle)
-    if step == 1 { return try pool.remove(i32, mut items, handle) }
+    let handle = try pool.insert(mut items, 4)
+    let old = try pool.replace(mut items, handle, 5)
+    let last = try pool.remove(mut items, handle)
+    if step == 1 { return try pool.remove(mut items, handle) }
     return old + last
 }
 
@@ -109,17 +109,17 @@ impl Printed for usize { fn number(self: ref usize) -> u64 { return self as u64 
 fn main() {
     mut step = 0
     while step < 4 {
-        show(u64, keys(step))
-        show(i32, pooled(step))
-        show(u32, symbols(step))
-        show(usize, built(step))
+        show(keys(step))
+        show(pooled(step))
+        show(symbols(step))
+        show(built(step))
         step += 1
     }
     print(members() catch false)
-    show(usize, paths("a/b"))
-    show(usize, paths("a/../b"))
-    show(usize, paths("/a"))
-    show(usize, paths("a//b"))
+    show(paths("a/b"))
+    show(paths("a/../b"))
+    show(paths("/a"))
+    show(paths("a//b"))
     let left = small_arena() catch |e| {
         print(error_name(e))
         assert_eq(live_allocations(), 0)

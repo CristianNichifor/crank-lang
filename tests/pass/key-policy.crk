@@ -7,12 +7,12 @@ keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
 fn work() -> !i32 {
     mut table = try key_map.new(i32, i32, IntKey, 1)
     mut i: i32 = 0
-    while i < 40 { try key_map.add(i32, i32, IntKey, mut table, i, i * 3) i += 1 }
-    assert(try key_map.get(i32, i32, IntKey, mut table, 17) == 51)
-    assert(try key_map.update(i32, i32, IntKey, mut table, 17, 99) == 51)
-    assert(try key_map.take(i32, i32, IntKey, mut table, 17) == 99)
-    assert(key_map.remove(i32, i32, IntKey, mut table, 18))
-    return key_map.len(i32, i32, IntKey, mut table) as i32
+    while i < 40 { try key_map.add(mut table, i, i * 3) i += 1 }
+    assert(try key_map.get(mut table, 17) == 51)
+    assert(try key_map.update(mut table, 17, 99) == 51)
+    assert(try key_map.take(mut table, 17) == 99)
+    assert(key_map.remove(mut table, 18))
+    return key_map.len(mut table) as i32
 }
 export fn probe() -> i32 { let n = work() catch -1 assert(live_allocations() == 0) return n }
 fn main() {print(probe())}

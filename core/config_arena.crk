@@ -236,7 +236,7 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
                 let section_bytes = input[section.start..section.end]
                 let key_bytes = input[pair.name.start..pair.name.end]
                 let joined = try composite(mut space, section_bytes, key_bytes)
-                let added = map.add_bytes_in(usize, mut space, mut index, move joined, entries.storage.len)
+                let added = map.add_bytes_in(mut space, mut index, move joined, entries.storage.len)
                 if added == duplicate_key() {
                     return ParseResult.Invalid(Diagnostic {
                             kind: DiagnosticKind.DuplicateKey, start: pair.name.start, end: pair.name.end
@@ -246,7 +246,7 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
                 let stored_section = try copy_name(mut space, section_bytes)
                 let stored_key = try copy_name(mut space, key_bytes)
                 let stored_value = try decode_value(mut space, input[pair.contents.start..pair.contents.end], pair.decoded_length)
-                try owned_list.push(Entry, mut entries, Entry {
+                try owned_list.push(mut entries, Entry {
                         section: move stored_section, key: move stored_key, value: move stored_value
                 })
             }

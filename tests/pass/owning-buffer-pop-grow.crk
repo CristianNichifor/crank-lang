@@ -13,7 +13,7 @@ fn parcel(tag: u8) -> !Parcel {
 }
 
 fn pop_tag(rows: mut Buffer(Parcel)) -> !u8 {
-    let owned = try pop_owned(Parcel, mut rows)
+    let owned = try pop_owned(mut rows)
     assert_eq(owned.parts[0][0], owned.tag)
     assert_eq(owned.parts[1][0], owned.tag + 1)
     return owned.tag

@@ -37,8 +37,8 @@ fn group(data: []u8) -> !void {
         if digits == 0 or value > 4294967295 { fail "error" }
         if pos < data.len { pos += 1 }
         let fresh = groups.storage.len
-        let at = try get_or_add(usize, mut slots, key, fresh)
-        if at == fresh { try push(Group, mut groups, Group {count: 0, sum: 0}) }
+        let at = try get_or_add(mut slots, key, fresh)
+        if at == fresh { try push(mut groups, Group {count: 0, sum: 0}) }
         groups.storage[at].count += 1
         groups.storage[at].sum += value
         let seen = groups.storage[at].count
@@ -48,7 +48,7 @@ fn group(data: []u8) -> !void {
         squares += 2 * seen - 1
         if sum > top { top = sum }
     }
-    print("rows", rows, "groups", len(usize, mut slots), "total", total, "top", top, "squares", squares)
+    print("rows", rows, "groups", len(mut slots), "total", total, "top", top, "squares", squares)
 }
 
 fn run() -> !i32 using IO {

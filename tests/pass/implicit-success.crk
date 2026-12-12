@@ -69,8 +69,8 @@ export fn total(value: i32) -> i32 {
 
 fn collect() -> !i32 {
     mut items = try buffer_reserve(i32, 2)
-    try store(i32, mut items, 7)
-    try store(i32, mut items, 8)
+    try store(mut items, 7)
+    try store(mut items, 8)
     mut counter = Counter { hits: 0 }
     try Sink.put_twice(mut counter, 4)
     let limit = 5

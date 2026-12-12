@@ -34,7 +34,7 @@ fn report(line: []u8, fill: u8, last: u32) -> Failure!usize {
     mut seen = try map.new(u64, 1)
     try map.add(mut seen, line, n)
     mut names = try owned_list.new(text.Text)
-    try owned_list.push(text.Text, mut names, try text.from_slice(line))
+    try owned_list.push(mut names, try text.from_slice(line))
     mut scratch = [12]u8 { repeat 0 }
     let used = try row(mut scratch, text.as_bytes(names.storage[0]), n, fill, last)
     mut out = try bytebuf.new()

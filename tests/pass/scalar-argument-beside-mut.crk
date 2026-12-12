@@ -91,7 +91,7 @@ fn buffers() -> !void {
     assert_eq(xs.len, 5)
     try add_generic(mut xs, xs[4] + 1)
     assert_eq(xs[5], 22)
-    try reserve_more(i32, mut xs)
+    try reserve_more(mut xs)
     assert_eq(buffer_capacity(xs), 20)
     mut r = Reader { start: 0, end: 7, items: move xs }
     assert_eq(take(mut r, r.end), 14)
@@ -125,7 +125,7 @@ fn fields() -> !void {
     assert_eq(value, 70)
     mut node = Node { value: 3 }
     Grow.grow(mut node, Grow.size(node))
-    grow_by_size(Node, mut node)
+    grow_by_size(mut node)
     assert_eq(node.value, 12)
 }
 
