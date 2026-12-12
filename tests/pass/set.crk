@@ -1,6 +1,7 @@
+import "core:map"
 import "core:set"
 
-fn invalid() -> !bool { return fail("invalid UTF-8") }
+fn invalid() -> map.Error!bool { return fail(map.Error.InvalidUtf8) }
 
 fn run() -> !usize {
     mut s = try set.create(0)

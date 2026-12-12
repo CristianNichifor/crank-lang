@@ -17,8 +17,9 @@ import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
 SET = 'import "core:set"\n'
-ERRORS = """fn invalid() -> !bool { return fail("invalid UTF-8") }
-fn oom_b() -> !bool { return fail("allocation failed") }
+ERRORS = """import "core:map" as maps
+fn invalid() -> maps.Error!bool { return fail(maps.Error.InvalidUtf8()) }
+fn oom_b() -> maps.Error!bool { return fail(maps.Error.OutOfMemory()) }
 fn too_large() -> !void { return fail("map too large") }
 fn oom() -> !void { return fail("allocation failed") }
 fn ok() -> !void { return }
@@ -323,7 +324,7 @@ export fn probe() -> i64 {
         # propagate; the budget test observes allocation failure as an error.
         source = (ROOT / 'core/set.crk').read_text()
         body = source[source.index('export fn insert'):source.index('export fn has')]
-        self.assertIn('fn duplicate() -> !void { return fail("duplicate key") }', source)
+        self.assertIn('fn duplicate() -> map.Error!void { return fail(map.Error.DuplicateKey) }', source)
         self.assertEqual(body.count('add(bool, mut set.members, key, true)'), 1)
         self.assertIn('if added == duplicate() { return false }', body)
         self.assertIn('try added', body)
