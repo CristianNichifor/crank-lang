@@ -9,7 +9,8 @@ import unittest
 from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = ("match-wildcard-literals.crk", "match-wildcard-owner.crk", "match-nested.crk")
+FIXTURES = ("match-wildcard-literals.crk", "match-wildcard-owner.crk", "match-nested.crk",
+            "match-omitted-arguments.crk")
 REJECTS = {
     "match-wildcard-not-last.crk": "E700", "match-wildcard-duplicate.crk": "E700",
     "match-literal-overlap.crk": "E701", "match-literal-type.crk": "E701",
@@ -17,6 +18,8 @@ REJECTS = {
     "match-bool-non-exhaustive.crk": "E702", "match-string-scrutinee.crk": "E704",
     "match-float-scrutinee.crk": "E704", "match-nested-too-deep.crk": "E703",
     "match-nested-non-exhaustive.crk": "E192",
+    "match-omitted-arguments-enum.crk": "E190", "match-omitted-arguments-variant.crk": "E190",
+    "match-omitted-arguments-payload.crk": "E103",
 }
 
 
