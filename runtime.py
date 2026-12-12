@@ -1437,12 +1437,17 @@ class Interpreter:
                 if name == "buffer_replace":
                     incoming = self.snapshot(args[2])
                     self.consume(incoming)
+                other = self.expr(args[2]) if name == "buffer_swap" else index
                 length = len(destination)
-                if not 0 <= index < length:
-                    raise Fault("R004", f"Index {index} is outside 0..{length - 1}", n.token)
+                for position in (index, other):
+                    if not 0 <= position < length:
+                        raise Fault("R004", f"Index {position} is outside 0..{length - 1}", n.token)
                 # Normalize legacy descriptors only after validation. The slot
                 # transfers below cannot fail in the guest or call its code.
                 self.adopt(destination, element)
+                if name == "buffer_swap":
+                    destination.data[index], destination.data[other] = destination.data[other], destination.data[index]
+                    return None
                 old = destination.data[index]
                 if name == "buffer_replace":
                     destination.data[index] = incoming

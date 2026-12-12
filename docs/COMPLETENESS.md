@@ -202,7 +202,7 @@ Other statements about those languages are **(general knowledge)**.
 | Expected-trap test, test filter | E002; no flag | Go, Rust and Zig filter; Rust `should_panic` | W8 |
 | `i8`, `i16`, `u16`; `int.*` on `u8` | E102; E380 | all have them | later |
 | `Buffer(str)` | E108 | all have it | later |
-| Sort with a comparator | `core.sort` takes `where T: Ord` only | all have it | later |
+| Sort with a comparator | done: `core:sort_by`, with `owners` for elements that own storage | all have it | done |
 
 ### 6.2 Tasks
 

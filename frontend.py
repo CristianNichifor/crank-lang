@@ -307,7 +307,7 @@ ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reser
 HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
-BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
+BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove", "buffer_swap"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
@@ -4251,6 +4251,7 @@ class Checker:
                 "buffer_append": (2, "a mutable buffer and a slice of its elements"),
                 "buffer_replace": (3, "a mutable buffer, an index, and an item"),
                 "buffer_swap_remove": (2, "a mutable buffer and an index"),
+                "buffer_swap": (3, "a mutable buffer and two indices"),
             }[name]
             if len(args) != arity:
                 self.fail("E108", f"{name} expects {description}", n)
@@ -4276,6 +4277,9 @@ class Checker:
                 return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_type(expected, self.expr(argument), argument)
+            if name == "buffer_swap":
+                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
+                return VOID
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 if name == "buffer_replace":
                     self.expect_type(ty.elem, self.expr(args[2]), args[2])

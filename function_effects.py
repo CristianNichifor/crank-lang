@@ -41,7 +41,7 @@ _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
     'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
     'native_allocator', 'system_allocator', 'allocator_reserve',
     'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow', 'buffer_append',
-    'buffer_replace', 'buffer_swap_remove', 'bytebuf_reserve',
+    'buffer_replace', 'buffer_swap_remove', 'buffer_swap', 'bytebuf_reserve',
     'bytebuf_append_slice', 'bytebuf_clear',
 }) | _IO | NUMERIC_INTRINSICS
 _FLAGS = ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',

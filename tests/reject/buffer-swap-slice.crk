@@ -1,0 +1,3 @@
+// expect: E122
+fn exchange(items: mut []u8) { buffer_swap(mut items, 0, 1) }
+fn main() {}

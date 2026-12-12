@@ -1,0 +1,160 @@
+import "core:bytes"
+import "core:option"
+import "core:sort"
+import "core:sort_by"
+
+// Too long for the interpreter, which runs the shorter tests/pass files.
+
+type Owned { data: Buffer(u8), key: u64 }
+
+const NONE: usize = 1000
+
+fn random(state: mut u64) -> u64 {
+    state = (state * 1103515245 + 12345) % 2147483648
+    return state >> 8
+}
+
+fn slow(data: []u8, byte: u8, from: usize) -> usize {
+    mut at = from
+    while at < data.len {
+        if data[at] == byte { return at }
+        at += 1
+    }
+    return NONE
+}
+
+fn position(data: []u8, byte: u8, from: usize) -> usize {
+    match bytes.index_of_from(data, byte, from) {
+        option.Option.Some(at) { return at }
+        option.Option.None { return NONE }
+    }
+}
+
+test "every start and length up to 64 agrees with the byte loop" {
+    mut data = [72]u8 { repeat 0 }
+    let kinds = [8]u8 { 0, 1, 127, 128, 129, 254, 255, 2 }
+    mut state: u64 = 7
+    mut start: usize = 0
+    while start < 8 {
+        mut count: usize = 0
+        while count <= 64 {
+            // Few kinds at first, so that matches are both near and far apart.
+            for mut byte in data {
+                byte = 3
+                if random(mut state) % (1 + count as u64) < 3 { byte = kinds[random(mut state) % 8] }
+            }
+            let part = data[start..start + count]
+            mut from: usize = 0
+            while from <= count + 1 {
+                for kind in kinds { assert_eq(position(part, kind, from), slow(part, kind, from)) }
+                from += 1
+            }
+            count += 1
+        }
+        start += 1
+    }
+}
+
+test "parts and separators join to the input" {
+    mut data = [40]u8 { repeat 0 }
+    mut state: u64 = 11
+    mut round: usize = 0
+    while round < 2000 {
+        for mut byte in data { byte = (random(mut state) % 4) as u8 }
+        let text = data[round % 8..8 + round % 33]
+        let parts = bytes.split(text, 2)
+        mut at: usize = 0
+        for part in parts {
+            assert(text[at..at + part.len] == part)
+            assert_eq(slow(part, 2, 0), NONE)
+            at += part.len + 1
+            if at <= text.len { assert_eq(text[at - 1], 2) }
+        }
+        assert_eq(at, text.len + 1)
+        round += 1
+    }
+}
+
+test "every overlapping move agrees with a copy" {
+    mut count: usize = 0
+    while count <= 33 {
+        mut start: usize = 0
+        while start + count <= 40 {
+            mut to: usize = 0
+            while to + count <= 40 {
+                mut data = [40]u8 { repeat 0 }
+                mut at: usize = 0
+                while at < 40 {
+                    data[at] = at as u8
+                    at += 1
+                }
+                bytes.copy_within(mut data, start, start + count, to)
+                at = 0
+                while at < 40 {
+                    mut want = at
+                    if at >= to and at < to + count { want = at - to + start }
+                    assert_eq(data[at] as usize, want)
+                    at += 1
+                }
+                to += 1
+            }
+            start += 1
+        }
+        count += 1
+    }
+}
+
+fn owned(keys: []u64) -> !Buffer(Owned) {
+    mut items = try buffer_reserve(Owned, keys.len)
+    for key in keys {
+        let digits = [1]u8 { (key % 251) as u8 }
+        try buffer_push(mut items, Owned { data: try clone(view(digits)), key: key })
+    }
+    return move items
+}
+
+// Sorts owners and plain keys and compares them, with the storage of each owner.
+fn check(keys: mut Buffer(u64)) -> !void {
+    mut items = try owned(keys)
+    sort_by.owners(Owned, mut items, fn [](a: ref Owned, b: ref Owned) -> bool { return a.key < b.key })
+    sort.unstable(u64, mut keys)
+    mut at: usize = 0
+    while at < keys.len {
+        assert_eq(items[at].key, keys[at])
+        assert_eq(items[at].data[0] as u64, keys[at] % 251)
+        at += 1
+    }
+}
+
+test "owners sort like plain keys" {
+    mut state: u64 = 5
+    mut count: usize = 0
+    while count < 300 {
+        mut kinds: u64 = 1
+        while kinds < 100000 {
+            mut keys = try buffer(u64, count)
+            for mut key in keys { key = random(mut state) % kinds }
+            try check(mut keys)
+            kinds *= 9
+        }
+        count += 7
+    }
+    assert_eq(live_allocations(), 0)
+}
+
+// Musser's input: each median of three is the second smallest key, so the
+// quicksort runs out of depth and the heap sort finishes.
+test "bad pivots still sort" {
+    let half: usize = 500
+    mut keys = try buffer(u64, 2 * half)
+    mut i: usize = 1
+    while i <= half {
+        if i % 2 == 1 {
+            keys[i - 1] = i as u64
+            keys[i] = (half + i) as u64
+        }
+        keys[half + i - 1] = 2 * i as u64
+        i += 1
+    }
+    try check(mut keys)
+}

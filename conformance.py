@@ -33,6 +33,7 @@ DIRECT_REQUIRED = {
     "tests/pass/bytes-search.crk",
     "tests/pass/bytes-copy-within.crk", "tests/trap/bytes-copy-within.crk",
     "tests/pass/sort-by.crk",
+    "tests/pass/buffer-swap.crk", "tests/trap/buffer-swap.crk", "tests/pass/sort-owners.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk", "tests/pass/self-recursion.crk",
     "examples/owning-slices.crk",

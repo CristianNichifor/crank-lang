@@ -1,0 +1,40 @@
+import "core:bytes"
+
+// The corpus runs every test of tests/pass to its end, so these are apart.
+
+test "a second index outside traps" traps R004 {
+    mut items = try buffer(u8, 2)
+    buffer_swap(mut items, 0, 2)
+}
+
+test "a first index outside traps" traps R004 {
+    mut items = try buffer(u8, 2)
+    buffer_swap(mut items, 4294967296, 0)
+}
+
+test "an end past the bytes traps" traps R004 {
+    mut data = [4]u8 { repeat 0 }
+    bytes.copy_within(mut data, 2, 5, 0)
+}
+
+test "a start after the end traps" traps R004 {
+    mut data = [4]u8 { repeat 0 }
+    bytes.copy_within(mut data, 3, 2, 0)
+}
+
+test "a destination too near the end traps" traps R004 {
+    mut data = [4]u8 { repeat 0 }
+    bytes.copy_within(mut data, 0, 3, 2)
+}
+
+test "a destination that would wrap traps" traps R004 {
+    mut data = [4]u8 { repeat 0 }
+    bytes.copy_within(mut data, 0, 3, 18446744073709551615)
+}
+
+test "an index past the end traps" traps R004 {
+    let weights = [4]u32 { 7, 1, 9, 3 }
+    let at: usize = 4
+    let alias = ref at
+    let missing = weights[alias]
+}

@@ -399,6 +399,13 @@ disarmed and length decreases by one; capacity is retained. It does not preserve
 order. Both results follow ordinary owner cleanup, including ignored results,
 argument errors and returns. Neither operation creates a hole in the live prefix.
 They use the existing trap mechanism; they do not introduce trap unwinding.
+
+`buffer_swap(mut items, a: usize, b: usize)` exchanges two elements in place.
+It captures the destination, evaluates `a` then `b`, checks both against the
+initialized length (R004) and changes nothing when either is outside. Equal
+indices are allowed. No element is copied, dropped or allocated, so it also
+reorders elements that own storage, which a mutable slice cannot reach (E172).
+
 `buffer_pop` remains the recoverable empty-buffer operation.
 
 `buffer_capacity(items) -> usize` reads the reserved element count of an
@@ -2134,6 +2141,11 @@ sort_by.unstable(mut points, fn [ref rank](a: ref Point, b: ref Point) -> bool {
 It must be a strict weak ordering; any other gives some permutation of the
 elements, never a lost or repeated one. The closure is specialised into the
 sort, so its calls are direct.
+
+`sort_by.owners(mut items, before)` sorts a `Buffer(T)` whose elements own
+storage. They have no mutable slice and cannot be held in a local while others
+move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
+not stable.
 
 ## Configuration reference library
 
