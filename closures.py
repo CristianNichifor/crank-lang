@@ -248,7 +248,7 @@ def _type_arguments(checker, params, args):
         if p.attrs["type"] != Ty("Type"):
             checker.fail("E233", "A ref fn template cannot take comptime usize parameters yet", arg)
         ty = checker.resolve_data_type(type_operand(arg), arg)
-        checker.valid_type(ty, arg)
+        checker.valid_type(ty, arg, allow_slice=True)
         mapping[p.value] = ty
     return mapping
 

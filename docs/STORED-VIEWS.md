@@ -1,6 +1,7 @@
-# Stored views, slices 1 to 3
+# Stored views, slices 1 to 6
 
-Status: implemented on `feat/stored-views`. Extends D2 section 4
+Status: slices 1 to 3 implemented on `feat/stored-views`, slices 4 to 6 (views
+in results, enum payloads and type arguments) on `feat/views-in-results`. Extends D2 section 4
 (`docs/HANDLES-DESIGN.md` on `docs/design-handles`), which allowed only
 immutable view-carrying records and left `mut` views, iterators and
 subslice writes open. Unblocks `core:format` `Writer` over caller scratch,
@@ -139,6 +140,19 @@ A read-only view record or enum parameter passed by value hands its views back
 like a `[]T` parameter does when everything in it is a view or a number: no
 other part of it could be borrowed instead.
 
+## Slice 6: views as type arguments
+
+`Option([]u8)`, `Option(Entry)` and every other generic record, enum or
+function take `[]T` or a view-carrying type as a type argument, written or
+inferred. **An instance is ordinary code: the checker and `origins.py` run over
+the concrete copy, so the rules above need no generic counterpart.**
+
+- A copy that would put the view in an array (E120), a buffer (E122), a `mut`
+  local (E170), another enum or a record inside a record (E713) is rejected.
+- `ref T` with `T = []u8` is E172: pass the view itself.
+- `core:option` works over views as it is. The result of `unwrap_or` borrows
+  from both the option and the fallback.
+
 ## Lowering and cost
 
 A view field is the existing `(ptr, len)` slice descriptor, already laid out
@@ -151,7 +165,7 @@ without view fields or subslice arguments compile to the same code.
 E245 (D2 block): view field fixed at construction or read-only. D2's other
 codes are taken by slabs, so the escape and source checks use gaps-block
 entries that `feat/gaps-g1` does not use: E713 view-carrying record escapes,
-E714 view field not borrowed from a named slice or array binding, E715
+E714 view field or payload not borrowed from a named slice or array binding, E715
 storage written while a live view-carrying record borrows it. `docs/LANGUAGE-GAPS.md`
 pencilled E713-E714 for run-time traps; that design must renumber.
 
@@ -159,4 +173,7 @@ pencilled E713-E714 for run-time traps; that design must renumber.
 
 Disjointness beyond equal or ordered bounds (affine facts such as
 `a[0..k]`, `a[k + 1..]`), returning mut view records from functions with
-several mutable parameters, and views of views.
+several mutable parameters, and views of views. A `mut []T` field in an error
+union or an enum, a `mut` local whose origins grow (`mut found = None`, then
+`Some(view)`), an enum with both views and owners, a view in another enum's
+payload, and a view from a joined task.

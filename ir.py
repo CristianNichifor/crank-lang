@@ -509,7 +509,7 @@ class Lowerer:
             d = errors[0]
             raise Fault(d.code, d.message, d.token, d.hint)
         for ty, node in self.data.checked_arguments:
-            checked.valid_type(ty, node)
+            checked.valid_type(ty, node, allow_slice=True)
         endless = None
         if self._self_recursive:
             # Read from the matches as written; reported after the ownership and origin errors.

@@ -348,7 +348,7 @@ NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
+                                 "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -552,6 +552,8 @@ def type_operand(node, qualified=False):
         args = tuple(type_operand(arg, qualified) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
+        if name == "[]" and len(args) == 1:
+            return Ty("slice", args[0])
         if name == "Slab" and len(args) == 1:
             return slab_type(args[0])
         if name == "Id" and len(args) == 1:
@@ -559,6 +561,21 @@ def type_operand(node, qualified=False):
         if args:
             return Ty(name, args=args)
     raise Fault("E130", "Expected a named type or explicit type application", node.token)
+
+
+def slice_operand(ty, token):
+    """[]T in call-shaped syntax, which type_operand reads back."""
+    def operand(item):
+        if item.name == "slice": return Node("call", token, children=[Node("name", token, "[]"), operand(item.elem)])
+        if item.name == "buffer" and item.size in {None, "slab"}:
+            return Node("call", token, children=[Node("name", token, "Slab" if item.size else "Buffer"), operand(item.elem)])
+        if item.size == "id": return Node("call", token, children=[Node("name", token, "Id"), operand(item.elem)])
+        if item.elem is not None or item.size is not None:
+            raise Fault("E130", f"[]{item} cannot be written as a compile-time argument", token, "Name the element type.")
+        namespace, _, name = item.name.rpartition(".")
+        head = Node("member", token, name, [Node("name", token, namespace)]) if namespace else Node("name", token, name)
+        return Node("call", token, children=[head, *map(operand, item.args)]) if item.args else head
+    return operand(ty)
 
 
 def mentions_arena(ty):
@@ -1772,7 +1789,10 @@ class Parser:
             n = self.expr(); self.expect(")")
         elif text == "[":
             self.pos -= 1
-            ty = self.typ(); self.expect("{")
+            ty = self.typ()
+            # []T written as a compile-time argument: Option([]u8).
+            if ty.name == "slice" and self.t.text in {")", ","}: return slice_operand(ty, t)
+            self.expect("{")
             elems = []
             # Right after the brace "repeat" is this word; before "(" it stays a function name.
             word = self.take() if self.t.text == "repeat" and tokens[self.pos + 1].text != "(" else None
@@ -2654,7 +2674,7 @@ class Checker:
             else:
                 foreign_symbols[symbol] = (signature, fn)
         for ty, node in data_arguments:
-            try: self.valid_type(ty, node)
+            try: self.valid_type(ty, node, allow_slice=True)
             except Fault as error: self.diagnostics.append(error.diagnostic)
         from c_interop import c_layout_records, validate_c_layout
         c_records = c_layout_records(self.records)
@@ -4497,6 +4517,7 @@ class Checker:
         if not fn:
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
+            if name == "[]": self.fail("E130", "Type values are only supported as comptime call arguments", n)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if self.index_sink is not None:
             self.index_sink.reference(n.children[0].token, name, fn, None)
@@ -4536,7 +4557,8 @@ class Checker:
                 if mentions_arena(argument_type): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", arg)
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
-                self.valid_type(argument_type, arg)
+                # The concrete copy is checked again, so a view is refused wherever its body would store it.
+                self.valid_type(argument_type, arg, allow_slice=True)
                 if fn.attrs.get("base_atomic") and not self.same_module(fn) \
                         and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics \
                         and argument_type not in self.reported_cell_elements:
@@ -4753,6 +4775,7 @@ class Checker:
         if value.args: head, inner = value.name, value.args
         elif value.name == "buffer" and value.size in (None, "slab"): head, inner = "Slab" if value.size == "slab" else "Buffer", (value.elem,)
         elif value.size == "id": head, inner = "Id", (value.elem,)
+        elif value.name == "slice": head, inner = "[]", (value.elem,)
         else: return None
         children = [self.comptime_argument_node(item, token) for item in inner]
         return None if None in children else Node("call", token, None, [Node("name", token, head), *children])
@@ -4772,7 +4795,7 @@ class Checker:
             if isinstance(value, Ty):
                 if mentions_arena(value): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", n)
                 self.data.check_argument(value, self.generics, n)
-                self.valid_type(value, n)
+                self.valid_type(value, n, allow_slice=True)
                 node.attrs["comptime_type"] = value
             explicit.append(node)
         callee = n.children[0]

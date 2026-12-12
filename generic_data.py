@@ -68,7 +68,9 @@ class GenericData:
             self.application(ty, node)
             for argument in ty.args:
                 self.check_argument(argument, parameters, node)
-        elif ty.name == "buffer" and ty.elem is not None:
+        elif ty.name in {"buffer", "slice"} and ty.elem is not None:
+            if ty.elem.name == "slice":
+                self.fail("E120", "Views cannot be elements of buffers or of other views", node)
             self.check_argument(ty.elem, parameters, node)
         elif ty.name not in _DATA_SCALARS and ty.name not in parameters and ty.name not in self.concrete:
             declaration = self.declarations.get(ty.name)
@@ -89,7 +91,7 @@ class GenericData:
             # A generic record may hold a view field; the frontend checks each
             # instance's fields and origins like a non-generic record's.
             if not view_ok or ty.elem is None:
-                self.fail("E120", "Views can be fields only of records, not enums, arrays or nested views", node)
+                self.fail("E120", "Views can be fields or payloads, not elements of arrays, buffers or other views", node)
             self.check_field_type(ty.elem, parameters, node)
         elif ty.name in {"array", "error", "buffer"}:
             if ty.elem is None:
@@ -129,7 +131,7 @@ class GenericData:
                 names.add(field.value)
                 ty = field.attrs["type"]
                 if declaration.kind != "enum" or ty != VOID:
-                    self.check_field_type(ty, parameters, field, view_ok=declaration.kind == "type")
+                    self.check_field_type(ty, parameters, field, view_ok=True)
 
     def dependencies(self, node):
         parameters = {param.value for param in node.attrs.get("type_params", ())}
