@@ -1107,6 +1107,25 @@ class Interpreter:
         if type_name.startswith("i") and result >> (bits - 1): result -= 1 << bits
         return result
 
+    def read_all(self, name, args):
+        """The rest of stdin or of an open file in the caller's allocator, or one of two texts."""
+        import os
+        limit = 64*1024*1024; chunks = []; total = 0
+        if name == "allocator_read_file":
+            handle = self.expr(args[1])
+            reader = lambda count: os.read(handle, count)
+        else: reader = self.input_reader
+        if reader is None: return Result(error="input read failed")
+        try:
+            while total <= limit:
+                chunk = reader(limit + 1 - total)
+                if not chunk: break
+                chunks.append(chunk); total += len(chunk)
+                if name == "allocator_read_stdin": break  # one call reads to the end
+        except OSError: return Result(error="input read failed")
+        if total > limit: return Result(error="allocation failed")
+        return self.read_into(args[0], b"".join(chunks))
+
     def read_into(self, target, raw):
         """Host input placed in the caller's allocator as one exact block."""
         authority = self.ref(target.children[0]).get()
@@ -1184,13 +1203,16 @@ class Interpreter:
             capacity = self.expr(args[1] if bytebuf else args[2])
             return self.allocate_from(authority, element, capacity, bytebuf=bytebuf)
         if name == "view": return view_of(self.expr(args[0]))
-        if name in {"read_stdin", "allocator_read_stdin"}:
-            import sys
+        if name in {"allocator_read_stdin", "allocator_read_file"}:
+            result = self.read_all(name, args)
+            if result.error is not None and n.attrs["resolved"].size:
+                return Result(error=self.expr(args[-2 if result.error == "input read failed" else -1]))
+            return result
+        if name == "read_stdin":
             if self.input_reader is None: return Result(error="input read failed")
             try: raw=self.input_reader(64*1024*1024+1)
             except OSError: return Result(error="input read failed")
             if len(raw)>64*1024*1024: return Result(error="allocation failed")
-            if name == "allocator_read_stdin": return self.read_into(args[0], raw)
             capacity = self.input_slab(len(raw))
             if capacity is None: return Result(error="allocation failed")
             result=Buffer(list(raw))
@@ -1257,19 +1279,6 @@ class Interpreter:
             try: os.close(self.expr(args[0]))
             except OSError: return -1
             return 0
-        if name == "allocator_read_file":
-
-            import os
-            handle = self.expr(args[1]); chunks = []; total = 0
-            try:
-                while total <= 64*1024*1024:
-                    chunk = os.read(handle, 64*1024*1024 + 1 - total)
-                    if not chunk: break
-                    chunks.append(chunk); total += len(chunk)
-            except OSError: return Result(error="input read failed")
-            if total > 64*1024*1024: return Result(error="allocation failed")
-            return self.read_into(args[0], b"".join(chunks))
-
         if name == "write_stderr":
             import sys
             data=self.expr(args[0])

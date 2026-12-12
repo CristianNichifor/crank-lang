@@ -1118,9 +1118,12 @@ program that uses `core:fs` or `core:dir` is refused with E215. The
 `tests/test_dir_capabilities.py`.
 
 Reading into an allocator. `read_stream` and `read_all` are
-`allocator_read_stdin(mut space)` and `allocator_read_file(mut space,
-handle)`: the host writes straight into storage owned by `space`, with no
-temporary buffer and no second copy. Growth follows the allocator:
+`allocator_read_stdin(mut space, failed, too_large)` and
+`allocator_read_file(mut space, handle, failed, too_large)`: the host writes
+straight into storage owned by `space`, with no temporary buffer and no second
+copy. The last two arguments, reserved to `core.*` modules, are constructors of
+one error enum and name the two ways a read can fail; `read_stdin(mut alloc)`
+has neither and fails with a string. Growth follows the allocator:
 
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the

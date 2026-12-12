@@ -1,3 +1,4 @@
+// expect: R002
 fn main() {
     let lowest: i32 = -2147483648
     let minus = -1

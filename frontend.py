@@ -962,7 +962,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
                    if node.attrs.get("export") and name in resolved_aliases}
         if constants: exports["exported_constants"] = constants
         if aliases: exports["exported_aliases"] = aliases
-        package_only = {n.value for n in nodes if n.kind in _MODULE_CONSTANT_KINDS and n.attrs.get("export_core")}
+        package_only = tuple(sorted(n.value for n in nodes if n.kind in _MODULE_CONSTANT_KINDS and n.attrs.get("export_core")))
         if package_only: exports["package_constants"] = package_only
     return kept
 
@@ -3875,8 +3875,10 @@ class Checker:
             if name == "system_allocator":
                 if args: self.fail("E108", "system_allocator expects no arguments", n)
                 return Ty("SystemAllocator")
-            arity = {"allocator_reserve": 3, "allocator_read_stdin": 1}.get(name, 2)
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
+            # core.io and core.fs name the errors for a failed read and for input that does not fit.
+            causes = args[-2:] if name == "allocator_read_file" or (name == "allocator_read_stdin" and in_core and len(args) > 1) else []
+            arity = {"allocator_reserve": 3, "allocator_read_stdin": 1, "allocator_read_file": 2}.get(name, 2) + len(causes)
             if name == "allocator_read_file" and not in_core:
                 self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
             if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
@@ -3891,10 +3893,14 @@ class Checker:
                 self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
             self.mutable(source, owning_ok=True)
             target.attrs["allocator_provider_type"] = provider
-            if name == "allocator_read_stdin": return Ty("error", Ty("buffer", Ty("u8")))
-            if name == "allocator_read_file":
-                self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
-                return Ty("error", Ty("buffer", Ty("u8")))
+            if name in {"allocator_read_stdin", "allocator_read_file"}:
+                if name == "allocator_read_file": self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
+                if not causes: return Ty("error", Ty("buffer", Ty("u8")))
+                error = self.expr(causes[0])
+                self.expect_type(error, self.expr(causes[1]), causes[1])
+                if not all(cause.kind == "variant" or "enum_constructor" in cause.attrs for cause in causes) or not self.records[error.name].attrs.get("error_enum"):
+                    self.fail("E103", f"{name} expects two error enum constructors", causes[0])
+                return Ty("error", Ty("buffer", Ty("u8")), error)
             if name == "allocator_reserve":
                 if args[1].kind != "name": self.fail("E108", "allocator_reserve expects an element type", args[1])
                 element = args[1].attrs.get("comptime_type", Ty(args[1].value))
