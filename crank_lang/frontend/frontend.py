@@ -2001,6 +2001,35 @@ def entry_result(ty):
     """main returns void, i32, or an error union of either."""
     return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
 
+def holds_view(root, declaration_of, fields_of, known):
+    """Whether the record or enum root reaches a []T field or payload, through
+    records and enums at any depth. A container is not entered: it stores no view.
+    known keeps the answers per type; one that met a name without a declaration
+    (a type parameter, an instance still to come) is not kept. The walk has its own
+    stack: declaration chains can be deeper than the host's."""
+    if root in known: return known[root]
+    parents, pending, complete = {root: None}, [root], True
+    while pending:
+        ty = pending.pop()
+        if known.get(ty) is not None:
+            found = known[ty]
+        else:
+            found, declaration = False, declaration_of(ty)
+            if declaration is None: complete = False
+            elif declaration.kind in {"type", "enum"}:
+                for _, held in fields_of(ty):
+                    if held.name == "slice": found = True
+                    elif (held.elem is None and held not in parents and held.name not in TYPES
+                          and held.name not in RAW_POINTER_TYPES):
+                        parents[held] = ty
+                        pending.append(held)
+        if found:
+            while ty is not None: known[ty], ty = True, parents[ty]
+            return True
+    if complete: known.update(dict.fromkeys(parents, False))
+    return False
+
+
 class ViewTypes:
     """Which types carry views (docs/reference/stored-views.md).
 
@@ -2009,9 +2038,11 @@ class ViewTypes:
     substituted: value_declaration gives the record or enum a type names, and
     value_fields its (field, type) pairs."""
     def view_record(self, ty):
-        """A record with a []T field: it borrows from the parameters it was built from."""
+        """A record that holds a []T, itself or in a field: it borrows from the parameters it was built from."""
         declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
-        return declaration is not None and declaration.kind == "type" and any(held.name == "slice" for _, held in self.value_fields(ty))
+        return declaration is not None and declaration.kind == "type" and self.holds_view(ty)
+    def holds_view(self, ty):
+        return holds_view(ty, self.value_declaration, self.value_fields, self.__dict__.setdefault("_views_held", {}))
     def mut_view_record(self, ty):
         """A view-carrying record with a mut []T field: it cannot be returned."""
         return self.view_record(ty) and any(held.name == "slice" and field.attrs.get("mutable") for field, held in self.value_fields(ty))
@@ -2020,12 +2051,12 @@ class ViewTypes:
         the record for the call, and the views it holds already outlive it."""
         return self.view_record(ty) and not self.mut_view_record(ty)
     def view_enum(self, ty):
-        """An enum with a payload that is a read-only view or a record of them."""
+        """An enum with a payload that is a read-only view or holds one."""
         declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
-        return declaration is not None and declaration.kind == "enum" and any(
-            held.name == "slice" or self.view_record(held) for _, held in self.value_fields(ty))
+        return declaration is not None and declaration.kind == "enum" and self.holds_view(ty)
     def view_value(self, ty):
-        return self.view_record(ty) or self.view_enum(ty)
+        declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
+        return declaration is not None and declaration.kind in {"type", "enum"} and self.holds_view(ty)
 
 
 class Checker(ViewTypes):
@@ -2172,7 +2203,7 @@ class Checker(ViewTypes):
         if n.kind == "name":
             binding = self.lookup(n.value, n)
             return binding.view_sources if binding.view_sources else frozenset({n.value})
-        if n.kind == "enum_take" or n.kind == "prefix" and n.value == "try": return self.view_sources(n.children[0])
+        if n.kind in {"enum_take", "member"} or n.kind == "prefix" and n.value in {"try", "move"}: return self.view_sources(n.children[0])
         if n.kind == "binary" and n.value == "catch": return self.view_sources(n.children[0]) | self.view_sources(n.children[1])
         return frozenset()
     def lookup(self, name, node):
@@ -2808,11 +2839,11 @@ class Checker(ViewTypes):
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.index_sink is not None and n.kind == "type":
                         self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))
-                    if self.mut_view_record(f.attrs["type"]) if n.kind == "enum" else self.view_value(f.attrs["type"]):
+                    # A value holds read-only views at any depth. Origins follow bindings, which a
+                    # context is not, and a copied mut view would be a second writer.
+                    if self.mut_view_record(f.attrs["type"]) or n.kind == "context" and self.view_value(f.attrs["type"]):
                         inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
                         self.fail("E713", f"View-carrying {'enum' if self.view_enum(f.attrs['type']) else 'record'} {inner} cannot be stored in another value type", f)
-                    if n.kind == "enum" and self.view_enum(f.attrs["type"]):
-                        self.fail("E713", f"View-carrying enum {self.type_name(f.attrs['type'])} cannot be the payload of another enum", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
@@ -3236,7 +3267,8 @@ class Checker(ViewTypes):
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = self.pattern_bindings(n, declaration, pattern, self.scopes[-1], root)
         for binding in bindings:
-            declared = self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
+            declared = self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False,
+                view_sources=self.view_sources(source) if self.view_value(binding.attrs["type"]) else frozenset())
             if self.index_sink is not None: self.index_declaration(binding.value, declared, binding)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def pattern_bindings(self, n, declaration, pattern, scope, root=None):
@@ -3401,7 +3433,8 @@ class Checker(ViewTypes):
                     scope = {}
                     for field in bindings:
                         if field.value == "_": continue
-                        declared = scope[field.value] = Binding(field.attrs["type"], False, borrowed)
+                        declared = scope[field.value] = Binding(field.attrs["type"], False, borrowed,
+                            view_sources=self.view_sources(source) if self.view_value(field.attrs["type"]) else frozenset())
                         if self.index_sink is not None: self.index_declaration(field.value, declared, field)
                     self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
                     continue
@@ -3411,7 +3444,7 @@ class Checker(ViewTypes):
                 scope = {}
                 if binding not in {None,"_"}:
                     declared = scope[binding] = Binding(payload,False,borrowed,
-                        view_sources=self.view_sources(n.children[0]) if self.view_record(payload) else frozenset())
+                        view_sources=self.view_sources(n.children[0]) if self.view_value(payload) else frozenset())
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"): self.block(n.attrs["else"])
@@ -3655,8 +3688,10 @@ class Checker(ViewTypes):
                 for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"], fields[f.value].token)
             sources = set()
             for f in decl.children:
-                if decl.kind != "type" or f.attrs["type"].name != "slice": continue
+                if decl.kind != "type": continue
                 value = fields[f.value]
+                if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
+                if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
                 if source is None and _literal_bytes(value):
                     if f.attrs["mutable"]:

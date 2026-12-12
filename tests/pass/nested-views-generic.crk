@@ -1,0 +1,51 @@
+// Generic records and enums nest view-carrying values like ordinary ones, also where nothing calls them.
+import "core:option"
+
+type Cursor(comptime T: Type) { items: []T, at: usize }
+type Outer(comptime T: Type) { cursor: Cursor(T), seen: usize }
+type Box(comptime V: Type) { value: V }
+type Fixed { cursor: Cursor(u8) }
+enum Step(comptime T: Type) { Items([]T), End }
+
+fn at(comptime T: Type, box: Box(Cursor(T))) -> usize { return box.value.at }
+fn hold(comptime T: Type, kept: option.Option(Step(T))) -> bool {
+    match kept {
+        option.Option.Some(step) {
+            match step {
+                Step.Items(items) { return items.len > 0 }
+                Step.End { return false }
+            }
+        }
+        option.Option.None { return false }
+    }
+}
+fn boxed(comptime T: Type, kept: Box(Step(T))) {}
+
+fn outer(comptime T: Type, items: []T) -> Outer(T) { return Outer(T) { cursor: Cursor(T) { items, at: 1 }, seen: 0 } }
+
+fn next(comptime T: Type, c: mut Cursor(T)) -> T {
+    let item = c.items[c.at]
+    c.at += 1
+    return item
+}
+
+fn advance(comptime T: Type, o: mut Outer(T)) -> T {
+    o.seen += 1
+    return next(T, mut o.cursor)
+}
+
+test "generic values nest" {
+    let words = [3]u64 { 10, 20, 30 }
+    mut o = outer(u64, words[0..])
+    assert_eq(advance(u64, mut o), 20)
+    assert_eq(advance(u64, mut o), 30)
+    assert_eq(o.seen, 2)
+    let kept = Box(Cursor(u64)) { value: o.cursor }
+    assert_eq(at(u64, kept), 3)
+    assert(hold(u64, option.Option(Step(u64)).Some(Step(u64).Items(words[1..]))))
+    let fixed = Fixed { cursor: Cursor(u8) { items: "xy", at: 1 } }
+    assert_eq(fixed.cursor.items[fixed.cursor.at] as u64, 121)
+    print(kept.value.items[0], o.cursor.items.len)
+}
+
+fn main() {}

@@ -1,7 +1,8 @@
-# Stored views, slices 1 to 6
+# Stored views, slices 1 to 7
 
 Status: slices 1 to 3 implemented on `feat/stored-views`, slices 4 to 6 (views
-in results, enum payloads and type arguments) on `feat/views-in-results`. Extends D2 section 4
+in results, enum payloads and type arguments) on `feat/views-in-results`, slice 7
+(views in nested records and enums) from docs/design/views-in-values-design.md. Extends D2 section 4
 (`docs/design/handles-design.md` on `docs/design-handles`), which allowed only
 immutable view-carrying records and left `mut` views, iterators and
 subslice writes open. Unblocks `core:format` `Writer` over caller scratch,
@@ -38,9 +39,9 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
   literal, whose bytes are static and pin nothing. A `mut []T` field needs mutable
   storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
   such as call results are E714.
-- A view-carrying record is not stored in another record, array or buffer
-  (E713), in an error union only as a result (slice 4, below) and in an enum
-  only with read-only view fields (slice 5, below). It is
+- A view-carrying record is not stored in an array or buffer (E713), in an
+  error union only as a result (slice 4, below) and in another record or an
+  enum only when its views are all read-only (slices 5 and 7, below). It is
   a local (`let` or `mut`), a parameter (`it: mut CodePoints` advances an
   iterator in place), or a result (below).
 - A view field is fixed at construction: assigning it, rebinding the record to
@@ -122,15 +123,14 @@ fallback adds its own. Nothing else changes about how long a view may live.**
 ## Slice 5: views in enum payloads
 
 `enum Next { Line([]u8), Pair { left: []u8, right: []u8 }, Full(Entry), End }`
-may hold a read-only view, or a record whose view fields are all read-only.
+may hold a read-only view, or a value whose views are all read-only.
 
 **The origins of an enum value are those of the payload it was built with; a
 variant without a view borrows nothing. A match arm hands them on to the names
 it binds.** The rules of view-carrying records then apply to the enum:
 
-- It is a local, a parameter, a result or the value of an error union. It is
-  not a field, an element, a context field, a capture or the payload of another
-  enum (E713).
+- It is a local, a parameter, a result, the value of an error union, a field or
+  a payload (slice 7). It is not an element, a context field or a capture (E713).
 - While it is live, and while a view an arm bound is live, the storage is
   pinned (E715, E172). An arm may return its view when a record could (E171).
 - A payload is written as a slice, `Next.Line(a[0..])`: an array or a buffer
@@ -155,11 +155,34 @@ body that nothing calls has no copy: there the checker substitutes the arguments
 into the template, which settles what may hold a view (E713), what is a `ref`
 parameter and what a view field may do (E245). Origins are checked per copy.
 
-- A copy that would put the view in an array (E120), a buffer (E122), a `mut`
-  local (E170), another enum or a record inside a record (E713) is rejected.
+- A copy that would put the view in an array (E120), a buffer (E122) or a `mut`
+  local (E170) is rejected.
 - `ref T` with `T = []u8` is E172: pass the view itself.
 - `core:option` works over views as it is. The result of `unwrap_or` borrows
   from both the option and the fallback.
+
+## Slice 7: views in nested values
+
+`type Parser { cursor: Cursor, last: Token }`: a field or a payload may be any
+record or enum whose views are all read-only, at any depth.
+
+**A value holds a view if any field or payload does, however deep. Its origins are
+the union of the origins of the parts it was built from, and the rules above apply
+to the whole.** A part that is read, matched, destructured or copied out has the
+origins of the whole, so a value over two texts pins both.
+
+- `advance(mut p.cursor)` works as on a local.
+- `p.last = value` writes `p`, not the storage it borrows. The value may borrow
+  only what `p` was built over, or static bytes (E245).
+- If `p` is a `mut` parameter, the value must be static (E245). One id stands for
+  the parameter's own storage and for what its views borrow, so a value that
+  borrows `p` could be a view of `p`'s own inline array or buffer, and the caller
+  would not see it. A value that borrows any `mut` parameter is refused the same way.
+- Replacing a field whose type has `Drop` runs the old value's `Drop`, so its
+  sources are still pinned there (E715).
+- A nested record with a `mut []T` field is E713: a copy of it would be a second
+  writer. So is a view-carrying value in a context, a closure environment, an array
+  or a `Buffer` (E713, E122), also in a generic type that nothing uses.
 
 ## Lowering and cost
 
@@ -183,5 +206,6 @@ Disjointness beyond equal or ordered bounds (affine facts such as
 `a[0..k]`, `a[k + 1..]`), returning mut view records from functions with
 several mutable parameters, and views of views. A `mut []T` field in an error
 union or an enum, a `mut` local whose origins grow (`mut found = None`, then
-`Some(view)`), an enum with both views and owners, a view in another enum's
-payload, and a view from a joined task.
+`Some(view)`), an enum with both views and owners, view-carrying elements of
+arrays and buffers, and a view from a joined task
+(docs/design/views-in-values-design.md).

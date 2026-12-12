@@ -1,0 +1,11 @@
+// expect: E713
+// A context is not tracked by binding.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+context App { out: Out }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {}

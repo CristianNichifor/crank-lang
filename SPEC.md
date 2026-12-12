@@ -679,8 +679,16 @@ record whose view fields are all read-only. The enum borrows what the payload it
 was built with borrows, and the names an arm binds borrow the same: while one of
 them is live the storage is not written, moved or released (E172, E715), and it
 is returned only when it borrows read-only slice or `ref` parameters (E171). Such
-an enum owns nothing and is not stored in another value (E713); a `mut` local of
-it is not rebound to other storage (E245) (docs/reference/stored-views.md, slice 5).
+an enum owns nothing (E713); a `mut` local of it is not rebound to other storage
+(E245) (docs/reference/stored-views.md, slice 5).
+
+A field or a payload may hold any record or enum whose views are all read-only, at
+any depth. The outer value borrows what its parts were built from, and every rule
+for a view-carrying record holds for it. Such a field may be assigned a value that
+borrows nothing but static bytes and storage the outer value borrows already; if the
+value is reached through a `mut` parameter, or borrows one, only static bytes (E245).
+It is stored in no array, buffer, context or closure, and a record with a `mut []T`
+field in no other value (E713, E122) (docs/reference/stored-views.md, slice 7).
 
 `match borrow PLACE` requires a stable local/parameter or scoped alias, with
 optional field/index projections. Its address and indices evaluate once. Calls,
@@ -800,8 +808,8 @@ are also rejected, and so is a view of an owned or inline field of a temporary r
 whatever the record's own views borrow. A view is stored in a record only as a view field borrowed from a named
 slice or array binding, pinned while the record is live, including view fields of generic
 records (docs/reference/stored-views.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
-ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, an enum
-payload and the value of an error union; it is stored in no record, array, buffer or view (E713).
+ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, a field, an
+enum payload and the value of an error union; it is stored in no array, buffer or view (E713).
 A view value passed to a call, the left operand of any operator, or a view field of a literal keeps
 its storage borrowed while the later arguments, the right operand or the later fields run (E172). A `mut []T` parameter may be
 assigned other storage (`out = out[1..]`). It stays writable only when that storage is reached

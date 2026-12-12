@@ -1,0 +1,13 @@
+// expect: E171
+// The inline array lives in the parameter, two levels down.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+type Line { text: []u8, digits: [4]u8 }
+type Page { line: Line }
+fn digits(page: Page) -> []u8 { return page.line.digits[0..] }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {}

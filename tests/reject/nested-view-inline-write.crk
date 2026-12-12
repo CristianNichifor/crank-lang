@@ -1,0 +1,17 @@
+// expect: E172
+// Replacing the inner record would change the viewed digits.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+type Line { text: []u8, digits: [4]u8 }
+type Page { line: Line }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {
+    mut page = Page { line: Line { text: "a", digits: [4]u8 { 1, 2, 3, 4 } } }
+    let digits = page.line.digits[0..]
+    page.line = Line { text: "b", digits: [4]u8 { 5, 6, 7, 8 } }
+    print(digits[0])
+}

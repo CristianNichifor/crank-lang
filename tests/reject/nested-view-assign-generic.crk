@@ -1,0 +1,19 @@
+// expect: E245
+// The concrete copy is checked, so a generic store hides nothing.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+type Box(comptime T: Type) { value: T }
+fn keep(comptime T: Type, box: mut Box(T), value: T) { box.value = value }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {
+    mut box = Box(Entry) { value: Entry { name: "ab", count: 1 } }
+    if true {
+        let text = [2]u8 { 1, 2 }
+        keep(Entry, mut box, Entry { name: text[0..], count: 2 })
+    }
+    print(box.value.name[0])
+}

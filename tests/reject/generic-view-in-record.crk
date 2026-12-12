@@ -1,4 +1,0 @@
-// expect: E713
-type Cursor(comptime T: Type) { items: []T, at: usize }
-type Outer(comptime T: Type) { cursor: Cursor(T) }
-fn main() {}

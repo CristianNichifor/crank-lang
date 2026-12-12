@@ -1,6 +1,6 @@
 # Views inside other values (design)
 
-Status: design only, 2026-12-12, written against commit 221dd91d. Nothing here is built. Continues
+Status: slices A1 and B1 are built; the rest is design, 2026-12-12, written against commit 221dd91d. Continues
 docs/reference/stored-views.md (slices 1 to 6). "Probe" is a small program run on that commit; "prototype" is the same
 program on a throwaway copy of the compiler with the change described. Sizes of work are **estimates**.
 
