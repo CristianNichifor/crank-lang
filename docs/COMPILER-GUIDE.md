@@ -150,7 +150,6 @@ current language.
 ./crank run examples/direct-scalar.crk --backend direct-wasm
 ./crank build examples/direct-scalar.crk --target wasm --wasm-backend direct -o outputs/direct-scalar
 node wasm-call.mjs outputs/direct-scalar factorial 5
-python3 benchmark_direct.py stage1
 ./crank test examples/direct-aggregates.crk --backend direct-wasm
 ./crank test examples/direct-errors.crk --backend direct-wasm
 ./crank test examples/direct-ownership.crk --backend direct-wasm
@@ -465,11 +464,7 @@ by the [owning-slice contract](../docs/OWNING-SLICES.md) and
 ```sh
 ./crank run examples/views.crk --backend native
 ./crank test tests/pass/origins.crk --backend all
-python3 benchmark.py local --target wasm
 ```
-
-Benchmark reports contain frontend/build/runtime timings and Wasm sizes for two
-small workloads. They are local measurements, not cross-language comparisons.
 
 ### Capabilities and I/O
 
@@ -623,8 +618,7 @@ There is no formal safety proof or production stability guarantee. Parser tokens
 preserve trivia and spans, but this is not a persistent green/red syntax tree.
 Diagnostics have structured codes and locations, not automatically proven fix-its.
 
-See [SPEC.md](../SPEC.md) for the current contract and [V2-REVIEW.md](../V2-REVIEW.md) for
-how the supplied v2 proposal relates to this implementation. [ROADMAP.md](../ROADMAP.md)
+See [SPEC.md](../SPEC.md) for the current contract. [ROADMAP.md](../ROADMAP.md)
 records the remaining foundation milestones. The project has a local-only Git
 repository on `dev`, with signed checkpoint commits. It remains standalone: no existing product repository, deployment, or system configuration
 was changed, and no remote repository was created.

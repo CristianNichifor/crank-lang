@@ -123,7 +123,6 @@ wasm-worker.mjs	runtime/js/wasm-worker.mjs
 
 # tools/bench
 bench_changed.py	tools/bench/bench_changed.py
-benchmark.py	tools/bench/benchmark.py
 benchmark_borrowing.py	tools/bench/benchmark_borrowing.py
 benchmark_borrowing_ab.py	tools/bench/benchmark_borrowing_ab.py
 benchmark_config.py	tools/bench/benchmark_config.py
@@ -131,7 +130,6 @@ benchmark_config_arena.py	tools/bench/benchmark_config_arena.py
 benchmark_config_arena_ab.py	tools/bench/benchmark_config_arena_ab.py
 benchmark_config_hashed.py	tools/bench/benchmark_config_hashed.py
 benchmark_config_resident.py	tools/bench/benchmark_config_resident.py
-benchmark_direct.py	tools/bench/benchmark_direct.py
 benchmark_edit_reuse.py	tools/bench/benchmark_edit_reuse.py
 benchmark_error_results.py	tools/bench/benchmark_error_results.py
 benchmark_freestanding.py	tools/bench/benchmark_freestanding.py
@@ -273,4 +271,3 @@ docs/FOUNDATION-EXECUTION.md	docs/history/foundation-execution.md
 docs/PUBLICATION.md	docs/history/publication.md
 docs/ROADMAP-HISTORY.md	docs/history/roadmap-history.md
 NOTES.md	docs/history/implementation-notes.md
-V2-REVIEW.md	docs/history/v2-review.md

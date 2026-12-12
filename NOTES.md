@@ -121,7 +121,7 @@ Next: explicit backend layouts and operations; see `ROADMAP.md`.
 
 ## Local performance measurements
 
-`benchmark.py` records medians for 15 frontend runs, 3 builds per mode, and 9 native
+The figures are medians of 15 frontend runs, 3 builds per mode, and 9 native
 checksum executions. Reports/artifacts are under `outputs/benchmarks/before-origins`
 and `outputs/benchmarks/after-origins-serial`. Builds emit native executable/library
 and Wasm; these are tiny workloads, not compiler scaling or cross-language results.

@@ -455,12 +455,7 @@ synchronous env adapter. Wasmtime/Wasmer are not installed; WASI adapters and br
 second-engine corpus coverage remain future validation work.
 
 Measure frontend, emission, target compilation/linking, and guest startup separately.
-The original benchmark used combined native library + executable + Wasm timing.
-Use `benchmark.py LABEL --target wasm` for Wasm-only builds; reports now record the
-target. Neither reference-backend timer isolates the proportion spent inside Clang.
-`python3 benchmark_direct.py LABEL` separately measures frontend time, in-memory
-direct emission, guest compilation/instantiation, guest execution, and total Node
-process time for the scalar example; direct emission invokes no external compiler. A sub-10-ms direct
+Direct emission invokes no external compiler. A sub-10-ms direct
 Wasm build is an experimental target for small inputs, not an existing guarantee.
 
 Self-hosting follows adequate collections, strings/interning, file I/O, compiler
