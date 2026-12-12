@@ -2411,12 +2411,9 @@ class CBackend(NativeBoundsFacts):
         functions = [self.ir.functions[name] for name in self.c_exports]
         native, wasm = [], []
         for fn in functions:
-            lent = next((p for p in fn.attrs["params"] if p.attrs["type"].name == "slice"), None)
-            if self.no_trap and lent is not None:
-                raise Fault("E720", f"C export {fn.attrs['c_export']} traps when C passes a null {lent.value} with a length", lent.token,
-                            "A --no-trap build cannot export a slice parameter.")
             self.trap_site = fn
-            def trap(message): return self.trap("R012", message)
+            # A --no-trap build has no checks of addresses: they become the caller's precondition (SPEC.md, "C exports").
+            trap = None if self.no_trap else lambda message: self.trap("R012", message)
             native.append(c_export_wrapper(fn, self.function_symbols[fn.value], self.ctype, guard, trap))
             # Pointers, and so C imports, are native-only.
             if not self.foreign_functions: wasm.append(wasm_export_wrapper(fn, self.function_symbols[fn.value], self.ctype, trap))
@@ -3232,7 +3229,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     if emitter.c_exports:
         from crank_lang.frontend.c_interop import c_export_header
         includes, exported = c_export_header([emitter.ir.functions[name] for name in emitter.c_exports],
-                                             emitter.c_records, bool(imports_header))
+                                             emitter.c_records, bool(imports_header), checked=not emitter.no_trap)
         declarations += exported
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n"+"".join(line + "\n" for line in includes)+"#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     if imports_header: (output / "module.imports.h").write_text(imports_header)

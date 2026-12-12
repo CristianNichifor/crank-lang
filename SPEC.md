@@ -2174,7 +2174,8 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
   `size_t` and `bool` is C `bool`. The memory is borrowed for the call. C must
   pass a valid, aligned pointer, and no overlapping `mut` slice.
 - A null pointer with a count other than 0 traps (**R012**); with 0 it is an
-  empty slice. A `--no-trap` build therefore refuses slice parameters (**E720**).
+  empty slice. A `--no-trap` build has no such check: there a non-null pointer is
+  the caller's obligation, like its validity, and `module.h` says so.
 - A call while this thread is inside a foreign call that Crank made traps. Only
   an `extern "C" fn` with a body and no `export`, a callback, may be called there.
 - `module.h` declares the exports and their records for C and C++.

@@ -364,7 +364,7 @@ def c_export_prototype(fn):
     return _c_and_cxx(foreign_prototype(fn, fn.attrs["c_export"], names)) + ";"
 
 
-def c_export_header(functions, c_records, imports):
+def c_export_header(functions, c_records, imports, *, checked=True):
     """The lines module.h adds for C exports. With imports, module.imports.h already defines the records."""
     lines = ["#include <stdbool.h>", "#include <stddef.h>"]
     records = []
@@ -374,13 +374,16 @@ def c_export_header(functions, c_records, imports):
             body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
             records.append(f"struct {name};" if record.attrs.get("c_opaque")
                            else _c_and_cxx(f"struct {name} {{ {body} }};"))
+    if not checked and any(p.attrs["type"].name == "slice" for fn in functions for p in fn.attrs["params"]):
+        records.append("/* Built with --no-trap: a null pointer with a length other than 0 is undefined behavior here. */")
     return lines, records + [c_export_prototype(fn) for fn in functions]
 
 
 def c_export_wrapper(fn, inner_symbol, slice_type, guard, trap):
     """C definition of an export: checks what a C caller can get wrong, then calls the Crank function.
 
-    slice_type gives the emitted slice struct of a type and trap the statement for a message.
+    slice_type gives the emitted slice struct of a type and trap the statement for
+    a message; without trap the addresses are not checked.
     """
     names, arguments, checks = [], [], []
     for i, param in enumerate(fn.attrs["params"]):
@@ -389,7 +392,7 @@ def c_export_wrapper(fn, inner_symbol, slice_type, guard, trap):
             arguments.append(f"a{i}")
             continue
         names.append(f"n{i}")
-        checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
+        if trap: checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
         arguments.append(f"({slice_type(param.attrs['type'])}){{(void *)a{i}, n{i}}}")
     result = "" if fn.attrs["return"] == VOID else "return "
     return "\n".join([foreign_prototype(fn, fn.attrs["c_export"], names) + " {",
@@ -428,19 +431,19 @@ def wasm_export_wrapper(fn, inner_symbol, slice_type, trap):
         ty, const = param.attrs["type"], "" if param.attrs["mutable"] else "const "
         if ty.name == "slice":
             parameters += [f"{const}{spelling(ty.elem)} *a{i}", f"uint32_t n{i}"]
-            checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
+            if trap: checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
             arguments.append(f"({slice_type(ty)}){{(void *)a{i}, n{i}}}")
         elif ty.name in C_SCALAR_TYPES:
             parameters.append(f"{spelling(ty)} a{i}")
             arguments.append(f"a{i}")
         else:
             parameters.append(f"const {spelling(ty)} *a{i}")
-            checks.append(f"    if (!a{i}) {trap(null_record(param.value))};")
+            if trap: checks.append(f"    if (!a{i}) {trap(null_record(param.value))};")
             arguments.append(f"*a{i}")
     result, call = fn.attrs["return"], f"{inner_symbol}({', '.join(arguments)})"
     if result != VOID and result.name not in C_SCALAR_TYPES:
         parameters.insert(0, f"{spelling(result)} *r")
-        checks.insert(0, f"    if (!r) {trap(null_record('the result'))};")
+        if trap: checks.insert(0, f"    if (!r) {trap(null_record('the result'))};")
         result, call = VOID, f"*r = {call}"
     symbol = fn.attrs["c_export"]
     return "\n".join([f'__attribute__((export_name("{symbol}")))',

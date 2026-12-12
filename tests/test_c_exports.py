@@ -227,6 +227,18 @@ class BorderTests(CExportTestCase):
     def test_the_border_file_under_crank_test(self):
         self.assertIn('[direct-wasm] 1/1 tests passed', self.crank('test', self.source(BORDER), '--backend', 'all'))
 
+    def test_no_trap_makes_a_valid_pointer_the_callers_obligation(self):
+        source = '''export extern "C" fn first(data: []u8, other: u8) -> u8 {
+    for byte in data { return byte }
+    return other
+}
+'''
+        self.build(source, '--no-trap', '--release')
+        self.assertIn('/* Built with --no-trap: a null pointer', (self.out / 'module.h').read_text())
+        self.assertNotIn('!a0', (self.out / 'module.c').read_text())
+        done = self.compile_host('#include "module.h"\nint main(void) { return first((const uint8_t *)"\\3", 1, 9) + first(0, 0, 4) - 7; }\n')
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_a_null_pointer_with_a_length_traps(self):
         host = '#include "module.h"\nint main(void) { checksum(0, 0); checksum(0, 4); return 0; }\n'
         for options, message in (((), 'error[R012]: data is null but its length is not 0'), (('--release',), '')):

@@ -40,6 +40,7 @@ def entry_point(backend, fn, index):
         return len(parameters) - 1
 
     def trap_if(condition, message):
+        if backend.no_trap: return b""
         return condition + OP["if"] + BLOCK_VOID + backend.trap(fn, "R012", message) + OP["end"]
 
     def slot(ty):

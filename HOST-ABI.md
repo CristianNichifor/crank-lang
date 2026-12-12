@@ -114,7 +114,7 @@ both Wasm backends:
 Elements and records have their C layout, little-endian, with `usize` 8 bytes
 wide. This differs from clang's wasm32 `size_t`, so a guest written in C must
 declare `uint64_t` there. A null address for a nonempty slice or for a record
-traps (R012). Other addresses, their alignment and the ranges of small integers
+traps (R012), except in a `--no-trap` build, which does not check. Other addresses, their alignment and the ranges of small integers
 are the host's responsibility.
 
 A hosted module with such an address in a signature also exports
