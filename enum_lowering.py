@@ -6,11 +6,20 @@ and take its active payload. Borrowed matches capture places for both values.
 from frontend import Node, Ty, BOOL
 
 
-def lower_matches(ir):
+def lower_matches(ir, checker=None):
     counter = 0
+    drops_marked = checker is None
 
     def block(body):
-        nonlocal counter
+        nonlocal counter, drops_marked
+        if any("catch_follow" in node.attrs for node in body):
+            from error_handlers import lower_catches
+            if not drops_marked:
+                # A record that owns only through its Drop impl is moved too.
+                from ownership import drop_predicate
+                drop_predicate(checker, ir.records)
+                drops_marked = True
+            body = lower_catches(body, ir.records)
         result = []
         for node in body:
             if node.kind == "match":

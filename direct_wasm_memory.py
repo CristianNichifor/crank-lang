@@ -102,6 +102,16 @@ def tag_is(records, ty, tag):
     return load(Ty("u32")) + const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
 
 
+def enum_payload(layout, tag):
+    """Offset of a variant's payload, or of a field of a result held by catch |e|.
+
+    A typed union's failed word is the error code, which is also the whole
+    error enum value, so that value is read in place."""
+    if type(tag) is int: return layout.offset("payload", "v_" + str(tag))
+    if tag == "value": return layout.offset("value")
+    return layout.offset("error" if any(f.name == "error" for f in layout.fields) else "failed")
+
+
 def trap_if(condition):
     return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
 
@@ -1273,6 +1283,7 @@ class MemoryEmitter(FunctionEmitter):
         tests of the other arms, which decide a niche enum because its word has
         two states (SPEC "Niche enum layout").
         """
+        if type(n.attrs["tag"]) is str: return True  # placed by catch |e| after its test
         known = n.attrs.get("tag_known")
         if known == "rest":
             return bool(niche_tag(self.backend.ir.records[n.children[0].attrs["resolved"].name]))
@@ -1620,8 +1631,10 @@ class MemoryEmitter(FunctionEmitter):
                 if not self.tag_known(n):
                     test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
                     code += trap_if(test + OP["i32.eqz"])
-                offset = self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"]))
-                return code + self.write(destination, add_offset(local_get(base), offset), ty) + self.clear(local_get(base), source_type)
+                offset = enum_payload(self.layout(source_type), n.attrs["tag"])
+                if n.attrs["tag"] == "error":
+                    return code + self.write(destination, add_offset(local_get(base), offset), ty)
+                return code + self.write(destination, add_offset(local_get(base), offset), ty) + self.clear(local_get(base), source_type, *([source] if n.attrs["tag"] == "value" else []))
         return self.write(destination, self.expr(n), ty)
 
     def return_aggregate(self, node, ty):
@@ -1955,6 +1968,12 @@ class MemoryEmitter(FunctionEmitter):
             source = n.children[0]
             source_type = source.attrs["resolved"]
             code, base = self.capture(self.base_place(source), source_type)
+            if type(n.attrs["tag"]) is str:
+                if k == "enum_is":
+                    return code + local_get(base) + load(Ty("i32"), self.layout(source_type).offset("failed")) + const(0, "i32") + OP["i32.ne"]
+                payload = add_offset(local_get(base), enum_payload(self.layout(source_type), n.attrs["tag"]))
+                code += self.read(payload, ty)
+                return code if n.attrs["tag"] == "error" else code + self.clear(local_get(base), source_type, source)
             test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
             if k == "enum_is":
                 return code + test
@@ -2956,7 +2975,7 @@ class MemoryEmitter(FunctionEmitter):
                 code, base = self.capture(self.base_place(source), source_type)
                 if not self.tag_known(init):
                     code += trap_if(local_get(base) + tag_is(self.backend.ir.records, source_type, init.attrs["tag"]) + OP["i32.eqz"])
-                offset = self.layout(source_type).offset("payload", "v_" + str(init.attrs["tag"]))
+                offset = enum_payload(self.layout(source_type), init.attrs["tag"])
                 part, pointer = self.capture(add_offset(local_get(base), offset), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
                 return code + part

@@ -293,6 +293,11 @@ class Origins:
             if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or (fallible_view(left_type) and node.attrs["resolved"].name == "slice")):
                 return left | right
             return set()
+        if kind == "enum_take" and node.attrs["tag"] == "value":
+            # The payload of a held result keeps the roots the result was bound with.
+            roots = self.expression(node.children[0], borrowed, exclusive)
+            ty = node.attrs["resolved"]
+            return roots if ty.name == "slice" or borrowed_type(ty) or self.view_record(ty) else {TEMPORARY} if ty.name in {"array", "buffer"} else set()
         for child in expression_children(node):
             self.expression(child, borrowed, exclusive)
         if kind == "cast" and node.attrs.get("raw_slice"):

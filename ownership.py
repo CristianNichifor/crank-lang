@@ -195,6 +195,11 @@ class Ownership:
             if consume and self.owned(n): self.fail(n,"Partial moves of fields/elements are not supported; move the whole owner")
             for c in expression_children(n): self.expr(c)
             return
+        if k=="enum_take" and n.attrs["tag"]=="value":
+            # A catch handled the failure, so the held result gives up its payload here.
+            self.expr(n.children[0]); name=n.children[0].value; ty,live,borrowed=self.env[name]
+            if affine(ty,self.ir.records): self.env[name]=(ty,False,borrowed)
+            return
         if k=="call":
             name,args=self.ir.call_parts(n)
             fn=self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
@@ -308,6 +313,16 @@ class Ownership:
                 self.deferred |= self.roots(n.children[0])
             elif n.kind=="if":
                 self.expr(n.children[0]); branch_initial=dict(self.env)
+                held=n.attrs.get("catch_handler")
+                if held is not None:
+                    # The handler runs only on failure, where the result holds no payload,
+                    # and never falls through, so its moves do not reach what follows.
+                    ty,live,borrowed=self.env[held]
+                    self.env[held]=(ty,live,True)
+                    self.block(n.attrs["body"]); self.env[held]=(ty,live,borrowed)
+                    if self.has_drop is not None: self.join(self.env,branch_initial)
+                    self.env=branch_initial
+                    continue
                 self.block(n.attrs["body"]); yes=dict(self.env)
                 self.env=dict(branch_initial); self.block(n.attrs["else"]); no=dict(self.env)
                 self.join(yes,no)
