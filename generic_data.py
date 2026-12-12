@@ -18,6 +18,12 @@ def _atomic_mark(declaration):
     return {"base_atomic": True} if declaration.attrs.get("base_atomic") else {}
 
 
+def _variant_mark(declaration, display=None):
+    """Instances of a variant's named-field record keep its mark and the variant's name."""
+    if not declaration.attrs.get("variant_record"): return {}
+    return {"variant_record": True, "display_name": display or declaration.attrs["display_name"]}
+
+
 class GenericData:
     def __init__(self, program):
         self.program = program
@@ -212,6 +218,7 @@ class GenericData:
             pending.extend(attrs.get("fields", {}).values())
 
     def source_name(self, declaration):
+        if declaration.attrs.get("variant_record"): return declaration.attrs["display_name"]
         return self.program.attrs.get("type_spellings", {}).get(declaration.value, declaration.value)
 
     def display_application(self, name, arguments, site):
@@ -244,7 +251,7 @@ class GenericData:
         declaration = self.application(ty, node)
         fields = self.fields(declaration, ty.args, symbolic)
         return Node(declaration.kind, declaration.token, declaration.value, fields,
-                    {"module_id": declaration.attrs.get("module_id", 0), **_atomic_mark(declaration)})
+                    {"module_id": declaration.attrs.get("module_id", 0), **_atomic_mark(declaration), **_variant_mark(declaration)})
 
     def resolve(self, ty, node, mapping, symbolic):
         if ty.name in ("Ptr", "MutPtr") and ty.name not in self.templates:
@@ -286,7 +293,7 @@ class GenericData:
         self.concrete[instance.name] = Node(declaration.kind, declaration.token, instance.name,
                                             fields, {"display_name": display,
                                                      "module_id": declaration.attrs.get("module_id", 0),
-                                                     **_atomic_mark(declaration)})
+                                                     **_atomic_mark(declaration), **_variant_mark(declaration, display)})
         return instance
 
     def is_application_of(self, ty, template):

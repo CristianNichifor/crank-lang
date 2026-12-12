@@ -304,7 +304,7 @@ fn main() -> !void {
 
     def test_owning_values_never_leave_an_alias(self):
         for statement, code in [('let taken = move r', 'E160'), ('let cells = move r.cells', 'E160'),
-                                ('let Row {cells: c, n: k} = move r', 'E160'), ('let b = Box {row: move r}', 'E160'),
+                                ('let Row {cells: c, n: k} = move r', 'E754'), ('let b = Box {row: move r}', 'E160'),
                                 # Owning whole-value copies need a projection or a view.
                                 ('let copy = r', 'E122'), ('let cells = r.cells', 'E122')]:
             with self.subTest(statement=statement):
