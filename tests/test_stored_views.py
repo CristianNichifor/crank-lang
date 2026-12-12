@@ -18,7 +18,7 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'stored-view-readonly-write', 'stored-view-mut-alias', 'mutable-subslice-overlap',
             'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds',
             'stored-view-return-mut-pinned', 'stored-view-return-mut-alias', 'stored-view-return-mut-local',
-            'stored-view-generic-owning', 'stored-view-generic-nested', 'stored-view-generic-local-write',
+            'stored-view-generic-owning', 'stored-view-generic-local-write',
             'stored-view-generic-field-assign', 'stored-view-generic-enum',
             'stored-view-destructure-write', 'stored-view-destructure-temporary',
             'stored-view-owned-field-return', 'stored-view-inline-field-return',
@@ -26,11 +26,11 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'stored-view-lent-write', 'stored-view-lent-number', 'stored-view-reference-static',
             'stored-view-reference-parameter')
 
-# Every way a view inside E![]T, E!Record (slice 4), an enum (slice 5) or a type argument (slice 6) could outlive its storage,
+# Every way a view inside E![]T, E!Record (slice 4), an enum (slice 5), a type argument (slice 6) or a nested value (slice 7) could outlive its storage,
 # then the statements and operators that could release the storage of a view still in use.
 RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('view-result-*.crk', 'view-payload-*.crk', 'view-option-*.crk', 'view-generic-*.crk',
                                                          'view-operand-*.crk', 'view-temporary-*.crk', 'view-catch-*.crk', 'view-defer-*.crk', 'view-jump-*.crk',
-                                                         'view-assign-*.crk', 'view-redirect-*.crk')
+                                                         'view-assign-*.crk', 'view-redirect-*.crk', 'nested-view-*.crk', 'view-drop-*.crk')
                                for path in REJECTS.glob(pattern)))
 
 SUBSLICE = '''

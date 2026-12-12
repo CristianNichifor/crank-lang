@@ -1,7 +1,0 @@
-// expect: E713
-type Cursor(comptime T: Type) {
-    items: []T,
-    at: usize,
-}
-type Outer { c: Cursor(u8) }
-fn main() -> i32 { return 0 }

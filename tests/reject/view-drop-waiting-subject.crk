@@ -1,0 +1,35 @@
+// expect: E172
+// The same holds in the subject of a match.
+import base.drop.{Drop}
+
+type Guard { name: []u8, n: u64 }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
+
+fn take(guard: Guard, count: u64) -> u64 { return guard.n + count }
+
+fn number(good: bool) -> !u64 {
+    if good { return 2 }
+    fail "no"
+}
+
+fn grow(bytes: mut Buffer(u8)) { buffer_grow(mut bytes, 4096) catch |_e| {} }
+
+enum Kind { A(u64), B }
+
+fn maybe(n: u64) -> Kind { return Kind.A(n) }
+
+fn work() -> !void {
+    mut bytes = try clone(view("abc"))
+    defer grow(mut bytes)
+    match maybe(take(guard_of(view(bytes)), try number(false))) {
+        Kind.A(x) { print(x) }
+        Kind.B {}
+    }
+}
+
+fn main() -> !void { work() catch |e| { print(e) } }

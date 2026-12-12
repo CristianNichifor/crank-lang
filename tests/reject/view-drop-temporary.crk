@@ -1,0 +1,20 @@
+// expect: E172
+// The temporary of a condition is destroyed after the whole if.
+import base.drop.{Drop}
+
+type Entry { name: []u8, count: u64 }
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }
+
+fn work(early: bool) {
+    mut bytes = [2]u8 { 1, 2 }
+    if guard_of(bytes[0..]).entry.count > 0 { bytes[0] = 9 }
+}
+
+fn main() { work(true) }

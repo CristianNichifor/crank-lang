@@ -1,0 +1,132 @@
+// A record, an enum and an error union may hold a value that holds read-only views, at any
+// depth. The whole value borrows what its parts borrow (docs/reference/stored-views.md, slice 7).
+import "core:option"
+import base.drop.{Drop}
+
+error Bad { Empty }
+
+type Cursor { data: []u8, pos: usize }
+
+type Entry { name: []u8, count: u64 }
+
+enum Token { Word(Entry), Pair { left: []u8, right: []u8 }, Number(u64), End }
+
+type Held { token: Token, at: usize }
+
+enum Step { Took(Held), Nested(Token), Idle }
+
+type Parser { cursor: Cursor, last: Held, scratch: [2]u8, depth: u64 }
+
+fn parser(data: []u8) -> Parser {
+    return Parser { cursor: Cursor { data, pos: 0 }, last: Held { token: Token.End, at: 0 }, scratch: [2]u8 { 0, 0 }, depth: 0 }
+}
+
+fn bump(c: mut Cursor) -> u8 {
+    let byte = c.data[c.pos]
+    c.pos += 1
+    return byte
+}
+
+fn rest(p: ref Parser) -> []u8 { return p.cursor.data[p.cursor.pos..] }
+
+fn word(text: []u8) -> Bad!Held {
+    if text.len == 0 { fail Bad.Empty }
+    return Held { token: Token.Word(Entry { name: text[0..1], count: text.len as u64 }), at: 1 }
+}
+
+// A parameter's static text may replace what a mut parameter held.
+fn forget(p: mut Parser) {
+    p.depth += 1
+    p.last = Held { token: Token.Pair { left: "left", right: "right" }, at: 7 }
+}
+
+fn first(step: Step) -> []u8 {
+    match step {
+        Step.Took(held) { return name_of(held.token) }
+        Step.Nested(token) { return name_of(token) }
+        Step.Idle { return "idle" }
+    }
+}
+
+fn name_of(token: Token) -> []u8 {
+    match token {
+        Token.Word(entry) { return entry.name }
+        Token.Pair { left, right: _ } { return left }
+        _ { return "none" }
+    }
+}
+
+test "a parser holds its cursor and its last token" {
+    let text = [4]u8 { 5, 6, 7, 8 }
+    mut p = parser(text[0..])
+    assert_eq(bump(mut p.cursor), 5)
+    assert_eq(bump(mut p.cursor), 6)
+    assert_eq(rest(p).len, 2)
+    p.last = word(text[2..]) catch Held { token: Token.End, at: 0 }
+    assert_eq(name_of(p.last.token)[0], 7)
+    // The view taken first borrows the text, not the field that is replaced.
+    let kept = name_of(p.last.token)
+    p.last = Held { token: Token.End, at: 2 }
+    assert_eq(kept[0], 7)
+    forget(mut p)
+    assert(name_of(p.last.token) == "left")
+    assert_eq(p.depth, 1)
+}
+
+test "enum payloads nest" {
+    let text = [3]u8 { 1, 2, 3 }
+    let held = word(text[1..]) catch Held { token: Token.End, at: 0 }
+    let took = Step.Took(held)
+    assert_eq(first(took)[0], 2)
+    assert_eq(first(Step.Nested(Token.Pair { left: text[2..], right: text[0..1] }))[0], 3)
+    assert(first(Step.Idle) == "idle")
+    assert((word(text[0..0]) catch Held { token: Token.Number(4), at: 9 }).at == 9)
+}
+
+test "taking a value apart releases the storage with its last part" {
+    mut text = [3]u8 { 1, 2, 3 }
+    let Held { token, at } = word(text[0..]) catch Held { token: Token.End, at: 0 }
+    assert_eq(name_of(token)[0], 1)
+    text[0] = 9
+    assert_eq(at, 1)
+    assert_eq(text[0], 9)
+}
+
+test "an option of an option" {
+    let text = [2]u8 { 4, 5 }
+    let found = option.Option(option.Option([]u8)).Some(option.Option([]u8).Some(text[1..]))
+    match found {
+        option.Option.Some(inner) {
+            match inner {
+                option.Option.Some(view) { assert_eq(view[0], 5) }
+                option.Option.None { assert(false) }
+            }
+        }
+        option.Option.None { assert(false) }
+    }
+}
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name.len) }
+}
+
+type Job { guard: Guard, bytes: Buffer(u8), n: u64 }
+
+fn main() -> !void {
+    let text = try clone(view("abc"))
+    let all = view(text)
+    mut job = Job { guard: Guard { entry: Entry { name: all, count: 1 } }, bytes: try clone(all[1..]), n: 3 }
+    job.guard = Guard { entry: Entry { name: all[0..1], count: 2 } }
+    print(job.guard.entry.name[0], job.bytes.len, job.n)
+    mut lines = 0 as u64
+    for round in 0..3 {
+        let held = word(all[round..]) catch return
+        match held.token {
+            Token.Word(entry) { lines += entry.count * (entry.name[0] as u64) }
+            _ { break }
+        }
+    }
+    print(lines)
+}

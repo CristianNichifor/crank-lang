@@ -1,0 +1,23 @@
+// expect: E715
+// The condition is the last use of guard, but its Drop runs after the if.
+import base.drop.{Drop}
+
+type Entry { name: []u8, count: u64 }
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }
+
+fn eat(bytes: Buffer(u8)) { print(bytes.len) }
+
+fn work(early: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    let guard = guard_of(view(bytes))
+    if guard.entry.count > 0 { eat(move bytes) }
+}
+
+fn main() -> !void { try work(true) }

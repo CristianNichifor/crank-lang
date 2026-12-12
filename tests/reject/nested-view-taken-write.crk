@@ -1,0 +1,15 @@
+// expect: E715
+// A part taken out keeps the origins of the whole.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {
+    mut text = [2]u8 { 1, 2 }
+    let out = wrap(text[0..])
+    let entry = out.entry
+    text[0] = 9
+    print(entry.name[0])
+}

@@ -142,8 +142,8 @@ class GenericDataTests(unittest.TestCase):
 
     def test_storable_type_rules_apply_after_substitution_and_through_buffer(self):
         for source, code in [
-            ('type Pool(comptime T:Type){rows:Buffer(T)} fn f(x:Pool(str)){}', 'E122'),
-            ('type Shell(comptime T:Type){} fn f(x:Shell(Buffer(str))){}', 'E122'),
+            ('type Pool(comptime T:Type){rows:Buffer(T)} fn f(x:Pool([]u8)){}', 'E122'),
+            ('type Shell(comptime T:Type){} fn f(x:Shell(Buffer([]u8))){}', 'E120'),
             ('enum Bad(comptime T:Type){V([2][]T)}', 'E120'),
             ('fn f(x:Buffer(i32(bool))){}', 'E130'),
             ('type A { x:i32 } fn f(x:Buffer(A(i32))){}', 'E130'),

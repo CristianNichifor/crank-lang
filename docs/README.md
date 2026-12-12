@@ -82,6 +82,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 - [Tooling design: the `crank` command, manifest, lockfile, profiles, tests, formatter and compiler library](design/tooling-design.md)
 - [Typed errors](design/typed-errors-design.md)
 - [Unsafe memory model (design)](design/unsafe-model-design.md)
+- [Views inside other values (design)](design/views-in-values-design.md)
 
 ## Compiler internals
 

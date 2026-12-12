@@ -1,0 +1,75 @@
+// A value whose Drop reads a view may wait in an expression while a later part fails, when
+// nothing that runs on the way out writes the storage (docs/reference/stored-views.md, slice 7).
+import base.drop.{Drop}
+
+type Guard { name: []u8, n: u64 }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
+
+fn take(guard: Guard, count: u64) -> u64 { return guard.n + count }
+
+fn number(good: bool) -> !u64 {
+    if good { return 2 }
+    fail "no"
+}
+
+fn open(text: []u8, good: bool) -> !Guard {
+    if good { return guard_of(text) }
+    fail "no"
+}
+
+fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
+
+type Held { guard: Guard, count: u64 }
+
+fn argument(good: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    print(take(guard_of(view(bytes)), try number(good)))
+}
+
+fn moved(good: bool) -> !void {
+    let bytes = try clone(view("bcd"))
+    let guard = guard_of(view(bytes))
+    print(take(move guard, try number(good)))
+}
+
+fn field(good: bool) -> !void {
+    let bytes = try clone(view("cde"))
+    let held = Held { guard: guard_of(view(bytes)), count: try number(good) }
+    print(held.count)
+}
+
+fn static_source(good: bool) -> !void {
+    mut bytes = [2]u8 { 1, 2 }
+    defer poke(mut bytes)
+    print(take(guard_of("static"), try number(good)), bytes[0])
+}
+
+// The call has destroyed its argument before the other operand fails.
+fn finished(good: bool) -> !void {
+    mut bytes = [2]u8 { 1, 2 }
+    defer poke(mut bytes)
+    print(take(guard_of(bytes[0..]), 2) + try number(good))
+}
+
+// The operand that fails comes first.
+fn earlier(good: bool) -> !void {
+    mut bytes = [2]u8 { 3, 4 }
+    defer poke(mut bytes)
+    print(try number(good) + take(guard_of(bytes[0..]), 2))
+}
+
+fn main() {
+    for good in [2]bool { true, false } {
+        argument(good) catch |e| { print(e) }
+        moved(good) catch |e| { print(e) }
+        field(good) catch |e| { print(e) }
+        static_source(good) catch |e| { print(e) }
+        finished(good) catch |e| { print(e) }
+        earlier(good) catch |e| { print(e) }
+    }
+}

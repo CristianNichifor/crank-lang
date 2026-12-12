@@ -133,30 +133,30 @@ class GenericData(ViewTypes):
         return [(field, field.attrs["type"]) for field in self.value_declaration(ty).children]
 
     def stored_view(self, held):
-        """The view-carrying value that storing held would store, such as Cursor(T)
-        in Box(Cursor(T)), or None. Only generic types are entered: the frontend
-        checks the fields of ordinary types and of each instance."""
+        """The view-carrying value that a container in held would store, such as Cursor(T)
+        in Box(Buffer(Cursor(T))), or a record with a mut view, or None. Only generic types
+        are entered: the frontend checks the fields of ordinary types and of each instance."""
         seen, pending = set(), [held]
         while pending:
             held = pending.pop()
+            contained = held.name in {"array", "buffer", "error", "slice"}
             while held.name in {"array", "buffer", "error", "slice"}: held = held.elem
+            if contained and self.view_value(held) or self.mut_view_record(held): return held
             if held in seen: continue
             seen.add(held)
-            if self.view_value(held): return held
             pending.extend(ty for _, ty in self.applied_fields(held))
         return None
 
     def refuse_stored_view(self, declaration, fields, node=None):
-        """E713 for a field that stores a view-carrying value. A payload may be a
-        record of read-only views, unless another payload owns storage."""
+        """E713 for a field that keeps a view in a container or copies a mut view, and for
+        an enum that holds a view in one payload and owns storage in another."""
         enum = declaration is not None and declaration.kind == "enum"
         for field, ty in fields:
-            if enum and self.readonly_view_record(ty): continue
             held = self.stored_view(ty)
             if held is not None:
                 what = "enum" if self.view_enum(held) else "record"
                 self.fail("E713", f"View-carrying {what} {held} cannot be stored in another value type", node or field)
-        if enum and any(ty.name == "slice" or self.view_record(ty) for _, ty in fields):
+        if enum and any(ty.name == "slice" or self.view_value(ty) for _, ty in fields):
             from crank_lang.semantics.ownership import owns
             owned = next((field for field, ty in fields if owns(ty, self.declarations)), None)
             if owned is not None:

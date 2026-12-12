@@ -1,0 +1,30 @@
+// expect: E715
+// A value lent to a closure is destroyed after the branch like any other.
+import base.drop.{Drop}
+
+type Entry { name: []u8, count: u64 }
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }
+
+fn eat(bytes: Buffer(u8)) { print(bytes.len) }
+
+fn each(body: ref fn(u64)) { body(1) }
+
+fn work(early: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    let guard = guard_of(view(bytes))
+    each(fn [ref guard](x) { print(guard.entry.count + x) })
+    if early {
+        eat(move bytes)
+        return
+    }
+    print(guard.entry.count)
+}
+
+fn main() -> !void { try work(true) }
