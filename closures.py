@@ -150,6 +150,7 @@ def _lift(checker, literal, want, number):
     if (len(params) != len(want.args) or any(p.attrs["type"] != a for p, a in zip(params, want.args))
             or literal.attrs["return"] != want.elem):
         checker.fail("E234", f"Closure does not match {want}", literal)
+    if checker.index_sink is not None: checker.index_sink.closure(literal)
     for p in params:
         if p.value in seen:
             checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)

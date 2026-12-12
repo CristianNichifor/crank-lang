@@ -153,12 +153,15 @@ def spell(ty):
     return re.sub(r"(?<=\w)@(?=\w)", ".", re.sub(r"\bm\d+__", "", str(ty)))
 
 
-def signature(declaration):
+def _parameters_and_result(declaration):
     params = ", ".join(("mut " if p.attrs.get("mutable") else "") + f"{p.value}: {spell(p.attrs.get('type'))}"
                        for p in declaration.attrs.get("params", ()))
     result = declaration.attrs.get("return")
-    name = short_name(declaration.attrs.get("display_name", declaration.value))
-    return f"fn {name}({params})" + (f" -> {spell(result)}" if result is not None and str(result) != "void" else "")
+    return f"({params})" + (f" -> {spell(result)}" if result is not None and str(result) != "void" else "")
+
+
+def signature(declaration):
+    return f"fn {short_name(declaration.attrs.get('display_name', declaration.value))}{_parameters_and_result(declaration)}"
 
 
 def _outline(declaration):
@@ -253,6 +256,7 @@ class SymbolIndex:
         self.field_sites = set()     # declaration sites of record fields
         self.variant_sites = set()   # declaration sites of enum variants
         self.shorthand = set()       # spans of record fields written "name" for "name: name"
+        self.closures = {}           # span of the fn of a closure literal -> its whole signature
         self._resolved = {}
         self._after_colon = {}       # resolved path -> _colon_values
 
@@ -275,6 +279,14 @@ class SymbolIndex:
     def add(self, where, hover, target):
         if where is not None:
             self.occurrences.setdefault(where[0], []).append((where[1], where[2], hover, target))
+
+    def closure(self, literal):
+        """The whole signature of a literal, shown on its fn; its source may leave the types out."""
+        where = self.site(literal.token, "fn")
+        if where is None: return
+        captures = ", ".join(f"{c.attrs['mode']} {c.value}" for c in literal.attrs["captures"])
+        head = f"fn [{captures}]" if captures else "fn "
+        self.closures.setdefault(where, head + _parameters_and_result(literal))
 
     def definition(self, token, name, ty):
         where = self.site(token, name)
@@ -1009,6 +1021,9 @@ class Server:
 
     def hover(self, params):
         path, analysis, offset, found = self._occurrence(params)
+        if found is None:
+            found = next(((start, end, text, None) for (file, start, end), text in analysis.index.closures.items()
+                          if file == path and start <= offset <= end), None)
         if found is None:
             declared = self._type_site(path, analysis, offset)
             target = declared and analysis.index.at(declared[0][0], declared[0][1])
