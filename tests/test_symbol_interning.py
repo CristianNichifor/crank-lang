@@ -34,6 +34,7 @@ class LegacyParser(Parser):
         self.lossless, self.diagnostics = legacy_lex(source)
         self.tokens = [t for t in self.lossless if t.kind not in ("space", "comment", "nl")]
         self.pos = 0
+        self.caught = []
         self.internal = False
         self.internal_name = frontend.internal_name_token(source, self.tokens)
     def take(self):
