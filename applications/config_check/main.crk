@@ -79,11 +79,11 @@ type Field {
 }
 
 fn scalar(index: usize, name: Label, kind: Kind, low: i64, high: i64, required: bool) -> option.Option(Field) {
-    return option.Option(Field).Some(Field { index, name, kind, low, high, required, shape: Shape.Any })
+    return option.Option.Some(Field { index, name, kind, low, high, required, shape: Shape.Any })
 }
 
 fn object_field(index: usize, name: Label, shape: Shape) -> option.Option(Field) {
-    return option.Option(Field).Some(Field { index, name, kind: Kind.Object, low: 0, high: 0, required: true, shape })
+    return option.Option.Some(Field { index, name, kind: Kind.Object, low: 0, high: 0, required: true, shape })
 }
 
 fn field_at(shape: Shape, index: usize) -> option.Option(Field) {
@@ -102,7 +102,7 @@ fn field_at(shape: Shape, index: usize) -> option.Option(Field) {
         }
         Shape.Any {}
     }
-    return option.Option(Field).None
+    return option.Option.None
 }
 
 fn find_field(shape: Shape, key: []u8) -> option.Option(Field) {
@@ -110,13 +110,13 @@ fn find_field(shape: Shape, key: []u8) -> option.Option(Field) {
     while true {
         match field_at(shape, index) {
             option.Option.Some(field) {
-                if view(label_text(field.name)) == key { return option.Option(Field).Some(field) }
+                if view(label_text(field.name)) == key { return option.Option.Some(field) }
             }
-            option.Option.None { return option.Option(Field).None }
+            option.Option.None { return option.Option.None }
         }
         index += 1
     }
-    return option.Option(Field).None
+    return option.Option.None
 }
 
 // The document and each element of tags.
@@ -219,7 +219,7 @@ fn array(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
         option.Option.Some(field) {
             match field.kind {
                 Kind.Names {
-                    item = option.Option(Field).Some(tag())
+                    item = option.Option.Some(tag())
                     limit = field.high as usize
                 }
                 _ { try wrong(mut c, mut found, at, field) }
@@ -294,7 +294,7 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
                 match find_field(shape, c.key[0..c.key_len]) {
                     option.Option.Some(field) {
                         present = present | (1 as u32) << (field.index as u32)
-                        spec = option.Option(Field).Some(field)
+                        spec = option.Option.Some(field)
                     }
                     option.Option.None { try record(mut c, mut found, start, Problem.Unknown { start, end }) }
         } } } syntax.skip_space(mut c)
@@ -384,7 +384,7 @@ fn value(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
 }
 
 fn whole_document(c: mut syntax.Cursor, found: mut Buffer(Report)) -> syntax.Error!void {
-    try value(mut c, mut found, option.Option(Field).Some(document()), 0)
+    try value(mut c, mut found, option.Option.Some(document()), 0)
     syntax.skip_space(mut c)
     if c.pos < c.data.len {
         c.fault = c.pos
@@ -571,8 +571,8 @@ fn explain(output: ref core_host.Stream, why: Failure) -> Failure!void {
 fn main(host: core_host.Host) -> Failure!i32 {
     mut own = move host
     let status = run(mut own) catch |why| {
-        // The Wasm hosts here have no standard error; the status says enough.
-        explain(own.stderr, why) catch |_e| {}
+        // Standard error may refuse the text; the status still says enough.
+        explain(own.stderr, why) catch {}
         return 2
     }
     return status
@@ -597,8 +597,8 @@ test "each problem is counted and a syntax error ends the check" {
 }
 
 test "columns count characters and lines count line feeds" {
-    let text = "{\"name\": \"é\", \"x\": 1,\n \"y\": 2}"
-    let found = check(view(text)) catch |_e| {
+    let text = "{\"name\": \"\xc3\xa9\", \"x\": 1,\n \"y\": 2}"
+    let found = check(view(text)) catch {
         assert(false)
         return
     }
