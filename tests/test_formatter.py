@@ -37,6 +37,10 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(format_source("fn add(a:i32,b:i32)->i32{\n  return a+b   // sum\n}\n\n\n\nfn main() {\nprint(add(1,2))   \n}"),
                          "fn add(a: i32, b: i32) -> i32 {\n    return a + b // sum\n}\n\nfn main() {\n    print(add(1, 2))\n}\n")
 
+    def test_catch_binding_bars_hug_the_name(self):
+        self.assertEqual(format_source("fn f()->i32{\nlet x = g() catch| e |{return 1|2}\nreturn g() catch   |e|-1\n}"),
+                         "fn f() -> i32 {\n    let x = g() catch |e| {return 1 | 2}\n    return g() catch |e| -1\n}\n")
+
     def test_closers_dedent_and_blank_lines_collapse(self):
         src = "\n\nfn main() {\n  if true {\n  print(1)\n      }\n\n\n  print(2)\n}\n\n"
         self.assertEqual(format_source(src), "fn main() {\n    if true {\n        print(1)\n    }\n\n    print(2)\n}\n")

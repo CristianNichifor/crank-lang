@@ -1,0 +1,79 @@
+// One destruction per value where an early exit, a container or an unfinished
+// statement holds it.
+import base.drop.{Drop}
+
+type Lock { id: i32 }
+impl Drop for Lock { fn drop(self: mut Self) { print("unlock", self.id) } }
+type File { id: i32, data: Buffer(i32) }
+impl Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
+type Job { lock: Lock, n: i32 }
+enum Slot { Free, Held(File) }
+
+fn open(id: i32) -> !File { return File { id: id, data: try buffer(i32, 1) } }
+fn job(id: i32) -> !Job { return Job { lock: Lock { id: id }, n: id } }
+fn checked(n: i32) -> !i32 {
+    if n < 0 { return fail("negative") }
+    return n
+}
+fn use(file: File, n: i32) -> i32 { return file.id + n }
+
+// The first error exit must not stop later exits from dropping the elements.
+fn elements(n: i32) -> !i32 {
+    mut files = try buffer_reserve(File, 2)
+    try buffer_push(mut files, try open(1))
+    try buffer_push(mut files, try open(2))
+    return try checked(n) + files.len as i32
+}
+fn payload(n: i32) -> !i32 {
+    let slot = Slot.Held(try open(3))
+    let spare = Slot.Free()
+    defer match_none(spare)
+    match move slot {
+        Slot.Held(file) { return file.id + try checked(n) }
+        Slot.Free { return 0 }
+    }
+}
+fn match_none(slot: ref Slot) {
+    match borrow slot {
+        Slot.Held(file) { print("held", file.id) }
+        Slot.Free { print("free") }
+    }
+}
+fn temporary(n: i32) -> !i32 {
+    if n > 0 and (try job(4)).n > 0 { print("short circuit") }
+    return (try job(5)).n + try checked(n)
+}
+// Each operand already evaluated is pending until the last one succeeds.
+fn pending(n: i32) -> !i32 {
+    let lock = Lock { id: 6 }
+    let outer = Lock { id: 7 }
+    defer print("defer", outer.id)
+    let made = Job { lock: move lock, n: try checked(n) }
+    return use(try open(8), made.n + try checked(n - 1))
+}
+fn fallback(n: i32) -> !i32 {
+    let file = open(try checked(n)) catch try open(9)
+    let made = (checked(n - 1) catch (try job(10)).n)
+    return file.id + made
+}
+fn main() {
+    mut n = -1
+    while n < 2 {
+        print("round", n)
+        print(elements(n) catch -1)
+        print(payload(n) catch -1)
+        print(temporary(n) catch -1)
+        print(pending(n) catch -1)
+        print(fallback(n) catch -1)
+        n += 1
+    }
+    print(live_allocations())
+}
+test "each value is dropped once on success and on failure" {
+    assert_eq(elements(1) catch -1, 3)
+    assert_eq(payload(-1) catch -1, -1)
+    assert_eq(temporary(1) catch -1, 6)
+    assert_eq(pending(0) catch -1, -1)
+    assert_eq(fallback(0) catch -1, 10)
+    assert_eq(live_allocations(), 0)
+}

@@ -168,6 +168,7 @@ lands once the queued branches are merged.
 | `owned_list.crk` | core | `core:collections/list` | |
 | `map.crk` | core | `core:collections/map` | |
 | `set.crk` | core | `core:collections/set` | |
+| `option.crk` | core | `core:option` | `Option(T)`, the shared optional value |
 | `key_map.crk` | core | `core:collections/key_map` | |
 | `key_set.crk` | core | `core:collections/key_set` | |
 | `config.crk` | core | `core:config` | |

@@ -1,0 +1,8 @@
+// expect: E160
+fn f() -> !Buffer(u8) { return fail("no") }
+fn eat(b: Buffer(u8)) -> usize { return b.len }
+fn work(held: Buffer(u8)) -> usize {
+    let x = f() catch |_| { return eat(move held) + held.len }
+    return x.len
+}
+fn main() { }

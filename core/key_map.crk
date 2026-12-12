@@ -158,16 +158,21 @@ export fn add(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map
     return append(K, V, P, mut map, h, move key, move value)
 }
 
+// Field assignment drops the old value once, after the new one is in hand.
+fn replace_value(comptime K: Type, comptime V: Type, comptime P: Type, entry: mut Entry(K, V, P), value: V) {
+    entry.value = move value
+}
+
 export fn set(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: K, value: V) -> !void {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and key_equal(P, entry.key, key) {
-            entry.value = value
-            return
-        }
+    let at = find(K, V, P, mut map, b, h, key)
+    if at < map.buckets[b].items.len {
+        replace_value(K, V, P, mut map.buckets[b].items[at], move value)
+        return
+    } else {
+        return append(K, V, P, mut map, h, move key, move value)
     }
-    return append(K, V, P, mut map, h, move key, value)
 }
 
 export fn take(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> !V {
@@ -295,11 +300,11 @@ export fn add_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Al
 export fn set_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), key: K, value: V) -> !void {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and key_equal(P, entry.key, key) {
-            entry.value = value
-            return
-        }
+    let at = find(K, V, P, mut map, b, h, key)
+    if at < map.buckets[b].items.len {
+        replace_value(K, V, P, mut map.buckets[b].items[at], move value)
+        return
+    } else {
+        return append_in(K, V, P, mut a, mut map, h, move key, move value)
     }
-    return append_in(K, V, P, mut a, mut map, h, move key, value)
 }

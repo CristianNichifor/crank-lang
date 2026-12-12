@@ -483,7 +483,7 @@ class Lowerer:
         for ty, node in self.data.checked_arguments:
             checked.valid_type(ty, node)
         from enum_lowering import lower_matches
-        lower_matches(self.ir)
+        lower_matches(self.ir, self.checker)
         from ownership import check_ownership, owns
         for context in self.ir.contexts.values():
             if owns(Ty(context.value),self.ir.records):

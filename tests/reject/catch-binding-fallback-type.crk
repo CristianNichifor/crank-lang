@@ -1,0 +1,4 @@
+// expect: E103
+error E { A }
+fn f() -> E!i32 { return fail(E.A()) }
+fn main() -> i32 { return f() catch |e| e }

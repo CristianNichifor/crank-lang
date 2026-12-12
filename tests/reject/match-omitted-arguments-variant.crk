@@ -1,0 +1,9 @@
+// expect: E190
+enum Maybe(comptime T: Type) { None, Some(T) }
+
+fn main() {
+    match Maybe(i32).Some(1) {
+        Maybe.None { print(0) }
+        Maybe.Just(v) { print(v) }
+    }
+}
