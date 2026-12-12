@@ -466,8 +466,6 @@ fn main() -> !void {
             self.assertEqual(got, [{'value': '12'}], engine)
 
     def test_value_admission(self):
-        self.rejected(MAP + 'fn f(m: mut Map(Buffer(u8)), k: []u8) -> !void { try set(Buffer(u8), mut m, k, try buffer(u8, 1)) return }\nfn main() {}\n',
-                      ('E122', 'E160'))
         self.rejected(MAP + 'fn f(m: mut Map(Buffer(u8)), k: []u8) -> !void { let v = try get(Buffer(u8), mut m, k) return }\nfn main() {}\n',
                       ('E122', 'E160'))
         lines, live = self.run_main(MAP + """type Pair { a: i32, b: u8 }
@@ -478,6 +476,7 @@ fn main() -> !void {
     try set(Pair, mut m, k, Pair {a: 3, b: 4})
     try add(Map(i32), mut nested, k, try new(i32, 1))
     let p = try get(Pair, mut m, k)
+    try set(Map(i32), mut nested, k, try new(i32, 4))
     print(p.a + p.b as i32 + len(Map(i32), mut nested) as i32)
     return
 }

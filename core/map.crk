@@ -191,17 +191,22 @@ export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     return append(V, mut map, h, key, move value)
 }
 
-// Insert or overwrite, copyable V only.
+// Field assignment drops the old value once, after the new one is in hand.
+fn replace_value(comptime V: Type, entry: mut Entry(V), value: V) {
+    entry.value = move value
+}
+
+// Insert or overwrite; an overwritten value is dropped once.
 export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     let h = core_text.hash_bytes_unstable(key)
     let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and core_text.eq_slice(mut entry.key, key) {
-            entry.value = value
-            return
-        }
+    let at = find(V, mut map, b, h, key)
+    if at < map.buckets[b].items.len {
+        replace_value(V, mut map.buckets[b].items[at], move value)
+        return
+    } else {
+        return append(V, mut map, h, key, move value)
     }
-    return append(V, mut map, h, key, value)
 }
 
 // Adds `by` to the count under key, inserting the key with `by` when absent,
@@ -395,13 +400,13 @@ export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
     try utf8.validate(key)
     let h = core_text.hash_bytes_unstable(key)
     let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and core_text.eq_slice(mut entry.key, key) {
-            entry.value = value
-            return
-        }
+    let at = find(V, mut map, b, h, key)
+    if at < map.buckets[b].items.len {
+        replace_value(V, mut map.buckets[b].items[at], move value)
+        return
+    } else {
+        return append_in(V, mut a, mut map, h, key, move value)
     }
-    return append_in(V, mut a, mut map, h, key, value)
 }
 
 // Iteration: every entry once, in unspecified bucket order. The cursor is a
