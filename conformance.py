@@ -2,7 +2,6 @@
 from pathlib import Path
 import json
 import os
-import resource
 import subprocess
 import sys
 import time
@@ -174,7 +173,11 @@ DIRECT_REQUIRED = {
     "tests/trap/shift-u8-width.crk", "tests/trap/zero-division.crk",
 }
 
-def no_core_dump(): resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+def no_core_dump():
+    """Save no core dumps of this process and its children: tests trap on purpose."""
+    try: import resource
+    except ImportError: return  # not a Unix system
+    resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
 
 def command(args, input=b"", timeout=15, env=None):
     return subprocess.run([str(a) for a in args],input=input,capture_output=True,timeout=timeout,preexec_fn=no_core_dump,env=env)
