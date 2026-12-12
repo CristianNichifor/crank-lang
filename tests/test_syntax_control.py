@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend import CBackend
 from direct_wasm import DirectWasmBackend
+from frontend import Fault
 from ir import lower
 from modules import compile_path
 
@@ -32,7 +33,8 @@ def faults(source):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "main.crk"
         path.write_text(source)
-        return compile_path(path)[2]
+        try: return compile_path(path)[2]
+        except Fault as fault: return [fault.diagnostic]  # it does not parse
 
 
 LEAVING = """error Fault { Bad, Worse }
@@ -217,6 +219,17 @@ fn main() {}
         checks = [line for line in c.split("\n") if "uni_index(" in line and "static" not in line]
         # values[j] is read under j < i only; values[i + 1] may end outside.
         self.assertEqual(len(checks), 2, checks)
+
+    def test_a_statement_after_a_jump_is_named_as_its_label(self):
+        for jump in ("continue", "break"):
+            for rest in ("n += v", "print(v)", "n = v"):
+                with self.subTest(jump=jump, rest=rest):
+                    source = f"fn f() -> !i32 {{ return 1 }}\nfn main() {{\nmut n = 0\nrows: for i in 0..3 {{ let v = f() catch {jump}SEP {rest} }}\n}}\n"
+                    first = faults(source.replace("SEP", ""))[0]
+                    name = re.match(r"\w+", rest)[0]
+                    self.assertEqual((first.code, first.message), ("E109", f"{jump} {name} names no enclosing loop"))
+                    self.assertIn("on a new line", first.hint)
+                    for separated in (";", "\n", " rows"): self.assertEqual(faults(source.replace("SEP", separated)), [])
 
     def test_the_hint_names_the_type_two_literals_count_in(self):
         cases = [("for i in -3..3 { print(i) }", "Write -3 as i32 to count in i32."),

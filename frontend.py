@@ -1086,6 +1086,8 @@ class Parser:
         self.pos = 0
         # Binding catches of the statement being parsed, until error_handlers places them.
         self.caught = []
+        # Labels of the loops around the statement being parsed.
+        self.labels = []
         if "error_message" in source or "error_name" in source: _ERROR_TEXT_PARSED[0] = True
         self.internal_name = None if internal else internal_name_token(source, self.tokens)
     @property
@@ -1589,13 +1591,19 @@ class Parser:
         # A label names the loop to leave; it sits on the keyword's line.
         label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line
                  and self.t.text not in _FIXED_SPELLINGS else None)
+        if label is not None and label not in self.labels and self.t.kind != "eof" and self.t.line == t.line and self.t.text not in ends:
+            # What follows may not parse as a statement, which would hide that the name was read as a label.
+            raise Fault("E109", f"{t.text} {label} names no enclosing loop", t,
+                        f"A name on the line of {t.text} is its label. Start the next statement on a new line, or write {t.text}; {label}.")
         return Node(t.text, t, label)
     def labelled_loop(self):
         """label: while ... or label: for ...; break label and continue label name it."""
         label = self.ident(); self.expect(":")
         if self.t.text not in {"while", "for"}:
             raise Fault("E114", f"Label {label.text} must precede a while or for loop", label)
-        n = self.stmt()
+        self.labels.append(label.text)
+        try: n = self.stmt()
+        finally: self.labels.pop()
         n.attrs["label"] = label.text
         return n
     def pattern_head_follows(self):

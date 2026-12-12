@@ -1,0 +1,7 @@
+// expect: E109
+fn f() -> !i32 { fail "no" }
+fn main() {
+    mut n = 0
+    for i in 0..3 { let v = f() catch continue n += v }
+    print(n)
+}

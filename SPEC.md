@@ -1425,7 +1425,8 @@ let file = open(path) catch |e| {
   statement, and each may follow `|e|`, as in `catch |e| fail wrap(e)`. The value
   after `fail` or `return` extends as far as a fallback would, and may hold such
   a `catch` itself. A bare `return` ends at the end of the line or before
-  `)`, `]`, `,`, `{`, `}` or `;`. A label follows `break` or `continue` on its line.
+  `)`, `]`, `,`, `{`, `}` or `;`. A label follows `break` or `continue` on its line,
+  so the next statement starts on a new line or after `;`: `catch continue n += v` names a loop `n` (E109).
   The rules of a handler block hold: E314 outside the positions below, E106 and
   E109 for a jump without its loop.
 - A catch that binds the error or leaves must be the first thing its statement evaluates: the value of a
