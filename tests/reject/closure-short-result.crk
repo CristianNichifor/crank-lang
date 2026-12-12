@@ -1,0 +1,3 @@
+// expect: E103
+fn apply(n: i32, f: ref fn(i32) -> bool) -> bool { return f(n) }
+fn main() { print(apply(1, fn (n) { return n + 1 })) }

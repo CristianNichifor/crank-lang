@@ -14,7 +14,7 @@ a transfer.
   fills the gap. This does not preserve order or shrink capacity.
 
 Both use zero-based indices into the initialized prefix, not spare capacity.
-They trap on an invalid index. `pop(T, mut list) -> !T` still reports an empty
+They trap on an invalid index. `pop(T, mut list) -> mem.PopError!T` reports an empty
 list as the ordinary error `buffer empty`. The corresponding buffer intrinsics
 are `buffer_replace` and `buffer_swap_remove`. Arguments evaluate left-to-right
 before the bounds guard; the guard precedes slot mutation. Traps bypass owner

@@ -112,7 +112,7 @@ class CollectionImportTests(unittest.TestCase):
         path = self.write('main.crk', 'import "base:pool"\nimport "core:pool" as hosted\nfn main() {}\n')
         loader = modules.ModuleLoader()
         loader.discover(path)
-        self.assertEqual([p.name for p in loader.modules], ['main.crk', 'pool.crk'])
+        self.assertEqual([p.name for p in loader.modules], ['main.crk', 'pool.crk', 'mem.crk'])
 
     def test_collection_import_ignores_a_local_file_and_records_no_probe(self):
         (self.folder / 'core').mkdir()
@@ -120,7 +120,8 @@ class CollectionImportTests(unittest.TestCase):
         entry = self.write('main.crk', QUALIFIED)
         record = freshness.capture_resolution(entry)
         self.assertEqual([(i.module, i.symbols, i.probes) for i in record.imports],
-                         [('core:bytebuf', (), ()), ('base:mem', (), ()), ('base:views', (), ())])
+                         [('core:bytebuf', (), ()), ('base:mem', (), ()), ('base:views', (), ()),
+                          ('base:iter', (), ())])
         self.assertEqual(Path(record.imports[0].resolved_path),
                          (modules.BUNDLED_CORE / 'bytebuf.crk').resolve())
         record.revalidate()

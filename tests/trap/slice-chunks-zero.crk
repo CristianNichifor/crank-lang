@@ -1,0 +1,7 @@
+// expect: R010
+import "core:views"
+fn main() {
+    let a = [4]i32 { 1, 2, 3, 4 }
+    let pieces = views.chunks(a[0..], 0)
+    print(1)
+}

@@ -50,22 +50,32 @@ class Unavailable(RuntimeError):
     """perf_event_open (or a compiler for the counter) is not usable here."""
 
 
-def helper():
-    """Path of the compiled counter, building it when the source changed."""
-    source = SOURCE.read_bytes()
-    binary = CACHE / f'icount-{hashlib.sha256(source).hexdigest()[:16]}'
-    if binary.exists():
+def _built(source, name):
+    """Path of a compiled tool, built when its source changed.
+
+    Processes may build it at the same time, so each links under a name of its
+    own and renames the finished, executable file into place.
+    """
+    binary = CACHE / f'{name}-{hashlib.sha256(source.read_bytes()).hexdigest()[:16]}'
+    if os.access(binary, os.X_OK):
         return binary
     compiler = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
     if not compiler:
-        raise Unavailable('no C compiler to build tools/icount.c')
+        raise Unavailable(f'no C compiler to build tools/{source.name}')
     CACHE.mkdir(parents=True, exist_ok=True)
-    partial = binary.with_suffix('.tmp')
-    done = subprocess.run([compiler, '-O2', '-o', str(partial), str(SOURCE)], capture_output=True, text=True)
-    if done.returncode:
-        raise Unavailable(f'cannot build tools/icount.c: {done.stderr.strip()[-300:]}')
-    partial.replace(binary)
+    with tempfile.TemporaryDirectory(prefix=f'{name}-', dir=CACHE) as scratch:
+        partial = Path(scratch) / name
+        done = subprocess.run([compiler, '-O2', '-o', str(partial), str(source)], capture_output=True, text=True)
+        if done.returncode:
+            raise Unavailable(f'cannot build tools/{source.name}: {done.stderr.strip()[-300:]}')
+        partial.chmod(0o755)
+        partial.replace(binary)
     return binary
+
+
+def helper():
+    """Path of the compiled counter, building it when the source changed."""
+    return _built(SOURCE, 'icount')
 
 
 def parse(text):
@@ -84,13 +94,13 @@ def parse(text):
     return counts
 
 
-def count(program, data=b'', args=(), timeout=300):
+def count(program, data=b'', args=(), timeout=300, cwd=None):
     """Run PROGRAM once with DATA on stdin: {'status', 'stdout', <event>: int, ...}."""
     binary = helper()
     with tempfile.TemporaryDirectory(prefix='icount-') as tmp:
         out = Path(tmp) / 'counts'
         run = subprocess.run([str(binary), str(out), str(Path(program).resolve()), *map(str, args)],
-                             input=data, capture_output=True, timeout=timeout)
+                             input=data, capture_output=True, timeout=timeout, cwd=cwd)
         text = out.read_text() if out.exists() else ''
     if run.returncode == UNAVAILABLE and text.startswith('error'):
         parse(text)
@@ -154,20 +164,7 @@ SAMPLE_MAX_RUNS = 50
 
 def sampler():
     """Path of the compiled IP sampler (tools/isample.c), built on demand."""
-    source = SAMPLER.read_bytes()
-    binary = CACHE / f'isample-{hashlib.sha256(source).hexdigest()[:16]}'
-    if binary.exists():
-        return binary
-    compiler = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
-    if not compiler:
-        raise Unavailable('no C compiler to build tools/isample.c')
-    CACHE.mkdir(parents=True, exist_ok=True)
-    partial = binary.with_suffix('.tmp')
-    done = subprocess.run([compiler, '-O2', '-o', str(partial), str(SAMPLER)], capture_output=True, text=True)
-    if done.returncode:
-        raise Unavailable(f'cannot build tools/isample.c: {done.stderr.strip()[-300:]}')
-    partial.replace(binary)
-    return binary
+    return _built(SAMPLER, 'isample')
 
 
 def parse_samples(text):

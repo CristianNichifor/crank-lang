@@ -1,0 +1,11 @@
+// expect: R002
+type Handler { run: own fn(i32) -> i32 }
+
+fn main() -> !void {
+    mut space = try arena(256)
+    let big: i32 = 1073741824
+    let handler = Handler { run: try closure_in(mut space, fn [copy big](x) { return x * big }) }
+    let run = ref handler.run
+    print(run(1))
+    print(run(2))
+}

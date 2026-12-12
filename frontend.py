@@ -1741,24 +1741,32 @@ class Parser:
             attrs["instance_type"] = instance
         return Node("record", token, name or token.text, attrs=attrs)
     def closure_literal(self, t):
-        """fn [mode name, ...](p: T, ...) -> R { body }"""
-        self.expect("[")
-        captures = []
-        while self.t.text != "]":
+        """fn [mode name, ...](p: T, ...) -> R { body }
+
+        The list may be left out when it is empty, and so may all parameter types and
+        the return type: each is None here until the callee's fn type fills it in."""
+        captures, listed = [], self.accept("[")
+        while listed and self.t.text != "]":
             mode = self.take()
             if mode.text not in {"ref", "copy", "mut", "move"} or self.t.kind != "id":
                 raise Fault("E235", "A capture is a mode (ref, copy, mut or move) and a local name", mode)
             name = self.ident()
             captures.append(Node("capture", name, name.text, attrs={"mode": mode.text}))
             if not self.accept(","): break
-        self.expect("]"); self.expect("(")
+        if listed: self.expect("]")
+        self.expect("(")
         params = []
         while self.t.text != ")":
-            p = self.ident(); self.expect(":")
-            params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": False, "comptime": False}))
+            p = self.ident()
+            ty = self.typ() if self.accept(":") else None
+            params.append(Node("param", p, p.text, attrs={"type": ty, "mutable": False, "comptime": False}))
+            if (ty is None) != (params[0].attrs["type"] is None):
+                bare = next(q for q in params if q.attrs["type"] is None)
+                raise Fault("E002", f"Closure parameter {bare.value} has no type, but another one has", bare.token,
+                            "Write the type of every parameter or of none.")
             if not self.accept(","): break
         self.expect(")")
-        ret = self.typ() if self.accept("->") else VOID
+        ret = self.typ() if self.accept("->") else None
         return Node("closure", t, None, self.block(), {"captures": captures, "params": params, "return": ret})
     def nested_pattern(self):
         """Parse the inner variant of a one-level nested arm (Expr.Unary(Op.Neg))."""
@@ -1888,8 +1896,11 @@ class Parser:
             if word is not None:
                 n.attrs["repeat"] = False
                 expand_repeat(n)
-        elif text == "fn" and self.t.text == "[":
+        elif text == "fn" and self.t.text in {"[", "("}:
             n = self.closure_literal(t)
+        elif text == "own" and self.t.text == "fn" and self.t.line == t.line:
+            raise Fault("E130", "A function type cannot be a generic or element type argument yet", t,
+                        "Put the own fn in a record field and use the record type here.")
         elif kind == "id":
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():

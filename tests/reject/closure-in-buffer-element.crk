@@ -1,0 +1,5 @@
+// expect: E130
+fn main() -> !void {
+    mut space = try arena(256)
+    mut all = try buffer_reserve(own fn(i32) -> i32, 2)
+}

@@ -174,6 +174,7 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 | `option.crk` | core | `core:option` | `Option(T)`, the shared optional value |
 | `key_map.crk` | core | `core:collections/key_map` | |
 | `key_set.crk` | core | `core:collections/key_set` | |
+| `key_error.crk` | core | `core:collections/key_error` | the failures the keyed tables share |
 | `config.crk` | core | `core:config` | |
 | `config_arena.crk` | core | `core:config/arena` | |
 | `config_hashed.crk` | core | `core:config/hashed` | |

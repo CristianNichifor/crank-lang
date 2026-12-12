@@ -1,0 +1,11 @@
+// expect: E230
+type Handler { run: own fn(i32) -> i32 }
+
+fn main() -> !void {
+    mut space = try arena(256)
+    mut all = try buffer_reserve(Handler, 1)
+    try buffer_push(mut all, Handler { run: try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 }) })
+    arena_reset(mut space)
+    let run = ref all[0].run
+    print(run(1))
+}

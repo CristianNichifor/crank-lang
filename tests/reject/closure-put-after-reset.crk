@@ -1,0 +1,14 @@
+// expect: E230
+type Holder { f: own fn(i32) -> i32 }
+fn put(h: mut Holder, f: own fn(i32) -> i32) { h.f = move f }
+
+fn main() -> !void {
+    let k: i32 = 3
+    mut space = try arena(64)
+    mut other = try arena(64)
+    mut h = Holder { f: try closure_in(mut other, fn [copy k](x: i32) -> i32 { return x * k }) }
+    put(mut h, try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k }))
+    let f = ref h.f
+    arena_reset(mut space)
+    print(f(2))
+}

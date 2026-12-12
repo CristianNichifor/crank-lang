@@ -168,5 +168,138 @@ class CountGateTests(unittest.TestCase):
         self.assertIn('0.500', text)
 
 
+class CompilerThroughputTests(unittest.TestCase):
+    def test_suite_is_selected_only_on_request(self):
+        self.assertNotIn('compiler-throughput', bench_changed.select(['frontend.py', 'backend.py', 'core/map.crk']))
+        self.assertEqual(bench_changed.select(['docs/CI.md'], ['compiler-throughput']), ['compiler-throughput'])
+
+    def test_rise_past_the_limit_fails_unless_the_change_accepts_it(self):
+        key = 'application emit-c compiler instructions/line'
+        evidence = [{'suite': 'compiler-throughput', 'key': key, 'base': 1000.0, 'candidate': 1030.0, 'same': False},
+                    {'suite': 'compiler-throughput', 'key': 'application source lines', 'base': 5, 'candidate': 9,
+                     'same': False}]
+        self.assertEqual(bench_changed.compiler_regressions(evidence, 2.0), evidence[:1])
+        self.assertEqual(bench_changed.compiler_regressions(evidence, 2.0, [(frozenset(), 1.0)]), [])
+        self.assertEqual(bench_changed.compiler_regressions(evidence, None), [])
+        evidence[0]['candidate'] = 900.0
+        self.assertEqual(bench_changed.compiler_regressions(evidence, 0.0), [])
+
+    def test_a_slower_build_behind_more_library_fails_by_its_total(self):
+        def row(key, base, candidate):
+            return {'suite': 'compiler-throughput', 'key': key, 'base': base, 'candidate': candidate, 'same': False}
+
+        evidence = [row('imports source lines', 100, 126), row('imports check compiler instructions', 1000, 1126),
+                    row('imports check compiler instructions/line', 10.0, 8.9),
+                    row('small check compiler instructions', 1000, 1050)]
+        regressions = bench_changed.compiler_regressions
+        self.assertEqual(regressions(evidence, 2.0), [])
+        self.assertEqual(regressions(evidence, 2.0, (), 5.0), [evidence[1]])
+        self.assertEqual(regressions(evidence, None, (), 5.0), [])
+        for scope, found in ((('imports', 'check', 'total'), []), (('imports', 'total'), []), ((), []),
+                             (('imports', 'check', 'per-line'), [evidence[1]]), (('small', 'total'), [evidence[1]]),
+                             (('imports', 'emit-c', 'total'), [evidence[1]])):
+            with self.subTest(scope=scope):
+                self.assertEqual(regressions(evidence, 2.0, [(frozenset(scope), 8.0)], 5.0), found)
+
+    def test_only_lines_added_to_the_accepted_file_count(self):
+        old = '2% first feature\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / bench_changed.ACCEPTED
+            path.parent.mkdir(parents=True)
+            with mock.patch.object(bench_changed, '_git', lambda *args: old):
+                path.write_text(old)
+                self.assertEqual(bench_changed.accepted_increase('base', directory), ([], []))
+                path.write_text('# comment\n' + old + '1.5% option(T) matching\n2% first feature\n')
+                self.assertEqual(bench_changed.accepted_increase('base', directory),
+                                 ([(frozenset(), 1.5), (frozenset(), 2.0)],
+                                  ['1.5% option(T) matching', '2% first feature']))
+                line = '7% [imports check total] a module moved'
+                path.write_text(old + line + '\n')
+                self.assertEqual(bench_changed.accepted_increase('base', directory),
+                                 ([(frozenset({'imports', 'check', 'total'}), 7.0)], [line]))
+                for bad in ('3%\n', 'x% reason\n', '-1% reason\n', 'no percent\n',
+                            '3% [imports total]\n', '3% [] reason\n', '3% [import total] reason\n'):
+                    path.write_text(old + bad)
+                    with self.assertRaises(SystemExit):
+                        bench_changed.accepted_increase('base', directory)
+
+    def test_missing_accepted_file_in_the_base_accepts_every_line(self):
+        def no_file(*args):
+            raise bench_changed.subprocess.CalledProcessError(128, 'git')
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / bench_changed.ACCEPTED
+            path.parent.mkdir(parents=True)
+            path.write_text('1% a reason\n')
+            with mock.patch.object(bench_changed, '_git', no_file):
+                self.assertEqual(bench_changed.accepted_increase('base', directory), ([(frozenset(), 1.0)], ['1% a reason']))
+
+    def test_probe_counts_each_mode_per_source_line(self):
+        def run(count, tree, work, mode, source):
+            return 1000 if count else '4'
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(bench_changed, '_throughput_run', run):
+            tree = Path(directory) / 'tree'
+            tree.mkdir()
+            (tree / 'one.crk').write_text('x')
+            with mock.patch.object(bench_changed, 'CACHE', Path(directory) / 'cache'):
+                _, found = bench_changed.probe_compiler_throughput(
+                    tree, tree, (('one', 'one.crk'), ('gone', 'gone.crk')), ('check', 'emit-c'),
+                    counter=('test counter', lambda argv, cwd: 0))
+        self.assertEqual(found, {'compiler counter': 'test counter', 'one source lines': 4,
+                                 'one check compiler instructions': 1000,
+                                 'one check compiler instructions/line': 250.0,
+                                 'one emit-c compiler instructions': 1000,
+                                 'one emit-c compiler instructions/line': 250.0})
+
+    RECORDED_VALGRIND_LOG = (
+        "==4242== Cachegrind, a high-precision tracing profiler\n"
+        "==4242== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info\n"
+        "==4242== Command: /usr/bin/python3 crank.py check examples/numeric.crk\n"
+        "==4242== \n"
+        "==4242== \n"
+        "==4242== I   refs:      1,839,552,914\n")
+
+    def test_valgrind_log_is_parsed_and_a_log_without_the_count_is_refused(self):
+        self.assertEqual(bench_changed.parse_cachegrind(self.RECORDED_VALGRIND_LOG), 1839552914)
+        with self.assertRaises(RuntimeError):
+            bench_changed.parse_cachegrind('==1== Command: python\n')
+
+    def test_valgrind_is_run_without_cache_simulation(self):
+        seen = []
+
+        def fake_run(argv, **kwargs):
+            seen.append(argv)
+            log = next(part for part in argv if part.startswith('--log-file=')).split('=', 1)[1]
+            Path(log).write_text(self.RECORDED_VALGRIND_LOG)
+            return mock.Mock(returncode=0, stderr=b'')
+
+        with mock.patch.object(bench_changed.subprocess, 'run', fake_run):
+            self.assertEqual(bench_changed._count_valgrind(['python', 'x.py'], '.'), 1839552914)
+        self.assertEqual(seen[0][:3], ['valgrind', '--tool=cachegrind', '--cache-sim=no'])
+        self.assertEqual(seen[0][-2:], ['python', 'x.py'])
+
+    def test_counter_is_perf_then_valgrind_and_no_counter_fails(self):
+        def choose(perf, valgrind):
+            with mock.patch.dict(bench_changed._COUNTER, clear=True), \
+                    mock.patch.object(bench_changed, 'native_availability', lambda: perf[:2]), \
+                    mock.patch.object(bench_changed, '_count_perf', lambda argv, cwd: perf[2]), \
+                    mock.patch.object(bench_changed.shutil, 'which', lambda name: valgrind):
+                return bench_changed.choose_counter('auto')[0]
+
+        self.assertEqual(choose((True, '', 5), None), 'perf_event_open')
+        self.assertTrue(choose((False, 'denied', 0), '/usr/bin/valgrind').startswith('valgrind'))
+        self.assertTrue(choose((True, '', 0), '/usr/bin/valgrind').startswith('valgrind'))   # a PMU that reads zero
+        for perf in ((False, 'denied', 0), (True, '', 0)):
+            with self.assertRaises(SystemExit) as caught:
+                choose(perf, None)
+            self.assertIn('no instruction counter works', str(caught.exception))
+
+    def test_valgrind_counts_only_the_imports_source(self):
+        labels = [label for label, _ in bench_changed.THROUGHPUT_SOURCES if label in bench_changed.VALGRIND_LABELS]
+        self.assertEqual(labels, ['imports'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,7 @@
+// expect: E103
+type Handler { run: own fn(i32) -> i32 }
+
+fn main() -> !void {
+    mut space = try arena(256)
+    let handler = Handler { run: try closure_in(mut space, fn (x: i64) -> i64 { return x }) }
+}

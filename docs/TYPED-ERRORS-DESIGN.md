@@ -320,6 +320,8 @@ land in these places later:
 | Enum | Home | Variants (message kept equal to today's string) |
 | --- | --- | --- |
 | `mem.Error` | `base:mem` | shipped: `OutOfMemory = "allocation failed"`, `BufferFull = "buffer full"` |
+| `mem.PopError`, `mem.SlabError`, `mem.ArenaError` | `base:mem` | shipped: what `buffer_pop`, `slab_push` and the arena constructors fail with. An empty pop is an error of one variant, not an `Option`: section 10 gives every builtin that fails a `base:` enum |
+| `host.Error` | `core:host` | shipped: `os.args` and `os.env` |
 | `io.Error` | `core:io` | `include mem.Error`, `ReadFailed = "input read failed"`, `WriteFailed = "output write failed"`, `NotReadable = "stream is not readable"`, ... |
 | `fs.Error` | `core:fs` | generated from the D3.2 host table |
 | `map.Error`, `text.Error`, ... | their `core:` modules | `KeyNotFound`, `DuplicateKey`, `TooLarge`, `InvalidUtf8`, ... |

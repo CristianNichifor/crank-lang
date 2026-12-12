@@ -354,23 +354,34 @@ def mapped_code(runs, code):
     return code + next(offset for first, offset in reversed(runs) if first <= code)
 
 
-# The builtins that fail for want of storage only, by the variant of the
-# bundled mem.Error that says so (core/mem.crk). Their own result is !T; a try
-# of one in a function that fails with mem.Error, or with an enum that includes
-# it, returns the variant's code, which is known here.
-MEMORY_FAILURES = {
+# The bundled enum that says how a builtin fails: its module, its name, and the
+# variant of each message. The builtin's own result is !T; a try of one in a
+# function that fails with that enum, or with one that includes it, returns the
+# variant's code. The first byte tells the messages of one builtin apart
+# (tests/test_builtin_failures.py holds each entry to the backends' sources).
+BUILTIN_FAILURES = {
     **dict.fromkeys(("buffer", "buffer_fill", "buffer_reserve", "buffer_grow", "buffer_append", "clone",
                      "arena_reserve", "allocator_reserve", "slab_reserve",
                      "bytebuf_with_capacity", "bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity",
-                     "bytebuf_reserve", "bytebuf_append_slice"), "OutOfMemory"),
-    "buffer_push": "BufferFull",
+                     "bytebuf_reserve", "bytebuf_append_slice"),
+                    ("core.mem", "Error", {"allocation failed": "OutOfMemory"})),
+    "buffer_push": ("core.mem", "Error", {"buffer full": "BufferFull"}),
+    "buffer_pop": ("core.mem", "PopError", {"buffer empty": "BufferEmpty"}),
+    "slab_push": ("core.mem", "SlabError", {"slab full": "SlabFull"}),
+    **dict.fromkeys(("arena", "arena_from_slice"),
+                    ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory", "invalid arena size": "InvalidArenaSize"})),
+    "arena_from_address": ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory"}),
+    # A Wasm host that answers -1 to either query gives the unset message.
+    **dict.fromkeys(("os.args", "os.env"),
+                    ("core.host", "Error", {"allocation failed": "OutOfMemory", "host query failed": "HostQueryFailed",
+                                            "environment variable not set": "VariableNotSet"})),
 }
 
 
-def _memory_failure(node):
-    """The mem.Error variant a failure of this expression means, or None."""
+def _builtin_failure(node):
+    """How the builtin this expression calls fails, or None."""
     if node.kind != "call" or not node.children or node.children[0].kind != "name": return None
-    return MEMORY_FAILURES.get(node.children[0].value)
+    return BUILTIN_FAILURES.get(node.children[0].value)
 
 
 def _bundled_module(token):
@@ -380,16 +391,18 @@ def _bundled_module(token):
     return builtin_module_name(path) if path else None
 
 
-def _is_memory_error(checker, name):
+def _is_bundled_error(checker, name, module, title):
     enum = checker.records.get(name)
-    return enum is not None and enum.attrs.get("error_enum") and _bundled_module(enum.token) == "core.mem"
+    return (enum is not None and enum.attrs.get("error_enum") and name.rsplit("__", 1)[-1] == title
+            and _bundled_module(enum.token) == module)
 
 
 def convert_try(checker, node, ty):
     """Accept a try whose operand fails with another error type, or report E311.
 
-    An including enum maps the code by its runs, error_runs. A builtin that can
-    only run out of storage gives error_code, a constant. The migration bridge keeps
+    An including enum maps the code by its runs, error_runs. A builtin with one
+    message gives error_code, a constant; one with several gives error_codes, the
+    code of each message (BUILTIN_FAILURES). The migration bridge keeps
     a call of the enum's message function as a second child; its argument stands
     for the caught error. Either runs on the failure path only.
     """
@@ -421,13 +434,19 @@ def convert_try(checker, node, ty):
             checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
                                            f"Return {ty.size}!T, or write catch |e| {{ return fail(error_message(e)) }}."))
         return
-    elif (variant := _memory_failure(node.children[0])) is not None:
+    elif (failure := _builtin_failure(node.children[0])) is not None:
+        module, title, variants = failure
         enum = checker.records[target.size.name]
-        if _is_memory_error(checker, enum.value) or any(_is_memory_error(checker, name) for name in enum.attrs.get("included", {})):
+        if any(_is_bundled_error(checker, name, module, title) for name in (enum.value, *enum.attrs.get("included", {}))):
             # No other variant of the enum has the name (E310).
-            node.attrs["error_code"] = next(code for code, v in enumerate(enum.children, 1) if v.value == variant)
+            codes = {v.value: code for code, v in enumerate(enum.children, 1)}
+            found = tuple((message, codes[variant]) for message, variant in variants.items())
+            if len(found) == 1: node.attrs["error_code"] = found[0][1]
+            else: node.attrs["error_codes"] = found
             return
-        hint = (f'This can only fail with {variant}: import "base:mem" and add include mem.Error to error {target.size}, '
+        short = module.rpartition(".")[2]
+        hint = (f'This can only fail with {" or ".join(variants.values())}: import "{"base" if short == "mem" else "core"}:{short}" '
+                f"and add include {short}.{title} to error {target.size}, "
                 f"or handle the failure with catch |_e| and fail with a value of {target.size}.")
     else:
         hint = (f"Only an error enum can be added with include; handle the string with catch |e| "

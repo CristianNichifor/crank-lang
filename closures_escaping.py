@@ -40,6 +40,7 @@ ownership rules. Programs without `closure_in` take the single-pass path and
 compile to byte-identical output.
 """
 from affine import Affine
+from closures import bound_names, capture_hint, complete
 from frontend import Node, Parser, Ty, VOID, clone_ast
 
 INTRINSIC = "closure_in"
@@ -81,6 +82,7 @@ def own_function_type(params, result):
 
 
 def nodes(roots):
+    """Every node below roots, the values of record fields included."""
     stack = list(roots)
     while stack:
         node = stack.pop()
@@ -88,6 +90,7 @@ def nodes(roots):
             continue
         yield node
         stack.extend(node.children)
+        stack.extend(node.attrs.get("fields", {}).values())
         for value in node.attrs.values():
             if isinstance(value, Node): stack.append(value)
             elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
@@ -124,15 +127,73 @@ def tag(program):
             number += 1
 
 
+def _creation_literal(expression):
+    """The literal of `closure_in(arena, literal)` or of a `try` of it, else None."""
+    if expression.kind == "prefix" and expression.value == "try": expression = expression.children[0]
+    literal = expression.children[-1] if _is_creation(expression) else None
+    return literal if literal is not None and literal.kind == "closure" else None
+
+
+def complete_creations(program):
+    """Write the types a `closure_in` literal leaves out where the own fn type is
+    written: a let with a type, the function's result, a parameter it is passed to,
+    a record field, a variant's payload or an array element.
+
+    It runs before the probe, so both checks and the lowering see the long form."""
+    functions = {n.value: n for n in program.children if n.kind == "fn" and not any(p.attrs["comptime"] for p in n.attrs["params"])}
+
+    declarations = {n.value: n for n in program.children if n.kind in {"type", "enum"}}
+
+    def give_fields(record, name):
+        types = {f.value: f.attrs["type"] for f in declarations[name].children} if name in declarations else {}
+        for field, expression in record.attrs["fields"].items(): give(expression, types.get(field))
+
+    def give_payload(node):
+        """Enum.Variant(value), or Enum.Variant { field: value }, which is a call with the fields as a record."""
+        owner, variant = node.children[0].children[0], node.children[0].value
+        enum = declarations.get(owner.value) if owner.kind == "name" else None
+        payload = next((v.attrs["type"] for v in enum.children if v.value == variant), None) if enum is not None and enum.kind == "enum" else None
+        if payload is None or len(node.children) != 2: return
+        if node.children[1].attrs.get("variant_payload"): give_fields(node.children[1], payload.name)
+        else: give(node.children[1], payload)
+
+    def give(expression, want):
+        literal = _creation_literal(expression)
+        if want is not None and want.name == "error": want = want.elem
+        if literal is not None and is_own_function_type(want): complete(literal, want)
+
+    pending = [(n, n.attrs.get("return")) for n in program.children if n.kind in {"fn", "test"}]
+    while pending:
+        node, result = pending.pop()
+        if node.kind == "closure": result = node.attrs["return"]
+        elif node.kind == "bind" and node.children: give(node.children[0], node.attrs.get("type"))
+        elif node.kind == "return" and node.children: give(node.children[0], result)
+        elif node.kind == "record" and not node.attrs.get("variant_payload"): give_fields(node, node.value)
+        elif node.kind == "array":
+            for element in node.children: give(element, node.attrs["type"].elem)
+        elif node.kind == "call" and node.children[0].kind == "member": give_payload(node)
+        elif node.kind == "call" and node.children[0].kind == "name":
+            callee = functions.get(node.children[0].value)
+            if callee is not None and len(callee.attrs["params"]) == len(node.children) - 1:
+                for p, arg in zip(callee.attrs["params"], node.children[1:]): give(arg, p.attrs["type"])
+        # Nothing else gives a result: it is void, as for a function.
+        literal = _creation_literal(node)
+        if literal is not None and literal.attrs["return"] is None: literal.attrs["return"] = VOID
+        for value in [*node.children, *node.attrs.values()]:
+            for item in value if isinstance(value, list) else value.values() if isinstance(value, dict) else [value]:
+                if isinstance(item, Node): pending.append((item, result))
+
+
 def check_two_pass(checker):
     """Probe-check the program, rewrite own fn away, and check the result."""
     from frontend import Checker
+    complete_creations(checker.program)
     tag(checker.program)
     pristine = clone_ast(checker.program)
     probe = Checker(checker.program)
     probe.escaping_probe = True
     probe.escaping_records = {"creations": {}, "calls": {}}
-    diagnostics = probe.check() or arena_origins(probe) or implicit_copies(probe)
+    diagnostics = probe.check() or implicit_copies(probe)
     if diagnostics:
         checker.__dict__.update(probe.__dict__)
         return diagnostics
@@ -210,15 +271,18 @@ def check_creation(checker, n):
             checker.fail("E232", f"move capture of {capture.value} needs an owner", capture, "Capture it with copy.")
         captures.append((capture.value, mode, ty))
     params = literal.attrs["params"]
+    bare = next((p for p in params if p.attrs["type"] is None), None)
+    if bare is not None:
+        checker.fail("E234", f"Closure parameter {bare.value} needs a type: no own fn type is written here", bare,
+                     "Write the parameter types, or give them by let f: own fn(i32) -> i32 = try closure_in(...).")
     declared = seen | {p.value for p in params}
     for p in params:
         if p.value in seen:
             checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)
-    declared |= {m.value for m in nodes(literal.children) if m.kind in {"bind", "for"} and isinstance(m.value, str)}
+    declared |= bound_names(literal.children)
     for m in nodes(literal.children):
         if m.kind == "name" and m.value not in declared and any(m.value in scope for scope in checker.scopes):
-            checker.fail("E229", f"Closure uses {m.value} without capturing it", m,
-                         f"Add it to the capture list, e.g. [copy {m.value}].")
+            checker.fail("E229", f"Closure uses {m.value} without capturing it", m, capture_hint(literal, m.value))
     _refuse_type_parameters(checker, literal, captures, declared)
     _check_body(checker, literal, captures)
     for value, mode, ty in captures:
@@ -300,72 +364,6 @@ def check_own_call(checker, n, ty):
     return ty.elem
 
 
-def _position(node):
-    return (node.token.line, node.token.col)
-
-
-def _arena_names(expression):
-    """Names passed as Arena arguments inside an expression: the value's origin."""
-    names = set()
-    for node in nodes([expression]):
-        if node.kind == "call":
-            for arg in node.children[1:]:
-                target = arg.children[0] if arg.kind == "prefix" and arg.value == "mut" and arg.children else arg
-                if target.kind == "name" and target.attrs.get("resolved") == Ty("Arena"):
-                    names.add(target.value)
-    return names
-
-
-def _yields_own(expression):
-    ty = expression.attrs.get("resolved")
-    if ty is not None and ty.name == "error":
-        ty = ty.elem
-    return is_own_function_type(ty)
-
-
-def arena_origins(probe):
-    """E230: a closure is used after the arena holding its environment is reset.
-
-    The origin of an own fn local is every arena named in its initialiser
-    (closure_in's arena, or an Arena argument of the call that returned it).
-    Within one function, in source order, a call through the local after
-    arena_reset of one of its origins is rejected. Branches are approximated
-    by source order, which only ever rejects more. A loop that holds both the
-    call and the reset, but not the binding, reaches the call again after the
-    reset whatever their order, so that pair is rejected too.
-    """
-    from frontend import Fault
-    diagnostics = []
-    for fn in probe.program.children:
-        if fn.kind not in {"fn", "test"}:
-            continue
-        origins, binds, resets, uses = {}, {}, [], []
-        loops = [{id(n) for n in nodes([loop])} for loop in nodes(fn.children) if loop.kind in {"while", "for"}]
-        for node in nodes(fn.children):
-            if node.kind == "bind" and node.children and isinstance(node.value, str):
-                init = node.children[0]
-                if _yields_own(init) or any(_yields_own(n) for n in nodes([init]) if n.kind == "call"):
-                    origins[node.value] = _arena_names(init)
-                    binds[node.value] = id(node)
-            elif node.kind == "call" and node.children and node.children[0].kind == "name":
-                head = node.children[0]
-                if head.value == "arena_reset" and len(node.children) > 1:
-                    arg = node.children[1]
-                    target = arg.children[0] if arg.kind == "prefix" and arg.children else arg
-                    if target.kind == "name":
-                        resets.append((_position(node), target.value, id(node)))
-                elif is_own_function_type(head.attrs.get("resolved")):
-                    uses.append((_position(node), head.value, node))
-        for where, name, node in uses:
-            for reset_at, space, reset in resets:
-                repeated = any(id(node) in loop and reset in loop and binds.get(name) not in loop for loop in loops)
-                if (reset_at < where or repeated) and space in origins.get(name, ()):
-                    diagnostics.append(Fault("E230", f"Closure {name} is used after its arena {space} was reset",
-                                             node.token).diagnostic)
-                    break
-    return diagnostics
-
-
 def implicit_copies(probe):
     """E160: an own fn is an owner, so a plain use that would copy it is rejected.
 
@@ -410,6 +408,7 @@ def _walk(roots, into_closures):
         if node.kind == "closure" and not into_closures:
             continue
         yield from _walk(node.children, into_closures)
+        yield from _walk(node.attrs.get("fields", {}).values(), into_closures)
         for value in node.attrs.values():
             if isinstance(value, Node): yield from _walk([value], into_closures)
             elif isinstance(value, list): yield from _walk([v for v in value if isinstance(v, Node)], into_closures)
@@ -619,7 +618,9 @@ class _Rewriter:
             node.attrs.pop("escaping_id", None)
         self.rename_attrs()
         self.emit_enums()
+        lowered = set(self.signatures.values())
         for node in self.decls:
+            if node.value in lowered: node.attrs["closure_value"] = True  # arena_provenance.py reports these as E230
             self.program.children.append(node)
         return self.program
 
@@ -628,10 +629,10 @@ class _Rewriter:
 
         Every parameter and the result must be a scalar, and every capture of
         every literal a scalar or fixed array of them: the code word is a
-        function value, and the
-        environment stays in its arena without a drop (arena reset reclaims it;
-        E230 rejects a call after the reset). Other signatures keep the enum of
-        environment buffers.
+        function value, and the environment stays in its arena without a drop
+        (arena reset reclaims it; arena_provenance.py follows the EnvPtr to its
+        arena and rejects a call after the reset, E230). Other signatures keep
+        the enum of environment buffers.
         """
         eligible = {}
         for record in self.records["creations"].values():

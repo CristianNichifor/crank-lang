@@ -243,6 +243,11 @@ runs.
   and owners of the body are cleaned up once, then `i` steps. The step runs only
   while `i < b`, so it never overflows, even when `b` is the largest value of
   the type.
+- A `--no-trap` build accepts that step without a check (it is not E720) and
+  nothing else: the step node carries `step_proof`, set only by
+  `range_loops.py`. An addition the user writes, `i + 1` in the body included,
+  an end expression that can trap, and an index that is not proven in range stay
+  E720. Without `--no-trap` the emitted code does not change.
 
 The checker turns the loop into `mut i = a` and `while i < b { ...; i += 1 }`
 (`range_loops.py`), and `b` is first read into a local unless it is a literal, or
@@ -348,6 +353,18 @@ agree on every result and trap.
   unless `start <= end <= data.len` and `to + (end - start) <= data.len`, and
   then no byte has changed. It is the intrinsic `bytes_move`: `memmove` natively
   and one `memory.copy` on both Wasm backends.
+
+### Views (`core:views`)
+
+- `chunks(values, size)` is a value that `for` walks, bound to a name first (a
+  call in the `for` head is E390). Each piece is a view of `values` of `size`
+  elements, except the last, which is shorter when `size` does not divide the
+  length. An empty slice has no pieces and any `size` up to the largest
+  `usize` is valid. `size` 0 traps (R010) at the call, whatever the length.
+  Nothing is allocated or copied. The pieces are views of `values`, so they
+  cannot be returned from the function that owns the data (E171) and the data
+  cannot be written while the value is live (E715). Elements that own storage
+  are not accepted: a view of them cannot be stored in the record (E120).
 
 ## Ownership
 
@@ -1238,9 +1255,10 @@ create (`Path.wrap` elsewhere is E401). A Path is one or more names joined by
 always relative and cannot name anything above its starting directory. `parse`
 accepts one spelling and never rewrites it:
 
-- an absolute path or a `..` segment fails with `path escapes directory`;
+- an absolute path or a `..` segment fails with `path.Error.PathEscapes`, `path escapes directory`;
 - an empty path, an empty segment (`a//b`, `a/`), `.`, a byte below 0x20
-  (NUL included), `\`, `:` and invalid UTF-8 fail with `invalid path segment`.
+  (NUL included), `\`, `:` and invalid UTF-8 fail with
+  `path.Error.InvalidSegment`, `invalid path segment`.
 
 `path.join(space, base, rest)` appends one Path to another, `path.as_bytes`
 borrows the joined bytes and `path.segments` iterates the names. The module is
@@ -1480,30 +1498,49 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 | `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `allocator_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
 | `BufferFull` | `buffer full` | `buffer_push` |
 
+A builtin that fails in a way of its own has an enum of its own:
+
+| Enum | Variants and messages | Fails with it |
+| --- | --- | --- |
+| `mem.PopError` | `BufferEmpty` `buffer empty` | `buffer_pop` |
+| `mem.SlabError` | `SlabFull` `slab full` | `slab_push` |
+| `mem.ArenaError` | `mem.Error`, `InvalidArenaSize` `invalid arena size` | `arena`, `arena_from_slice`, `arena_from_address` |
+| `host.Error` of `core:host` | `mem.Error`, `HostQueryFailed` `host query failed`, `VariableNotSet` `environment variable not set` | `os.args`, `os.env` |
+
 These builtins still return `!T` with those strings, so a `!T` function and
 `catch |e|` see what they did before. A `try` written directly on such a call in
-a function whose enum is `mem.Error`, or includes it, returns the variant
-instead: the code is a constant on the failure path, no string is built for the
-caller, and the success path is that of the `!T` function. Without the include it is
+a function whose enum is the builtin's, or includes it, returns the variant
+instead: the code is a constant on the failure path, or chosen by the message
+where the builtin has several, no string is built for the caller, and the success
+path is that of the `!T` function. Without the include it is
 E311, and the help names it. The same `try` on a stored result, or on another
 builtin, stays E311. Only the bundled enum counts, not one with equal names.
-Fixtures: `tests/pass/error-memory.crk`, `tests/pass/error-include-diamond.crk`,
-`tests/reject/error-memory-*.crk`.
+Fixtures: `tests/pass/error-memory.crk`, `tests/pass/error-builtins.crk`, `tests/pass/error-include-diamond.crk`,
+`tests/reject/error-memory-*.crk`,
+`tests/reject/error-builtin-not-included.crk`.
 
 The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:arena_bytebuf`, `format.drain_to_bytebuf` |
-| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes` |
+| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:arena_bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
+| `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
+| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text`, `core:arena_text` |
-| `map.Error` | `mem.Error`, `utf8.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:map`, `core:set` |
+| `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
+| `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
+| `pool.Error` | `mem.Error`, `PoolFull`, `InvalidHandle` | the rest of `core:pool` |
+| `path.Error` | `mem.Error`, `PathEscapes`, `InvalidSegment` | `path.parse` |
+| `text_intern.Error` | `mem.Error`, `utf8.Error`, `InternerTooLarge`, `UnknownSymbol` | `core:text_intern` |
 | `format.Error` | `NoRoom`, `InvalidScalar`, `FillNotAscii` | `core:format`; the first two are `format_digits.Error` |
+
+`key_map.Error` and `map.Error` share their variants through `core:key_error`,
+a small module that keeps `core:map` from loading `core:key_map`. Neither enum
+includes the other: a function that tries calls of both modules includes both.
 
 Their messages are the strings these modules failed with before, and no name is
 used by two enums, so one error enum may include all of them together with
-`fs.Error`, `io.Error` and `parse.Error`. `owned_list.pop` still fails with a
-string, `buffer empty`. Fixtures: `tests/pass/*-errors.crk`.
+`fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
 Migration bridge: `try x` of an `E!U` in a `!T` function means
 `x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
@@ -1748,6 +1785,21 @@ on any error return, then the test fails with the position of the `try` and the
 fails a `traps` test too. `try` inside a closure belongs to the closure, and
 `fail` in a test stays E151: use `assert`. A test without `try` compiles as before.
 
+A test that returns with more live allocations (`live_allocations()`) than it began
+with fails on every backend: `leaked 2 allocations (96 bytes)`. The bytes are the
+lost heap blocks, each rounded to 16; the interpreter always knows them, a compiled
+backend only under `--memory-limit`. A test that traps, fails a `try` or should have
+trapped is not judged, as its end is already decided and a trap releases nothing.
+No allocation is live before a test, so a count that ends lower means storage was
+released twice, which only a fault can do: `released 1 allocation more than it made`.
+An allocator that notices the second release traps there instead.
+Ownership frees every allocation of safe code, whatever exit it takes, so a leak comes
+from unsafe code that overwrites an owner, such as a raw write into the backing of a
+live `arena_from_slice` region, which the interpreter stops with R035, or from a
+compiler fault. Storage that C code allocates for itself is not counted. Constants and
+string literals are static and never counted. Only a build with tests has the two
+functions the runner reads the counters through.
+
 `--filter TEXT` runs only the tests whose name contains TEXT and says how many it
 selected; no match is an error with a nonzero status. `--backend` selects the
 interpreter (the default), `native`, `wasm`, `direct-wasm` or `all` four. Under
@@ -1770,7 +1822,8 @@ compiled only by `crank test`; `crank build` and `crank run` leave them out on
 every backend. A program without tests is unchanged.
 
 Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
-`tests/fixtures/test-try-failures.crk`, `tests/pass/test-try.crk`, `tests/reject/test-try-*.crk`,
+`tests/fixtures/test-try-failures.crk`, `tests/fixtures/test-leaks.crk`, `tests/pass/test-try.crk`,
+`tests/pass/test-leaks.crk`, `tests/reject/test-try-*.crk`,
 `tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`, `tests/test_imported_tests.py`.
 
 ## Experimental direct-Wasm stages 1–5
@@ -2025,7 +2078,7 @@ environments; none of that is in this slice. The decisions are in
 ## Closures (slice 1: non-escaping literals)
 
 `fn [mode name, ...](p: P, ...) -> R { body }` is a closure literal. Its
-capture list is always written (`[]` for none); a capture is `copy x` (the
+capture list may be left out when it is empty; a capture is `copy x` (the
 value at creation), `ref x` (a read-only borrow of the enclosing place) or
 `mut x` (an exclusive borrow, passed as an explicit `mut` argument). `copy`
 and `ref` captures are read-only inside the body. `ref fn(P...) -> R` is a parameter
@@ -2034,6 +2087,12 @@ type: a borrowed callable that the callee may call or pass on to another
 
 - A literal is allowed only as an argument to a `ref fn` parameter of a
   named function (E233); a named top-level function is also accepted there.
+- What a literal leaves out, it takes from the function type of the parameter
+  it is passed to: `fn (a, b) { return a.x < b.x }` passed to a
+  `ref fn(ref Point, ref Point) -> bool` is
+  `fn [](a: ref Point, b: ref Point) -> bool { return a.x < b.x }`, and both
+  compile to the same code. All parameters have a type or none has (E002). The
+  result type can be left out in either case. `return` stays required.
 - Captures are checked as extra arguments of that call, so the argument
   overlap rule (E112) covers them.
 - Each literal specialises the callee: its body becomes a function whose
@@ -2046,11 +2105,14 @@ type: a borrowed callable that the callee may call or pass on to another
   value type, including records, slices and `!T`, since every call is direct.
 - `try` in the body returns from the closure.
 - A call may omit the comptime types of such a function as of any other: they
-  come from its plain arguments, then from the literal's parameter types.
+  come from its plain arguments, then from the literal's parameter types, in
+  any argument order. A literal without types gives none, so a type that no
+  other argument gives is E360, which names the parameter.
 - A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
   each specialisation, a literal with the same captures that calls the
   original target, so the next callee is specialised in turn.
-- E229: the body uses an enclosing local it did not capture. E232: `move`
+- E229: the body uses an enclosing local it did not capture; the hint shows
+  the literal's head with the name listed. E232: `move`
   capture (escaping slice), or `copy` of an owner. E234: parameters or
   result differ from the `ref fn` type. E235: duplicate capture, capture of a
   non-local, or a parameter shadowing a capture.
@@ -2069,6 +2131,11 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
 
 - A closure literal is `fn [captures](params) -> R { body }`; every
   enclosing local the body reads is listed (E229).
+- It may leave out its types where the `own fn` type is written: a `let` with
+  a type, the result of the enclosing function, the parameter of a function
+  without comptime parameters, a field of a record or payload that is not
+  generic, or an array element. Elsewhere the parameter types are needed (E234)
+  and a missing result type is void.
 - Escaping captures are `copy x` (a copy of a non-owner) or `move x` (the
   environment takes the owner and the source binding is consumed). `ref` and
   `mut` captures cannot escape, and `copy` of an owner or `move` of a
@@ -2112,15 +2179,27 @@ inlinable call. The checker runs a probe pass and a check of the rewritten
 program only when the program uses `closure_in` or `own fn`; other programs
 are checked once and compile unchanged.
 
-- Origin: an `own fn` local's origin is every arena named in its
-  initialiser (the `closure_in` arena, or an `Arena` argument of the call
-  that returned it). A call through it after `arena_reset` of an origin, in
-  source order within the function, is E230.
-
-Not yet enforced: E230 across branches and loops is approximated by source
-order, and an arena moved or destroyed (rather than reset) is not tracked;
-the environment is an arena-rooted buffer, so arena provenance (reset and
-destruction with live dependent owners) still rejects a dangling environment.
+- `closure_in` may stand wherever a value may: a record field, also of a nested
+  record, a variant's payload, an array element, a record pushed into a buffer,
+  or an argument. A function type is not a generic argument, a field of generic
+  data or the element type of `buffer_reserve` (E130); a record with an `own fn`
+  field is.
+- Origin: a closure depends on the arena of its `closure_in`. Arena provenance
+  follows it like any storage in an arena: through calls, records, payloads,
+  arrays, buffers, `try` and `catch`, patterns, `mut` parameters and the
+  captures of another closure. The arena is destroyed after the last use of
+  every closure that depends on it, not at its own last use.
+- E230: an `arena_reset` while a closure in the arena is still used on some path
+  after it; returning a closure in an arena of the function, also inside another
+  value; and storing one in a place that outlives the arena. The diagnostic is at
+  the reset, the return or the store, and after a reset its help names the line
+  of the later use. A reset with no later use is valid, so an arena can be filled
+  again, also in a loop.
+- A closure that owns a capture or has a non-scalar parameter or result has an
+  environment to destroy, so its own cleanup counts as a use: resetting the arena
+  on a path that leaves the function before the closure is called is E230 for it.
+- What a place held stays counted: after `h.f = g`, `h` depends on the arenas of
+  both the old and the new closure.
 
 ## Concrete generic data
 
@@ -2142,7 +2221,7 @@ copyable 32-bit index into a slab. Both are compiler-known types. A slab has
 the `Buffer(T)` layout and an id the `u32` layout on every backend.
 
 - `slab_reserve(T, capacity) -> !Slab(T)` allocates;
-  `slab_push(mut slab, value) -> !Id(T)` appends and fails with "slab full"
+  `slab_push(mut slab, value) -> !Id(T)` appends and fails with `slab full` (`mem.SlabError`)
   at capacity, leaving the length and every existing id unchanged.
 - `slab[id]` is a place (read, write, field access); `slab.len` is a
   `usize`; `slab_clear(mut slab)` sets the length to zero.

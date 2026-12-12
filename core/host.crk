@@ -1,6 +1,16 @@
 module core.host
 
 import base.drop.{MustConsume}
+import "base:mem"
+
+// os.args and os.env, which ask the host with this authority.
+export error Error {
+    include mem.Error,
+    // The host refused, or its answer kept changing.
+    HostQueryFailed = "host query failed",
+    // os.env only.
+    VariableNotSet = "environment variable not set",
+}
 
 // Host capability tokens (docs/STDLIB-DESIGN.md section 3). Every leaf is
 // { handle, rights } with private fields: only this module can build one,

@@ -1,0 +1,13 @@
+// expect: E230
+type Holder { f: own fn([]u8) -> usize }
+fn peek(f: ref own fn([]u8) -> usize) -> usize { return f("ab") }
+
+fn main() -> !void {
+    let k: usize = 3
+    mut all = try buffer_reserve(Holder, 2)
+    if k > 1 {
+        mut space = try arena(64)
+        try buffer_push(mut all, Holder { f: try closure_in(mut space, fn [copy k](x: []u8) -> usize { return x.len * k }) })
+    }
+    print(peek(ref all[0].f))
+}

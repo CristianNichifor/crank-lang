@@ -1,0 +1,3 @@
+// expect: E360
+fn twice(comptime T: Type, value: T, f: ref fn(T) -> T) -> T { return f(f(value)) }
+fn main() { print(twice(4, fn (n) { return n + 1 })) }

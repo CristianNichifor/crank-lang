@@ -559,6 +559,13 @@ class DirectWasmBackend:
         for i, fn in enumerate(self.ir.tests):
             self.export(f"__test_{i}", "uni_" + fn.value, self.functions[fn.value], fn,
                         test_name=fn.attrs["test_name"])
+        if self.ir.tests and self.allocator is not None:
+            # crank test reads these around a test that returns. Without an allocator nothing can leak.
+            from wasm_binary import global_get
+            for reader, counter in (("crank_live_allocations", self.allocator.live),
+                                    ("crank_live_bytes", self.allocator.live_bytes)):
+                if counter is not None:
+                    self.module.define_function(self.module.declare_function((), "i64", export=reader), (), global_get(counter))
         if "main" in self.ir.functions:
             main = self.ir.functions["main"]
             index = self.module.declare_function((), "i32", export="uni_run")
@@ -1239,7 +1246,8 @@ class FunctionEmitter:
                 if step.kind == StepKind.MUTABLE_PLACE: destination = self.env[lhs.value]
                 elif step.kind == StepKind.SNAPSHOT: pending.append(local_get(destination))
                 elif step.kind == StepKind.EVALUATE: pending.append(self.expr(rhs))
-                elif step.kind == StepKind.COMBINE and (self.__dict__.get("exact_step") is n or "range_step" in n.attrs):
+                elif step.kind == StepKind.COMBINE and (self.__dict__.get("exact_step") is n or "range_step" in n.attrs
+                                                       or (self.backend.no_trap and "step_proof" in n.attrs)):
                     # A range loop steps only under i < end, so its step cannot overflow either.
                     code += b"".join(pending) + OP[value_type(step.target_type) + ".add"]
                     pending = []

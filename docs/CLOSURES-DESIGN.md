@@ -35,8 +35,9 @@ each(items, fn [copy k, ref limit](x: i32) { ... })         // slice 1
 each(items, fn [mut total](x: i32) { total += x as i64 })   // slice 2
 ```
 
-- A closure literal is `fn [captures](params) -> R { body }`. Captures are
-  always listed (`[]` for none); using an unlisted enclosing local is E229.
+- A closure literal is `fn [captures](params) -> R { body }`. The types may be
+  left out where the callee's `fn` type gives them, and `[]` when nothing is
+  captured: `fn (a, b) { ... }`. Captures are always listed; using an unlisted enclosing local is E229.
 - A capture is `mode name` with mode one of `ref`, `copy`, `mut`, `move`,
   the existing parameter modes with their existing checks.
 - `fn(A) -> R` stays the thin, copyable, non-capturing value of slice 1.
@@ -172,6 +173,9 @@ is lowered to the record
 - The environment buffer is dropped when `closure_make_n` returns; its bytes
   stay in the arena until `arena_reset`, which E230 orders after every call.
   Nothing needs dropping because no capture owns anything.
+- `arena_provenance.py` gives an `EnvPtr` the same storage leaf as a buffer, so
+  it follows the arena through calls and containers and keeps the arena alive to
+  the last use; as the pointer owns nothing, liveness decides at a reset.
 
 Signatures with a non-scalar parameter, result or capture keep the enum of
 environment buffers above: an owning capture needs a drop the code word cannot

@@ -11,10 +11,10 @@ and foreign handles fail lookup, and checks that all values and pool storage are
 released when its helper returns.
 
 `contains` returns false for a stale or foreign handle. `get_ref` and `remove`
-return the ordinary error `invalid handle` for either case. A removed slot is
+return the ordinary error `invalid handle` (`pool.Error.InvalidHandle`) for either case. A removed slot is
 reused in constant time with its generation incremented. At the maximum
 generation, removal retires the slot permanently instead of allowing wraparound.
-`replace(T, mut pool, handle, value) -> !T` swaps the stored value and returns
+`replace(T, mut pool, handle, value) -> pool.Error!T` swaps the stored value and returns
 the previous owner without allocating. The handle and generation remain valid,
 so graph edges can keep referring to the same logical node through an update.
 For an invalid handle, replacement leaves the pool unchanged and drops the

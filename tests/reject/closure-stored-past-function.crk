@@ -1,0 +1,8 @@
+// expect: E230
+type Holder { f: own fn(i32) -> i32 }
+
+fn fill(h: mut Holder, k: i32) -> !void {
+    mut space = try arena(64)
+    h.f = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k })
+}
+fn main() { print(1) }

@@ -987,6 +987,11 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
                 if self.return_type.size is not None:
                     if "error_code" in n.attrs: error = f".failed={n.attrs['error_code']}u"
+                    elif "error_codes" in n.attrs:
+                        (_, code), *others = n.attrs["error_codes"]
+                        code = f"{code}u"
+                        for message, other in others: code = f"{v}.error.data[0] == {ord(message[0])} ? {other}u : {code}"
+                        error = f".failed={code}"
                     else:
                         runs = n.attrs.get("error_runs", ((1, 0),))
                         added = f"{runs[0][1] % 2 ** 32}u"
@@ -2128,7 +2133,7 @@ class CBackend(NativeBoundsFacts):
                 snapshot = self.temporary(self.ty(lhs), self.adapt(value, self.ty(rhs), self.ty(lhs)), track=False)
                 self.line(f"memcpy({raw}, &{snapshot}, sizeof({self.ctype(self.ty(lhs))}));")
                 return
-            if id(n) in self.unchecked_sums:
+            if id(n) in self.unchecked_sums or (self.no_trap and "step_proof" in n.attrs):
                 self.wrapping_add += 1
                 try: self.sequence(plan_assignment(self.ty(rhs), self.ty(lhs), n.value), n.children)
                 finally: self.wrapping_add -= 1
@@ -2493,6 +2498,14 @@ class CBackend(NativeBoundsFacts):
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
+        if self.ir.tests and self.profile != "freestanding":
+            # crank test reads these around a test that returns; __wasm__ exports them by name.
+            live = "uni_live_allocations" + (" + uni_native_provider_runtime.live_allocations" if self.provider_enabled else "")
+            readers = [("crank_live_allocations", live)]
+            if self.memory_limit is not None: readers.append(("crank_live_bytes", "uni_live_bytes"))
+            for reader, value in readers:
+                bodies.append(f'#ifdef __wasm__\n__attribute__((export_name("{reader}")))\n#endif\n'
+                              f"uni_u64 {reader}(void) {{ return {value}; }}")
         if self.trap_reports and self.ir.tests and not (self.foreign_functions or self.c_records):
             # A test runs inside its host, not under main, and crank test asks for the same watch.
             bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { uni_watch_stack(); }\n#endif")

@@ -36,8 +36,8 @@ export fn push(comptime T: Type, list: mut List(T), item: T) -> mem.Error!void {
     try buffer_push(mut list.storage, move item)
 }
 
-export fn pop(comptime T: Type, list: mut List(T)) -> !T {
-    return buffer_pop(mut list.storage)
+export fn pop(comptime T: Type, list: mut List(T)) -> mem.PopError!T {
+    return try buffer_pop(mut list.storage)
 }
 
 export fn replace(comptime T: Type, list: mut List(T), index: usize, item: T) -> T {

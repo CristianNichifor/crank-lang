@@ -1,0 +1,86 @@
+// closure_in may stand wherever a value may; where the own fn type is declared, the literal takes its types.
+import "core:option"
+
+type Handler { run: own fn(i32) -> i32 }
+
+type Outer { inner: Handler, count: i32 }
+
+type Owning { size: own fn([]u8) -> usize, run: own fn(i32) -> i32 }
+
+enum Action { None, Run(own fn(i32) -> i32), Named { run: own fn(i32) -> i32, n: i32 } }
+
+type Result { n: i32 }
+
+fn act(action: ref Action) -> i32 {
+    match borrow action {
+        Action.None { return 0 }
+        Action.Run(run) { return run(2) }
+        Action.Named { run, n } { return run(n) }
+    }
+}
+
+fn build(space: mut Arena, k: i32) -> !Owning {
+    mut text = try buffer_reserve(u8, 4)
+    try buffer_push(mut text, 'x')
+    return Owning {
+        size: try closure_in(mut space, fn [move text](more) { return more.len + text.len }),
+        run: try closure_in(mut space, fn [copy k](x) { return x - k }),
+    }
+}
+
+fn run_with(comptime T: Type, value: T, f: own fn(i32) -> i32) -> i32 { return f(3) }
+
+fn apply(n: i32, f: ref fn(i32) -> i32) -> Result { return Result { n: f(n) } }
+
+fn exercise() -> !void {
+    mut space = try arena(4096)
+    let k: i32 = 3
+    let handler = Handler { run: try closure_in(mut space, fn [copy k](x) { return x * k }) }
+    let run = ref handler.run
+    print("field", run(2))
+    let typed = Handler { run: try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k + 1 }) }
+    let typed_run = ref typed.run
+    print("typed", typed_run(2))
+    let outer = Outer { inner: Handler { run: try closure_in(mut space, fn (x) { return x + 1 }) }, count: 1 }
+    let inner = ref outer.inner.run
+    print("nested", inner(outer.count))
+    let chosen = Action.Run(try closure_in(mut space, fn [copy k](x) { return x + k }))
+    print("payload", act(ref chosen))
+    let named = Action.Named { run: try closure_in(mut space, fn [copy k](x) { return x - k }), n: 9 }
+    print("named", act(ref named))
+    let table = [2]own fn(i32) -> i32 {
+        try closure_in(mut space, fn (x) { return x + 10 }),
+        try closure_in(mut space, fn [copy k](x) { return x + k * 10 })
+    }
+    let second = ref table[1]
+    print("array", second(1))
+    mut handlers = try buffer_reserve(Handler, 2)
+    try buffer_push(mut handlers, Handler { run: try closure_in(mut space, fn (x) { return x * 100 }) })
+    let pushed = ref handlers[0].run
+    print("buffer", pushed(4))
+    let maybe = option.Option(Handler).Some(Handler { run: try closure_in(mut space, fn (x) { return 0 - x }) })
+    match borrow maybe {
+        option.Option.Some(found) {
+            let negate = ref found.run
+            print("option", negate(5))
+        }
+        option.Option.None { print("none") }
+    }
+    print("generic", run_with(true, try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * x + k })))
+    let owning = try build(mut space, 4)
+    let size = ref owning.size
+    let less = ref owning.run
+    print("owning", size("abc"), less(1))
+    // Calls and captures inside record fields.
+    let result = Result { n: less(20) }
+    let applied = apply(5, fn [copy k](x) {
+            let inside = Result { n: x * k }
+            return inside.n
+    })
+    print("inside", result.n, applied.n)
+}
+
+fn main() -> !void {
+    try exercise()
+    print("live", live_allocations())
+}

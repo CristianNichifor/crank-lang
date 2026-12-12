@@ -1,9 +1,10 @@
 // Slice 1: core.owned_list over copyable element types.
+import "base:mem"
 import "core:owned_list"
 
 type Pair { left: i32, right: [2]u8 }
 enum Mark { Blank, Count(u32) }
-fn empty_u8() -> !u8 { return fail("buffer empty") }
+fn empty_u8() -> mem.PopError!u8 { return fail(mem.PopError.BufferEmpty) }
 
 fn bytes() -> !i32 {
     mut list = try owned_list.new(u8)

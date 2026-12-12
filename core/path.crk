@@ -5,17 +5,26 @@ module core.path
 // name anything outside the directory it is opened from (core.dir).
 import base.iter.{Iter}
 import "core:utf8"
+import "base:mem"
+
+export error Error {
+    include mem.Error,
+    // ".." or an absolute path.
+    PathEscapes = "path escapes directory",
+    // Anything else that is not a plain name.
+    InvalidSegment = "invalid path segment",
+}
 
 // Only parse and join build one; the bytes have one reading on every host.
 export distinct type Path = Buffer(u8)
 
 // Accepts exactly one spelling of a path and never rewrites it. ".." and an
-// absolute path fail with "path escapes directory"; everything else that is
-// not a plain name fails with "invalid path segment": an empty path or
+// absolute path fail with PathEscapes; everything else that is
+// not a plain name fails with InvalidSegment: an empty path or
 // segment, ".", a control byte or NUL, '\\', ':' and invalid UTF-8.
-export fn parse(space: mut Allocator, raw: []u8) -> !Path {
-    if raw.len > 0 and raw[0] == 47 { return fail("path escapes directory") }
-    if !(is_utf8(raw) catch false) { return fail("invalid path segment") }
+export fn parse(space: mut Allocator, raw: []u8) -> Error!Path {
+    if raw.len > 0 and raw[0] == 47 { return fail(Error.PathEscapes) }
+    if !(is_utf8(raw) catch false) { return fail(Error.InvalidSegment) }
     mut start: usize = 0
     while start <= raw.len {
         let end = segment_end(raw, start)
@@ -28,7 +37,7 @@ export fn parse(space: mut Allocator, raw: []u8) -> !Path {
 }
 
 // The path rest beneath base. Both are parsed, so the result needs no check.
-export fn join(space: mut Allocator, base: ref Path, rest: ref Path) -> !Path {
+export fn join(space: mut Allocator, base: ref Path, rest: ref Path) -> mem.Error!Path {
     let head = as_bytes(base)
     let tail = as_bytes(rest)
     mut bytes = try allocator_reserve(mut space, u8, head.len + 1 + tail.len)
@@ -63,7 +72,7 @@ impl Iter for Segments {
     fn advance(self: ref Segments, cursor: usize) -> usize { return segment_end(self.bytes, cursor) + 1 }
 }
 
-fn is_utf8(bytes: []u8) -> !bool {
+fn is_utf8(bytes: []u8) -> utf8.Error!bool {
     try utf8.validate(bytes)
     return true
 }
@@ -74,14 +83,14 @@ fn segment_end(bytes: []u8, start: usize) -> usize {
     return end
 }
 
-fn check_segment(name: []u8) -> !void {
-    if name.len == 0 { return fail("invalid path segment") }
+fn check_segment(name: []u8) -> Error!void {
+    if name.len == 0 { return fail(Error.InvalidSegment) }
     if name[0] == 46 {
-        if name.len == 1 { return fail("invalid path segment") }
-        if name.len == 2 and name[1] == 46 { return fail("path escapes directory") }
+        if name.len == 1 { return fail(Error.InvalidSegment) }
+        if name.len == 2 and name[1] == 46 { return fail(Error.PathEscapes) }
     }
     for byte in name {
-        if byte < 32 or byte == 58 or byte == 92 { return fail("invalid path segment") }
+        if byte < 32 or byte == 58 or byte == 92 { return fail(Error.InvalidSegment) }
     }
     return
 }

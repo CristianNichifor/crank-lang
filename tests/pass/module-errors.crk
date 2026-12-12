@@ -1,0 +1,128 @@
+import "base:mem"
+import "core:key_map"
+import "core:key_set"
+import "core:map"
+import "core:path"
+import "core:pool"
+import "core:text"
+import "core:text_builder"
+import "core:text_intern"
+
+// Each module names its failures, and one enum takes them all: the memory,
+// key and UTF-8 variants that several of them share arrive once.
+error Failure {
+    include path.Error,
+    include key_map.Error,
+    include pool.Error,
+    include text_intern.Error,
+    include map.Error,
+    include text.Error,
+    Other,
+}
+
+fn hash_key(key: ref u64) -> u64 { return key % 4 }
+fn same_key(a: ref u64, b: ref u64) -> bool { return a == b }
+keypolicy Number(u64) { hash: hash_key, equal: same_key }
+
+fn keys(step: i32) -> Failure!u64 {
+    mut table = try key_map.new(u64, u64, Number, if_huge(step == 1))
+    mut n: u64 = 0
+    while n < 40 {
+        try key_map.add(u64, u64, Number, mut table, n, n * 2)
+        n += 1
+    }
+    let absent: u64 = 99
+    let present: u64 = 7
+    if step == 2 { try key_map.add(u64, u64, Number, mut table, 7, 1) }
+    if step == 3 { return try key_map.take(u64, u64, Number, mut table, absent) }
+    return try key_map.get(u64, u64, Number, mut table, present)
+}
+
+fn if_huge(yes: bool) -> usize {
+    if yes { return 2000000 }
+    return 1
+}
+
+fn members() -> key_map.Error!bool {
+    mut set = try key_set.create(u64, Number, 1)
+    let first = try key_set.insert(u64, Number, mut set, 5)
+    let again = try key_set.insert(u64, Number, mut set, 5)
+    return first and !again
+}
+
+fn pooled(step: i32) -> Failure!i32 {
+    mut items = try pool.new(i32)
+    let handle = try pool.insert(i32, mut items, 4)
+    let old = try pool.replace(i32, mut items, handle, 5)
+    let last = try pool.remove(i32, mut items, handle)
+    if step == 1 { return try pool.remove(i32, mut items, handle) }
+    return old + last
+}
+
+fn paths(raw: []u8) -> Failure!usize {
+    mut system = system_allocator()
+    let parsed = try path.parse(mut system, raw)
+    let twice = try path.join(mut system, parsed, parsed)
+    return path.as_bytes(twice).len
+}
+
+fn symbols(step: i32) -> Failure!u32 {
+    mut system = system_allocator()
+    mut names = try text_intern.new(mut system, if_huge(false), 8)
+    let first = try text_intern.intern(mut names, "one")
+    let second = try text_intern.intern(mut names, "two")
+    if step == 1 { return try text_intern.find(mut names, "three") }
+    if step == 2 { return try text_intern.intern(mut names, [2]u8 {255, 1}) }
+    return try text_intern.find(mut names, "two")
+}
+
+fn built(step: i32) -> Failure!usize {
+    mut system = system_allocator()
+    mut out = try text_builder.new(mut system, 1)
+    try text_builder.push_slice(mut out, "n=")
+    try text_builder.push_u64(mut out, 120)
+    if step == 1 { try text_builder.push_byte(mut out, 255) }
+    let whole = try text_builder.finish(move out)
+    return text.as_bytes(whole).len
+}
+
+fn small_arena() -> mem.Error!usize {
+    mut system = system_allocator()
+    mut out = try text_builder.new(mut system, 1000000000000)
+    return text_builder.len(out)
+}
+
+fn show(comptime T: Type, result: Failure!T) where T: Printed {
+    let value = result catch |e| {
+        print(error_name(e), error_message(e))
+        return
+    }
+    print(Printed.number(value))
+}
+
+trait Printed { fn number(self: ref Self) -> u64 }
+impl Printed for u64 { fn number(self: ref u64) -> u64 { return self } }
+impl Printed for u32 { fn number(self: ref u32) -> u64 { return self as u64 } }
+impl Printed for i32 { fn number(self: ref i32) -> u64 { return self as u64 } }
+impl Printed for usize { fn number(self: ref usize) -> u64 { return self as u64 } }
+
+fn main() {
+    mut step = 0
+    while step < 4 {
+        show(u64, keys(step))
+        show(i32, pooled(step))
+        show(u32, symbols(step))
+        show(usize, built(step))
+        step += 1
+    }
+    print(members() catch false)
+    show(usize, paths("a/b"))
+    show(usize, paths("a/../b"))
+    show(usize, paths("/a"))
+    show(usize, paths("a//b"))
+    let left = small_arena() catch |e| {
+        print(error_name(e))
+        assert_eq(live_allocations(), 0)
+        return
+    }
+}
