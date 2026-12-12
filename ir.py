@@ -515,6 +515,9 @@ class Lowerer:
             # Read from the matches as written; reported after the ownership and origin errors.
             from self_recursion import endless_recursion
             endless = endless_recursion(fn for name, fn in self.ir.functions.items() if name in self._self_recursive)
+        if endless is None and len(self.ir.functions) > 1:
+            from self_recursion import mutual_recursion
+            endless = mutual_recursion(self.ir.functions)
         from enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
         from ownership import check_ownership, owns

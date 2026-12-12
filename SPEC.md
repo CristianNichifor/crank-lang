@@ -1602,8 +1602,10 @@ worker thread still end with the plain segmentation fault. A program that recurs
 not portable across backends.
 
 A function that calls itself on every path is E712 at the function, on every
-backend, since no call of it can return. The rule is per specialised function and
-follows no mutual recursion. It holds only when no path can end first: a `return`,
+backend, since no call of it can return. So is a cycle of functions in which each
+calls the next on every path: `ping` calls `pong` and `pong` calls `ping` is E712
+at the first of them, and the message names the cycle (`ping -> pong -> ping`).
+The rule is per specialised function. It holds only when no path can end first: a `return`,
 an error propagated by `try`, an `assert`, a conditional operand, a loop body that
 may not run and an endless loop without the call all keep the function legal.
 

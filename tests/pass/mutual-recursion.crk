@@ -1,0 +1,16 @@
+// Functions that call each other stay legal when some path of one of them returns.
+fn is_even(n: u32) -> bool {
+    if n == 0 { return true }
+    return is_odd(n - 1)
+}
+
+fn is_odd(n: u32) -> bool {
+    if n == 0 { return false }
+    return is_even(n - 1)
+}
+
+fn main() {
+    assert(is_even(10))
+    assert(is_odd(7))
+    print(is_even(7))
+}

@@ -1,0 +1,12 @@
+// expect: R004
+fn ping(n: i32) -> i32 {
+    if n > 5 {
+        let table = [2]i32 { 1, 2 }
+        return table[n as usize]
+    }
+    return pong(n + 1)
+}
+
+fn pong(n: i32) -> i32 { return ping(n + 1) }
+
+fn main() { print(ping(0)) }
