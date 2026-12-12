@@ -19,7 +19,7 @@ DIRECT_REQUIRED = {
     "tests/pass/pool.crk", "examples/generational-pool.crk",
     "tests/pass/typed-errors.crk", "tests/pass/typed-errors-stored.crk",
     "tests/pass/catch-binding.crk", "tests/pass/catch-binding-owned.crk",
-    "tests/trap/catch-binding-bounds.crk",
+    "tests/trap/catch-binding-bounds.crk", "tests/pass/catch-read-forms.crk",
     "tests/pass/catch-fall-through.crk", "tests/trap/catch-fall-through-bounds.crk",
     "tests/pass/fail-statement.crk", "tests/trap/fail-statement-bounds.crk",
     "tests/pass/scalar-argument-beside-mut.crk", "tests/trap/scalar-argument-stale-index.crk",

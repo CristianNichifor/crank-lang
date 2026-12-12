@@ -1,0 +1,133 @@
+// Each handler reads the caught error through one form only, so the binding
+// must stay. A form that the search for uses misses would leave e undeclared.
+error Fault { Low = "low", High = "high" }
+
+type Report { line: i32, e: Fault }
+context Reason { e: Fault }
+
+fn checked(n: i32) -> Fault!i32 {
+    if n < 0 { fail Fault.Low }
+    if n > 9 { fail Fault.High }
+    return n
+}
+
+fn texted(n: i32) -> !i32 {
+    if n == 0 { fail "zero" }
+    if n == 1 { fail "one!!" }
+    return n
+}
+
+fn code(e: Fault) -> i32 {
+    match e {
+        Fault.Low { return 1 }
+        Fault.High { return 2 }
+    }
+}
+
+fn reason_code() -> i32 using Reason { return code(context.e) }
+fn applied(f: ref fn(i32) -> i32) -> i32 { return f(10) }
+
+fn printed(n: i32) {
+    texted(n) catch |e| {
+        print(e)
+        return
+    }
+}
+
+fn named(n: i32) {
+    checked(n) catch |e| {
+        print("failed", n, error_name(e), error_message(e))
+        return
+    }
+}
+
+fn shorthand(n: i32) -> Report {
+    checked(n) catch |e| { return Report { line: n, e } }
+    return Report { line: 0, e: Fault.Low }
+}
+
+fn matched(n: i32) -> i32 {
+    return checked(n) catch |e| {
+        match e {
+            Fault.Low { return 100 }
+            Fault.High { return 200 }
+        }
+    }
+}
+
+fn counted(n: i32) -> i32 {
+    return texted(n) catch |e| {
+        match e.len {
+            4 { return 40 }
+            _ { return 50 }
+        }
+    }
+}
+
+fn captured(n: i32) -> i32 {
+    return checked(n) catch |e| {
+        return applied(fn [copy e](more: i32) -> i32 { return code(e) + more })
+    }
+}
+
+fn borrowed(n: i32) -> i32 {
+    return checked(n) catch |e| {
+        return applied(fn [ref e](more: i32) -> i32 { return code(e) * more })
+    }
+}
+
+fn provided(n: i32) -> i32 {
+    return checked(n) catch |e| {
+        with Reason = Reason { e } { return reason_code() }
+    }
+}
+
+// Only the handler inside the handler reads the outer error.
+fn nested(n: i32) -> i32 {
+    return checked(n) catch |e| {
+        return texted(0) catch |_inner| { return code(e) }
+    }
+}
+
+fn nested_leaving(n: i32) -> i32 {
+    return checked(n) catch |e| {
+        return texted(0) catch return code(e) + 5
+    }
+}
+
+fn nested_fallback(n: i32) -> i32 {
+    return checked(n) catch |e| {
+        return texted(0) catch code(e) + 7
+    }
+}
+
+// Only the inner e is read: it is the inner error, not the outer one.
+fn shadowed(n: i32) -> i32 {
+    return checked(n) catch |e| {
+        return texted(1) catch |e| { return e.len as i32 }
+    }
+}
+
+fn generic(comptime T: Type, value: T, n: i32) -> i32 {
+    return checked(n) catch |e| {
+        let kept = value
+        return applied(fn [copy e](more: i32) -> i32 { return code(e) + more })
+    }
+}
+
+fn main() {
+    printed(0)
+    printed(1)
+    named(-1)
+    named(10)
+    let report = shorthand(12)
+    print(report.line, error_name(report.e), code(shorthand(-3).e))
+    print(matched(-1), matched(10), matched(5))
+    print(counted(0), counted(1), counted(2))
+    print(captured(-1), captured(10), borrowed(-1), borrowed(10))
+    print(provided(-1), provided(10))
+    print(nested(-1), nested(10), nested_leaving(10), nested_fallback(10))
+    print(shadowed(-1), shadowed(3))
+    print(generic(i32, 1, -1), generic(bool, true, 10))
+    assert_eq(live_allocations(), 0)
+}
