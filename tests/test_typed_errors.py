@@ -16,6 +16,7 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
             'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
             'catch-binding.crk': b'4 -1 -2 -3\nParseError.TooLong too long\n',
             'catch-binding-owned.crk': b'6 6 125\n3\n50\n53\ndenied\n50\n50\n',
+            'catch-fall-through.crk': b'5\n2\n1\n1\ndisk full 3\n3\n4\n5\n2\n1\n1\nSaveError.Closed\n',
             'error-include.crk': b'0 5 AppError.Empty nothing to load\n1 1 AppError.OutOfMemory allocation failed\n'
                                  b'2 2 AppError.InvalidSize MemError.InvalidSize\n3 3 AppError.NotFound file not found\n'
                                  b'4\n4 4 AppError.Denied FileError.Denied\n5 4 AppError.Denied FileError.Denied\n'

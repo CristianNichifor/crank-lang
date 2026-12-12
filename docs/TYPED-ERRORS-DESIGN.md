@@ -136,7 +136,8 @@ let size = parse_size(text) catch |e| size_fallback(e)
 - `|e|` binds the error as a plain value of type E, immutable, scoped to
   the handler. For `!T` it binds a `str`.
 - After the binding, a `{` starts a statement block that must not fall
-  through (return, `break`, `continue`; E314 otherwise). Anything else
+  through (return, `break`, `continue`; E314 otherwise), unless the catch
+  is a whole statement whose success is void. Anything else
   is a fallback expression, evaluated only on failure as today.
 - Matching on the kind is the ordinary `match` statement. Exhaustiveness
   (E192) is what tells a caller that a library added a failure.

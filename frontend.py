@@ -3259,7 +3259,8 @@ class Checker:
                 self.block(n.attrs["else"])
                 if n.attrs.get("catch_handler"):
                     from error_handlers import diverges
-                    if not diverges(n.attrs["body"]):
+                    handled = n.attrs.get("may_end") and self.lookup(n.attrs["catch_handler"], n).ty.elem == VOID
+                    if not handled and not diverges(n.attrs["body"]):
                         self.fail("E314", "A catch handler block must not fall through", n,
                                   "End every path with fail, return, break or continue, or give a fallback value: catch |e| value.")
         elif n.kind == "for":

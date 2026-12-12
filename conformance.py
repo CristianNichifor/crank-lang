@@ -20,6 +20,7 @@ DIRECT_REQUIRED = {
     "tests/pass/typed-errors.crk", "tests/pass/typed-errors-stored.crk",
     "tests/pass/catch-binding.crk", "tests/pass/catch-binding-owned.crk",
     "tests/trap/catch-binding-bounds.crk",
+    "tests/pass/catch-fall-through.crk", "tests/trap/catch-fall-through-bounds.crk",
     "tests/pass/fail-statement.crk", "tests/trap/fail-statement-bounds.crk",
     "tests/pass/syntax-mix-control.crk", "tests/pass/level-report.crk",
     "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/error-bridge.crk",

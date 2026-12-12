@@ -1412,6 +1412,13 @@ let file = open(path) catch |e| {
   unless the owner's type has a `Drop` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
   as any other exit does.
+- When the caught expression is `!void` or `E!void` and the catch is the whole
+  statement, as in `save() catch |e| { print(e) }`, the block may also reach its
+  end: the failure is handled and the next statement runs, or the function ends
+  as after any last statement. Such a block is judged like the body of an `if`:
+  an owner it moves may not be used afterwards (E160), and a `MustConsume` or
+  `Drop` value must be moved on both paths or on neither (E331, E332). A call
+  with a value, even an ignored one, still needs a block that leaves.
 - `catch fail x`, `catch return x`, `catch break` and `catch continue` leave at
   once on failure, without a block. Each means the block that holds just that
   statement, and each may follow `|e|`, as in `catch |e| fail wrap(e)`. The value

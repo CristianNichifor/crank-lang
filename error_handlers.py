@@ -154,6 +154,8 @@ def place_handlers(statement, pending):
             node.children[0] = name(node, held)
             node.attrs["held_catch"] = hidden
         for item in result: item.attrs["catch_follow"] = item.attrs.get("catch_follow") or held
+        # Nothing reads the value of a statement, so a void success may follow a handled failure.
+        if handler is not None and statement.kind == "expr" and statement.children[0] is node: result[-1].attrs["may_end"] = True
 
     if statement.attrs.get("literal_match"): roots = statement.attrs["body"][0].children
     elif statement.kind == "assign":
