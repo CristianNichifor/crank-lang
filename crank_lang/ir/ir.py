@@ -101,6 +101,12 @@ class _FunctionSignature:
     return_type: Ty
 
 
+def _is_parameter(ty, mapping):
+    """Whether ty is a type parameter, or storage of one: its Drop body is then chosen by the caller."""
+    while isinstance(ty, Ty) and ty.name in {"buffer", "array", "error"} and not ty.args: ty = ty.elem
+    return isinstance(ty, Ty) and ty.name in mapping and ty.elem is None and not ty.args
+
+
 class Lowerer:
     def __init__(self, checker, *, stable_bindings=False, _function_reuse=None,
                  _owned_entry=False):
@@ -151,6 +157,7 @@ class Lowerer:
         # Functions that call themselves, the only ones E712 examines.
         self._self_recursive = set()
         self._reuse_target_is_leaf = {}
+        self._has_drop_impls = "drop" in getattr(checker, "trait_methods", {})
 
     @property
     def erase_raw_pointers(self):
@@ -351,7 +358,11 @@ class Lowerer:
             n.children = [Node("literal",n.token,value)]
             n.attrs = {"type":Ty("usize")}
             return
+        # Only the code that chose T answers for its Drop body (semantics/host_uses.py).
+        supplied = mapping and self._has_drop_impls and _is_parameter(
+            n.attrs.get("type") if n.kind == "param" else n.attrs.get("resolved"), mapping)
         n.attrs = self.subst(n.attrs, mapping)
+        if supplied: n.attrs["supplied_type"] = True
         if n.kind == "call" and "key_policy_operation" in n.attrs:
             from crank_lang.frontend.key_policies import lower_call
             try:
@@ -382,6 +393,11 @@ class Lowerer:
             signature = self.function_signatures.get(name)
             if signature is not None and not signature.foreign:
                 params = signature.params
+                if mapping:
+                    given = [a.attrs["comptime_type"] for param, a in zip(params, args)
+                             if param.comptime and param.type == Ty("Type")]
+                    forwards = bool(given) and all(ty.name in mapping and ty.elem is None and not ty.args for ty in given)
+                else: forwards = False
                 bindings = {}
                 for param, a in zip(params, args):
                     if not param.comptime: continue
@@ -393,6 +409,8 @@ class Lowerer:
                     # Static trait dispatch: the bounded call becomes a direct call to the impl.
                     from crank_lang.frontend.traits import impl_for
                     name, bindings = impl_for(self.checker, dispatch, bindings["Self"], self.active_instantiation or n.token)
+                    if forwards: n.attrs["supplied"] = "type"
+                elif forwards: n.attrs["forwards_types"] = True
                 name = self.specialize(name, bindings, self.active_instantiation or n.token)
                 injections = n.attrs.get("allocator_injections", {})
                 if injections:

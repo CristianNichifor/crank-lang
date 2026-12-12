@@ -234,6 +234,12 @@ def named_collections(entry):
     return dict(sorted(roots.items()))
 
 
+def source_libraries(roots):
+    """Which of the named roots owns a source file, for the reports per library."""
+    from crank_lang.semantics.host_uses import Libraries
+    return Libraries(roots, {BUNDLED_CORE, BUNDLED_CORE.parent / "base"})
+
+
 def same_package(importer, target):
     """True when importer sits in target's directory or below it (pub(package) scope)."""
     package = Path(target).parent

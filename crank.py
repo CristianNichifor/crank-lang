@@ -88,6 +88,13 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     "functions": {name: {**summary, "uses": uses[name]}
                                   for name, summary in compute_function_effects(typed).items()},
                 }
+                if Path(name).is_file():
+                    from crank_lang.frontend.modules import named_collections, source_libraries
+                    from crank_lang.semantics.host_uses import compute_library_uses, display_chain
+                    libraries = source_libraries(named_collections(name))
+                    report["libraries"] = {
+                        library: {use: display_chain(typed, libraries, chain) for use, (chain, _) in found.items()}
+                        for library, found in compute_library_uses(typed, libraries).items()}
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:
                 vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)

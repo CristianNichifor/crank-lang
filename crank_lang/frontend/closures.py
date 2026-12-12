@@ -211,7 +211,7 @@ def _forwarding_literal(token, target, names, want):
               for i, ty in enumerate(want.args)]
     call = Node("call", token, children=[Node("name", token, target),
                                          *(_argument(token, name, mode == "mut") for name, mode in names),
-                                         *(Node("name", token, p.value) for p in params)])
+                                         *(Node("name", token, p.value) for p in params)], attrs={"supplied": "closure"})
     body = [Node("expr", token, children=[call]) if want.elem == VOID else Node("return", token, children=[call])]
     captures = [Node("capture", token, name, attrs={"mode": mode}) for name, mode in names]
     return Node("closure", token, None, body, {"captures": captures, "params": params, "return": want.elem,
@@ -428,6 +428,8 @@ def specialise_call(checker, n):
             if key is not None: key.append((p.value, arg.value, ()))
         else:
             checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
+    if all("forwarded" in arg.attrs for p, arg in zip(params, args) if is_ref_fn_param(p)) and any(is_ref_fn_param(p) for p in params):
+        n.attrs["forwards_closures"] = True
     specs = checker.__dict__.setdefault("closure_specs", {})
     key = tuple(key) if key is not None else None
     if key is not None and key in specs:
@@ -462,6 +464,7 @@ def specialise_call(checker, n):
             node.children = [Node("name", head.token, target),
                              *(_argument(head.token, name, mode == "mut") for name, mode in names), *node.children[1:]]
             callees.add(id(node.children[0]))
+            node.attrs["supplied"] = "closure"  # whoever wrote the closure answers for it (semantics/host_uses.py)
     for node in _nodes(spec.children):
         if node.kind == "name" and node.value in targets and id(node) not in callees:
             checker.fail("E233", f"ref fn parameter {node.value} can only be called", node,
