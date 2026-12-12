@@ -243,6 +243,11 @@ runs.
   and owners of the body are cleaned up once, then `i` steps. The step runs only
   while `i < b`, so it never overflows, even when `b` is the largest value of
   the type.
+- A `--no-trap` build accepts that step without a check (it is not E720) and
+  nothing else: the step node carries `step_proof`, set only by
+  `range_loops.py`. An addition the user writes, `i + 1` in the body included,
+  an end expression that can trap, and an index that is not proven in range stay
+  E720. Without `--no-trap` the emitted code does not change.
 
 The checker turns the loop into `mut i = a` and `while i < b { ...; i += 1 }`
 (`range_loops.py`), and `b` is first read into a local unless it is a literal, or

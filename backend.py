@@ -2133,7 +2133,7 @@ class CBackend(NativeBoundsFacts):
                 snapshot = self.temporary(self.ty(lhs), self.adapt(value, self.ty(rhs), self.ty(lhs)), track=False)
                 self.line(f"memcpy({raw}, &{snapshot}, sizeof({self.ctype(self.ty(lhs))}));")
                 return
-            if id(n) in self.unchecked_sums:
+            if id(n) in self.unchecked_sums or (self.no_trap and "step_proof" in n.attrs):
                 self.wrapping_add += 1
                 try: self.sequence(plan_assignment(self.ty(rhs), self.ty(lhs), n.value), n.children)
                 finally: self.wrapping_add -= 1

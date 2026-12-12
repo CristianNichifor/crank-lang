@@ -74,6 +74,8 @@ def lower_range(checker, n):
         floor = constant_integer(start)
         if floor is not None and floor > 0: condition.attrs["index_floor"] = floor
         step = Node("assign", token, "+=", [Node("name", token, index, attrs={"loop_step": True}), Node("literal", token, 1)])
+        # Read only by a --no-trap build, which accepts this one step without a check.
+        step.attrs["step_proof"] = "the step runs only under i < end, so i + 1 is at most end"
         latched = continues_loop(body, label)
         if latched: step.attrs["range_step"] = True
         if latched or any(m.kind == "defer" or index in declared(m) for m in body):
