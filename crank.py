@@ -79,11 +79,14 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
         try:
             if action == "effects":
                 from crank_lang.semantics.function_effects import compute_function_effects
+                from crank_lang.semantics.host_uses import compute_host_uses
+                uses = compute_host_uses(typed)
                 report = {
                     "schema": "uni.function_effects",
-                    "version": 1,
+                    "version": 2,
                     "scope": "Informational may-effects only; this report certifies neither purity nor optimization safety.",
-                    "functions": compute_function_effects(typed),
+                    "functions": {name: {**summary, "uses": uses[name]}
+                                  for name, summary in compute_function_effects(typed).items()},
                 }
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:

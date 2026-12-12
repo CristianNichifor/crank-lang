@@ -1,8 +1,10 @@
 # Enforced permissions (design)
 
 Status: accepted 2026-12-12 (section 10), for checklist item F9 (docs/status/completeness.md:38).
-Nothing here is built. Line numbers are for commit 99758001. "Probe" means a
-small program run on that commit.
+Slice 1 is built, and of slice 2 the names and chains per function. Grouping by
+library, marking calls made through a parameter, and slices 3 to 5 are not.
+Section 1 describes the state before slice 1: line numbers are for commit
+99758001, and "probe" means a small program run on that commit.
 
 **Recommendation.** A function already cannot open a file or read the clock
 unless its caller hands it a token. What is missing is a limit for a whole
