@@ -363,10 +363,12 @@ class Origins:
         if node.attrs.get("resolved") and node.attrs["resolved"].name in {"array", "buffer"}:
             return {TEMPORARY}
         if kind == "record" and self.view_record(node.attrs["resolved"]):
+            # Fields run in written order; a later one cannot write what an earlier view borrows.
             roots = set()
-            for field in self.ir.records[node.attrs["resolved"].name].children:
-                found = self.expression(node.attrs["fields"][field.value], borrowed, exclusive)
-                if field.attrs["type"].name == "slice": roots |= found
+            types = {field.value: field.attrs["type"] for field in self.ir.records[node.attrs["resolved"].name].children}
+            for name, value in node.attrs["fields"].items():
+                found = self.expression(value, borrowed | roots, exclusive)
+                if types[name].name == "slice": roots |= found
             return roots or {TEMPORARY}
         if kind == "record":
             return {TEMPORARY}
@@ -437,7 +439,7 @@ class Origins:
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
-                is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
+                is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
                 inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "host_file_open", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
