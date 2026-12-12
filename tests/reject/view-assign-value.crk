@@ -1,0 +1,11 @@
+// expect: E172
+// The address of xs[0] is taken before the value moves the buffer.
+fn byte(xs: mut Buffer(u8)) -> u8 { buffer_grow(mut xs, 1000) catch print("full") return 9 }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    xs[0] = byte(mut xs)
+    print(xs[0])
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

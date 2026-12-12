@@ -256,8 +256,29 @@ class Origins:
                     any(a != b for a, b in zip(place[1], path)) for path in self.loan_paths[root]):
                 self.fail("E172", f"Cannot mutate or move {self.info[root]['name']} while a read-only iteration of it is live", node)
 
+    @staticmethod
+    def through_element(node):
+        # Whether a place is inside storage a call could move or release: an element of a buffer or a slice.
+        while node.kind in {"member", "index", "enum_borrow", "deref"}:
+            if node.kind == "index" and node.children[0].attrs["resolved"].name in {"buffer", "slice"}: return True
+            node = node.children[0]
+        return False
+
+    def check_assigned(self, roots, node):
+        # The place was resolved before the value, which may read its storage but not move it.
+        # Through a mut []T a callee writes elements, but can release nothing if they own nothing.
+        lent = node.attrs.get("resolved")
+        if lent is not None and lent.name == "slice" and not owns(lent.elem, self.ir.records): return
+        held, place = self.assigned
+        path = self.node_path(node)
+        if roots & held and not (place and path and self.places_disjoint(path, place)):
+            names = [self.info[r]["name"] for r in sorted(roots & held) if r >= 0]
+            self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} in the value assigned to one of its elements", node,
+                      "Bind the value with let before the assignment.")
+
     def check_write(self, roots, borrowed, exclusive, node):
         self.check_iteration_access(roots, node)
+        if self.enforce and self.assigned: self.check_assigned(roots, node)
         if self.enforce: self.check_path_loans(roots, node)
         through = self.place_identity(node)
         # Nothing writes static bytes; a view of what the value itself stores names the value.
@@ -579,13 +600,14 @@ class Origins:
 
     def check_defers(self, start, live=()):
         # live: what the code this exit reaches still uses, beside later defers.
-        saved = self.active, self.forced_loans, self.iterations, self.live
+        saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned
+        self.assigned = None  # an exit leaves the statement before it stores
         for active, loans, _, deferred in reversed(self.scopes[start:]):
             self.active, self.forced_loans = active, loans
             for node, self.iterations in reversed(deferred):
                 self.live = {*node.attrs["deferred_live"], *live}
                 self.expression(node.children[0])
-        self.active, self.forced_loans, self.iterations, self.live = saved
+        self.active, self.forced_loans, self.iterations, self.live, self.assigned = saved
 
     def loop(self, node):
         source = node.children[0]
@@ -696,7 +718,9 @@ class Origins:
                     roots = self.expression(left)
                     self.require_writable_redirect(left)
                     self.check_write({identity} if left.kind == "name" and identity in self.view_records else roots, set(), set(), left)
+                    if self.through_element(left): self.assigned = roots, self.node_path(left)
                     found = self.expression(right)
+                    self.assigned = None
                     if self.enforce and left.kind == "name" and self.view_value(left.attrs["resolved"]) and not found <= roots | {STATIC}:
                         self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
             elif node.kind == "return":
@@ -768,6 +792,7 @@ class Origins:
         self.locks = {}
         self.scopes = []
         self.loop_exits = []
+        self.assigned = None
         for parameter in function.attrs["params"]:
             identity = parameter.attrs["binding"]
             self.active.add(identity)

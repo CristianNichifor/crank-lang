@@ -791,7 +791,14 @@ it does not prove that a runtime condition selects only one of several origins.
 
 Arguments, operands, and fields evaluate left to right. Assignment establishes its
 destination before the right side; compound assignment also snapshots the left
-value. Return values are captured before cleanup.
+value. The replacement of an owning field is the exception: its right side runs first.
+When the destination is inside an element of a buffer or a slice, the right side may
+read the root that holds it (`xs[0] = f(xs)`) but may not lend it `mut` or move it
+(E172), whatever the operator: the call could move or release the element. Bind the
+value with `let` first. A `mut []T` argument is allowed (`s[i] = f(mut s, i)`): the
+callee writes elements, but cannot grow or release the storage behind them.
+A local, an inline field or an inline array element has a fixed place, so
+`p.n = f(mut p)` stays legal, and so does a `mut` lend of a disjoint field. Return values are captured before cleanup.
 
 Owners are destroyed after their last statically established use, at a full
 statement boundary within their declaring block. A live view extends every backing

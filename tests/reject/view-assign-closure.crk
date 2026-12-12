@@ -1,0 +1,12 @@
+// expect: E172
+// The closure in the value captures the buffer with mut.
+fn byte(xs: mut Buffer(u8)) -> u8 { buffer_grow(mut xs, 1000) catch print("full") return 9 }
+fn apply(f: ref fn() -> u8) -> u8 { return f() }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    xs[0] = apply(fn [mut xs]() -> u8 { return byte(mut xs) })
+    print(xs[0])
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }
