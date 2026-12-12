@@ -1,5 +1,8 @@
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -273,10 +276,65 @@ class CompilerThroughputTests(unittest.TestCase):
             Path(log).write_text(self.RECORDED_VALGRIND_LOG)
             return mock.Mock(returncode=0, stderr=b'')
 
-        with mock.patch.object(bench_changed.subprocess, 'run', fake_run):
+        with mock.patch.object(bench_changed.subprocess, 'run', fake_run), \
+                mock.patch.object(bench_changed, '_fixed_layout', lambda: ['setarch', 'x86_64', '-R']):
             self.assertEqual(bench_changed._count_valgrind(['python', 'x.py'], '.'), 1839552914)
-        self.assertEqual(seen[0][:3], ['valgrind', '--tool=cachegrind', '--cache-sim=no'])
+        self.assertEqual(seen[0][:6], ['setarch', 'x86_64', '-R', 'valgrind', '--tool=cachegrind', '--cache-sim=no'])
         self.assertEqual(seen[0][-2:], ['python', 'x.py'])
+
+    # Like Valgrind without --trace-children=yes, it loses a command that execs another.
+    FAKE_VALGRIND = """#!{python}
+import os, subprocess, sys
+command = [part for part in sys.argv[1:] if not part.startswith('--')]
+log = next(part for part in sys.argv if part.startswith('--log-file=')).split('=', 1)[1]
+status = subprocess.run(command).returncode
+with open(log, 'w') as out:
+    print('==1== Command:', *command, file=out)
+    if 'python' in os.path.basename(command[0]):
+        print('==1== I   refs:      1,234', file=out)
+sys.exit(status)
+"""
+
+    def fallback_count(self, run=lambda count: count([sys.executable, '-c', 'pass'], None)):
+        with mock.patch.dict(bench_changed._COUNTER, clear=True), \
+                mock.patch.object(bench_changed, 'native_availability', lambda: (False, 'denied')):
+            name, count = bench_changed.choose_counter('auto')
+            self.assertTrue(name.startswith('valgrind'))
+            return run(count)
+
+    def test_fallback_hands_valgrind_the_compiler_and_not_a_wrapper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory) / 'valgrind'
+            stub.write_text(self.FAKE_VALGRIND.format(python=sys.executable))
+            stub.chmod(0o755)
+            with mock.patch.dict(os.environ, {'PATH': directory + os.pathsep + os.environ['PATH']}):
+                self.assertEqual(self.fallback_count(lambda count: bench_changed._throughput_run(
+                    count, bench_changed.ROOT, Path(directory), 'check', 'examples/numeric.crk')), 1234)
+
+    @unittest.skipUnless(shutil.which('valgrind'), 'valgrind is not installed')
+    def test_fallback_counts_a_trivial_command_with_the_real_valgrind(self):
+        self.assertGreater(self.fallback_count(), 1_000_000)
+
+    def test_counted_modes_start_no_process(self):
+        # Valgrind would miss it, and perf_event_open would count it.
+        watch = ("import runpy, sys\n"
+                 "def hook(event, args):\n"
+                 "    if event.startswith(('subprocess.', 'os.exec', 'os.fork', 'os.posix_spawn', 'os.spawn', 'os.system')):\n"
+                 "        sys.stderr.write('STARTED ' + event)\n"
+                 "sys.addaudithook(hook)\n"
+                 "sys.argv = sys.argv[1:]\n"
+                 "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        root, source = bench_changed.ROOT, dict(bench_changed.THROUGHPUT_SOURCES)['imports']
+        with tempfile.TemporaryDirectory() as directory:
+            helper = Path(directory) / 'helper.py'
+            helper.write_text(bench_changed.for_tree(bench_changed.THROUGHPUT_HELPER, root))
+            for mode in bench_changed.THROUGHPUT_MODES:
+                command = [root / 'crank', 'check', source] if mode == 'check' else [helper, root, mode, source, directory]
+                with self.subTest(mode=mode):
+                    run = subprocess.run([sys.executable, '-c', watch, *map(str, command)], cwd=root,
+                                         capture_output=True, text=True, timeout=120)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertNotIn('STARTED', run.stderr)
 
     def test_counter_is_perf_then_valgrind_and_no_counter_fails(self):
         def choose(perf, valgrind):

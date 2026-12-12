@@ -603,10 +603,24 @@ def parse_cachegrind(text):
     return int(found.group(1).replace(',', ''))
 
 
+def _fixed_layout():
+    """The command prefix that turns address-space randomization off, or [] where it cannot be.
+
+    Randomization changes which object hashes collide, which moves the count by
+    up to 0.5%; without it the count repeats to 1e-6.
+    """
+    setarch = shutil.which('setarch')
+    prefix = [setarch, platform.machine(), '-R'] if setarch else []
+    return prefix if prefix and subprocess.run([*prefix, 'true']).returncode == 0 else []
+
+
 def _count_valgrind(argv, cwd):
+    # setarch stays outside: Valgrind does not follow an exec without
+    # --trace-children=yes, and the setting is inherited. The counted modes start
+    # no process of their own (a test holds that), so nothing else is missed.
     with tempfile.TemporaryDirectory(prefix='valgrind-') as scratch:
         log = Path(scratch) / 'log'
-        run = subprocess.run(['valgrind', '--tool=cachegrind', '--cache-sim=no', '--trace-children=no',
+        run = subprocess.run([*_fixed_layout(), 'valgrind', '--tool=cachegrind', '--cache-sim=no', '--trace-children=no',
                               f'--cachegrind-out-file={scratch}/cachegrind.out', f'--log-file={log}', *argv],
                              cwd=cwd, capture_output=True, timeout=1800)
         text = log.read_text() if log.exists() else ''
@@ -621,6 +635,7 @@ def _count_perf(argv, cwd):
         from crank_lang.tooling import native_instruction_profile as profile
     finally:
         sys.path.pop(0)
+    argv = [*_fixed_layout(), *argv]
     found = profile.count(argv[0], args=argv[1:], cwd=cwd)
     if found['status']:
         raise RuntimeError(f'counted run failed ({found["status"]}): {argv}')
@@ -677,12 +692,7 @@ def _throughput_run(count, tree, work, mode, source):
         command = [str(part) for part in command]
         if count is None:
             return _run([sys.executable, *command], tree).stdout
-        # Address-space randomization changes which object hashes collide, which
-        # moves the count by up to 0.5%; without it the count repeats to 1e-6.
-        setarch = shutil.which('setarch')
-        prefix = [setarch, platform.machine(), '-R'] if setarch and subprocess.run(
-            [setarch, platform.machine(), '-R', 'true']).returncode == 0 else []
-        return count([*prefix, sys.executable, *command], tree)
+        return count([sys.executable, *command], tree)
     finally:
         for name, value in saved.items():
             if value is None:
