@@ -2986,7 +2986,7 @@ class MemoryEmitter(FunctionEmitter):
             part, address = self.reuse(self.place(lhs), Ty("u32"))
             code += part
             slot, value = local_get(address), local_get(offered)
-            return code + self.destroy(slot, ty) + self.write(slot, value, ty) + self.clear(value, ty)
+            return code + self.destroy(slot, ty) + self.write(slot, value, ty) + self.clear(value, ty, rhs)
         if k == "assign":
             lhs, rhs = n.children
             if lhs.kind == "name" and isinstance(self.name_storage(lhs.value), int):

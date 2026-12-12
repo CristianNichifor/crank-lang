@@ -94,7 +94,7 @@ DIRECT_REQUIRED = {
     "tests/pass/record-destructure.crk", "tests/exit/record-destructure-order.crk",
     "tests/exit/record-destructure-once.crk", "tests/pass/qualified-patterns.crk",
     "tests/pass/drop.crk", "tests/pass/must-consume.crk", "tests/pass/cleanup-exit-order.crk",
-    "tests/pass/match-omitted-arguments.crk",
+    "tests/pass/drop-field-replace.crk", "tests/pass/match-omitted-arguments.crk",
     "tests/pass/text.crk", "examples/text-validate.crk",
     "tests/pass/collection-imports.crk",
     "tests/pass/scoped-alias.crk", "examples/scoped-alias.crk",

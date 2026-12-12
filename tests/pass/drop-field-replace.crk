@@ -1,0 +1,30 @@
+// Replacing a field drops its old value once and moves the new one in.
+import base.drop.{Drop}
+
+type Token { id: i32 }
+impl Drop for Token {
+    fn drop(self: mut Self) { print(self.id) }
+}
+type Owner { id: i32, data: Buffer(i32) }
+impl Drop for Owner {
+    fn drop(self: mut Self) { print(self.id) }
+}
+type Slot { token: Token, owner: Owner }
+
+fn owner(id: i32) -> !Owner { return Owner { id: id, data: try buffer(i32, 1) } }
+fn put(slot: mut Slot, token: Token, next: Owner) {
+    slot.token = move token
+    slot.owner = move next
+}
+fn probe() -> !i32 {
+    mut slot = Slot { token: Token { id: 1 }, owner: try owner(2) }
+    put(mut slot, Token { id: 3 }, try owner(4))
+    slot.token = Token { id: 5 }
+    print(100)
+    return slot.token.id + slot.owner.id
+}
+fn main() {
+    print(probe() catch -1)
+    print(live_allocations())
+}
+test "a replaced Drop field is dropped once" { assert_eq(probe() catch -1, 9) }
