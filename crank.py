@@ -479,6 +479,7 @@ def main():
                     checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules)
                     if diagnostics:
                         raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
+                    checker.include_tests = False
                     return checker
                 if checker.printed_float_widths:
                     # Known from checking: lower and emit once, with the formatter in.

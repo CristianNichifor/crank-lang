@@ -146,6 +146,16 @@ class ImportedTestsTests(unittest.TestCase):
             digests[-1]["clang/module.wasm size"] = (out / "clang/module.wasm").stat().st_size
         self.assertEqual(digests[0], digests[1])
 
+    def test_a_build_that_compiles_the_float_formatter_has_no_tests(self):
+        # Direct Wasm checks such a program twice, the second time with core/format_float.
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "main.crk"
+            source.write_text('fn main() { print(1.5) }\ntest "left out" { print("never") }\n')
+            status, out, err = crank("build", source, "--target", "wasm", "--wasm-backend", "direct", "-o", temporary)
+            self.assertEqual(status, 0, out + err)
+            self.assertNotIn("__test_", (Path(temporary) / "module.json").read_text())
+            self.assertNotIn(b"never", (Path(temporary) / "module.wasm").read_bytes())
+
     @TOOLS
     def test_crank_test_runs_the_root_tests_on_four_backends(self):
         project = Project(self, 'test "never" { assert(false) }\n')
