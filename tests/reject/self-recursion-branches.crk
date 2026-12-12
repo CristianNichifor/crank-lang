@@ -1,0 +1,5 @@
+// expect: E712
+fn turn(n: i32) -> i32 {
+    if n > 0 { return turn(n - 1) } else { return 1 + turn(n + 1) }
+}
+fn main() { print(turn(0)) }

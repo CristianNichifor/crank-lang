@@ -1,0 +1,5 @@
+// expect: E712
+fn spin(n: i32) {
+    while true { spin(n + 1) }
+}
+fn main() { spin(0) }

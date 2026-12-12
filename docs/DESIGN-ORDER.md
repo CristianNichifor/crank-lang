@@ -159,7 +159,7 @@ overlap. A design takes new codes only from its own range.
 | E370-E379, W370-W379 | unsafe model (`docs/unsafe-model-design`) | E370-E378, W370 | new |
 | E380-E389, W380-W389 | numerics (`docs/numerics-design`) | E380-E388, W380 | new |
 | E390-E399 | iteration | none yet | reserved |
-| E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E711, E715-E719, W700 | new; E710 and E711 are function values (SPEC.md); E713 and E714 are stored views (D2, `feat/stored-views`) |
+| E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E712, E715-E719, W700 | new; E710 and E711 are function values (SPEC.md); E712 is a function that calls itself on every path; E713 and E714 are stored views (D2, `feat/stored-views`) |
 | E713-E714 | stored views (D2, `feat/stored-views`) | E713, E714 | new; with E245 |
 | E720-E739 | kernel suitability (`docs/kernel-suitability`) | E720-E730 | new |
 | E740-E749 | resource profiles | E740 | new; E740 is a `base:` module reaching a hosted intrinsic |
@@ -233,7 +233,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E201 | import cycle, or import nesting beyond 128 modules |
 | E202 | module file not found |
 | E203 | import form not supported: non-selective import, or an import without file-based compilation |
-| E204 | name reserved to `core.*` modules, or removed host builtin |
+| E204 | name the module does not export to this importer, or removed host builtin |
 | E205 | local name shadows a module symbol |
 | E206 | private enum variant or context field |
 | E207 | identifier reserved for compiler-generated names |

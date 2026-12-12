@@ -1,0 +1,3 @@
+// expect: E712
+fn retry(n: i32) -> !i32 { return try retry(n + 1) }
+fn main() { print(retry(0) catch 0) }

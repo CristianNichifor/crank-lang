@@ -1,0 +1,6 @@
+// expect: E712
+fn again(comptime T: Type, value: T) -> T {
+    let next = again(T, value)
+    return next
+}
+fn main() { print(again(i32, 1)) }
