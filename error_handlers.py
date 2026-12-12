@@ -329,10 +329,42 @@ def mapped_code(runs, code):
     return code + next(offset for first, offset in reversed(runs) if first <= code)
 
 
+# The builtins that fail for want of storage only, by the variant of the
+# bundled mem.Error that says so (core/mem.crk). Their own result is !T; a try
+# of one in a function that fails with mem.Error, or with an enum that includes
+# it, returns the variant's code, which is known here.
+MEMORY_FAILURES = {
+    **dict.fromkeys(("buffer", "buffer_fill", "buffer_reserve", "buffer_grow", "buffer_append", "clone",
+                     "arena_reserve", "allocator_reserve", "slab_reserve",
+                     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity",
+                     "bytebuf_reserve", "bytebuf_append_slice"), "OutOfMemory"),
+    "buffer_push": "BufferFull",
+}
+
+
+def _memory_failure(node):
+    """The mem.Error variant a failure of this expression means, or None."""
+    if node.kind != "call" or not node.children or node.children[0].kind != "name": return None
+    return MEMORY_FAILURES.get(node.children[0].value)
+
+
+def _bundled_module(token):
+    """The bundled module a token was read from, or None."""
+    from modules import builtin_module_name
+    path = getattr(token, "file", None)  # empty for a source given as text
+    return builtin_module_name(path) if path else None
+
+
+def _is_memory_error(checker, name):
+    enum = checker.records.get(name)
+    return enum is not None and enum.attrs.get("error_enum") and _bundled_module(enum.token) == "core.mem"
+
+
 def convert_try(checker, node, ty):
     """Accept a try whose operand fails with another error type, or report E311.
 
-    An including enum maps the code by its runs, error_runs. The migration bridge keeps
+    An including enum maps the code by its runs, error_runs. A builtin that can
+    only run out of storage gives error_code, a constant. The migration bridge keeps
     a call of the enum's message function as a second child; its argument stands
     for the caught error. Either runs on the failure path only.
     """
@@ -360,6 +392,14 @@ def convert_try(checker, node, ty):
         checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
                                            f"Return {ty.size}!T, or write catch |e| {{ return fail(error_message(e)) }}."))
         return
+    elif (variant := _memory_failure(node.children[0])) is not None:
+        enum = checker.records[target.size.name]
+        if _is_memory_error(checker, enum.value) or any(_is_memory_error(checker, name) for name in enum.attrs.get("included", {})):
+            # No other variant of the enum has the name (E310).
+            node.attrs["error_code"] = next(code for code, v in enumerate(enum.children, 1) if v.value == variant)
+            return
+        hint = (f'This can only fail with {variant}: import "base:mem" and add include mem.Error to error {target.size}, '
+                f"or handle the failure with catch |_e| and fail with a value of {target.size}.")
     else:
         hint = (f"Only an error enum can be added with include; handle the string with catch |e| "
                 f"and fail with a value of {target.size}.")

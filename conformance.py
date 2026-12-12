@@ -22,6 +22,7 @@ DIRECT_REQUIRED = {
     "tests/trap/catch-binding-bounds.crk",
     "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/error-bridge.crk",
     "tests/trap/error-include-bounds.crk", "tests/pass/error-include-diamond.crk",
+    "tests/pass/error-memory.crk", "tests/trap/error-memory-bounds.crk",
     "tests/pass/byte-literals.crk", "tests/trap/byte-literal-underflow.crk",
     "tests/pass/string-literal-bytes.crk", "tests/trap/string-literal-bytes-bounds.crk",
     "tests/pass/string-literal-field.crk", "tests/trap/string-literal-field-bounds.crk",

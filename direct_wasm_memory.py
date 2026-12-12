@@ -718,7 +718,9 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(node) + load(Ty("u32"))
 
     def included_code(self, node, code):
-        """The propagated code: the operand's, plus the offset of its run in an including enum."""
+        """The propagated code: the operand's, plus the offset of its run in an including enum,
+        or the one code a builtin can fail with."""
+        if "error_code" in node.attrs: return const(node.attrs["error_code"], "i32")
         runs = node.attrs.get("error_runs", ((1, 0),))
         offset = const(runs[0][1], "i32")
         if len(runs) == 1: return code + offset + OP["i32.add"] if runs[0][1] else code
@@ -791,7 +793,7 @@ class MemoryEmitter(FunctionEmitter):
         path in between writes only the failed flag and error, which lie
         before the value field."""
         target = self.fn.attrs["return"]
-        if (self.ires or target.name != "error" or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
+        if (self.ires or target.name != "error" or target.size is not None or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
                 or getattr(self, "handed_over", None) is not None or n.attrs.get("arena_backing_storage")
                 or not any(statement is n for statement in self.fn.children)):
             return False
@@ -1808,7 +1810,8 @@ class MemoryEmitter(FunctionEmitter):
                     and self.fn.attrs["return"].name == "error"):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "buffer_push":
-                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True)
+                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True,
+                                            error_code=n.attrs.get("error_code"))
 
             held = source.children[0] if source.kind == "prefix" and source.value == "move" else source
             held = self.env.get(held.value) if held.kind == "name" else None
@@ -2179,7 +2182,7 @@ class MemoryEmitter(FunctionEmitter):
         # The payload store that follows writes the id of the other variant.
         return b"" if tag == niche else destination + const(-1, "i32") + store(Ty("u32"))
 
-    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full"):
+    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full", error_code=None):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
@@ -2222,7 +2225,13 @@ class MemoryEmitter(FunctionEmitter):
             code += self.destroy(value, element) + self.clear(value, element, item)
         if propagate:
             target = self.fn.attrs["return"]
-            if self.ires:
+            if error_code is not None:
+                if self.ires:
+                    code += self.ires_finish(b"", const(error_code, "i32"))
+                else:
+                    code += self.write(local_get(0), self.code_value(target, const(error_code, "i32")), target)
+                    code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+            elif self.ires:
                 code += self.ires_finish(self.ires_static(full, n), const(1, "i32"))
             else:
                 code += self.clear_returned_result(target)

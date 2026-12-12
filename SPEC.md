@@ -1346,6 +1346,23 @@ error LoadError {
 - `include` is a word only here, before an enum name on the same line; a variant
   may still be named `include`.
 
+Running out of storage is one error, `mem.Error` of `base:mem`:
+
+| Variant | Message | Fails with it |
+| --- | --- | --- |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `allocator_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
+| `BufferFull` | `buffer full` | `buffer_push` |
+
+These builtins still return `!T` with those strings, so a `!T` function and
+`catch |e|` see what they did before. A `try` written directly on such a call in
+a function whose enum is `mem.Error`, or includes it, returns the variant
+instead: the code is a constant on the failure path, no string is built for the
+caller, and the success path is that of the `!T` function. Without the include it is
+E311, and the help names it. The same `try` on a stored result, or on another
+builtin, stays E311. Only the bundled enum counts, not one with equal names.
+Fixtures: `tests/pass/error-memory.crk`, `tests/pass/error-include-diamond.crk`,
+`tests/reject/error-memory-*.crk`.
+
 Migration bridge: `try x` of an `E!U` in a `!T` function means
 `x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
 take, and is reported as warning W311. It is meant for code moving from string

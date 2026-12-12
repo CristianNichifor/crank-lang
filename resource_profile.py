@@ -135,7 +135,8 @@ def _call_chain(parents, name, callee=None):
 # base:pool and base:fixed_buffers still allocate from the system heap; each
 # joins this table once it takes its storage from an allocator parameter.
 CHECKED_BASE_MODULES = {"base:views": "core/views.crk", "base:atomic": "base/atomic.crk",
-                "base:iter": "base/iter.crk", "base:wrapping": "base/wrapping.crk"}
+                "base:iter": "base/iter.crk", "base:wrapping": "base/wrapping.crk",
+                "base:mem": "core/mem.crk"}
 PENDING_BASE_MODULES = {"base:pool": "core/pool.crk", "base:fixed_buffers": "core/fixed_buffers.crk"}
 _REGION_INTRINSICS = {"arena_reserve", "arena_remaining", "arena_reset"}
 

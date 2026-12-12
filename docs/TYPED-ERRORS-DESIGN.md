@@ -161,8 +161,10 @@ export error Error {
 same names, as one contiguous block. `try` of an `X!U` is then accepted in
 a function returning this enum, and `match` arms may name the included
 variants as `config.Error.NotFound`. The conversion is a fixed offset
-added to the code on the failure path; no user code runs. Name clashes
-between blocks, cycles and non-error operands are E310. Inclusion is one
+added to the code on the failure path; no user code runs. An
+enum that arrives twice is there once, at its first place; its copy takes a
+comparison more on the failure path. Name clashes between
+different enums, cycles and non-error operands are E310. Inclusion is one
 way: getting an `fs.Error` back out of a `config.Error` takes a `match`.
 
 This covers the common case, allocation failure, without a conversion at
@@ -316,8 +318,7 @@ land in these places later:
 
 | Enum | Home | Variants (message kept equal to today's string) |
 | --- | --- | --- |
-| `mem.Error` | `base:mem` | `OutOfMemory = "allocation failed"`, `InvalidSize = "invalid arena size"` |
-| `fixed.Error` | `base:`, with fixed buffers | `Full = "buffer full"`, `Empty = "buffer empty"` |
+| `mem.Error` | `base:mem` | shipped: `OutOfMemory = "allocation failed"`, `BufferFull = "buffer full"` |
 | `io.Error` | `core:io` | `include mem.Error`, `ReadFailed = "input read failed"`, `WriteFailed = "output write failed"`, `NotReadable = "stream is not readable"`, ... |
 | `fs.Error` | `core:fs` | generated from the D3.2 host table |
 | `map.Error`, `text.Error`, ... | their `core:` modules | `KeyNotFound`, `DuplicateKey`, `TooLarge`, `InvalidUtf8`, ... |

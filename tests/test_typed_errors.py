@@ -39,6 +39,13 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
             b'7 8 AppError.Own AppError.Own\nOuter.Own AppError.Own\n'
             b'7 8 AppError.Own AppError.Own\nOuter.Own AppError.Own\n8 8\nOuter.Last\n8 8\n'
             b'Outer.Last\n',
+            'error-memory.crk':
+            b'0 AppError.BufferFull buffer full\n1 AppError.OutOfMemory allocation failed\n'
+            b'2 AppError.OutOfMemory allocation failed\n3 AppError.OutOfMemory allocation failed\n'
+            b'4 AppError.OutOfMemory allocation failed\n5 AppError.NoKey TableError.NoKey\n'
+            b'6 AppError.BufferFull buffer full\n7 AppError.BufferFull buffer full\n'
+            b'8 AppError.OutOfMemory allocation failed\n9 5\n2 1\nLate.BufferFull\n16\n'
+            b'AppError.OutOfMemory\n',
             'error-bridge.crk': b'1 stream closed\n2 other\n3 stream closed\n4 ReadError.Short\n5\n5 stream closed\n'
                                 b'6 ReadError.Short\n7 plain string\n8 37\nstream closed\n'}
 TWINS = ROOT / 'benchmarks' / 'programs' / 'typed-errors'
@@ -402,6 +409,13 @@ class TypedErrors(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(b'error[E311]', ran.stdout + ran.stderr)
                 self.assertRegex(ran.stdout + ran.stderr, rb'help: .*include.*catch \|e\|')
+
+    def test_the_hint_of_an_allocating_builtin_names_the_memory_error(self):
+        for name, variant in (('error-memory-not-included', b'BufferFull'), ('error-memory-own-enum', b'BufferFull')):
+            ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
+            with self.subTest(name=name):
+                self.assertRegex(ran.stdout + ran.stderr,
+                                 rb'help: .*' + variant + rb'.*import "base:mem" and add include mem\.Error to error')
 
     def test_session_reuse_follows_an_included_enum(self):
         with tempfile.TemporaryDirectory() as root:

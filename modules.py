@@ -144,7 +144,7 @@ def bundled_core(path):
 # Collection roots (docs/COLLECTIONS.md). Both bundled collections are served
 # from core/ until the files move; base: admits only the freestanding modules.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
-BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"})
+BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"})
 # Modules the compiler provides without a source file. Each member maps to an
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
 COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
