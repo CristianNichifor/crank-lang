@@ -1,4 +1,4 @@
-// Length facts: each test traps, or not, on every backend alike.
+// Length facts and bounded sums: each test traps, or not, on every backend alike.
 fn axpy(out: mut []i64, left: []i64, right: []i64) {
     assert(left.len == out.len)
     assert(out.len <= right.len)
@@ -58,6 +58,36 @@ fn rebound(a: []i64, b: []i64) -> i64 {
 fn numbers(n: usize) -> !Buffer(i64) {
     mut all = try buffer(i64, n)
     for i in 0..n { all[i] = i as i64 + 1 }
+    return move all
+}
+fn sum_i32(xs: []i32, start: i32) -> i32 {
+    mut total = start
+    for x in xs { total += x }
+    return total
+}
+fn sum_u32(xs: []u32, start: u32) -> u32 {
+    mut total = start
+    for x in xs { total += x }
+    return total
+}
+fn wide(xs: []i32, start: i64) -> i64 {
+    mut total = start
+    for x in xs { total += x as i64 }
+    return total
+}
+fn wide_u32(xs: []u32, start: i64) -> i64 {
+    mut total = start
+    for x in xs { total += x as i64 }
+    return total
+}
+fn bytes(xs: []u8, start: i32) -> i32 {
+    mut total = start
+    for x in xs { total += x as i32 }
+    return total
+}
+fn filled(n: usize, value: i32) -> !Buffer(i32) {
+    mut all = try buffer(i32, n)
+    for mut v in all { v = value }
     return move all
 }
 
@@ -128,4 +158,81 @@ test "a literal at the least length is checked" traps R004 {
 test "a fact about a view ends with its block" traps R004 {
     let a = try numbers(5)
     assert(rebound(a, a[0..4]) > 0)
+}
+test "sums of i32 reach both ends" {
+    let up = try filled(64, 33554431)
+    assert_eq(sum_i32(up, 63), 2147483647)
+    let down = try filled(64, -33554432)
+    assert_eq(sum_i32(down, 0), -2147483648)
+    assert_eq(sum_i32(up[0..7], -5), 234881012)
+    assert_eq(sum_i32(up[0..0], 3), 3)
+}
+test "a sum one past the top" traps R002 {
+    let up = try filled(64, 33554431)
+    assert(sum_i32(up, 64) != 0)
+}
+test "a sum one past the bottom" traps R002 {
+    let down = try filled(64, -33554432)
+    assert(sum_i32(down, -1) != 0)
+}
+test "a partial sum that overflows traps although the total fits" traps R002 {
+    mut xs = try filled(32, 0)
+    xs[20] = 2147483647
+    xs[21] = 1
+    xs[22] = -2147483648
+    assert(sum_i32(xs, 0) != 0)
+}
+test "large magnitudes that never overflow do not trap" {
+    mut xs = try filled(32, 0)
+    for i in 0..16 { xs[i * 2] = 2147483647
+        xs[i * 2 + 1] = -2147483647 }
+    assert_eq(sum_i32(xs, 0), 0)
+    xs[31] = -2147483648
+    assert_eq(sum_i32(xs, 0), -1)
+}
+test "sums of u32 reach the top" {
+    mut xs = try buffer(u32, 32)
+    for mut v in xs { v = 134217727 }
+    assert_eq(sum_u32(xs, 31), 4294967295)
+}
+test "a sum of u32 one past the top" traps R002 {
+    mut xs = try buffer(u32, 32)
+    for mut v in xs { v = 134217727 }
+    assert(sum_u32(xs, 32) != 0)
+}
+test "wide sums" {
+    let up = try filled(40, 2147483647)
+    let down = try filled(40, -2147483648)
+    assert_eq(wide(up, 0), 85899345880)
+    assert_eq(wide(down, 5), -85899345915)
+    assert_eq(wide(up, 9223372036854775807 - 85899345880), 9223372036854775807)
+    assert_eq(wide(down, -9223371950955429888), -9223372036854775808)
+    assert_eq(wide(down, 4611686018427387904), 4611685932528041984)
+}
+test "a wide sum one past the top" traps R002 {
+    let up = try filled(40, 2147483647)
+    assert(wide(up, 9223372036854775807 - 85899345879) != 0)
+}
+test "a wide sum one past the bottom" traps R002 {
+    let down = try filled(40, -2147483648)
+    assert(wide(down, -9223371950955429889) != 0)
+}
+test "wide sums of unsigned parts" {
+    mut xs = try buffer(u32, 20)
+    for mut v in xs { v = 4294967295 }
+    assert_eq(wide_u32(xs, 0), 85899345900)
+    assert_eq(wide_u32(xs, 9223372036854775807 - 85899345900), 9223372036854775807)
+    mut small = try buffer(u8, 100)
+    for mut v in small { v = 255 }
+    assert_eq(bytes(small, 2147483647 - 25500), 2147483647)
+}
+test "a wide sum of unsigned parts one past the top" traps R002 {
+    mut xs = try buffer(u32, 20)
+    for mut v in xs { v = 4294967295 }
+    assert(wide_u32(xs, 9223372036854775807 - 85899345899) != 0)
+}
+test "a sum of bytes one past the top" traps R002 {
+    mut small = try buffer(u8, 100)
+    for mut v in small { v = 255 }
+    assert(bytes(small, 2147483647 - 25499) != 0)
 }

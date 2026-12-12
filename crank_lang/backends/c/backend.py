@@ -1160,6 +1160,22 @@ class CBackend(NativeBoundsFacts):
     repeated_indexes = frozenset()
     wrapping_add = 0
     SUM_BITS = {row.name: row.bits for row in INTEGER_TYPES.values() if not row.signed}
+    def magnitude_sum(self, loop, value):
+        """The 32-bit local whose loop only does `sum += element`, else None.
+
+        No entry test on the length bounds such a sum, but a first pass can: the
+        magnitudes added in 64 bits bound every partial sum. The pass has no effect
+        besides its two totals, so a sum that may overflow still runs the checked loop
+        and traps at the same element."""
+        body, source = loop.attrs["body"], loop.children[0]
+        if len(body) != 1 or body[0].kind != "assign" or body[0].value != "+=": return None
+        if (source.kind != "slice" and self.ty(source).name != "slice") or not re.fullmatch(r"u_v_\d+", value): return None
+        lhs, rhs = body[0].children
+        ty = self.ty(lhs)
+        if (lhs.kind != "name" or rhs.kind != "name" or rhs.value != loop.value or lhs.value == loop.value
+                or ty.name not in {"i32", "u32"} or self.ty(rhs) != ty or self.ty(source).elem != ty
+                or not re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))): return None
+        return lhs.value, ty
     def bounded_accumulators(self, loop, value):
         """Sums in a slice loop that one entry test can prove overflow-free.
 
@@ -1205,6 +1221,12 @@ class CBackend(NativeBoundsFacts):
                 return lhs.value, self.SUM_BITS[self.ty(lhs).name], rhs.value
             if lhs.kind != "name" or rhs.kind != "cast" or len(rhs.children) != 1: return None
             narrow = rhs.children[0]
+            total, part = INTEGER_TYPES.get(self.ty(lhs).name), INTEGER_TYPES.get(self.ty(narrow).name)
+            if (total is not None and total.signed and part is not None and narrow.kind == "name" and self.ty(rhs) == self.ty(lhs)
+                    and total.bits in (32, 64) and part.bits < total.bits
+                    and re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))):
+                # The widening cast is exact, so each step moves a signed sum by at most the largest magnitude.
+                return lhs.value, -total.bits, max(-part.low, part.high)
             wide, small = self.SUM_BITS.get(self.ty(lhs).name), self.SUM_BITS.get(self.ty(narrow).name)
             if narrow.kind != "name" or self.ty(rhs) != self.ty(lhs) or wide not in (32, 64) or not small or small >= wide: return None
             if not re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, "")): return None
@@ -1213,7 +1235,8 @@ class CBackend(NativeBoundsFacts):
             hit = None if nested else candidate(n)
             if hit:
                 name, wide, increment = hit
-                limit, step, keys = found.get(name, ((1 << wide) - 1, 0, ()))
+                # A signed sum (a negative width) starts and stays within half of its range.
+                limit, step, keys = found.get(name, ((1 << wide) - 1 if wide > 0 else -(1 << -wide - 2), 0, ()))
                 found[name] = (limit, step + increment, keys + (id(n),))
                 return
             if isinstance(n.value, str): spoiled.add(n.value)
@@ -2252,7 +2275,32 @@ class CBackend(NativeBoundsFacts):
                 self.loop_body(n, n.attrs["body"], {n.value: element})
             bounded = None if alias or raw is not None or n.attrs["mutable"] else self.bounded_accumulators(n, value)
             if not bounded:
+                summed = None if alias or raw is not None or n.attrs["mutable"] else self.magnitude_sum(n, value)
+                if summed is None:
+                    loop()
+                    return
+                name, sum_type = summed
+                total, signed = self.env[name], sum_type.name == "i32"
+                length = self.temporary(Ty("usize"), length)
+                done, size, part, i = (self.fresh(text) for text in ("summed", "size", "part", "index"))
+                # Wasm has no vector instructions here, so a second pass would only cost.
+                self.line("#ifndef __wasm__")
+                self.line(f"int {done} = 0;")
+                self.line(f"if ({length} >= 16 && {length} <= {1 << 31}ULL) {{"); self.indent += 1
+                self.line(f"uni_u64 {size} = 0;" + (f" uni_i64 {part} = 0;" if signed else ""))
+                element = f"({value}).data[{i}]"
+                add = (f"{part} += {element}; {size} += (uni_u64)({element} < 0 ? -(uni_i64){element} : (uni_i64){element});"
+                       if signed else f"{size} += {element};")
+                self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{ {add} }}")
+                start = f"(uni_u64)({total} < 0 ? -(uni_i64){total} : (uni_i64){total})" if signed else f"(uni_u64){total}"
+                self.line(f"if ({size} + {start} <= {INTEGER_TYPES[sum_type.name].high}ULL) {{ "
+                          f"{total} = ({self.ctype(sum_type)})({total} + {part if signed else size}); {done} = 1; }}")
+                self.indent -= 1; self.line("}")
+                self.line(f"if (!{done})")
+                self.line("#endif")
+                self.line("{"); self.indent += 1
                 loop()
+                self.indent -= 1; self.line("}")
                 return
             # The trip count is fixed at entry and each listed sum grows by a
             # bounded step, so one entry test proves those additions cannot
@@ -2260,6 +2308,10 @@ class CBackend(NativeBoundsFacts):
             length = self.temporary(Ty("usize"), length)
             terms = []
             for name, (limit, step, _) in bounded.items():
+                if limit < 0:
+                    current = self.env[name]
+                    terms.append(f"{current} >= {limit}LL && {current} < {-limit}LL && {length} <= {-limit // step}ULL")
+                    continue
                 if isinstance(name, tuple):
                     # An incremented array element: bound the largest one.
                     array = self.env[name[1]]

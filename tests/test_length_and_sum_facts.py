@@ -1,4 +1,4 @@
-"""Length facts: the same traps on every backend, and loops that Clang can vectorise."""
+"""Length facts and bounded sums: the same traps on every backend, and loops that Clang can vectorise."""
 from pathlib import Path
 import re
 import shutil
@@ -23,7 +23,7 @@ class LengthAndSumFacts(unittest.TestCase):
                 done = subprocess.run([sys.executable, ROOT / 'crank', 'test', '--backend', backend, FIXTURE],
                                       cwd=ROOT, capture_output=True, text=True, timeout=300)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertIn('14/14', done.stdout)
+                self.assertIn('27/27', done.stdout)
 
     def emitted(self):
         _, checker, diagnostics, _ = compile_path(FIXTURE)
@@ -51,7 +51,7 @@ class LengthAndSumFacts(unittest.TestCase):
         starts = [(number, name) for number, line in enumerate(unit_lines(source), 1)
                   for name in re.findall(r'u_function_(\w+?)_[0-9a-f]{12}\([^;]*\)$', line)]
         vectorised = {max(start for start in starts if start[0] <= line)[1] for line in lines if line >= starts[0][0]}
-        self.assertLessEqual({'scaled'}, vectorised)
+        self.assertLessEqual({'scaled', 'sum_i32', 'sum_u32', 'wide', 'wide_u32', 'bytes'}, vectorised)
 
 
 def unit_lines(source): return source.split('\n')
