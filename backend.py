@@ -900,6 +900,15 @@ class CBackend(NativeBoundsFacts):
                 (f", .payload.v_{n.attrs['tag']}={self.adapt(values[0],self.ty(n.children[0]),payload)}" if values else "") + "}")
         if k in {"enum_is", "enum_take"}:
             source = self.place(n.children[0]); tag = n.attrs["tag"]
+            if type(tag) is str:
+                # A result held by catch |e| (error_handlers).
+                if k == "enum_is": return self.temporary(BOOL, f"({source}).failed != 0")
+                if tag == "error":
+                    typed = self.ty(n.children[0]).size is not None
+                    return self.temporary(ty, f"({self.ctype(ty)}){{.tag=({source}).failed}}" if typed else f"({source}).error")
+                result = self.temporary(ty, f"({source}).value")
+                self.clear(source, self.ty(n.children[0]))
+                return result
             test = self.tag_is(source, self.ty(n.children[0]), tag)
             if k == "enum_is": return self.temporary(BOOL,test)
             self.line(f"if (!({test})) {self.trap('R006', 'Invalid enum payload access')};")

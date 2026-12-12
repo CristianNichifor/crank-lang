@@ -708,6 +708,14 @@ class Interpreter:
             return EnumValue(n.attrs["tag"],payload)
         if k in {"enum_is","enum_take"}:
             source = self.expr(n.children[0])
+            if type(source) is Result:
+                # A result held by catch |e| (error_handlers).
+                if k == "enum_is": return source.error is not None
+                if n.attrs["tag"] == "error": return copy.deepcopy(source.error)
+                if owns(n.children[0].attrs["resolved"], self.checker.records):
+                    self.ref(n.children[0]).set(None); self.mark_bound(source, False)
+                    return source.value
+                return copy.deepcopy(source.value)
             if k == "enum_is": return source.tag == n.attrs["tag"]
             if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
             value = copy.deepcopy(source.value)
