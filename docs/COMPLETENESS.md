@@ -250,3 +250,4 @@ errors can be bound or bridged would break every `!T` caller with E311.
 
 - slice.chunks (`views.chunks(values, size)` in `core/views.crk`): read-only pieces of a slice, last one shorter, size 0 traps R010; on four backends; native +3.8% instructions against an index loop, Direct Wasm +2.5%, Clang Wasm -10%. Branch feat/slice-chunks.
 - Leak check (F13, D5): `crank test` fails a test that ends with more live allocations than it began with, on four backends (SPEC.md "Tests"); done in `feat/test-leaks`.
+- D4 compiler-throughput gate (`feat/compiler-throughput-gate`): `bench_changed.py --suites compiler-throughput` counts executed instructions of the Python compiler per source line for `check`, C emission and Direct Wasm emission, base against candidate; 2% limit, a rise is accepted by a line in `benchmarks/compiler-throughput/accepted.txt`; job `compiler throughput` (docs/CI.md).

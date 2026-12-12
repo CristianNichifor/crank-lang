@@ -1,0 +1,5 @@
+# Justified rises of compiler instructions per source line, one line each, added
+# by the pull request that causes the rise: "PERCENT% reason". The
+# "compiler throughput" job allows its limit plus the percent of the lines a
+# pull request adds here, and prints them in its report. Blank lines and lines
+# starting with # are ignored.

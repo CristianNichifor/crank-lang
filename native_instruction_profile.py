@@ -84,13 +84,13 @@ def parse(text):
     return counts
 
 
-def count(program, data=b'', args=(), timeout=300):
+def count(program, data=b'', args=(), timeout=300, cwd=None):
     """Run PROGRAM once with DATA on stdin: {'status', 'stdout', <event>: int, ...}."""
     binary = helper()
     with tempfile.TemporaryDirectory(prefix='icount-') as tmp:
         out = Path(tmp) / 'counts'
         run = subprocess.run([str(binary), str(out), str(Path(program).resolve()), *map(str, args)],
-                             input=data, capture_output=True, timeout=timeout)
+                             input=data, capture_output=True, timeout=timeout, cwd=cwd)
         text = out.read_text() if out.exists() else ''
     if run.returncode == UNAVAILABLE and text.startswith('error'):
         parse(text)
