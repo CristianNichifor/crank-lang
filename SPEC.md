@@ -2114,6 +2114,27 @@ What `print` writes for a supported value parses back to that value. Importing
 the module costs the code of the parsed types only: programs that parse no
 float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
 
+## Sorting library
+
+`core:sort` sorts `mut []T` in place in the order of `T: Ord`, without
+allocating and in O(n log n) at worst. `unstable(mut items)` may move equal
+elements; `stable(mut items, mut scratch)` keeps their order and needs a scratch
+slice at least as long.
+
+`core:sort_by` has the same two sorts with the order as a last argument,
+`before: ref fn(ref T, ref T) -> bool`, true when the first sorts before the
+second:
+
+```
+sort_by.unstable(mut points, fn [ref rank](a: ref Point, b: ref Point) -> bool {
+    return rank[a.x] < rank[b.x]
+})
+```
+
+It must be a strict weak ordering; any other gives some permutation of the
+elements, never a lost or repeated one. The closure is specialised into the
+sort, so its calls are direct.
+
 ## Configuration reference library
 
 `core.config.parse(input: []u8) -> !ParseResult` demonstrates library composition

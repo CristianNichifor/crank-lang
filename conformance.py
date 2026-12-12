@@ -32,6 +32,7 @@ DIRECT_REQUIRED = {
     "tests/pass/clone-slice.crk",
     "tests/pass/bytes-search.crk",
     "tests/pass/bytes-copy-within.crk", "tests/trap/bytes-copy-within.crk",
+    "tests/pass/sort-by.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk", "tests/pass/self-recursion.crk",
     "examples/owning-slices.crk",
