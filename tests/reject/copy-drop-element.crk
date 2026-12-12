@@ -1,0 +1,10 @@
+// expect: E122
+import base.drop.{Drop}
+type Lock { id: i32 }
+impl Drop for Lock { fn drop(self: mut Self) { print(self.id) } }
+fn main() -> !void {
+    // A fill would copy one value into three elements and unlock it three times.
+    let locks = try buffer_fill(3, Lock { id: 1 })
+    print(locks.len)
+    return
+}

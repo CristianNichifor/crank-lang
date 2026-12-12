@@ -2140,6 +2140,7 @@ class Checker:
                 info = ("dependent" if infos[0][0] == "dependent" else "owning", infos[0][1] + 1)
             else:
                 kinds = [kind for kind, _ in infos]
+                if self.nominal_declaration(ty).attrs.get("drop"): kinds.append("owning")
                 info = ("owning" if "owning" in kinds else "dependent" if "dependent" in kinds else "copy",
                         max((height + 1 for _, height in infos), default=0))
             if info is not None:
