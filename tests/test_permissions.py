@@ -1,0 +1,262 @@
+"""The [permissions] table: E410, E414 and what a changed table invalidates."""
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import compile_path
+from crank_lang.ir.ir import lower
+from crank_lang.semantics import host_uses
+
+ROOT = Path(__file__).resolve().parents[1]
+DROP = 'import base.drop.{Drop}\n'
+NOISY = 'pub type N { n: i32 }\nimpl Drop for N { fn drop(self: mut Self) { print(self.n) } }\n'
+SHOW = ('pub trait Show { fn show(self: Self) -> i32 }\n'
+        'pub fn shown(comptime T: Type, value: T) -> i32 where T: Show { return Show.show(value) }\n')
+EACH = 'pub fn each(x: i32, step: ref fn(i32) -> i32) -> i32 { return step(x) }\n'
+LOUD = '(x: i32) -> i32 {\nprint(x)\nreturn x\n}'
+CALL = 'fn main() { lib.act() }\n'
+
+IDLE = 'pub fn idle() {}\n'
+# One per name: (lib, main, the library that uses it). A library module has no os.args, os.env or time.cancel_after.
+NAMES = {
+    'files': ('import "core:fs"\nimport core.host.{Files}\npub fn act(files: ref Files) -> fs.Error!void {\ntry fs.write_file(files, "x", "y")\n}\n',
+              'import "core:fs"\nimport core.host.{take_files}\nfn main(host: Host) -> fs.Error!void {\nlet files = take_files(move host)\ntry lib.act(ref files)\n}\n', 'lib'),
+    'input': ('pub fn act() -> !void using IO {\nlet t = try read_stdin()\n}\n',
+              'fn main(host: Host) -> !void {\nwith IO = stdio(host) { try lib.act() }\n}\n', 'lib'),
+    'output': ('pub fn act() { print(1) }\n', CALL, 'lib'),
+    'args': (IDLE, 'fn main(host: Host) -> !void {\nmut space = try arena(4096)\nlet t = try os.args(host, mut space)\n}\n', 'project'),
+    'env': (IDLE, 'fn main(host: Host) -> !void {\nmut space = try arena(4096)\nlet t = try os.env(host, mut space, "A")\n}\n', 'project'),
+    'clock': (IDLE, 'fn act(clock: time.Clock) -> !void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
+                    'time.cancel_after(tasks, clock, 1000)\n}\n}\nfn main(host: Host) -> !void { try act(time.monotonic(host)) }\n', 'project'),
+    'extern': ('extern "C" fn c_work() -> i32;\npub fn act() {\nunsafe { c_work() }\n}\n', CALL, 'lib'),
+    'unsafe': ('import "base:ptr"\npub fn act() {\nlet x: i32 = 1\nunsafe { assert(ptr.read(ptr.of(ref x)) == 1) }\n}\n', CALL, 'lib'),
+}
+# One per row of section 3: (lib, main, the library that is refused, the one that needs no permission).
+ROWS = {
+    'ref fn closure': (EACH, 'fn main() { assert(lib.each(1, fn []' + LOUD + ') == 1) }', 'project', 'lib'),
+    'plain fn value': ('pub fn apply(f: fn(i32) -> i32) -> i32 { return f(1) }\n',
+                       'fn loud' + LOUD + '\nfn main() { assert(lib.apply(loud) == 1) }', 'project', 'lib'),
+    'own fn of a library': ('pub fn make(space: mut Arena) -> !own fn(i32) -> i32 {\nreturn try closure_in(mut space, fn ' + LOUD + ')\n}\n',
+                            'fn main() -> !void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'lib', None),
+    'own fn seen by who names its maker': (
+        'pub fn make(space: mut Arena) -> !own fn(i32) -> i32 {\nreturn try closure_in(mut space, fn ' + LOUD + ')\n}\n',
+        'fn main() -> !void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'project', None),
+    'trait call on a type parameter': (SHOW, 'type P { n: i32 }\nimpl lib.Show for P { fn show(self: P) -> i32 {\nprint(self.n)\nreturn 1\n} }\n'
+                                       'fn main() { assert(lib.shown(P, P { n: 1 }) == 1) }', 'project', 'lib'),
+    'trait call on a concrete type': (SHOW + 'pub type Q { n: i32 }\nimpl Show for Q { fn show(self: Q) -> i32 {\nprint(self.n)\nreturn 1\n} }\n'
+                                      'pub fn act() -> i32 { return Show.show(Q { n: 1 }) }\n', 'fn main() { assert(lib.act() == 1) }', 'lib', None),
+    'generic code': ('pub fn act(comptime T: Type, value: T) { print("used") }\n', 'fn main() { lib.act(i32, 1) }', 'lib', None),
+    'Drop': (DROP + NOISY + 'pub fn act() {\nlet n = N { n: 1 }\nassert(n.n == 1)\n}\n', CALL, 'lib', None),
+    'Drop of a type parameter': ('pub fn swallow(comptime T: Type, value: T) {}\n',
+                                 DROP + NOISY + 'fn main() { lib.swallow(N, N { n: 1 }) }', 'project', 'lib'),
+    'task': ('pub fn work' + LOUD + '\npub fn act() -> !void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n'
+             'let a = try spawn tasks, work(1)\n}\n}\n', 'fn main() -> !void { try lib.act() }', 'lib', None),
+    'token in a record': ('import "core:fs"\nimport core.host.{Files}\npub type Config { files: Files }\n'
+                          'pub fn act(config: ref Config) -> fs.Error!void {\ntry fs.write_file(ref config.files, "x", "y")\n}\n',
+                          'import "core:fs"\nimport core.host.{take_files}\nfn main(host: Host) -> fs.Error!void {\n'
+                          'let config = lib.Config { files: take_files(move host) }\ntry lib.act(ref config)\n}', 'lib', None),
+}
+
+
+class PermissionsTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        (self.root / 'lib').mkdir()
+        (self.root / 'app').mkdir()
+        self.entry = self.root / 'app/main.crk'
+
+    def table(self, text):
+        (self.root / 'app/crank.toml').write_text('[collections]\nlib = "../lib"\n' + text)
+
+    def limit(self, **lists):
+        self.table('[permissions]\n' + ''.join(f'{name} = {json.dumps(list(items))}\n' for name, items in lists.items()))
+
+    def program(self, lib, main):
+        (self.root / 'lib/lib.crk').write_text(lib)
+        self.entry.write_text('import "lib:lib"\n' + main)
+
+    def checker(self):
+        _, checker, diagnostics, _ = compile_path(self.entry)
+        self.assertEqual([d.message for d in diagnostics], [])
+        return checker
+
+    def fault(self, use=lower):
+        with self.assertRaises(Fault) as caught: use(self.checker())
+        return caught.exception.diagnostic
+
+    def test_every_name_is_refused_and_allowed(self):
+        known = host_uses.NAMES
+        self.assertEqual(set(NAMES), set(known))
+        for name, (lib, main, refused) in NAMES.items():
+            with self.subTest(name=name):
+                self.program(lib, main)
+                self.limit(**{'project': known, 'lib': known, refused: [other for other in known if other != name]})
+                # C runs on the native target only.
+                found = [self.fault(use) for use in ((lower, CBackend) if name == 'extern' else (lower, CBackend, DirectWasmBackend))]
+                self.assertEqual(found[0].code, 'E410')
+                self.assertIn(f'{refused} uses {name}, which its permissions do not allow; call chain: ', found[0].message)
+                self.assertTrue(found[0].token.file.endswith('lib/lib.crk' if refused == 'lib' else 'app/main.crk'))
+                self.assertEqual({d.render('', 'x') for d in found}, {found[0].render('', 'x')})
+                self.limit(project=known, lib=known if refused == 'lib' else [])
+                lower(self.checker())
+
+    def test_every_row_of_the_rules(self):
+        for row, (lib, main, refused, free) in ROWS.items():
+            with self.subTest(row=row):
+                self.program(lib, main)
+                use = 'files' if row == 'token in a record' else 'output'
+                lists = {'project': [use], 'lib': [use], refused: []}
+                self.limit(**lists)
+                found, *others = [self.fault(use_) for use_ in (lower, CBackend, DirectWasmBackend)]
+                self.assertEqual(found.code, 'E410')
+                self.assertIn(f'{refused} uses {use},', found.message)
+                self.assertEqual({d.render('', 'x') for d in others}, {found.render('', 'x')})
+                lists[refused] = [use]
+                if free: lists[free] = []
+                self.limit(**lists)
+                lower(self.checker())
+
+    def test_a_c_callback_counts_where_it_is_named(self):
+        self.program('import "base:c"\nextern "C" fn run(f: CFn(fn(i32) -> i32)) -> i32;\nextern "C" fn on_item' + LOUD +
+                     '\npub fn act() {\nunsafe { run(c.function_of(on_item)) }\n}\n', CALL)
+        self.limit(project=['output', 'extern', 'unsafe'], lib=['extern', 'unsafe'])
+        self.assertIn('lib uses output,', self.fault().message)
+
+    def test_a_missing_line_is_an_empty_list_and_unused_code_is_free(self):
+        self.program('pub fn act() { print(1) }\npub fn idle() {}\n', CALL)
+        self.limit(project=['output'])
+        found = self.fault()
+        self.assertIn('lib uses output', found.message)
+        self.assertIn('lib has no line in [permissions]', found.hint)
+        self.entry.write_text('import "lib:lib"\nfn main() { lib.idle() }\n')
+        lower(self.checker())
+
+    def test_what_the_check_does_not_know_is_refused(self):
+        self.program('pub fn act() { assert(live_allocations() == 0) }\n', CALL)
+        self.limit(project=host_uses.NAMES, lib=host_uses.NAMES)
+        lower(self.checker())
+        with patch.object(host_uses, '_KNOWN_INTRINSICS', host_uses._KNOWN_INTRINSICS - {'live_allocations'}):
+            self.assertIn('does not know', self.fault().message)
+        with patch.object(host_uses, '_KNOWN_NODES', host_uses._KNOWN_NODES - {'binary'}):
+            self.assertIn('does not know', self.fault().message)
+
+    def test_own_closures_keep_the_table(self):
+        self.program('pub fn idle() {}\n', 'fn main() -> !void {\nmut space = try arena(64)\nlet f = try closure_in(mut space, fn ' + LOUD +
+                     ')\nassert(f(1) == 1)\n}')
+        self.limit(project=[])
+        self.assertEqual(self.fault().code, 'E410')
+
+    def test_bad_tables(self):
+        self.program('pub fn act() {}\n', CALL)
+        escaped = chr(92) + 'u0073'
+        for text, part in (('[permissions]\nlib = ["network"]\n', "unknown permission 'network'"),
+                           ('[permissions]\nother = []\n', 'unknown library other'),
+                           ('[permissions]\ncore = []\n', 'takes no permissions'),
+                           ('[permissions]\nlib = ["files", "files"]\n', 'listed twice'),
+                           ('[permissions]\nlib = []\nlib = []\n', 'crank.toml'),
+                           ('[permissions]\nlib = "files"\n', 'must be a list'),
+                           ('[[permissions]]\nlib = []\n', 'must map'),
+                           ('[permissions]\nlib = [\n', 'crank.toml'),
+                           ('["permi' + escaped + 'sions"]\nlib = ["network"]\n', 'unknown permission')):
+            with self.subTest(text=text):
+                # A table that names a collection is read first when an import needs it (E296).
+                if part == 'crank.toml': self.entry.write_text('fn main() {}\n')
+                self.table(text)
+                with self.assertRaises(Fault) as caught: compile_path(self.entry)
+                self.assertEqual(caught.exception.diagnostic.code, 'E414')
+                self.assertIn(part, caught.exception.diagnostic.message)
+
+    def test_the_output_bytes_do_not_depend_on_the_table(self):
+        self.program(EACH, 'fn main() { assert(lib.each(1, fn []' + LOUD + ') == 1) }')
+        def generated(): return [backend(self.checker()).generate() for backend in (CBackend, DirectWasmBackend)]
+        self.table('')
+        free = generated()
+        self.limit(project=['output'], lib=[])
+        self.assertEqual(generated(), free)
+
+    @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'clang and Node required')
+    def test_the_command_reports_the_same_on_four_backends(self):
+        self.program('pub fn act() { print(1) }\n', CALL + 'test "t" { print(2) }\n')
+        self.limit(project=['output'], lib=[])
+        def crank(*arguments):
+            return subprocess.run([sys.executable, ROOT / 'crank', *arguments], capture_output=True, text=True, timeout=120)
+        out = str(self.root / 'out')
+        runs = [crank('run', self.entry), crank('build', '-o', out, '--target', 'native', self.entry),
+                crank('build', '-o', out, '--target', 'wasm', self.entry),
+                crank('build', '-o', out, '--target', 'wasm', '--wasm-backend', 'direct', self.entry)]
+        texts = [[line for line in (done.stdout + done.stderr).splitlines() if 'E410' in line or 'help' in line] for done in runs]
+        self.assertEqual([done.returncode for done in runs], [1] * 4)
+        self.assertEqual(len(texts[0]), 2, runs[0].stdout + runs[0].stderr)
+        self.assertEqual(texts, [texts[0]] * 4)
+        self.limit(project=[], lib=['output'])
+        self.assertEqual(crank('run', self.entry).returncode, 1)
+        self.assertEqual(crank('test', self.entry).returncode, 0)
+
+    def test_an_edited_table_invalidates_the_sessions(self):
+        self.program('pub fn act() { print(1) }\n', CALL)
+        for source, session, call in (('crank_lang.incremental.semantic_session', 'SemanticSession', 'compile'),
+                                      ('crank_lang.incremental.incremental_functions', 'FunctionReuseSession', 'compile'),
+                                      ('crank_lang.backends.c.emitted_c', 'CEmissionSession', 'emit')):
+            with self.subTest(session=session):
+                self.table('')
+                script = self.root / 'client.py'
+                imported = f'from {source} import {session}\n'
+                script.write_text('from pathlib import Path\nfrom crank_lang.frontend.frontend import Fault\n' + imported + textwrap.dedent(f'''
+                    root = Path({str(self.root)!r})
+                    config, entry = root / 'app/crank.toml', root / 'app/main.crk'
+                    base = config.read_text()
+                    session = {session}()
+                    def code(table):
+                        config.write_text(base + table)
+                        try: session.{call}(entry)
+                        except Fault as fault: return fault.diagnostic.code
+                        return None
+                    steps = [('', None), ('', None),
+                             ('[permissions]\\nproject = ["output"]\\nlib = []\\n', 'E410'),
+                             ('[permissions]\\nproject = ["output"]\\nlib = ["output"]\\n', None),
+                             ('[permissions]\\nproject = ["output"]\\nlib = ["output"]\\n', None),
+                             ('[permissions]\\nproject = ["output"]\\n', 'E410'),
+                             ('[permissions]\\nnope = []\\n', 'E414'), ('', None)]
+                    found = [code(table) for table, _ in steps]
+                    assert found == [expected for _, expected in steps], found
+                '''))
+                done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', script],
+                                      capture_output=True, text=True, timeout=90)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_language_server_sees_an_edited_table(self):
+        from crank_lang.tooling.lsp_server import Server, uri_from_path
+        self.program('pub fn act() { print(1) }\n', CALL)
+        self.table('')
+        output = io.BytesIO()
+        server = Server(output)
+        def codes():
+            text = output.getvalue().decode()
+            output.seek(0)
+            output.truncate()
+            return {item['code'] for part in text.split('Content-Length: ')[1:]
+                    for item in json.loads(part.split('\r\n\r\n', 1)[1])['params']['diagnostics']}
+        server.handle({'method': 'textDocument/didOpen', 'params': {
+            'textDocument': {'uri': uri_from_path(self.entry), 'text': self.entry.read_text()}}})
+        self.assertEqual(codes(), set())
+        changed = {'changes': [{'uri': uri_from_path(self.root / 'app/crank.toml'), 'type': 2}]}
+        for text, expected in (('[permissions]\nproject = ["output"]\n', {'E410'}), ('[permissions]\nnope = []\n', {'E414'}), ('', set())):
+            self.table(text)
+            server.handle({'method': 'workspace/didChangeWatchedFiles', 'params': changed})
+            self.assertEqual(codes(), expected)
+
+
+if __name__ == '__main__':
+    unittest.main()

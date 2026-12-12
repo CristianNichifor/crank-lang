@@ -381,7 +381,8 @@ class _Rewriter:
             token = self.program.token
             self.helpers[name] = Node("fn", token, name, body(token),
                                       {"params": [Node("param", token, p, attrs={"type": t, "mutable": False, "comptime": False}) for p, t in params],
-                                       "return": result, "using": None, "constraints": []})
+                                       "return": result, "using": None, "constraints": [],
+                                       "compiler_helper": True})  # its token is no place in a source file that wrote it
         return name
 
     def never_cancelled(self, token):

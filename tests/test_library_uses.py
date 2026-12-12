@@ -109,6 +109,9 @@ fn main() -> !void {
         chosen = CODEC + ('pub type Q { n: i32 }\nimpl Show for Q { fn show(self: Q) -> i32 {\nprint(self.n)\nreturn 1\n} }\n'
                           'pub fn own() -> i32 { return relay(Q, Q { n: 1 }) }\n')
         self.assertEqual(set(self.uses('fn main() { assert(codec.own() == 1) }', chosen)['codec']), {'output'})
+        # Both choose the same copy of relay, and each answers for its own choice.
+        both = self.uses('fn main() { assert(codec.own() == codec.relay(codec.Q, codec.Q { n: 1 })) }', chosen)
+        self.assertEqual((set(both['codec']), set(both['project'])), ({'output'}, {'output'}))
 
     def test_a_drop_body_counts_for_who_chose_the_type(self):
         noisy = 'type N { n: i32 }\nimpl Drop for N { fn drop(self: mut Self) { print(self.n) } }\n'

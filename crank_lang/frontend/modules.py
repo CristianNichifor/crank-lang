@@ -234,6 +234,21 @@ def named_collections(entry):
     return dict(sorted(roots.items()))
 
 
+def load_permissions(entry, token=None):
+    """The [permissions] table of the nearest crank.toml at or above entry, or None.
+
+    Every build asks, so a program without a table pays a few file tests and no import."""
+    for folder in Path(entry).absolute().parents:
+        config = folder / CONFIG_FILE
+        if config.is_file():
+            raw = config.read_bytes()
+            # A TOML key can spell the name with an escape, so only a file with neither is known to have no table.
+            if b"permissions" not in raw and b"\\" not in raw: return None
+            from crank_lang.frontend.permissions import parse_permissions
+            return parse_permissions(entry, config, raw, token)
+    return None
+
+
 def source_libraries(roots):
     """Which of the named roots owns a source file, for the reports per library."""
     from crank_lang.semantics.host_uses import Libraries
@@ -372,6 +387,7 @@ class ModuleLoader:
         self.inline_sources = {}
         self._entry = None
         self._named_collections = None
+        self.permissions = None
         # (import token, module spelling, selected names) of legacy core.* imports.
         self.selective_core_imports = []
         # (path, import token or None for the entry) of sources still named .uni.
@@ -393,6 +409,10 @@ class ModuleLoader:
         if self._named_collections is None:
             self._named_collections = named_collections(self._entry)
         return self._named_collections
+    def load_permissions(self, token):
+        """The [permissions] table that limits this program, or None; text compiled without a file has none."""
+        if self._entry is None or self._entry in self.inline_sources: return None
+        return load_permissions(self._entry, token)
     def collection_table(self):
         """The (name, directory) pairs this build consulted: () when no import named a root."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
@@ -1003,6 +1023,7 @@ class ModuleLoader:
             if DEPRECATION_SINK is not None:
                 DEPRECATION_SINK.collect(self)
         token = self.units[0].token if self.units else Parser("").t
+        self.permissions = self.load_permissions(token)
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
@@ -1015,6 +1036,7 @@ class ModuleLoader:
         checker.source_inputs = dict(self.sources)
         with phase("checking"):
             diagnostics=checker.check()
+        checker.permissions = self.permissions  # set last: checking own fn values replaces the state of the checker
         return checker, diagnostics
     def load(self, path):
         program = self.discover(path)

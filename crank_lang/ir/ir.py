@@ -584,6 +584,10 @@ class Lowerer:
         from crank_lang.ir.ir_verify import verify_ir
         with phase("IR verification"):
             verify_ir(self.ir)
+        permissions = getattr(self.checker, "permissions", None)
+        if permissions is not None:
+            from crank_lang.frontend.permissions import enforce
+            with phase("permissions"): enforce(self.ir, permissions, testing=getattr(self.checker, "testing", False))
         return self.ir
 
 def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):

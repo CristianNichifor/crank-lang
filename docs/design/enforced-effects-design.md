@@ -1,7 +1,7 @@
 # Enforced permissions (design)
 
 Status: accepted 2026-12-12 (section 10), for checklist item F9 (docs/status/completeness.md:38).
-Slices 1 and 2 are built; slices 3 to 5 are not.
+Slices 1 to 3 are built (SPEC.md, "Permissions per library"); slices 4 and 5 are not.
 Section 1 describes the state before slice 1: line numbers are for commit
 99758001, and "probe" means a small program run on that commit.
 

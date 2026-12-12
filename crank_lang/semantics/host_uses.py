@@ -70,7 +70,9 @@ class HostUses:
             if target in ir.functions:
                 attrs = node.attrs
                 edges.append(_Edge(target, node, attrs.get("supplied"), attrs))
-                if attrs.get("names_function") in ir.functions: edges.append(_Edge(attrs["names_function"], node))
+                if "names_function" in attrs:
+                    if attrs["names_function"] in ir.functions: edges.append(_Edge(attrs["names_function"], node))
+                    else: uses.setdefault(UNKNOWN, (attrs["names_function"], node))
             elif target in ir.foreign_functions: uses.setdefault("extern", (target, node))
             elif target in HOST_FUNCTIONS: uses.setdefault(HOST_FUNCTIONS[target], (target, node))
             elif target is not None and target not in _KNOWN_INTRINSICS: uses.setdefault(UNKNOWN, (target, node))
@@ -186,7 +188,7 @@ def display_chain(ir, libraries, chain):
     """The chain of a report, each function with the library that owns it; compiler helpers are left out."""
     shown = []
     for name in chain[:-1]:
-        if name.startswith(("__task_", "closure_call_", "closure_make_", "closure_entry_")): continue
+        if name.startswith(("__task_", "__time_", "closure_call_", "closure_make_", "closure_entry_")): continue
         library = libraries.owner(getattr(ir.functions[name].token, "file", "") or "")
         text = readable(name)
         shown.append(text if library in {None, "project"} else f"{library}.{text}")
@@ -203,7 +205,7 @@ def compute_library_uses(ir, libraries):
         file = getattr(function.token, "file", "") or ""
         library = libraries.owner(file)
         # A helper the compiler wrote answers only for what it does itself: its callers are charged for the rest.
-        if not file and not graph.direct(name)[0]: continue
+        if function.attrs.get("compiler_helper") or not file and not graph.direct(name)[0]: continue
         if library is not None and name in (project if library == "project" else every):
             starts.setdefault(library, []).append(name)
     return {library: graph.charged(starts[library]) for library in sorted(starts)}

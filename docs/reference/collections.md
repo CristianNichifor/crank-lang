@@ -112,8 +112,10 @@ shared = "../shared"
 - Two names may not resolve to the same directory, so a file has one identity.
 - A root must exist when the build starts; the table is fixed for the build.
 - A table that breaks one of these rules is E296, reported at the first
-  import that names a root outside `base:` and `core:`. The table is read
-  only then, so a program without named roots never looks for `crank.toml`.
+  import that names a root outside `base:` and `core:`. The `[collections]`
+  table is read only then. Every build looks for `crank.toml`, because its
+  `[permissions]` table may limit a program without named roots (SPEC.md,
+  "Permissions per library"; E410 and E414).
 
 ## Module identity and cache impact
 
