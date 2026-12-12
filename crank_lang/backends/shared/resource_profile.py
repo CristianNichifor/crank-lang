@@ -174,7 +174,7 @@ def check_base_modules(ir, base_modules=None):
     # A visit is (function, base module it runs on behalf of); the program
     # roots come first so a chain starts at the entry point when one calls in.
     roots = dict.fromkeys([*(["main"] if "main" in ir.functions else []),
-                           *(fn.value for fn in ir.tests), *ir.exports.values()])
+                           *(fn.value for fn in ir.tests), *ir.exports.values(), *ir.c_exports])
     pending = [(name, owner(name)) for name in roots if name in ir.functions]
     unrooted = [(name, owner(name)) for name in reversed(starts)]
     parents = dict.fromkeys(pending)
@@ -225,7 +225,7 @@ def prepare_freestanding(ir):
     roots = dict.fromkeys([
         *(["main"] if "main" in ir.functions else []),
         *(fn.value for fn in ir.tests),
-        *ir.exports.values(),
+        *ir.exports.values(), *ir.c_exports,
     ])
     pending = list(roots)
     reachable = set(roots)
@@ -316,7 +316,7 @@ def _prepare_fixed_regions(ir):
     """Closed-world region-allocation proof, distinct from hosted allocation."""
     from crank_lang.frontend.frontend import NUMBERS
     roots = dict.fromkeys([*(["main"] if "main" in ir.functions else []),
-                           *(fn.value for fn in ir.tests), *ir.exports.values()])
+                           *(fn.value for fn in ir.tests), *ir.exports.values(), *ir.c_exports])
     pending, reachable, nodes_by_function = list(roots), set(roots), {}
     parents = dict.fromkeys(roots)
     found, drops = False, DropCalls(ir)

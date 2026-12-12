@@ -70,6 +70,11 @@ class ProgramIR:
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     source_native_only_token: object | None = None
 
+    @property
+    def c_exports(self):
+        """Functions whose body C calls by a symbol of its own: export extern "C" fn."""
+        return [name for name, fn in self.functions.items() if fn.attrs.get("c_export")]
+
     @staticmethod
     def call_parts(node):
         """(callee, arguments). A call through a fn value names a local, not a function, and a
@@ -462,6 +467,8 @@ class Lowerer:
                     if fn.attrs.get("callback"): self.specialize(name, {})
                     continue
                 if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
+                    if fn.attrs.get("c_export"):
+                        fn.attrs["export"] = False  # the C symbol is its only outside name (c_interop.c_export_wrapper)
                     if fn.attrs.get("export") and self.checker.program_only and not _crosses_public_abi(fn):
                         fn.attrs["export"] = False
                     self.specialize(name, {})

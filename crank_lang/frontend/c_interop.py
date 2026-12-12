@@ -200,6 +200,57 @@ def validate_callback(fn, c_records):
         reject(f"Callback result {ret} has no C representation")
 
 
+def c_export_slice(ty, c_records):
+    """A slice C may lend: integers, floats and C-layout records. A bool element could hold a byte other than 0 or 1."""
+    if ty.name != "slice" or ty.elem is None: return False
+    return ty.elem.name in INTEGER_TYPES or foreign_slice(ty, c_records)
+
+
+def validate_c_export(fn, c_records):
+    """E325: the signature of an export extern "C" fn must have a C spelling that needs no unsafe body."""
+    def reject(message, node=fn, hint=""): raise Fault("E325", message, node.token, hint)
+    symbol = fn.attrs["c_export"]
+    if (not symbol.isascii() or symbol in _C_KEYWORDS or symbol == "main" or not symbol[0].isalpha()
+            or symbol.startswith(("uni_", "UNI_", "u_function_", "crank_"))):
+        reject(f"Reserved or invalid C symbol {symbol}")
+    if fn.attrs.get("using") or fn.attrs.get("constraints") or fn.attrs.get("bounds") or fn.attrs.get("mut_return"):
+        reject("A C export has no using, where clause or mut result")
+    def by_value(ty):
+        record = c_records.get(ty.name)
+        return (ty.name in INTEGER_TYPES or ty.name in _C_FIELD_SCALARS
+                or record is not None and not record.attrs.get("c_opaque"))
+    for param in fn.attrs["params"]:
+        ty = param.attrs["type"]
+        if param.attrs.get("comptime"): reject("A C export has no comptime parameters", param)
+        if param.attrs.get("readonly") or not (
+                c_export_slice(ty, c_records) or by_value(ty) and not param.attrs.get("mutable")):
+            reject(f"C export parameter {param.value}: {'mut ' if param.attrs.get('mutable') else ''}{ty} has no C form", param,
+                   'Take numbers, bool, an extern "C" type by value, or a []T or mut []T of numbers or such records.')
+    ret = fn.attrs["return"]
+    if ret != VOID and not by_value(ret):
+        reject(f"C export result {ret} has no C form", fn, "Return void, a number, bool or an extern \"C\" type; "
+               "handle an error with catch and write larger results into a mut []T.")
+
+
+def implicit_c_symbols(program):
+    """The entry module's export fn declarations that a native build also gives a C symbol, uni_NAME."""
+    from crank_lang.ir.ir import _crosses_public_abi
+    return [n for n in program.children if n.kind == "fn" and n.attrs.get("export") and n.attrs.get("module_id", 0) == 0
+            and not n.attrs.get("foreign") and not n.attrs.get("c_export")
+            and not any(p.attrs["comptime"] for p in n.attrs["params"]) and _crosses_public_abi(n)]
+
+
+def implicit_c_symbol_warning(program):
+    """E819 at the first such function, or None."""
+    from crank_lang.frontend.frontend import Diagnostic
+    found = implicit_c_symbols(program)
+    if not found: return None
+    names = [n.attrs.get("public_name", n.value) for n in found]
+    more = f" and {len(names) - 1} more" if len(names) > 1 else ""
+    return Diagnostic("E819", f"export fn {names[0]} creates the C symbol uni_{names[0]}{more}; this is deprecated", found[0].token,
+                      f'Write export extern "C" fn {names[0]} for the C symbol {names[0]}; crank fix c-exports rewrites the file')
+
+
 def parse_extern_type(parser, t):
     """extern "C" type Name { field: T, ... }  or  extern "C" type Name;"""
     parser.expect("type")
@@ -262,6 +313,72 @@ def callback_wrapper(fn, inner_symbol):
         lines += [f"    {c_type_name(ret, None)} result = {inner_symbol}({arguments});",
                   "    uni_foreign_depth = uni_saved_foreign_depth;", "    return result;", "}"]
     return "\n".join(lines)
+
+
+def _c_export_scalar(ty):
+    return {"bool": "bool", "usize": "size_t"}.get(ty.name) or c_type_name(ty, None)
+
+
+_CXX_WORDS = frozenset("alignas alignof and asm bool catch class concept consteval constexpr constinit const_cast co_await "
+                       "co_return co_yield decltype delete dynamic_cast explicit export false friend mutable namespace new "
+                       "noexcept not nullptr operator or private protected public reinterpret_cast requires static_assert "
+                       "static_cast template this thread_local throw true try typeid typename typeof using virtual wchar_t "
+                       "xor NULL EOF errno stdin stdout stderr linux unix".split())
+
+
+def c_export_prototype(fn):
+    """The C declaration of an export; a slice is a pointer and a size_t count named after it."""
+    parts, names = [], set()
+    def named(name):
+        while name in names or name in _C_KEYWORDS or name in _CXX_WORDS: name += "_"
+        names.add(name)
+        return name
+    for param in fn.attrs["params"]:
+        ty, name = param.attrs["type"], named(param.value)
+        if ty.name == "slice":
+            const = "" if param.attrs.get("mutable") else "const "
+            parts += [f"{const}{_c_export_scalar(ty.elem)} *{name}", f"size_t {named(param.value + '_len')}"]
+        else: parts.append(f"{_c_export_scalar(ty)} {name}")
+    return f"{_c_export_scalar(fn.attrs['return'])} {fn.attrs['c_export']}({', '.join(parts) or 'void'});"
+
+
+def c_export_header(functions, c_records, imports):
+    """The lines module.h adds for C exports. With imports, module.imports.h already defines the records."""
+    lines = ["#include <stdbool.h>", "#include <stddef.h>"]
+    records = []
+    if imports and c_records: lines.append('#include "module.imports.h"')
+    else:
+        for name, record in c_records.items():
+            body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
+            records.append(f"struct {name};" if record.attrs.get("c_opaque") else f"struct {name} {{ {body} }};")
+    return lines, records + [c_export_prototype(fn) for fn in functions]
+
+
+def c_export_wrapper(fn, inner_symbol, slice_type, guard, trap):
+    """C definition of an export: checks what a C caller can get wrong, then calls the Crank function.
+
+    slice_type gives the emitted slice struct of a type and trap the statement
+    for a message. The pinned spellings need no header, so a program that only
+    exports adds no include to module.c.
+    """
+    spelled = {"i64": "__INT64_TYPE__", "u64": "__UINT64_TYPE__", "i32": "__INT32_TYPE__", "u32": "__UINT32_TYPE__",
+               "i16": "__INT16_TYPE__", "u16": "__UINT16_TYPE__", "i8": "__INT8_TYPE__", "u8": "__UINT8_TYPE__",
+               "usize": "__SIZE_TYPE__", "bool": "_Bool"}
+    def spelling(ty): return spelled.get(ty.name) or c_type_name(ty, None)
+    declarators, arguments, checks = [], [], []
+    for i, param in enumerate(fn.attrs["params"]):
+        ty = param.attrs["type"]
+        if ty.name != "slice":
+            declarators.append(f"{spelling(ty)} a{i}"); arguments.append(f"a{i}")
+            continue
+        const = "" if param.attrs.get("mutable") else "const "
+        declarators += [f"{const}{spelling(ty.elem)} *a{i}", f"__SIZE_TYPE__ n{i}"]
+        checks.append(f"    if (!a{i} && n{i}) {trap(f'{param.value} is null but its length is not 0')};")
+        arguments.append(f"({slice_type(ty)}){{(void *)a{i}, n{i}}}")
+    ret = fn.attrs["return"]
+    call = f"{inner_symbol}({', '.join(arguments)});"
+    return "\n".join([f"{spelling(ret)} {fn.attrs['c_export']}({', '.join(declarators) or 'void'}) {{",
+                      *([f"    {guard}"] if guard else []), *checks, f"    {'' if ret == VOID else 'return '}{call}", "}"])
 
 
 def c_declarator(ty, name, c_records):

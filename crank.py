@@ -303,7 +303,7 @@ def collection_arguments(parser):
                         help="Also warn about export and export(core) (E807); legacy selective core.* "
                              "imports (E806) and value.method() calls (E808) always warn")
     parser.add_argument("--no-deprecations", action="store_true",
-                        help="Silence every deprecation warning (E806, E807, E808, E818)")
+                        help="Silence every deprecation warning (E806, E807, E808, E818, E819)")
 
 def main():
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
@@ -429,6 +429,9 @@ def main():
             if args.rule == "permissions":
                 from crank_lang.tooling.fix_permissions import fix_permissions
                 return fix_permissions(args.paths, check=args.check, diff=args.diff)
+            if args.rule == "c-exports":
+                from crank_lang.tooling.fix_c_exports import fix_c_exports
+                return fix_c_exports(args.paths, check=args.check, diff=args.diff)
             if args.rule in {"imports", "method-calls"}:
                 if args.diff: p.error(f"the {args.rule} rule has no --diff; use --check")
                 from crank_lang.tooling.fix_imports import fix_imports
@@ -481,6 +484,10 @@ def main():
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
+            if not args.no_deprecations and args.target != "wasm":
+                from crank_lang.frontend.c_interop import implicit_c_symbol_warning
+                implicit = implicit_c_symbol_warning(checker.program)
+                if implicit is not None: sink.found["E819"] = implicit
             if args.foreign_header and args.target != "native":
                 raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):

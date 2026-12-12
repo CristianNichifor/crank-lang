@@ -154,7 +154,7 @@ def library_roots(ir):
     """(entry points that count for the project, the same plus the tests, which count for every library).
 
     C may call a callback by its symbol, so each one is an entry point."""
-    entries = [name for name in ("main", *sorted(ir.exports.values())) if name in ir.functions]
+    entries = [name for name in ("main", *sorted(ir.exports.values()), *sorted(ir.c_exports)) if name in ir.functions]
     entries += sorted(name for name, fn in ir.foreign_functions.items() if fn.attrs.get("callback") and name in ir.functions)
     return entries, [*entries, *(name for name in ir.functions if name.startswith("__test_"))]
 

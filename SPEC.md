@@ -25,6 +25,7 @@ function     = "fn" identifier "(" [parameters] ")"
                ["where" constraint {"," constraint}] block ;
 foreign-function = "extern" '"C"' "fn" identifier "(" [foreign-parameters] ")"
                    ["->" foreign-result] ";" ;
+c-export     = "export" "extern" '"C"' function ;
 foreign-parameters = foreign-parameter {"," foreign-parameter} ;
 foreign-parameter = identifier ":" (foreign-scalar | ["mut"] "[]u8") ;
 foreign-scalar = "i32" | "u32" | "i64" | "u64" | "f32" | "f64" ;
@@ -1793,8 +1794,10 @@ capability arguments, and intrinsic operations. The plans are per-operation reci
 not a complete target-independent lowered program. Clang emits native or core Wasm.
 There is no SSA optimization pipeline or custom native debug backend.
 
-Public external functions currently have scalar signatures and no context. Their
-C ABI declarations are generated in `module.h`; Wasm symbols/signatures appear in
+An `export fn` of the entry module with a scalar signature and no context still
+gets the C symbol `uni_NAME`, declared in `module.h`. This is deprecated: a
+native build warns E819 (silenced by `--no-deprecations`), and `crank fix
+c-exports` rewrites the entry file to `export extern "C" fn` ("C exports"). Wasm symbols/signatures appear in
 `module.json`. Richer types and contexts remain internal. This is not a WIT /
 Component Model ABI.
 
@@ -2135,6 +2138,36 @@ are unsupported. The public-entry active-call guard is a synchronous diagnostic,
 not a sandbox or concurrency guarantee. See [the full contract and runnable
 example](docs/reference/c-interop.md). Pointer/callback transport and user-defined allocator
 implementations remain future work.
+
+### C exports
+
+`export extern "C" fn name(params) -> result { ... }` defines the C symbol
+`name`, exactly as spelled, in a native build. Every module of the program may
+define some; two with one symbol are **E210**. A reserved C word, `main` and the
+prefixes `uni_`, `UNI_`, `u_function_` and `crank_` are refused (**E325**).
+
+```text
+export extern "C" fn checksum(data: []u8) -> u32 { ... }
+// module.h: uint32_t checksum(const uint8_t *data, size_t data_len);
+```
+
+- Parameters: every integer type, `f32`, `f64`, `bool`, an `extern "C" type` by
+  value, and `[]T` or `mut []T` of integers, floats or such records. Results: the
+  same types without slices, or `void`. Anything else is **E325**: errors, owners,
+  `str`, pointers, `[]bool`, comptime parameters, `using` and `where`. In the
+  entry module a leading `host: Host` is allowed and is not part of the C signature.
+- A slice is a pointer and a `size_t` count named `NAME_len`; `usize` is
+  `size_t` and `bool` is C `bool`. The memory is borrowed for the call. C must
+  pass a valid, aligned pointer, and no overlapping `mut` slice.
+- A null pointer with a count other than 0 traps (**R012**); with 0 it is an
+  empty slice. A `--no-trap` build therefore refuses slice parameters (**E720**).
+- A call while this thread is inside a foreign call that Crank made traps. Only
+  an `extern "C" fn` with a body and no `export`, a callback, may be called there.
+- `module.h` declares the exports and their records for C and C++.
+  `--foreign-header` checks them against an existing header (**E213**).
+- For Crank code, and on the interpreter and both Wasm backends, it is an
+  ordinary function: `crank test` runs the file, and calls need no `unsafe`. A
+  Wasm module does not export it.
 
 ### base:c types, pointers and callbacks
 

@@ -1355,6 +1355,10 @@ class Parser:
                 self.expect(")")
             n = self.decl()
             if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "const", "type_alias", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, constants, type aliases and traits can be exported", t)
+            if n.attrs.get("callback"):
+                # With export, a body is a C entry point and an ordinary Crank function everywhere else.
+                for key in ("foreign", "foreign_abi", "callback"): del n.attrs[key]
+                n.attrs["c_export"] = n.attrs.pop("c_symbol")
             n.attrs["export"] = True
             if scope is not None:
                 if not pub and n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
@@ -2817,6 +2821,14 @@ class Checker(ViewTypes):
                     f"First declaration is at {first.file}:{first.line}."))
             else:
                 foreign_symbols[symbol] = (signature, fn)
+        c_exports = {}
+        for fn in self.functions.values():
+            symbol = fn.attrs.get("c_export")
+            if symbol is None: continue
+            first = c_exports.setdefault(symbol, fn) if symbol not in foreign_symbols else foreign_symbols[symbol][1]
+            if first is not fn:
+                self.diagnostics.append(Diagnostic("E210", f"C symbol {symbol} is declared twice", fn.token,
+                                                   f"First declaration is at {first.token.file}:{first.token.line}."))
         for ty, node in data_arguments:
             try: self.valid_type(ty, node, allow_slice=True)
             except Fault as error: self.diagnostics.append(error.diagnostic)
@@ -2931,6 +2943,9 @@ class Checker(ViewTypes):
                         validate_foreign_declaration(n, c_records)
                         if not n.attrs.get("callback"): continue
                     self.c_boundary = bool(n.attrs.get("callback"))
+                    if n.attrs.get("c_export"):
+                        from crank_lang.frontend.c_interop import validate_c_export
+                        validate_c_export(n, c_records)
                     if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:

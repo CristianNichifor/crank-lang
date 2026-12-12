@@ -678,7 +678,7 @@ class ModuleLoader:
         for n in decls.values():
             if n.attrs.get("export_core") and not in_core and not n.attrs.get("pub_package"):
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
-            if (n.attrs.get("foreign") or n.attrs.get("c_layout")) and in_core:
+            if (n.attrs.get("foreign") or n.attrs.get("c_layout") or n.attrs.get("c_export")) and in_core:
                 self.error("E374", 'core: modules cannot declare extern "C" functions or types', n.token)
         self.core_only[path] = {name for name, n in [*decls.items(), *program.attrs.get("traits", {}).items()]
                                 if n.attrs.get("export_core")} | set(program.attrs.get("package_constants", ()))

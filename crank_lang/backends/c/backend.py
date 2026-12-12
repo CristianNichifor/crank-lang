@@ -177,7 +177,8 @@ class CBackend(NativeBoundsFacts):
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
         # Callback bodies are reached from their C symbol wrapper in the entry unit.
-        self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")}
+        self.c_exports = self.ir.c_exports
+        self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")} | set(self.c_exports)
         from crank_lang.backends.c.native_build import internal_function_symbol
         self.function_symbols = {
             name: "uni_" + name if name in external
@@ -2422,6 +2423,24 @@ class CBackend(NativeBoundsFacts):
         from crank_lang.frontend.c_interop import foreign_c_type
         return ((foreign_c_type(ty, scalar_types),), False)
 
+    def c_export_wrappers(self):
+        """The C entry points of export extern "C" fn. A Wasm module keeps only the ordinary functions."""
+        from crank_lang.frontend.c_interop import c_export_wrapper
+        guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
+                 "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
+        wrappers = []
+        for name in self.c_exports:
+            fn = self.ir.functions[name]
+            lent = next((p for p in fn.attrs["params"] if p.attrs["type"].name == "slice"), None)
+            if self.no_trap and lent is not None:
+                raise Fault("E720", f"C export {fn.attrs['c_export']} traps when C passes a null {lent.value} with a length", lent.token,
+                            "A --no-trap build cannot export a slice parameter.")
+            self.trap_site = fn
+            wrappers.append(c_export_wrapper(fn, self.function_symbols[name], self.ctype, guard,
+                                             lambda message: self.trap("R012", message)))
+            self.trap_site = None
+        return "#ifndef __wasm__\n" + "\n".join(wrappers) + "\n#endif"
+
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
@@ -2512,6 +2531,7 @@ class CBackend(NativeBoundsFacts):
         for name, fn in self.foreign_functions.items():
             if fn.attrs.get("callback") and name in self.function_symbols:
                 bodies.append(callback_wrapper(fn, self.function_symbols[name]))
+        if self.c_exports: bodies.append(self.c_export_wrappers())
         # Plain scalar exports have a stable public ABI; richer functions remain internal.
         manifest = {}
         for public, name in self.ir.exports.items():
@@ -2868,7 +2888,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native":
         return build_freestanding_native(emitter, source, manifest, compiler, output, optimize,
                                          no_trap=no_trap), manifest
-    if foreign or foreign_inputs or bitcode_inputs:
+    if foreign or foreign_inputs or bitcode_inputs or foreign_headers:
         staging_parent = output.parent
         while not staging_parent.is_dir():
             staging_parent = staging_parent.parent
@@ -3218,15 +3238,24 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if name.startswith("__"): continue
         parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
         declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
-    (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
-    if emitter.foreign_functions or emitter.provider_enabled:
-        (output / "module.imports.h").write_text(emitter.foreign_header())
+    imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
+    includes = []
+    if emitter.c_exports:
+        from crank_lang.frontend.c_interop import c_export_header
+        includes, exported = c_export_header([emitter.ir.functions[name] for name in emitter.c_exports],
+                                             emitter.c_records, bool(imports_header))
+        declarations += exported
+    (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n"+"".join(line + "\n" for line in includes)+"#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
+    if imports_header: (output / "module.imports.h").write_text(imports_header)
     if foreign_headers:
-        if not emitter.foreign_functions:
+        if not emitter.foreign_functions and not emitter.c_exports:
             raise ValueError("--foreign-header checks extern \"C\" declarations; the program has none")
         from crank_lang.frontend.c_interop import run_foreign_header_probe
-        run_foreign_header_probe(compiler, (output / "module.imports.h").read_text(), emitter.c_records,
-                                 foreign_headers, output)
+        from crank_lang.frontend.c_interop import c_export_prototype, c_struct_definitions
+        checked = imports_header or "\n".join(c_struct_definitions(emitter.c_records)) + "\n"
+        checked += "#include <stdbool.h>\n" if emitter.c_exports else ""
+        checked += "\n".join(c_export_prototype(emitter.ir.functions[name]) for name in emitter.c_exports)
+        run_foreign_header_probe(compiler, checked, emitter.c_records, foreign_headers, output)
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     if debug_dir is not None:
