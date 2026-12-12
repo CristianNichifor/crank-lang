@@ -460,6 +460,7 @@ It captures the destination, evaluates `a` then `b`, checks both against the
 initialized length (R004) and changes nothing when either is outside. Equal
 indices are allowed. No element is copied, dropped or allocated, so it also
 reorders elements that own storage, which a mutable slice cannot reach (E172).
+An index may be a settled read of the buffer: `buffer_swap(mut items, 0, items.len - 1)`.
 
 `buffer_pop` remains the recoverable empty-buffer operation.
 

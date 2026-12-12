@@ -1,0 +1,5 @@
+// expect: R004
+fn main() -> !void {
+    mut xs = try buffer(i32, 2)
+    buffer_swap(mut xs, 0, xs.len)
+}

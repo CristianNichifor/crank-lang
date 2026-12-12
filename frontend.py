@@ -4334,6 +4334,7 @@ class Checker:
             self.mark_settled_read(argument, expected, self.shared_roots(place))
             if name == "buffer_swap":
                 self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
+                self.mark_settled_read(args[2], Ty("usize"), self.shared_roots(place))
                 return VOID
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 if name == "buffer_replace":
@@ -4356,7 +4357,10 @@ class Checker:
         if name == "bytes_move":
             if len(args) != 4: self.fail("E108", "bytes_move expects a mutable []u8, a start, an end and a destination", n)
             self.read_into_view(name, args[0])
-            for position in args[1:]: self.expect_type(Ty("usize"), self.expr(position), position)
+            lent = self.shared_roots(args[0].children[0])
+            for position in args[1:]:
+                self.expect_type(Ty("usize"), self.expr(position), position)
+                self.mark_settled_read(position, Ty("usize"), lent)
             return VOID
         if name == "identity_token":
             if args: self.fail("E108", "identity_token takes no arguments", n)
