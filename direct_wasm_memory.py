@@ -1479,7 +1479,11 @@ class MemoryEmitter(FunctionEmitter):
             saved = self.proven
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
                                    if not fact_written(fact, right, may_write)}
-            code += self.expr(right) + OP["else"] + const(0, "i32")
+            # Its temporaries exist only when the left was true, so they end here.
+            self.cleanup.push()
+            code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
+            self.cleanup.pop()
+            code += OP["else"] + const(0, "i32")
             self.proven = saved
             self.labels.pop()
             return code + OP["end"]
