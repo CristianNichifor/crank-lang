@@ -36,7 +36,7 @@ def memory_limit_argument(text):
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None):
+             memory_limit=None, test_filter=None):
     # The interpreter is only needed to run code; builds skip its import.
     from runtime import Interpreter, Result
     start = time.perf_counter()
@@ -93,19 +93,31 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     result["exit_code"]=value
                     result["ok"]=value==0
             elif action == "test":
-                total = passed = 0
-                for node in typed.tests:
-                    total += 1
-                    # Independent runtime state and budget for each test.
+                from run_tests import Outcome, cases, failure, failure_line, select, summary
+                selected, selection = select(cases(typed.tests, name), test_filter, name)
+                if selection: output.append(selection)
+                failed = result["failed"] = []
+                for case in selected:
+                    # Independent runtime state, output and step budget for each test.
+                    output_bytes = 0
                     vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
-                    try:
-                        vm.test(node); passed += 1; output.append(f"PASS {node.attrs['test_name']}")
+                    outcome, rendered = Outcome(), None
+                    try: vm.test(typed.tests[case.index])
                     except Fault as e:
-                        output.append(f"FAIL {node.attrs['test_name']}")
-                        result["diagnostics"].append(e.diagnostic.render(source, name))
+                        rendered = e.diagnostic.render(source, name)
+                        outcome = Outcome(rendered.split("\n", 1)[0], e.diagnostic.code)
+                    except (ValueError, RecursionError, OverflowError) as e:
+                        rendered = str(e)
+                        outcome = Outcome(rendered)
+                    reason = failure(case, outcome)
+                    output.append(f"{'PASS' if reason is None else 'FAIL'} {case.name}")
+                    if reason is not None:
+                        result["diagnostics"].append(rendered or reason)
+                        failed.append(failure_line(case, reason, "interpreter"))
                 # A file without test blocks must say so instead of reporting 0/0.
-                output.append(f"{passed}/{total} tests passed" if total else f"no tests: {name} declares no test blocks")
-                result["ok"] = passed == total
+                output.append(summary(len(selected) - len(failed), len(selected)) if selected
+                              else f"no tests: {name} declares no test blocks")
+                result["ok"] = not failed
             elif action == "check": output.append("Type and access checks passed.")
             elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))
             elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
@@ -131,7 +143,10 @@ def render_warnings(checker, source, name):
 def report_warnings(checker, source, name):
     for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
 
-def display(result):
+def show_failures(failed):
+    if failed: print(f"{len(failed)} failed:", *failed, sep="\n")
+
+def display(result, failures=True):
     if result.get("action")=="run":
         sys.stdout.buffer.write(base64.b64decode(result.get("stdout_base64","")))
         sys.stdout.buffer.flush()
@@ -141,6 +156,7 @@ def display(result):
     for line in result["diagnostics"]: print(line, file=sys.stderr)
     tokens=f"; {result['tokens']} tokens" if result['tokens'] is not None else ""
     print(f"[{result['milliseconds']:.2f} ms{tokens}; {result['steps']} interpreter steps]", file=sys.stderr)
+    if failures: show_failures(result.get("failed", ()))
     return result.get("exit_code",0 if result["ok"] else 1)
 
 def demo():
@@ -271,6 +287,8 @@ def main():
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
                            help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
+        if command=="test":
+            s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
@@ -463,8 +481,12 @@ def main():
             if diagnostics:
                 for d in diagnostics: print(d.render(source,args.file),file=sys.stderr)
                 return 1
+            if args.command=="test":
+                from run_tests import cases, run_compiled, select
+                chosen, selection = select(cases([n for n in checker.program.children if n.kind=="test"], args.file),
+                                           args.filter, args.file)
             from backend import build
-            from conformance import command, no_core_dump
+            from conformance import no_core_dump
             folder=ROOT/"outputs"/"local"/Path(args.file).stem
             if selected == "direct-wasm":
                 from direct_wasm import build as build_direct
@@ -476,20 +498,29 @@ def main():
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"wasm-call.mjs"),str(folder),"__run"]
                 return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
-            failures=0
-            if selected=="all": failures+=display(evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics)))
+            def show(text, end="\n"): print(text, end=end, flush=True)
+            def show_error(text, end="\n"): print(text, end=end, file=sys.stderr, flush=True)
+            failed, status = [], 0
+            if selected=="all":
+                result=evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics),
+                                memory_limit=args.memory_limit,test_filter=args.filter)
+                status=display(result,failures=False)
+                failed+=result.get("failed",())
+            elif selection: show(selection)
+            elif not chosen: show(f"no tests: {args.file} declares no test blocks")
             for backend in (["native","wasm"] if selected=="all" else [selected]):
-                for name,spec in manifest.items():
-                    if not name.startswith("__test_"): continue
-                    cmd=[sys.executable,ROOT/"crank","call",folder,name] if backend=="native" else ["node",ROOT/"wasm-call.mjs",folder,name]
-                    result=command(cmd)
-                    print(result.stdout.decode(),end="")
-                    if result.returncode:
-                        failures+=1; print(result.stderr.decode(),file=sys.stderr)
-                    print(f"{'PASS' if result.returncode==0 else 'FAIL'} [{backend}] {spec['test_name']}")
-            return 1 if failures else 0
+                failed+=run_compiled(backend,folder,manifest,chosen,show,show_error)
+            if selected=="all":
+                from direct_wasm import build as build_direct
+                try: _,manifest=build_direct(checker,folder/"direct-wasm",memory_limit=args.memory_limit,trap_reports=True)
+                except Fault as e:
+                    if e.diagnostic.code != "W001": raise
+                    show(f"SKIP [direct-wasm] {e.diagnostic.render(source,args.file).splitlines()[0]}")
+                else: failed+=run_compiled("direct-wasm",folder/"direct-wasm",manifest,chosen,show,show_error)
+            show_failures(failed)
+            return 1 if failed or status else 0
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
-                          memory_limit=getattr(args, "memory_limit", None))
+                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None))
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
