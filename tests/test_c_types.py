@@ -114,6 +114,9 @@ extern "C" fn named() -> Named;
 extern "C" fn find(name: Ptr(c.Char)) -> NullableMutPtr(c.Char);
 extern "C" fn strlen(text: Ptr(c.Char)) -> usize;
 extern "C" fn free(memory: NullableMutPtr(c.Opaque));
+extern "C" fn strtoll(text: Ptr(c.Char), end: NullableMutPtr(MutPtr(c.Char)), base: i32) -> c.LongLong;
+extern "C" fn llabs(value: c.LongLong) -> c.LongLong;
+extern "C" fn strtoull(text: Ptr(c.Char), end: NullableMutPtr(MutPtr(c.Char)), base: i32) -> c.UnsignedLongLong;
 
 fn length(key: u8) -> !usize {
     let name = [1]u8 { key }
@@ -130,6 +133,12 @@ fn main() {
         let found = named()
         assert_eq(strlen(found.name), found.size)
         free(c.null(c.Opaque))
+        let digits = [21]u8 { '-', '9', '2', '2', '3', '3', '7', '2', '0', '3', '6', '8', '5', '4', '7', '7', '5', '8', '0', '8', 0 }
+        let number: i64 = strtoll(c.cast(c.pointer_of(digits), c.Char), c.null(MutPtr(c.Char)), 10)
+        assert_eq(number, -9223372036854775808)
+        assert_eq(llabs(number + 1), 9223372036854775807)
+        let minus = [3]u8 { '-', '1', 0 }
+        assert_eq(strtoull(c.cast(c.pointer_of(minus), c.Char), c.null(MutPtr(c.Char)), 10), 18446744073709551615)
     }
     print(length(1) catch 99, length(2) catch 99)
 }
@@ -190,6 +199,17 @@ class CTypesTests(unittest.TestCase):
             self.root / 'text.h', '/usr/include/string.h', '/usr/include/stdlib.h') for option in ('--foreign-header', header)),
             link=[self.root / 'text.o'])
         self.assertEqual(set(outputs), {'3 99\n'})
+
+    def test_long_long_is_only_a_parameter_or_result_of_an_import(self):
+        for source in ('extern "C" type Wide { value: c.LongLong }\nfn main() {}', 'fn main() { let x: c.LongLong = 1 }',
+                       'fn wide(x: c.LongLong) {}\nfn main() {}', 'extern "C" fn wide(x: c.LongLong) {}\nfn main() {}',
+                       'extern "C" fn wide(x: Ptr(c.LongLong));\nfn main() {}', 'extern "C" fn wide(x: []c.LongLong);\nfn main() {}',
+                       'extern "C" fn wide(x: CFn(fn(c.LongLong) -> i32));\nfn main() {}'):
+            with self.subTest(source=source):
+                built = self.build('import "base:c"\n' + source + '\n', '--link-library', 'c')
+                self.assertEqual(built.returncode, 1, built.stderr)
+                self.assertRegex(built.stderr, r'error\[E\d+\]: ')
+                self.assertNotIn('@c.', built.stderr)
 
     def test_libc_functions_match_their_headers(self):
         outputs = self.run_both(LIBRARIES, '--link-library', 'c', '--foreign-header', '/usr/include/string.h',

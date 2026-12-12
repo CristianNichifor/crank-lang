@@ -184,6 +184,7 @@ class Diagnostic:
 
 class Fault(Exception):
     def __init__(self, code, message, token, hint=""):
+        message = message.replace("@c.", "c.")  # the symbol that the c namespace binds
         self.diagnostic = Diagnostic(code, message, token, hint)
         super().__init__(message)
 
@@ -1452,6 +1453,9 @@ class Parser:
             self.expect("(")
             params = []
             while self.t.text != ")":
+                if foreign and self.t.text == "..":
+                    raise Fault("E210", f"C function {name} takes variable arguments, which Crank cannot pass", self.t,
+                                "Write a C function with fixed parameters that calls it, and import that one.")
                 ct = bool(self.accept("comptime"))
                 p = self.ident(); self.expect(":")
                 mutable = bool(self.accept("mut"))
@@ -2115,7 +2119,7 @@ class Checker(ViewTypes):
         # unless the program declares one, so the hooks below cost one test.
         self.distinct = {}
         self.inferred_calls = []
-    def fail(self, code, message, node, hint=""): raise Fault(code, message.replace("@c.", "c."), node.token, hint)
+    def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
     def in_fallible_test(self):
         """Whether the code being checked belongs to a test that uses try."""
         from crank_lang.frontend.error_handlers import TEST_RESULT
@@ -2426,6 +2430,9 @@ class Checker(ViewTypes):
             if match is not None:
                 self.wide_record(match[1], Ty(match[2]))
                 return
+            if ty.name.startswith("@c."):
+                self.fail("E213", f"{ty.name} is not a type of a value here", node,
+                          "c.Char and c.Opaque stand behind a pointer; c.LongLong is a parameter or result of an import. Use u8 or i64.")
             if "." in ty.name:
                 owner, associated = ty.name.split(".", 1)
                 self.fail("E392", f"{owner} has no associated type {associated}", node,
@@ -2803,12 +2810,14 @@ class Checker(ViewTypes):
             del self.functions[fn.value]
             if fn in self.program.children: self.program.children.remove(fn)
         foreign_symbols = {}
+        from crank_lang.frontend.c_interop import resolve_long_long
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
                 continue
-            signature = (tuple((p.attrs["type"], bool(p.attrs.get("mutable")),
+            resolve_long_long(fn)
+            signature = (tuple((p.attrs["type"], p.attrs.get("c_type"), bool(p.attrs.get("mutable")),
                                 bool(p.attrs.get("readonly")))
-                               for p in fn.attrs["params"]), fn.attrs["return"])
+                               for p in fn.attrs["params"]), fn.attrs["return"], fn.attrs.get("c_type"))
             symbol = fn.attrs.get("c_symbol", fn.value)
             previous = foreign_symbols.get(symbol)
             if previous is not None and previous[0] != signature:

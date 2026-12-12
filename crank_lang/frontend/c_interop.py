@@ -29,8 +29,12 @@ C_SCALAR_TYPES = {name: INTEGER_TYPES[name].public_c_name for name in FIXED_WIDT
 # of its own, neither int8_t nor uint8_t, so text pointers need its name.
 C_CHAR = C_INTRINSIC_PREFIX + "Char"
 C_POINTEE_TYPES = {"Opaque": "void", C_CHAR: "char"}
+# C's long long has the values of int64_t but is another type where that is long.
+# As a parameter or result of an import it is the Crank integer, spelled this way.
+C_LONG_LONG_TYPES = {C_INTRINSIC_PREFIX + "LongLong": ("i64", "long long"),
+                     C_INTRINSIC_PREFIX + "UnsignedLongLong": ("u64", "unsigned long long")}
 # Type names that the c namespace binds beside its operations.
-C_MODULE_TYPES = {"Opaque": "Opaque", "Char": C_CHAR}
+C_MODULE_TYPES = {"Opaque": "Opaque"} | {name.removeprefix(C_INTRINSIC_PREFIX): name for name in (C_CHAR, *C_LONG_LONG_TYPES)}
 
 
 def nullable_form(name):
@@ -230,6 +234,15 @@ def c_type_name(ty, c_records):
     raise Fault("E213", f"{ty} has no C spelling", None)
 
 
+def resolve_long_long(fn):
+    """Give each c.LongLong parameter and result of an import its Crank type; c_type keeps the C spelling."""
+    if fn.attrs.get("callback"): return
+    for node, key in (*((parameter, "type") for parameter in fn.attrs["params"]), (fn, "return")):
+        if node.attrs[key].name in C_LONG_LONG_TYPES:
+            name, node.attrs["c_type"] = C_LONG_LONG_TYPES[node.attrs[key].name]
+            node.attrs[key] = Ty(name)
+
+
 def foreign_prototype(fn, name):
     """The C prototype of an import or callback, under name; a slice is a pointer and a size_t count."""
     parameters = []
@@ -238,8 +251,8 @@ def foreign_prototype(fn, name):
         if ty.name == "slice":
             element = c_type_name(ty.elem, None)
             parameters += [f"{element} *" if parameter.attrs["mutable"] else f"const {element} *", "size_t"]
-        else: parameters.append(c_type_name(ty, None))
-    return f"{c_type_name(fn.attrs['return'], None)} {name}({', '.join(parameters) or 'void'})"
+        else: parameters.append(parameter.attrs.get("c_type") or c_type_name(ty, None))
+    return f"{fn.attrs.get('c_type') or c_type_name(fn.attrs['return'], None)} {name}({', '.join(parameters) or 'void'})"
 
 
 def import_name(fn):

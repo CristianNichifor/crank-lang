@@ -2109,7 +2109,7 @@ null terminator is added. An empty slice may have a null pointer; C must honor
 its length and must not retain or use the pointer after returning. Mutable
 arguments require writable backing and remain subject to ordinary loan checks.
 The terminating semicolon is required. Owners, references, arrays by value, error
-unions, variadics, generics, other parameter modifiers and using capabilities
+unions, variable arguments (`...`, E210), generics, other parameter modifiers and using capabilities
 are excluded.
 
 An import may have the name of a libc function, such as `strlen` or `qsort`.
@@ -2177,6 +2177,9 @@ like every C form; the types keep the bare spellings already in the tree.
   `Ptr(u8)` for a `char *` fails `--foreign-header` (E213). Neither has a size, so
   `c.read` of one is E370; `c.cast(p, u8)` reads the bytes. Text from C has no
   length here: call `strlen`, then `c.slice_from(c.cast(p, u8), n)`.
+- `c.LongLong` and `c.UnsignedLongLong` are `long long` and `unsigned long long` as
+  a parameter or result of an import, and nowhere else. The value is an `i64` or
+  `u64`; only the C prototype differs, since `int64_t` is `long` on 64-bit Linux.
 - `CFn(fn(A..) -> R)` is a C function pointer. `extern "C" fn name(..) -> R {
   body }` defines a callback with that C symbol: no `using`, generics,
   comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
