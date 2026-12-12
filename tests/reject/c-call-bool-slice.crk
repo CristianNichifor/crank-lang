@@ -1,0 +1,4 @@
+// expect: E210
+extern "C" fn bad(flags: []bool);
+
+fn main() {}

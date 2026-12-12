@@ -1,7 +1,8 @@
 # Native C imports and borrowed byte slices
 
-The native backend supports explicit C function imports with fixed scalar and
-borrowed byte-slice parameters. This is an unsafe boundary into trusted native
+The native backend supports explicit C function imports with scalars, borrowed
+slices, pointers, C records and callbacks. This page covers scalars, slices and
+build inputs; SPEC.md "base:c types, pointers and callbacks" covers the rest. This is an unsafe boundary into trusted native
 code. It does not provide a sandbox or extend the language's memory-safety
 guarantees to C.
 
@@ -63,17 +64,19 @@ An extern declaration has no body and ends with a required semicolon. Only the
 
 | Uni type | C prototype type |
 | --- | --- |
-| `i32` | `int32_t` |
-| `u32` | `uint32_t` |
-| `i64` | `int64_t` |
-| `u64` | `uint64_t` |
+| `i8`, `i16`, `i32`, `i64` | `int8_t`, `int16_t`, `int32_t`, `int64_t` |
+| `u8`, `u16`, `u32`, `u64` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` |
+| `usize` | `size_t` |
+| `bool` | `_Bool` |
 | `f32` | `float` |
 | `f64` | `double` |
-| `[]u8` parameter | `const uint8_t *`, followed by `size_t` length |
-| `mut []u8` parameter | `uint8_t *`, followed by `size_t` length |
+| `Ptr(c.Char)`, `MutPtr(c.Char)` | `const char *`, `char *` |
+| `Ptr(c.Opaque)`, `MutPtr(c.Opaque)` | `const void *`, `void *` |
+| `[]u8` parameter | `const uint8_t *`, followed by `size_t` length; other numbers alike |
+| `mut []u8` parameter | `uint8_t *`, followed by `size_t` length; other numbers alike |
 | `void` (result only) | `void` |
 
-Byte slices are borrowed only for the duration of the call. The backend captures
+Slices are borrowed only for the duration of the call. The backend captures
 each slice descriptor once, in left-to-right argument order, then passes its
 pointer and length as adjacent C arguments. It adds no allocation, byte copy or
 null terminator. A zero-length slice is valid and may have a null pointer; C
@@ -81,12 +84,10 @@ must use the length and must not retain or use the pointer after returning.
 Mutable slices require writable backing and remain subject to ordinary
 mutability, overlapping-access and loan checks.
 
-No other types cross this boundary: this excludes bool, u8 and other narrow
-integer values, usize, raw pointers, references, non-byte slices, strings,
-arrays as ABI values, records, owners, error unions and allocation authorities.
-Slice results, comptime parameters, constraints, capabilities (`using`),
-variadics, function values and callbacks are unavailable. Only `[]u8` and
-`mut []u8` parameters are admitted; scalar parameters keep their existing ABI.
+References, slices of `bool`, strings, arrays by value, owners, error unions and
+allocation authorities do not cross this boundary. Slice results, comptime
+parameters, constraints, capabilities (`using`), variadics and function values
+are unavailable; a C callback is `CFn`.
 
 Every direct foreign call must occur lexically inside `unsafe { ... }` in its own
 function. A caller's unsafe block does not authorize a callee's body. A guest
@@ -176,10 +177,30 @@ bitcode write none of these fields. Measured with
 `python3 tools/interop_call_overhead.py`: the scalar extern loop costs the
 same instructions per iteration as the kernel written in Crank.
 
+## System libraries
+
+`--link-library NAME` links a library of the system, as `-lNAME` does. With the
+real header given, the build also compares every declaration with it (E213):
+
+```sh
+./crank build sum.crk --target native --link-library z \
+  --foreign-header /usr/include/zlib.h -o outputs/sum
+```
+
+```crank
+extern "C" fn crc32(start: u64, data: Ptr(u8), count: u32) -> u64;   // zlib.h
+extern "C" fn strlen(text: Ptr(c.Char)) -> usize;                    // string.h
+```
+
+Functions of libc need `--link-library c`, so that no import goes unannounced.
+`module.native.json` lists each library under `link_libraries` with its path and
+SHA-256. The library is not copied: the program loads the system's own file.
+Worked examples, with `qsort`: `tests/test_c_types.py`.
+
 ## Native objects and build evidence
 
 Use one `--foreign-object PATH` per input, in the intended link order. Imports
-require at least one explicit native input. The Python build API takes the same
+require at least one explicit native input or system library. The Python build API takes the same
 ordered inputs through `foreign_objects=`. Paths are object/archive inputs, not
 linker flags. Accepted inputs are regular `.o` files with a matching native Linux
 ELF relocatable (`ET_REL`) header, class, machine and byte order, or regular GNU
@@ -213,7 +234,7 @@ Foreign calls have unknown allocation and side effects, propagated through guest
 wrappers and recursion. They cannot establish allocation-free read-kernel evidence
 or qualify for the freestanding resource profile.
 
-C must return normally. Longjmp across guest frames, foreign exceptions, callbacks,
+C must return normally. Longjmp across guest frames, foreign exceptions,
 same-runtime reentry and concurrent/background access to the guest runtime are
 unsupported. The native runtime marks an active foreign call after evaluating its
 arguments, captures its result, then clears the marker. Public guest entry while

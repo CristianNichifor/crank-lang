@@ -98,8 +98,8 @@ class CBufferInteropTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, '11\n12\n14\n102\n7\n'),
                          result.stderr)
 
-    def test_only_exact_u8_slices_are_admitted(self):
-        for ty in ('[]u16', '[]i8', 'Buffer(u8)', 'ref i32', 'str', 'usize'):
+    def test_only_slices_of_c_values_are_admitted(self):
+        for ty in ('[]bool', '[]str', '[][]u8', 'Buffer(u8)', 'ref i32', 'str'):
             with self.subTest(ty=ty):
                 self.reject(f'extern "C" fn bad(bytes:{ty})->void; fn main() {{}}')
         self.reject('extern "C" fn bad()->[]u8; fn main() {}')
@@ -143,7 +143,7 @@ class CBufferInteropTests(unittest.TestCase):
         from crank_lang.frontend.frontend import Ty
         ir = self.compile('extern "C" fn inspect(bytes:[]u8)->void; fn main() {}')
         function = next(iter(ir.foreign_functions.values()))
-        function.attrs['params'][0].attrs['type'] = Ty('slice', Ty('u16'))
+        function.attrs['params'][0].attrs['type'] = Ty('slice', Ty('bool'))
         from crank_lang.ir.ir_verify import IRInvariantError, verify_ir
         with self.assertRaises(IRInvariantError):
             verify_ir(ir)

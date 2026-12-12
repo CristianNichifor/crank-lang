@@ -7,7 +7,7 @@ from crank_lang.semantics import affine
 from array import array
 from copy import deepcopy, _keep_alive
 from crank_lang.frontend.compiler_data import Interner, NO_ID
-from crank_lang.integer_types import (C_CALL_INTEGERS, FIXED_WIDTH_INTEGERS, INTEGER_RANGES, INTEGER_TYPES,
+from crank_lang.integer_types import (FIXED_WIDTH_INTEGERS, INTEGER_RANGES, INTEGER_TYPES,
                                       LANGUAGE_INTEGERS)
 
 _NONE_TYPE = type(None)
@@ -2119,7 +2119,7 @@ class Checker(ViewTypes):
         # unless the program declares one, so the hooks below cost one test.
         self.distinct = {}
         self.inferred_calls = []
-    def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def fail(self, code, message, node, hint=""): raise Fault(code, message.replace("@c.", "c."), node.token, hint)
     def in_fallible_test(self):
         """Whether the code being checked belongs to a test that uses try."""
         from crank_lang.frontend.error_handlers import TEST_RESULT
@@ -2352,6 +2352,7 @@ class Checker(ViewTypes):
         record = self.records.get(pointee.name) if pointee is not None else None
         if record is not None and record.attrs.get("c_layout") and not pointee.args:
             pass
+        elif pointee == Ty("@c.Char"): pass
         elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
@@ -5186,11 +5187,10 @@ def compile_source(source):
     return program, parser, checker, diagnostics
 
 
-FOREIGN_SCALARS = frozenset(Ty(name) for name in C_CALL_INTEGERS | {"f32", "f64"})
 _C_KEYWORDS = frozenset("auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local".split())
 
 def validate_foreign_declaration(fn, c_records=None):
-    """The C ABI is closed: scalars, []u8, and with base:c pointers, CFn and extern "C" types."""
+    """The C ABI is closed: scalars, slices of them, and with base:c pointers, CFn and extern "C" types."""
     from crank_lang.frontend.c_interop import foreign_call_type, foreign_slice
     c_records = c_records or {}
     def reject(message, node=fn): raise Fault("E210", message, node.token)
@@ -5205,13 +5205,13 @@ def validate_foreign_declaration(fn, c_records=None):
         if param.value in names: reject(f"Duplicate foreign parameter {param.value}", param)
         names.add(param.value)
         ty = param.attrs["type"]
-        byte_slice = ty == Ty("slice", Ty("u8")) or foreign_slice(ty, c_records)
+        view = foreign_slice(ty, c_records)
         if (param.attrs.get("comptime") or param.attrs.get("readonly")
-                or not (ty in FOREIGN_SCALARS or byte_slice or foreign_call_type(ty, c_records))
-                or (param.attrs.get("mutable") and not byte_slice)):
-            reject("Foreign parameters require i32/u32/i64/u64/f32/f64, []u8/mut []u8, or base:c pointer, CFn and extern C types", param)
-    if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID} and not foreign_call_type(fn.attrs["return"], c_records):
-        reject("Foreign results require i32/u32/i64/u64/f32/f64 or void")
+                or not (view or foreign_call_type(ty, c_records))
+                or (param.attrs.get("mutable") and not view)):
+            reject("Foreign parameters require a number, bool, []T or mut []T of numbers or extern C types, or a base:c pointer, CFn or extern C type", param)
+    if not foreign_call_type(fn.attrs["return"], c_records, allow_void=True):
+        reject("Foreign results require a number, bool, void, or a base:c pointer, CFn or extern C type")
 
 def validate_native_provider_declaration(node):
     # Reuse the scalar ABI symbol restrictions without broadening that ABI.
