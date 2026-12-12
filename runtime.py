@@ -5,6 +5,8 @@ import copy
 from itertools import islice
 import math
 import struct
+import sys
+import threading
 from frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -247,6 +249,15 @@ class LoopExit(Exception):
 class Break(LoopExit): pass
 class Continue(LoopExit): pass
 
+# Call depth every backend reaches on ordinary functions: a debug Clang Wasm
+# module, the shallowest, has a 64 KiB stack.
+CALL_DEPTH = 1000
+# Calls deeper than this continue on a thread with room for CALL_DEPTH.
+SHALLOW_CALLS = 32
+DEEP_STACK_BYTES = 256 * 1024 * 1024
+DEEP_PYTHON_FRAMES = 200_000
+
+
 class Interpreter:
     def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None,
                  native_evidence=None, memory_limit=None):
@@ -269,6 +280,7 @@ class Interpreter:
         self.steps = 0
         self.limit = limit
         self.depth = 0
+        self.on_deep_stack = False
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
@@ -1565,11 +1577,41 @@ class Interpreter:
     def call_count_sums(self, fn):
         if fn.kind != "fn": return frozenset()
         return call_count_additions(fn, self.checker.functions, self.checker.call_parts, self.resolve)
+    def invoke_on_deep_stack(self, fn, bindings, mapping):
+        """Run one call, and all it calls, on a thread whose stack fits CALL_DEPTH.
+
+        The main thread's stack and Python's frame limit are sized for shallow
+        programs; those never reach this and stay on the caller's thread."""
+        outcome = []
+        def body():
+            try: outcome.append((self.invoke(fn, bindings, mapping), None))
+            except RecursionError:
+                outcome.append((None, Fault("R011", "Call stack exhausted", fn.token)))
+            except BaseException as error: outcome.append((None, error))
+        frames, stack = sys.getrecursionlimit(), threading.stack_size()
+        sys.setrecursionlimit(max(frames, DEEP_PYTHON_FRAMES))
+        self.on_deep_stack = True
+        try:
+            threading.stack_size(DEEP_STACK_BYTES)
+            worker = threading.Thread(target=body, name="crank-deep-calls", daemon=True)
+            try: worker.start()
+            finally: threading.stack_size(stack)
+            worker.join()
+        except BaseException:
+            self.limit = -1  # an interrupted caller also stops the worker at its next step
+            raise
+        finally:
+            self.on_deep_stack = False
+            sys.setrecursionlimit(frames)
+        result, error = outcome[0]
+        if error is not None: raise error
+        return result
     def invoke(self, fn, bindings=None, mapping=None):
+        if self.depth == SHALLOW_CALLS and not self.on_deep_stack:
+            return self.invoke_on_deep_stack(fn, bindings, mapping)
+        if self.depth == CALL_DEPTH:
+            raise Fault("R011", f"Call depth exceeded ({CALL_DEPTH})", fn.token)
         self.depth += 1
-        if self.depth > 100:
-            self.depth -= 1
-            raise Fault("R001", "Maximum call depth exceeded (100)", fn.token)
         self.return_scopes.append(self.resource_scopes[-1] if self.resource_scopes else None)
         self.return_types.append(fn.attrs.get("return", VOID))
         old_scopes = self.scopes

@@ -1262,6 +1262,14 @@ code yet, nor do checks inside the runtime itself (a C callback entered outside
 a foreign call, a corrupted block). Native builds from a `CEmissionSession`
 also carry none: a reused function body may have moved to other lines.
 
+### Call depth
+
+The interpreter traps with R011 when a call would be the 1001st one active, counting
+`main`. Compiled backends have no counter: they reach that depth on functions
+with small frames, and how far they go beyond it depends on frame size and on
+the host's stack. A program that recurses deeper than 1000 calls is therefore
+not portable across backends.
+
 
 ## Experimental direct-Wasm stages 1–5
 

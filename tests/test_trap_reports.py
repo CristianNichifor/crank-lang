@@ -12,9 +12,40 @@ sys.path.insert(0, str(ROOT))
 from backend import build
 from conformance import checked, command
 from frontend import Fault
-from runtime import Interpreter
+from runtime import CALL_DEPTH, Interpreter
 
 REPORT = re.compile(r"^(.*:\d+:\d+): error\[(R\d+)\]: (.*)$", re.M)
+
+RECURSION = """fn down(n: i32) -> i32 {
+    if n == 0 { return 0 }
+    return down(n - 1) + 1
+}
+
+fn main() {
+    print("start")
+    print(down(DEPTH))
+}
+"""
+
+
+class InterpreterDepthTests(unittest.TestCase):
+    def run_depth(self, depth):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "main.crk"
+            source.write_text(RECURSION.replace("DEPTH", str(depth)))
+            lines = []
+            interpreter = Interpreter(checked(source), lines.append)
+            frames = sys.getrecursionlimit()
+            try: interpreter.run()
+            finally: self.assertEqual((sys.getrecursionlimit(), interpreter.depth), (frames, 0))
+            return lines
+
+    def test_limit_is_a_thousand_calls(self):
+        # main and down(0) are calls too.
+        self.assertEqual(self.run_depth(CALL_DEPTH - 2), ["start", str(CALL_DEPTH - 2)])
+        with self.assertRaises(Fault) as raised:
+            self.run_depth(CALL_DEPTH - 1)
+        self.assertEqual(raised.exception.diagnostic.code, "R011")
 
 
 @unittest.skipUnless(shutil.which("clang"), "Clang required for native builds")
