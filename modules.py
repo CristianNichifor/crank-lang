@@ -32,6 +32,7 @@ def source_file(stem, observe=None):
 _BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.crk").resolve()
 from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
+from affine import Affine
 from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
@@ -601,6 +602,12 @@ class ModuleLoader:
                     self.error("E293", f"Namespace {namespace} conflicts with another module symbol", n.token,
                                f'Rename it: import "{module_name}" as other_name')
                 namespaces[namespace] = (module_name, symbols, package_only, scope)
+                if module_name not in COMPILER_MODULES:
+                    # Constants and aliases are read through the namespace under their dotted spelling.
+                    resolved_target = Path(target).resolve()
+                    for exported, found in ((self.exported_constants, constant_imports), (self.exported_aliases, alias_imports)):
+                        found.update({f"{namespace}.{name}": value for name, value in exported.get(resolved_target, {}).items()
+                                      if name not in package_only})
             for name in names:
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
                 if name in package_only:
@@ -673,7 +680,15 @@ class ModuleLoader:
         siblings = {trait[:-len("IterMut")] + "Iter" for trait in iter_ids if trait.endswith("__IterMut")}
         iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
         def ty(t, context, parameters, strict=False, argument=False):
-            if not isinstance(t,Ty): return t
+            if not isinstance(t,Ty):
+                for symbol in sorted(t.symbols) if isinstance(t, Affine) else ():
+                    if "." in symbol:  # every exported integer constant is replaced by now
+                        if symbol.split(".", 1)[0] not in namespaces:
+                            self.error("E180", f"Array length {symbol} is not a compile-time value", context.token,
+                                       "Use a literal, a constant, a comptime parameter or a constant of an imported module")
+                        qualified(*symbol.split(".", 1), context.token)
+                        self.error("E705", f"{symbol} is not an integer constant", context.token)
+                return t
             if t.name in alias_imports and t.name not in parameters and t.elem is None and t.size is None and not t.args:
                 return alias_imports[t.name]
             if "." in t.name and t.name.split(".")[0] not in parameters:

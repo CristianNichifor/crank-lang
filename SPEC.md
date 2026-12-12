@@ -386,7 +386,12 @@ of that value with the declared type `T` (so `let x = BIG` has type `T`, and
 a use where another type is expected is E103), and an integer constant,
 local or imported, is usable as an array length. Constants and aliases are private to their module
 unless declared with `export`; an importer names them in a selective import
-like any other export. Errors: E705 initialiser or type
+or reads them through the module's namespace (`limits.MAX`, also as an array
+length: `[limits.MAX]u8`; `limits.Row` for an alias), like any other export.
+Both forms emit the same code. A name the module does not export is E204, an
+array length that names another kind of export is E705, and one that is no
+compile-time value (`[x.len]u8`) is E180. An initialiser uses constants of its
+own module only (E705). Errors: E705 initialiser or type
 not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
 E708 owning or capability type. A parameter, `let`, destructuring, `for` or
 match binding of the same name shadows a local or imported constant for the

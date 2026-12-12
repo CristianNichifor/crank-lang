@@ -10,7 +10,7 @@ from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = (ROOT / "tests/pass/const-alias.crk", ROOT / "tests/pass/const-export/main.crk",
-            ROOT / "tests/pass/const-shadow/main.crk")
+            ROOT / "tests/pass/const-shadow/main.crk", ROOT / "tests/pass/const-qualified/main.crk")
 REJECTS = {
     "const-call-initialiser.crk": "E705",
     "const-string-type.crk": "E705",
@@ -50,6 +50,20 @@ class ConstantAliasTests(unittest.TestCase):
     def test_private_constant_is_not_importable(self):
         checked = run(sys.executable, "crank", "check", ROOT / "tests/reject/const-private-import/main.crk")
         self.assertIn("E204", checked.stdout + checked.stderr)
+
+    def test_qualified_and_selected_constants_emit_the_same_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, built = Path(temp), []
+            (root / "lim.crk").write_text("export const N: usize = 3\nexport const T: [3]u64 = [3]u64 { 7, 8, 9 }\n")
+            for label, imported, prefix in (("selected", "import lim.{N, T}", ""), ("qualified", 'import "project:lim"', "lim.")):
+                source = root / "main.crk"
+                source.write_text(f"{imported}\nfn main() {{\n let a = [{prefix}N]u64 {{ 1, 2, 3 }}\n"
+                                  f" print(a[1] + {prefix}T[{prefix}N - 1])\n}}\n")
+                made = run(sys.executable, "crank", "build", "--release", "--target", "wasm", "--wasm-backend", "direct",
+                           "-o", root / label, source)
+                self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+                built.append((root / label / "module.wasm").read_bytes())
+            self.assertEqual(built[0], built[1])
 
     def check_four_backends(self, FIXTURE):
         with tempfile.TemporaryDirectory() as temp:

@@ -65,6 +65,9 @@ def expression(node, names=None):
             return Affine().combine(Affine(n.value), token=n.token)
         if n.kind == "name" and (names is None or n.value in names):
             return Affine(0, ((n.value,1),))
+        if n.kind == "member" and names is None and n.children[0].kind == "name":
+            # namespace.NAME, a constant that module resolution replaces or rejects.
+            return Affine(0, ((f"{n.children[0].value}.{n.value}",1),))
         if n.kind == "prefix" and n.value == "-": return visit(n.children[0]).multiply(-1,n.token)
         if n.kind == "binary" and n.value in {"+", "-", "*"}:
             left, right = (visit(c) for c in n.children)
