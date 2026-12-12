@@ -1,0 +1,45 @@
+import "base:mem"
+import "core:arena_bytebuf"
+import "core:bytebuf"
+
+error Failure { First, include mem.Error }
+
+fn join(extra: usize) -> Failure!usize {
+    if extra == 1 { return fail(Failure.First) }
+    mut out = try bytebuf.with_capacity(2)
+    try bytebuf.append_slice(mut out, "abc")
+    try bytebuf.append_byte(mut out, 'd')
+    try bytebuf.reserve(mut out, extra)
+    // The builtins under them convert too.
+    try bytebuf_append_slice(mut out, "ef")
+    return bytebuf.into_bytes(move out).len
+}
+
+fn show(extra: usize) {
+    let total = join(extra) catch |e| {
+        print(error_name(e), error_message(e))
+        return
+    }
+    print(total)
+}
+
+fn in_arena() -> !void {
+    mut space = try arena(64)
+    mut out = try arena_bytebuf.new(mut space)
+    mut n: usize = 0
+    while n < 100 {
+        bytebuf.append_byte(mut out, 'x') catch |e| {
+            print(error_name(e), n > 0)
+            return
+        }
+        n += 1
+    }
+}
+
+fn main() {
+    show(0)
+    show(1)
+    show(1000000000000)
+    in_arena() catch |e| print(e)
+    assert_eq(live_allocations(), 0)
+}
