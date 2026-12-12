@@ -607,6 +607,7 @@ _FIXED_SPELLINGS = (
     "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
     "return", "test", "true", "try", "type", "unsafe", "while",
     "allocator", "defer", "match", "using", "where", "with", "trait", "impl",
+    "traps",
 )
 # The same alternatives without names: findall then returns plain spellings,
 # which are contiguous because "bad" takes any other character. The kind is
