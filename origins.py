@@ -239,6 +239,21 @@ class Origins:
             self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} while a read-only view or argument is live", node)
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
+        roots = self.origins_of(node, borrowed, exclusive)
+        return {TEMPORARY} if self.enforce and not roots and self.views_temporary(node) else roots
+
+    @staticmethod
+    def views_temporary(node):
+        # A view taken of a call's own result has no binding behind it. An error
+        # union may hold no view at all, so nothing later would miss the origin.
+        resolved = node.attrs.get("resolved")
+        if resolved is None or resolved.name != "slice": return False
+        if node.kind == "call": return node.children[0].value == "view"
+        if node.kind not in {"slice", "member", "index"}: return False
+        while node.kind in {"slice", "member", "index", "enum_borrow", "deref"}: node = node.children[0]
+        return node.kind != "static_table"
+
+    def origins_of(self, node, borrowed, exclusive):
         kind = node.kind
         if kind == "name":
             identity = node.attrs.get("binding")

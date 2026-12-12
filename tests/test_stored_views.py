@@ -17,7 +17,7 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds',
             'stored-view-return-mut-pinned', 'stored-view-return-mut-alias', 'stored-view-return-mut-local',
             'stored-view-generic-owning', 'stored-view-generic-nested', 'stored-view-generic-local-write',
-            'stored-view-generic-field-assign', 'stored-view-generic-enum')
+            'stored-view-generic-field-assign', 'stored-view-generic-enum', 'fallible-view-temporary')
 
 SUBSLICE = '''
 fn put_digits(out: mut []u8, value: u32) -> usize {
