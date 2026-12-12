@@ -18,7 +18,7 @@ parameters. The facts hold at the update because everything before it in
 the body is a call-free exit guard. Everything here is target-neutral; the
 interpreter keeps its checks, which can never fail.
 """
-from bounds_facts import may_write
+from crank_lang.ir.bounds_facts import may_write
 
 NONE = frozenset()
 INTEGER_BOUNDS = {"i32": (-(1 << 31), (1 << 31) - 1), "i64": (-(1 << 63), (1 << 63) - 1),

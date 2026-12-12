@@ -1,8 +1,8 @@
 # Small integers: `i8`, `i16`, `u16` (design)
 
 Status: design only, 2026-12-12. Line numbers refer to 99758001. This refines
-slices N2 and N4 of NUMERICS-DESIGN.md (rules W1 to W5, C3) and checklist item
-F11 of COMPLETENESS.md; where the two differ, section 8 asks the owner.
+slices N2 and N4 of docs/design/numerics-design.md (rules W1 to W5, C3) and checklist item
+F11 of docs/status/completeness.md; where the two differ, section 8 asks the owner.
 
 **probe** means a small program run with the compiler at 99758001. **prototype**
 means the same compiler in a scratch copy with the three types added to the
@@ -12,19 +12,19 @@ lists of section 3; it was thrown away. **estimate** means not measured.
 
 | Area | Behaviour | Evidence |
 | --- | --- | --- |
-| The types | `let a: i16 = 5` is E102, "Unknown type i16"; so is `isize` | probe; frontend.py:247 |
-| Half known | `ptr.size_of(u16)` is 2 and `ptr.size_of(isize)` is 8 | probe; frontend.py:413-431 |
-| C records | A `u16` field of an `extern "C" type` can be declared but not used: `len: 513` is E103, `513 as u16` is E102, `p.len as i32` is E103 | probe; c_interop.py:23 |
+| The types | `let a: i16 = 5` is E102, "Unknown type i16"; so is `isize` | probe; crank_lang/frontend/frontend.py:247 |
+| Half known | `ptr.size_of(u16)` is 2 and `ptr.size_of(isize)` is 8 | probe; crank_lang/frontend/frontend.py:413-431 |
+| C records | A `u16` field of an `extern "C" type` can be declared but not used: `len: 513` is E103, `513 as u16` is E102, `p.len as i32` is E103 | probe; crank_lang/frontend/c_interop.py:23 |
 | **Bug** | `p.len == q.len` on such a field passes the checker, then stops with the internal error I001 | probe |
-| Width | `u8` 200 + 100 traps R002. There is no promotion to `i32`, and `u8 + i32` is E103 | probe; backend_ops.py:122-143 |
-| Shifts | The count has the type of the left side and must be in 0..7 for `u8` (R005) | probe; backend_ops.py:140 |
-| Casts | `as` keeps the value or traps R002; `-1 as u64` traps | probe; backend_ops.py:147-165 |
-| Wrapping | Bare `wrapping_add` takes every integer, bare `wrapping_mul` only `u64`; `base:wrapping` has only `sum` | probe; frontend.py:259, 4563-4575; base/wrapping.crk |
-| `int.*` | Only `i32 i64 u32 u64`; `u8` and `usize` are E380. SPEC.md does not mention `int.*` at all | probe; frontend.py:347 |
-| Constants | `const M: i32 = -2147483648` is E706, because the 2147483648 is checked before the minus; `let` accepts it | probe; frontend.py:781, 808 |
-| Bytes | `load_u32_le` and `load_u64_le` read; there is no 16-bit read, no write, no big-endian name. `int.byte_swap(load_u32_le(b, 0))` works. A `[]u32` is not a `[]u8` (E103) | probe; frontend.py:4582-4588 |
+| Width | `u8` 200 + 100 traps R002. There is no promotion to `i32`, and `u8 + i32` is E103 | probe; crank_lang/backends/shared/backend_ops.py:122-143 |
+| Shifts | The count has the type of the left side and must be in 0..7 for `u8` (R005) | probe; crank_lang/backends/shared/backend_ops.py:140 |
+| Casts | `as` keeps the value or traps R002; `-1 as u64` traps | probe; crank_lang/backends/shared/backend_ops.py:147-165 |
+| Wrapping | Bare `wrapping_add` takes every integer, bare `wrapping_mul` only `u64`; `base:wrapping` has only `sum` | probe; crank_lang/frontend/frontend.py:259, 4563-4575; base/wrapping.crk |
+| `int.*` | Only `i32 i64 u32 u64`; `u8` and `usize` are E380. SPEC.md does not mention `int.*` at all | probe; crank_lang/frontend/frontend.py:347 |
+| Constants | `const M: i32 = -2147483648` is E706, because the 2147483648 is checked before the minus; `let` accepts it | probe; crank_lang/frontend/frontend.py:781, 808 |
+| Bytes | `load_u32_le` and `load_u64_le` read; there is no 16-bit read, no write, no big-endian name. `int.byte_swap(load_u32_le(b, 0))` works. A `[]u32` is not a `[]u8` (E103) | probe; crank_lang/frontend/frontend.py:4582-4588 |
 | Library | `core:parse` and `core:sort` have one `impl` per integer type; `core:format` takes `u64` and `i64` | core/parse.crk:22-42; core/sort.crk:8-13; core/format.crk:129-135 |
-| C calls | `u8` and `usize` parameters are E210 | probe; frontend.py:5069; c_interop.py:84 |
+| C calls | `u8` and `usize` parameters are E210 | probe; crank_lang/frontend/frontend.py:5069; crank_lang/frontend/c_interop.py:84 |
 
 ## 2. What the prototype showed
 
@@ -40,13 +40,13 @@ native, a C function took and returned a record with `u8 u16 i16 i8` fields.
 A half-done change is dangerous. With only the lists that fail loudly extended:
 
 - Direct Wasm read a 16-bit field with a 4-byte load: `-5 -300` printed as
-  `-19595269 -327980` (direct_wasm_memory.py:43, 48).
+  `-19595269 -327980` (crank_lang/backends/direct_wasm/direct_wasm_memory.py:43, 48).
 - Direct Wasm let `5000 << 4` through as an `i16` of 80000, with no trap
-  (wasm_numeric.py:150-157).
-- `wrapping_add` on `i16` trapped in the interpreter (runtime.py:24) and gave
-  an invalid module on Direct Wasm (direct_wasm.py:1107).
+  (crank_lang/backends/direct_wasm/wasm_numeric.py:150-157).
+- `wrapping_add` on `i16` trapped in the interpreter (crank_lang/interpreter/runtime.py:24) and gave
+  an invalid module on Direct Wasm (crank_lang/backends/direct_wasm/direct_wasm.py:1107).
 - `const A: i16 = 300 >> 20` was accepted, while the same shift at run time is
-  a trap (frontend.py:795).
+  a trap (crank_lang/frontend/frontend.py:795).
 - With `int.*` opened to narrow types, `int.leading_zeros` of a `u16` 1 gave 31
   on the compiled backends and 15 in the interpreter; `int.wrapping_mul` of two
   `u16` 65535 gave 4294836225 on Direct Wasm instead of 1.
@@ -59,15 +59,15 @@ already hold the narrow names.
 
 | If it is missed | Places |
 | --- | --- |
-| Wrong result or invalid code | direct_wasm_memory.py:43, 48 (load, store); wasm_numeric.py:150, 173 (left shift); direct_wasm.py:1107-1108 (wrapping add); runtime.py:24 (wrapping width); frontend.py:795 (constant shift); direct_wasm.py:823, 909 (`int.*` width); backend.py:1292-1296 (bit counts) |
-| Refused, or stops with an error | frontend.py:247, 259, 347, 5069; backend_ops.py:108; backend_layouts.py:121-124; wasm_abi.py:33; backend_cleanup.py:150; backend.py:68 and 3147 (exports, B001); c_interop.py:84; wasm-values.mjs:4-10; closures_escaping.py:54 |
-| Correct but slower | direct_wasm.py:773, 814 (dropped checks); loop_accumulators.py:24; semantic_identity.py:153 (cache reuse); wasm_numeric.py:247 (64-bit path); backend.py:79 (falls back to 64 bits) |
-| Nothing to do, but a copy of the list | frontend.py:413 (all), 427 (all), 430 (all); range_loops.py:22 (all); native_freestanding.py:27 (all); backend.py:172 (all), 1135, 2334, 2547; c_interop.py:24 (all); direct_wasm_memory.py:209; call_count_sums.py:12; runtime.py:133 |
-| Width taken from the name | frontend.py:289, 3834, 4524, 4558; backend_ops.py:110; ir.py:35; runtime.py:333, 989, 1099, 1173; backend.py:1287, 3254 |
+| Wrong result or invalid code | crank_lang/backends/direct_wasm/direct_wasm_memory.py:43, 48 (load, store); crank_lang/backends/direct_wasm/wasm_numeric.py:150, 173 (left shift); crank_lang/backends/direct_wasm/direct_wasm.py:1107-1108 (wrapping add); crank_lang/interpreter/runtime.py:24 (wrapping width); crank_lang/frontend/frontend.py:795 (constant shift); crank_lang/backends/direct_wasm/direct_wasm.py:823, 909 (`int.*` width); crank_lang/backends/c/backend.py:1292-1296 (bit counts) |
+| Refused, or stops with an error | crank_lang/frontend/frontend.py:247, 259, 347, 5069; crank_lang/backends/shared/backend_ops.py:108; crank_lang/backends/shared/backend_layouts.py:121-124; crank_lang/backends/direct_wasm/wasm_abi.py:33; crank_lang/backends/shared/backend_cleanup.py:150; crank_lang/backends/c/backend.py:68 and 3147 (exports, B001); crank_lang/frontend/c_interop.py:84; runtime/js/wasm-values.mjs:4-10; crank_lang/frontend/closures_escaping.py:54 |
+| Correct but slower | crank_lang/backends/direct_wasm/direct_wasm.py:773, 814 (dropped checks); crank_lang/ir/loop_accumulators.py:24; crank_lang/incremental/semantic_identity.py:153 (cache reuse); crank_lang/backends/direct_wasm/wasm_numeric.py:247 (64-bit path); crank_lang/backends/c/backend.py:79 (falls back to 64 bits) |
+| Nothing to do, but a copy of the list | crank_lang/frontend/frontend.py:413 (all), 427 (all), 430 (all); crank_lang/frontend/range_loops.py:22 (all); crank_lang/backends/c/native_freestanding.py:27 (all); crank_lang/backends/c/backend.py:172 (all), 1135, 2334, 2547; crank_lang/frontend/c_interop.py:24 (all); crank_lang/backends/direct_wasm/direct_wasm_memory.py:209; crank_lang/ir/call_count_sums.py:12; crank_lang/interpreter/runtime.py:133 |
+| Width taken from the name | crank_lang/frontend/frontend.py:289, 3834, 4524, 4558; crank_lang/backends/shared/backend_ops.py:110; crank_lang/ir/ir.py:35; crank_lang/interpreter/runtime.py:333, 989, 1099, 1173; crank_lang/backends/c/backend.py:1287, 3254 |
 | Tests that expect a refusal | tests/test_backend_ops.py:137; tests/test_wasm_numeric.py:280; tests/test_native_c_interop.py:89; tests/test_c_buffer_interop.py:102 |
-| Fuzzer | fuzz_differential.py:26-46, 393, 468-469, 529 |
+| Fuzzer | tools/checks/fuzz_differential.py:26-46, 393, 468-469, 529 |
 
-That is about 50 places in 19 files. The `else 32` at direct_wasm.py:823 and 909
+That is about 50 places in 19 files. The `else 32` at crank_lang/backends/direct_wasm/direct_wasm.py:823 and 909
 would also treat `usize` as 32 bits. **Proposal: one table**, a new
 `integer_types.py` without imports from the compiler, one row per type
 (the 32- and 64-bit types and `usize` follow the same way):
@@ -81,7 +81,7 @@ would also treat `usize` as 32 bits. **Proposal: one table**, a new
 
 Every list above reads this table, or is a named subset with a comment saying
 why. A unit test fails on a line that names three integer types outside the
-table, and another compares `wasm-values.mjs`, which cannot import Python.
+table, and another compares `runtime/js/wasm-values.mjs`, which cannot import Python.
 
 ## 4. Rules
 
@@ -127,7 +127,7 @@ just widen. `base:wrapping` stays as it is, a helper for `base:atomic`.
 `match` on an `i8` is complete with `-128..=-1`, `0`, `1..=127`; `0..=200` is E701
 (both prototype). `for i in 0..n` counts in the type of `n`. Any integer may
 index; a negative index traps R004. Index checks are dropped by proof for
-`usize` only (bounds_facts.py:44), so a hot loop should still count in `usize`.
+`usize` only (crank_lang/ir/bounds_facts.py:44), so a hot loop should still count in `usize`.
 
 **S8. Layout.** A value takes its width, aligned to its width, wherever it is
 stored. `{ i8, i16, u8, u16, i32 }` is 12 bytes (prototype, module.layouts.json).
@@ -154,7 +154,7 @@ of `extern "C"`, as `uint8_t` to `int16_t` and `size_t`. Narrow record fields ca
 be given and read. `bool` stays a record field only.
 
 **S12. Atomics: in.** `atomic.Cell(i16)` gave the same result on all four
-backends (prototype); it costs one entry in frontend.py:259.
+backends (prototype); it costs one entry in crank_lang/frontend/frontend.py:259.
 
 **S13. Map keys.** A `keypolicy` over a narrow type works with no change. There
 is no built-in hash for integers today and none is added. A negative key must
@@ -171,13 +171,13 @@ not be cast to `u64` (it traps): write `int.truncate(u64, k as i64)`.
 
 | Backend | Change |
 | --- | --- |
-| Interpreter | Ranges come from the table (runtime.py:333 is already generic) |
-| Native C, Clang Wasm | `__builtin_*_overflow` into a narrow result works as it is. Two traps: `uint16_t * uint16_t` promotes to `int` and overflows it, which is undefined (clang -fsanitize=undefined reports 65535 * 65535), so wrapping multiply must go through `uni_u32` (backend.py:1332); and `__builtin_clz` counts 32 bits, so subtract 32 - width |
-| Direct Wasm | Values live in an i32 that is always sign- or zero-extended. Loads extend by themselves. After `+ - * <<` on a signed type, compare with `i32.extend8_s` or `i32.extend16_s` of the result (opcodes known, wasm_binary.py:147). Wrapping forms end in an extend or a mask |
+| Interpreter | Ranges come from the table (crank_lang/interpreter/runtime.py:333 is already generic) |
+| Native C, Clang Wasm | `__builtin_*_overflow` into a narrow result works as it is. Two traps: `uint16_t * uint16_t` promotes to `int` and overflows it, which is undefined (clang -fsanitize=undefined reports 65535 * 65535), so wrapping multiply must go through `uni_u32` (crank_lang/backends/c/backend.py:1332); and `__builtin_clz` counts 32 bits, so subtract 32 - width |
+| Direct Wasm | Values live in an i32 that is always sign- or zero-extended. Loads extend by themselves. After `+ - * <<` on a signed type, compare with `i32.extend8_s` or `i32.extend16_s` of the result (opcodes known, crank_lang/backends/direct_wasm/wasm_binary.py:147). Wrapping forms end in an extend or a mask |
 
 Checked `+` on `i16` in Direct Wasm is 19 instructions through today's 64-bit
 path and 11 with the sign-extend check; `u8` is 10 and `i32` is 17 (counted from
-wasm_numeric.py). A `u16` product needs all 32 bits, so it needs an unsigned compare.
+crank_lang/backends/direct_wasm/wasm_numeric.py). A `u16` product needs all 32 bits, so it needs an unsigned compare.
 
 Instructions for one loop of checked arithmetic over a 16-element array
 (prototype; Wasm per round, native for the whole run of 1000 rounds):
@@ -198,14 +198,14 @@ memory, not instructions; locals and counters should stay `i32` or `usize`.
 debug data was stripped: the new typedefs and layout asserts move line numbers.
 
 **Waste to fix.** `(a & 255) as u8` keeps its range check on Direct Wasm (probe):
-`value_range` does not know `&` (direct_wasm.py:775-800). Teach it a literal mask.
+`value_range` does not know `&` (crank_lang/backends/direct_wasm/direct_wasm.py:775-800). Teach it a literal mask.
 
 ## 6. Do other types have similar gaps?
 
 - **`usize` and `u8`**: yes. No `int.*` and no C call; S6 and S11 close both.
 - **`u32`**: no gap found. Bare `wrapping_mul` refuses it, `int.wrapping_mul` does not.
 - **`f32` and `f64`**: `f32_to_bits` has no inverse, so a float cannot be built from
-  bytes. That belongs to slice N3 of NUMERICS-DESIGN.md.
+  bytes. That belongs to slice N3 of docs/design/numerics-design.md.
 - **`isize`**: named in five lists but not a type. See question 1.
 
 ## 7. Slices, in build order
@@ -221,8 +221,8 @@ debug data was stripped: the new typedefs and layout asserts move line numbers.
 Slice 1 must not land in parts: section 2 shows why. Slices 2, 3 and 4 need
 only slice 1 and can go in any order.
 
-**Gates.** `bench_changed.py --max-count-increase 1` and the 0.1% Cachegrind gate
-(docs/CI.md:207-262) as usual. New in slice 1: the loop of section 5 for each
+**Gates.** `tools/bench/bench_changed.py --max-count-increase 1` and the 0.1% Cachegrind gate
+(docs/guides/ci.md:207-262) as usual. New in slice 1: the loop of section 5 for each
 type. Direct Wasm must stay at or below `i32`, native within 1% of `u8`.
 
 **Other languages** (from memory). Rust, Zig, Go and Odin have all three types
@@ -239,7 +239,7 @@ bits silently, which is why cutting has its own name here.
 3. **Generic byte access, or `load_u16_le` next to the two existing names?**
    *Recommended: generic (S9).* Four names cover six types instead of
    24 names. The two old names stay, undeprecated.
-4. **Check narrow results coming back from C?** NUMERICS-DESIGN.md W5 asks for a
+4. **Check narrow results coming back from C?** docs/design/numerics-design.md W5 asks for a
    range check. *Recommended: no check.* Calls go through a C prototype, and Clang
    extends the result itself (probe, x86-64: `movzwl %ax, %eax` after the call), so
    a check could never fail.

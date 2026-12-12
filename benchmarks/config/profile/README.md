@@ -16,8 +16,8 @@ copies for both Unified and the handwritten C reference:
 From the repository root:
 
 ```sh
-python3 profile_config.py verify --output-dir outputs/config-profile
-python3 profile_config.py measure --output-dir outputs/config-profile --samples 9
+python3 tools/profiling/profile_config.py verify --output-dir outputs/config-profile
+python3 tools/profiling/profile_config.py measure --output-dir outputs/config-profile --samples 9
 ```
 
 Each run verifies 220 inputs on each full-semantic variant (three variants, two
@@ -54,7 +54,7 @@ actual bytes moved. Zero-copy ByteBuf finish should not be inferred to allocate
 again simply because its result is a Buffer.
 
 Both Wasm backends use custom allocation here. Clang Wasm's implementation in
-`c_runtime.h` scans all allocation headers, whereas direct allocation tracks a
+`runtime/c/c_runtime.h` scans all allocation headers, whereas direct allocation tracks a
 free list. The native experiment does not quantify those Wasm paths or establish
 why direct Wasm was faster in the archived benchmark.
 

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from modules import compile_path
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
@@ -112,7 +112,7 @@ fn main(host: core_host.Host) -> fs.Error!void {
                 program.write_text(source)
                 subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'wasm', '--wasm-backend', backend,
                                 '-o', folder, program], check=True, capture_output=True, timeout=300)
-                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-runtime.mjs').as_uri(),
+                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
                 self.assertEqual((run.returncode, run.stdout), (1, b'files are not available\n'), run.stderr.decode())
 

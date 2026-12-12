@@ -3,7 +3,7 @@
 `core.text.Text` owns bytes that are valid UTF-8. Its only field is private to
 the module and every constructor validates, so importing code cannot build or
 reach a `Text` that bypasses validation (E206 on field access or a literal).
-Validity is checked by [`core.utf8.validate`](UTF8.md); empty input, NUL, the
+Validity is checked by [`core.utf8.validate`](utf8.md); empty input, NUL, the
 BOM and noncharacters are valid and failures are exactly `invalid UTF-8`.
 
 | Function | Contract |
@@ -47,7 +47,7 @@ The compiler ties the result to the actual Entry and its storage domain. This
 does not copy Entry or its Buffer and does not permit returning a view into a
 consumed by-value owner, a local owner, a temporary, or mutable input. It also
 does not enable slices whose elements themselves own storage, such as
-`[]Entry`. See [readonly-views.crk](../examples/readonly-views.crk), which prints
+`[]Entry`. See [readonly-views.crk](../../examples/readonly-views.crk), which prints
 `readonly 42` after checking shared views, forwarding, Arena-backed Text and
 zero live allocations after cleanup.
 
@@ -55,7 +55,7 @@ The same example uses `core.owned_list.len_readonly(T, list)` to inspect a List
 of owning Entry values through a shared reference. It leaves the existing
 `len(T, mut list)` API unchanged and does not create an owning-element slice.
 
-[Example](../examples/text-validate.crk) prints, identically on the interpreter,
+[Example](../../examples/text-validate.crk) prints, identically on the interpreter,
 native, Clang Wasm and direct Wasm:
 
 ```text
@@ -76,12 +76,12 @@ constructor and out-of-range read, then at the one returned buffer after
 ## Internal hashing
 
 `hash_unstable(text: mut Text) -> u64` and `hash_bytes_unstable(bytes: []u8) -> u64`
-exist so library tables (see [MAP.md](MAP.md)) can hash keys they cannot read.
+exist so library tables (see [docs/reference/map.md](map.md)) can hash keys they cannot read.
 They use a seeded multiply-mix built on the wrapping `u64` intrinsics: a key
 under eight bytes takes no loop (two `load_u32_le` reads that may overlap for
 four to seven bytes, the first, middle and last byte below that), a longer key takes
 eight bytes per step with `load_u64_le` and ends on its last eight bytes. The seed is a fixed default; a host-provided seed is a follow-up
-([KEYED-HASH.md](KEYED-HASH.md)). A `Text` and an equal byte slice
+([docs/design/keyed-hash.md](../design/keyed-hash.md)). A `Text` and an equal byte slice
 hash alike. The result is **unstable**: no compatibility, distribution, ordering
 or security guarantee, not part of any ABI or serialization format; do not
 persist it or use it against adversarial input.

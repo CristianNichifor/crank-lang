@@ -4,7 +4,7 @@ The emitter supplies structured module bodies and a common ABI/runtime header.
 Only objects with a matching receipt and digest may be reused. Cache entries are
 published after successful compilation; linking remains the caller's job.
 """
-from compiler_profile import phase
+from crank_lang.tooling.compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 import functools
@@ -307,7 +307,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # (subprocesses release the GIL). Publication waits for every scheduled
     # compile and then follows unit order, so objects, reports, receipts and the
     # reported failure match a sequential build.
-    from compiler_profile import active
+    from crank_lang.tooling.compiler_profile import active
     entries, objects, reports = [], [], []
     pool, stop, compiling_started = None, threading.Event(), False
 

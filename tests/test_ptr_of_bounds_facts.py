@@ -5,8 +5,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from conformance import checked
-from direct_wasm_memory import address_taken_bindings
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm_memory import address_taken_bindings
 
 ROOT = Path(__file__).resolve().parents[1]
 

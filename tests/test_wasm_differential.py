@@ -6,8 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
-from direct_wasm import build
-from frontend import compile_source
+from crank_lang.backends.direct_wasm.direct_wasm import build
+from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which('node')
@@ -29,7 +29,7 @@ class WasmDifferentialTests(unittest.TestCase):
 
     def compare(self, reference, direct, stdin=''):
         return subprocess.run(
-            [NODE, ROOT / 'wasm-differential.mjs', reference, direct],
+            [NODE, ROOT / 'runtime/js/wasm-differential.mjs', reference, direct],
             input=stdin, capture_output=True, text=True, timeout=10)
 
     def assert_mismatch(self, result):

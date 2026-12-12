@@ -5,9 +5,9 @@ proves the others by compiling the rewritten file.
 """
 from dataclasses import dataclass
 
-from error_handlers import nodes_of
-from fix_imports import Refusal
-from frontend import LEAVING, VOID, Node, Parser, Ty, enum_path
+from crank_lang.frontend.error_handlers import nodes_of
+from crank_lang.tooling.fix_imports import Refusal
+from crank_lang.frontend.frontend import LEAVING, VOID, Node, Parser, Ty, enum_path
 
 CLOSE = {"(": ")", "[": "]", "{": "}"}
 
@@ -244,7 +244,7 @@ def repeated_values(p):
 
 def range_loops(p):
     """mut i = a, while i < b { ... i += 1 } -> for i in a..b { ... }"""
-    from range_loops import continues_loop, may_change, untyped
+    from crank_lang.frontend.range_loops import continues_loop, may_change, untyped
     for _, close, statements in p.blocks:
         for at, (bind, loop) in enumerate(zip(statements, statements[1:])):
             if bind.node.kind != "bind" or not bind.node.attrs["mutable"] or loop.node.kind != "while": continue

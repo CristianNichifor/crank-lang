@@ -1,4 +1,4 @@
-"""Slice C1 of docs/CONCURRENCY-DESIGN.md on the four backends."""
+"""Slice C1 of docs/design/concurrency-design.md on the four backends."""
 from pathlib import Path
 import re
 import subprocess
@@ -314,7 +314,7 @@ fn main() {
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
 
     def test_submit_cost_falls_with_the_batch(self):
-        import task_forms
+        from crank_lang.frontend import task_forms
         costs = [task_forms.submit_cost(n) for n in (1, 2, 3, 4, 7, 8, 64)]
         self.assertEqual(costs, sorted(costs, reverse=True), "never higher for a larger batch")
         self.assertEqual(task_forms.submit_cost(2), task_forms.TASK_SUBMIT_COST)
@@ -348,8 +348,8 @@ fn main() {
             self.assertEqual(run(native / "program").stdout, run(plain / "program").stdout)
 
     def test_static_cost_weighs_division_and_allocation(self):
-        import task_forms
-        from frontend import Node
+        from crank_lang.frontend import task_forms
+        from crank_lang.frontend.frontend import Node
         token = None
         division = Node("binary", token, "/", [])
         addition = Node("binary", token, "+", [])
@@ -398,7 +398,7 @@ export fn fan(base: i64) -> !i64 {
             self.assertEqual(run(native / "program").stdout.splitlines(), interpreter, "native")
             for backend in ("clang", "direct"):
                 wasm = build(fixture, Path(folder) / backend, "--target", "wasm", "--wasm-backend", backend)
-                self.assertEqual(run("node", ROOT / "wasm-call.mjs", wasm, "__run").stdout.splitlines(), interpreter, backend)
+                self.assertEqual(run("node", ROOT / "runtime/js/wasm-call.mjs", wasm, "__run").stdout.splitlines(), interpreter, backend)
 
     def test_selected_error_is_the_lowest_failing_spawn_index(self):
         expected = (1, "10\nstep two failed\n")
@@ -408,7 +408,7 @@ export fn fan(base: i64) -> !i64 {
             self.assertEqual((done.returncode, done.stdout + done.stderr), expected, "native")
             for backend in ("clang", "direct"):
                 wasm = build(SELECTED, Path(folder) / backend, "--target", "wasm", "--wasm-backend", backend)
-                done = run("node", ROOT / "wasm-call.mjs", wasm, "__run", check=False)
+                done = run("node", ROOT / "runtime/js/wasm-call.mjs", wasm, "__run", check=False)
                 self.assertEqual((done.returncode, done.stdout + done.stderr), expected, backend)
         done = uni("run", SELECTED, check=False)
         self.assertEqual(done.returncode, 1)
@@ -437,7 +437,7 @@ export fn fan(base: i64) -> !i64 {
         probe = ("import sys; sys.argv = ['crank', 'check', sys.argv[1]]; import runpy\n"
                  "try: runpy.run_path(sys.argv[0] if False else 'crank', run_name='__main__')\n"
                  "except SystemExit: pass\n"
-                 "print('task_forms' in sys.modules)")
+                 "print('crank_lang.frontend.task_forms' in sys.modules)")
         self.assertEqual(run(sys.executable, "-c", probe, PLAIN).stdout.splitlines()[-1], "False")
         self.assertEqual(run(sys.executable, "-c", probe, FIXTURE).stdout.splitlines()[-1], "True")
 

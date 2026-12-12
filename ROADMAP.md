@@ -3,7 +3,7 @@
 Each stage must preserve interpreter/native/Wasm agreement, diagnostic rejection
 cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
-[docs/ROADMAP-HISTORY.md](docs/ROADMAP-HISTORY.md).
+[docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
 ## Status (2026-12-11)
 
@@ -22,7 +22,7 @@ Merged into `dev` today:
 - #129: stored and fallible borrowed views.
 - #130: `str` bytes as a read-only `[]u8` view, `bytes(s)` in `core.text`,
   test blocks in every pass fixture.
-- #132: benchmark programs bind `IO` from the host; `bench_changed.py` skips
+- #132: benchmark programs bind `IO` from the host; `tools/bench/bench_changed.py` skips
   a workload the base cannot build.
 
 Merged later: #133 binds read-only
@@ -84,7 +84,7 @@ number says so.
    is proven. Scalar `mut` parameters are already `restrict` in emitted C
    (SPEC.md, Mutable parameter exclusivity); the rest is open.
 3. nbody at `-O3` (91.6M vs 70.8M instructions on 2026-12-10). Native
-   release builds now compile at `-O3` (`backend.py:2659`) and #128 added
+   release builds now compile at `-O3` (`crank_lang/backends/c/backend.py:2659`) and #128 added
    float facts and a `sqrt` domain check; the instruction count has not been
    re-measured here.
 4. Direct Wasm config-arena (~1.3x warm by instructions); not re-measured.
@@ -97,7 +97,7 @@ number says so.
 ## Phases ahead
 
 What "complete" means before phase 6 starts, as a checklist with lanes and
-showcase programs: [docs/COMPLETENESS.md](docs/COMPLETENESS.md).
+showcase programs: [docs/status/completeness.md](docs/status/completeness.md).
 
 Standing rule for every phase: each new feature ships with a benchmark
 program under the count gate and differential tests on all four backends
@@ -106,8 +106,8 @@ unused.
 
 | Phase | Scope | Entry | Exit |
 | --- | --- | --- | --- |
-| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Performance close-out done (map key buffer, #131, is open) | Allocator and memory bounds selectable per profile; `IO {}` becomes a real capability: #126 binds it from `Host` with `stdio(host)` and makes the literal E141, while its fields are still erased at run time; `core.fs` `File` tokens carry real host handles with streaming `read`/`write` on all four backends ([resource profiles](docs/RESOURCE-PROFILES.md), [bounded memory](docs/BOUNDED-MEMORY.md), [host ABI](HOST-ABI.md)) |
-| 3. Library foundations for self-hosting | Strings and interning, file I/O, collections, compiler data | Phase 2 capabilities for file I/O | Library covers what the compiler needs ([compiler data layout](docs/COMPILER-DATA-LAYOUT.md)) |
+| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Performance close-out done (map key buffer, #131, is open) | Allocator and memory bounds selectable per profile; `IO {}` becomes a real capability: #126 binds it from `Host` with `stdio(host)` and makes the literal E141, while its fields are still erased at run time; `core.fs` `File` tokens carry real host handles with streaming `read`/`write` on all four backends ([resource profiles](docs/reference/resource-profiles.md), [bounded memory](docs/reference/bounded-memory.md), [host ABI](HOST-ABI.md)) |
+| 3. Library foundations for self-hosting | Strings and interning, file I/O, collections, compiler data | Phase 2 capabilities for file I/O | Library covers what the compiler needs ([compiler data layout](docs/internals/compiler-data-layout.md)) |
 | 4. Concurrency | Async, cancellation, structured concurrency | Phase 2 host capabilities | Structured tasks with cancellation on all four backends |
 | 5. Interop | WASI, Component Model | Phase 2 capabilities; phase 4 for async interfaces | Programs run under a WASI host and as components (today: env host contract only) |
-| 6. Self-hosting the compiler | Port the compiler to Crank | Phases 3-5 | The Crank compiler builds itself with matching output (starting points: [lexer](docs/SELFHOST-LEXER.md), [parser](docs/SELFHOST-PARSER.md)) |
+| 6. Self-hosting the compiler | Port the compiler to Crank | Phases 3-5 | The Crank compiler builds itself with matching output (starting points: [lexer](docs/internals/selfhost-lexer.md), [parser](docs/internals/selfhost-parser.md)) |

@@ -17,16 +17,16 @@ class SessionNativeBuildTests(unittest.TestCase):
             script.write_text("from pathlib import Path\n"
                               "root = Path(__file__).parent\n" + textwrap.dedent(body))
             result = subprocess.run(
-                [sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"), str(script)],
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
                 capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_consecutive_native_builds_match_fresh_and_reuse_bodies_and_objects(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from modules import ModuleLoader
-            from ir import lower
-            from backend import build as fresh_build
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.backends.c.backend import build as fresh_build
             import subprocess
 
             source = root / 'main.crk'
@@ -84,7 +84,7 @@ class SessionNativeBuildTests(unittest.TestCase):
 
     def test_native_executable_and_shared_variants_and_rejections(self):
         self.client('''
-            from emitted_c import CEmissionSession
+            from crank_lang.backends.c.emitted_c import CEmissionSession
             from pathlib import Path
             import json
 
@@ -132,9 +132,9 @@ class SessionNativeBuildTests(unittest.TestCase):
 
     def test_build_omits_checked_images_without_breaking_compile_snapshot_identity(self):
         self.client('''
-            from backend import CBackend
-            from emitted_c import CEmissionSession
-            from immutable_ir import _ImageBuilder, freeze_function
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.ir.immutable_ir import _ImageBuilder, freeze_function
             from unittest.mock import patch
 
             source = root / 'main.crk'
@@ -208,10 +208,10 @@ class SessionNativeBuildTests(unittest.TestCase):
 
     def test_emission_and_link_failures_preserve_published_outputs_and_body_cache(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.backends.c.backend import CBackend
             from unittest.mock import patch
-            import backend
+            from crank_lang.backends.c import backend
 
             source = root / 'main.crk'
             original = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
@@ -265,9 +265,9 @@ class SessionNativeBuildTests(unittest.TestCase):
 
     def test_source_drift_before_publication_preserves_previous_build(self):
         self.client('''
-            from emitted_c import CEmissionSession
+            from crank_lang.backends.c.emitted_c import CEmissionSession
             from unittest.mock import patch
-            import backend
+            from crank_lang.backends.c import backend
 
             source = root / 'main.crk'
             source.write_text('fn main()->i32 { return 1 }')
@@ -299,9 +299,9 @@ class SessionNativeBuildTests(unittest.TestCase):
 
     def test_imported_source_drift_before_publication_preserves_previous_build(self):
         self.client('''
-            from emitted_c import CEmissionSession
+            from crank_lang.backends.c.emitted_c import CEmissionSession
             from unittest.mock import patch
-            import backend
+            from crank_lang.backends.c import backend
 
             dependency = root / 'dep.crk'
             source = root / 'main.crk'
@@ -333,7 +333,7 @@ class SessionNativeBuildTests(unittest.TestCase):
 
     def test_real_foreign_declaration_is_rejected(self):
         self.client('''
-            from emitted_c import CEmissionSession
+            from crank_lang.backends.c.emitted_c import CEmissionSession
 
             source = root / 'main.crk'
             source.write_text('extern "C" fn foreign_value(x:i32)->i32;\\n'

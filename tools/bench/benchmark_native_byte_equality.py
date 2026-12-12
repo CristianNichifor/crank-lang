@@ -14,12 +14,13 @@ import sys
 import tarfile
 import time
 
-import benchmark_config as bench
-from benchmark_scalar_locals import standard_sections_hash
-from profile_config import PHASES, describe
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_config as bench
+from tools.bench.benchmark_scalar_locals import standard_sections_hash
+from tools.profiling.profile_config import PHASES, describe
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 BASELINE = 'b9e3fad993db4d3884fa9ae99bd6f265b5af8014'
 HISTORICAL = Path('benchmarks/config/profile/results/6751c34/raw.json')
 SEED = 2096128
@@ -27,14 +28,14 @@ MODES = ('baseline', 'phases')
 REVISIONS = ('baseline', 'candidate')
 BACKENDS = (*REVISIONS, 'c')
 CORPUS_FILES = (
-    'benchmark_config.py', 'benchmarks/config/main.c', 'tests/test_config_program.py',
+    'tools/bench/benchmark_config.py', 'benchmarks/config/main.c', 'tests/test_config_program.py',
     'examples/config/sample.cfg', 'examples/config/malformed.cfg', 'examples/config-report.crk',
-    'benchmark_programs_wasm.mjs', 'wasm-runtime.mjs', 'profile_config_native.py',
-    'profile_config_reference.py',
+    'tools/bench/benchmark_programs_wasm.mjs', 'runtime/js/wasm-runtime.mjs', 'tools/profiling/profile_config_native.py',
+    'tools/profiling/profile_config_reference.py',
 )
 HARNESS_FILES = (
-    *CORPUS_FILES, 'benchmark_native_byte_equality.py', 'benchmark_scalar_locals.py',
-    'benchmark_programs.py', 'profile_config.py',
+    *CORPUS_FILES, 'tools/bench/benchmark_native_byte_equality.py', 'tools/bench/benchmark_scalar_locals.py',
+    'tools/bench/benchmark_programs.py', 'tools/profiling/profile_config.py',
 )
 NATIVE_BUILD = '''\
 import json
@@ -112,7 +113,7 @@ def build_wasm(source, dest, tools, backend, wire, expected):
             str(source/'examples/config-report.crk'), '--target', 'wasm', *flags, '-o', str(dest)]
     run(args, cwd=source)
     wasm = dest/'module.wasm'
-    check = [tools['node']['path'], *bench.NODE_FLAGS, str(source/'benchmark_programs_wasm.mjs'), str(wasm)]
+    check = [tools['node']['path'], *bench.NODE_FLAGS, str(source/'tools/bench/benchmark_programs_wasm.mjs'), str(wasm)]
     result = json.loads(run(check, cwd=source, wire=wire).stdout)
     actual = (result['status'], base64.b64decode(result['stdout_base64'], validate=True))
     if actual != expected or result['consumed_bytes'] != len(wire):

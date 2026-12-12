@@ -1,7 +1,7 @@
 # Concurrency lessons from Erlang/OTP and Go
 
 Status: **research and design review, no code.** This document reviews
-[CONCURRENCY-DESIGN.md](CONCURRENCY-DESIGN.md) (as of 98f9f25) against
+[docs/design/concurrency-design.md](concurrency-design.md) (as of 98f9f25) against
 Erlang/OTP and Go. It does not change that document; section 4 lists the
 edits it proposes, each with the section it touches. Nothing here is
 measured. Numbers quoted from other systems are theirs, with the source.
@@ -99,7 +99,7 @@ stops half-way: section 2.5 says a place lent `mut` to a failed scope must
 not be read before it is reassigned (proposed E308), but does not say what
 "reassign" means for an `Arena`, which cannot be assigned. Erlang's answer
 maps directly: discard the region. `arena_reset(mut arena)` exists
-([ARENAS.md](ARENAS.md)) and is that operation.
+([docs/reference/arenas.md](../reference/arenas.md)) and is that operation.
 
 Verdict: **adapt.** Edit P2. The 327-word and 2048-byte ([G3]) figures are
 the comparison baseline for "bytes per suspended task" in slice C7.
@@ -452,7 +452,7 @@ additions, edit P16:
   static rule dynamically: every write records the task that made it and
   fails if the place is not owned by, or lent `mut` to, that task. This is
   the race detector's idea at interpreter cost only, and it tests
-  `origins.py` instead of trusting it.
+  `crank_lang/semantics/origins.py` instead of trusting it.
 
 ### G6. Go's preemption history
 
@@ -504,7 +504,7 @@ Verdict: **reject**; this is the cost that section 6 of the design exists
 to avoid. No edit: the comparison table's "runtime scheduler and GC always
 present" row already says it, and [G13] can be cited there.
 
-## 4. Proposed edits to CONCURRENCY-DESIGN.md
+## 4. Proposed edits to docs/design/concurrency-design.md
 
 None of these is applied. Each names the section it changes.
 

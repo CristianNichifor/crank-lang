@@ -7,7 +7,7 @@ its SPEC.md text.
 
 This document fills the item that two designs in flight leave open:
 
-- [CONCURRENCY-DESIGN.md](CONCURRENCY-DESIGN.md) (branch
+- [docs/design/concurrency-design.md](concurrency-design.md) (branch
   `docs/concurrency-design`) gives structured tasks (`task_scope`,
   `spawn`, join at the closing brace), classifies every `spawn` argument
   (section 2.4: copied, moved, read-only view shared, `mut` lent to exactly
@@ -15,7 +15,7 @@ This document fills the item that two designs in flight leave open:
   phase 4 here" (section 10, D4-7). Its runtime already needs atomic
   counters, an atomic scope flag set by compare-and-exchange (section 5.2)
   and `seq_cst` Wasm atomics (section 5.4).
-- [KERNEL-SUITABILITY.md](KERNEL-SUITABILITY.md) (branch
+- [docs/status/kernel-suitability.md](../status/kernel-suitability.md) (branch
   `docs/kernel-suitability`) section 3.5 decides that the kernel target has
   **no** `base:atomic` (it adopts the Linux kernel memory model through
   `vendor:linux`), that safe Crank has no plain racy access, and that the
@@ -23,7 +23,7 @@ This document fills the item that two designs in flight leave open:
   marked access. For hosted programs it leaves C11-style atomics to this
   design.
 
-Evidence labels follow KERNEL-SUITABILITY.md: **unverified** marks a
+Evidence labels follow docs/status/kernel-suitability.md: **unverified** marks a
 statement from memory that must be checked before a slice relies on it.
 Nothing in this document was measured; it states no performance number.
 
@@ -40,7 +40,7 @@ Standing owner decisions applied throughout:
   implicit context: an ordering is always an explicit argument.
 - **One memory bound.** The shared Wasm memory's maximum comes from
   `--memory-limit` (`--wasm-memory-pages` is its alias), as in
-  CONCURRENCY-DESIGN.md section 5.2.
+  docs/design/concurrency-design.md section 5.2.
 
 ## 1. Decisions at a glance
 
@@ -73,7 +73,7 @@ Standing owner decisions applied throughout:
 
 **Why a type (A1).** Crank's optimisers and its check elision assume that
 memory under a read-only view does not change (SPEC.md "Read-only views and
-origins"; commit 84ee691 rereads simple operands; `immutable_ir.py` caches
+origins"; commit 84ee691 rereads simple operands; `crank_lang/ir/immutable_ir.py` caches
 facts). An atomic operation on plain memory would have to disable those
 assumptions for every place a pointer might reach. A distinct, opaque type
 confines the change to values of that type, and makes "every access to this
@@ -104,7 +104,7 @@ acquire/release is to publish *non-atomic* data: write a buffer, then
 release a flag; the reader acquires the flag, then reads the buffer. Safe
 Crank cannot express that pattern. A task can write a place only while it
 holds it `mut`, and then no other task holds any view of it (E172 via
-CONCURRENCY-DESIGN.md section 2.4); non-atomic data moves between tasks only
+docs/design/concurrency-design.md section 2.4); non-atomic data moves between tasks only
 at `spawn` and at the closing brace, which are full synchronisation points
 of the runtime. So in safe code every concurrently shared location is a
 `Cell`, and the only protocols are among cells. For those:
@@ -177,7 +177,7 @@ Rules:
 - No blocking: `wait`/`notify` are `core:sync` (section 10).
 - `atomic.cell` is a constant expression when `value` is.
 
-Example (strategy A or B, CONCURRENCY-DESIGN.md):
+Example (strategy A or B, docs/design/concurrency-design.md):
 
 ```
 import "base:atomic"
@@ -202,12 +202,12 @@ fn total(executor: task.Executor, data: []u8, needle: u8) -> !u64 {
 }
 ```
 
-(Scope and spawn syntax as in CONCURRENCY-DESIGN.md section 2.2; `hits` is
+(Scope and spawn syntax as in docs/design/concurrency-design.md section 2.2; `hits` is
 a read-only view shared by both tasks, section 4.)
 
 ## 4. Ownership, views and arenas
 
-- **Spawn classification.** One row is added to CONCURRENCY-DESIGN.md
+- **Spawn classification.** One row is added to docs/design/concurrency-design.md
   section 2.4: *a read-only view whose type contains `atomic.Cell` is shared
   with any number of tasks; the root is read-only for non-atomic writes
   (E172 as today) and atomic operations through any of the views are
@@ -220,17 +220,17 @@ a read-only view shared by both tasks, section 4.)
   joins every task before the closing brace, so no cell outlives the arena
   that holds it. Arena bump allocation stays non-atomic (an arena is lent to
   one task); only the arena slot table and the runtime counters become
-  atomic, and only in artifacts that link `core:thread` (CONCURRENCY-DESIGN.md
+  atomic, and only in artifacts that link `core:thread` (docs/design/concurrency-design.md
   section 5.2).
 - **Address stability.** A cell is not moved while any view of it is live
   (existing rule), so a later `core:sync` wait on a cell's address is
   sound.
 - **Raw pointers.** `Ptr(T)`/`MutPtr(T)` require plain data
-  (UNSAFE-MODEL-DESIGN.md U2); a cell is not plain data, so a pointer to a
+  (docs/design/unsafe-model-design.md U2); a cell is not plain data, so a pointer to a
   cell, to storage containing one, or a pointer cast that produces one is
   E765. The `unsafe` orderings (A3) apply to cells, not to raw memory; a
   later `base:atomic` extension for raw memory needs its own design.
-- **Kernel target.** No `base:atomic` (KERNEL-SUITABILITY.md 3.5). Importing
+- **Kernel target.** No `base:atomic` (docs/status/kernel-suitability.md 3.5). Importing
   it in the kernel target, or importing it together with `vendor:linux`'s
   marked accesses in one module, is E767.
 - **C interop.** A cell is not an `extern "C"` parameter, return or C-ABI
@@ -243,7 +243,7 @@ a read-only view shared by both tasks, section 4.)
 
 - `base:atomic` reachable: each operation is a GCC/Clang `__atomic_*`
   builtin on the cell's plain storage, so no header is included and a native
-  freestanding object (KERNEL-SUITABILITY.md K0, which rejects every header
+  freestanding object (docs/status/kernel-suitability.md K0, which rejects every header
   with E721) can hold atomic cells. The kernel target (`--no-trap`) still
   rejects `base:atomic` with E767. Not reachable: emitted C is unchanged.
 - `Cell(T)` is `_Atomic(T)` storage; `atomic.cell` is
@@ -288,7 +288,7 @@ a read-only view shared by both tasks, section 4.)
   operation is the plain sequence (`i64.load`, `i64.add`, `i64.store`,
   ...). `atomic.fence` emits nothing. Byte-identical modules for programs
   that do not import `base:atomic`.
-- With shared memory (after concurrency C6): `wasm_binary.py` gains the
+- With shared memory (after concurrency C6): `crank_lang/backends/direct_wasm/wasm_binary.py` gains the
   `0xFE` prefix, the shared flag on the memory limits, and the opcodes
   `*.atomic.load`, `*.atomic.store`, `*.atomic.rmw.{add,sub,and,or,xor,xchg,cmpxchg}`
   in widths 8/16/32/64 and `atomic.fence`. Opcode values checked
@@ -309,19 +309,19 @@ a read-only view shared by both tasks, section 4.)
 ### 5.4 Interpreter
 
 Single-threaded under strategy A, with the seeded permutation of
-CONCURRENCY-DESIGN.md section 5.4; cells are plain values with the checks of
+docs/design/concurrency-design.md section 5.4; cells are plain values with the checks of
 section 3. It is the semantic oracle for single-task behaviour, not for weak
 outcomes (those are section 7).
 
 ### 5.5 Optimiser rules
 
-- An `atomic.*` call has a new `atomic` effect in `function_effects.py`.
+- An `atomic.*` call has a new `atomic` effect in `crank_lang/semantics/function_effects.py`.
   Calls with that effect are never merged, duplicated, hoisted, sunk out of
-  loops or removed, and `immutable_ir.py` and incremental reuse never cache
+  loops or removed, and `crank_lang/ir/immutable_ir.py` and incremental reuse never cache
   a cell's value.
 - An atomic call is never a "simple operand" for the reread rule of commit
   84ee691: its result is bound once to a local, and only that local may be
-  reread (KERNEL-SUITABILITY.md 3.5, rule 2).
+  reread (docs/status/kernel-suitability.md 3.5, rule 2).
 - Check elision may not use a value read from a cell as a proven bound
   unless the proof is about the local holding it.
 
@@ -330,7 +330,7 @@ outcomes (those are section 7).
 **Claim.** A program written in safe Crank has no data race: no two
 concurrent accesses to one location where at least one is a non-atomic
 write. Sketch: (1) a non-atomic write needs the place `mut` or owned; (2)
-`mut` and ownership are exclusive across tasks (CONCURRENCY-DESIGN.md
+`mut` and ownership are exclusive across tasks (docs/design/concurrency-design.md
 section 2.4, E172, E304); (3) the only writes reachable through a shared
 view are `atomic.*` calls (A8, E764); (4) there are no mutable globals.
 By the SC-for-DRF theorem of the C++ model, a safe program that uses only
@@ -342,10 +342,10 @@ SPEC.md when its slice lands:
 
 | Outside the guarantee | Why | What still checks it |
 | --- | --- | --- |
-| `unsafe` raw pointers | U6 states exclusivity for raw accesses but cannot check it | ThreadSanitizer on native fixtures; interpreter dynamic lend check (CONCURRENCY-DESIGN.md P16) |
+| `unsafe` raw pointers | U6 states exclusivity for raw accesses but cannot check it | ThreadSanitizer on native fixtures; interpreter dynamic lend check (docs/design/concurrency-design.md P16) |
 | `extern "C"` functions | C's own model; E305 rejects unsafe ones under strategy B | the C code's own tools |
-| `base:mmio` | volatile is not atomic and orders nothing across tasks (UNSAFE-MODEL-DESIGN.md U10) | none; documented |
-| Kernel target | LKMM through `vendor:linux` (KERNEL-SUITABILITY.md 3.5) | KCSAN, lockdep |
+| `base:mmio` | volatile is not atomic and orders nothing across tasks (docs/design/unsafe-model-design.md U10) | none; documented |
+| Kernel target | LKMM through `vendor:linux` (docs/status/kernel-suitability.md 3.5) | KCSAN, lockdep |
 | `acquire`/`release` protocols in `unsafe` | correctness of a hand-built lock is the implementer's | litmus tests of section 7 on `core:sync` |
 
 ## 7. Test strategy
@@ -358,7 +358,7 @@ SPEC.md when its slice lands:
 2. **Rejection fixtures**: one per code E760-E768.
 3. **Zero cost when unused**: for every existing benchmark program, emitted
    C, Clang Wasm and Direct Wasm artifacts are byte-identical and
-   `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1
+   `python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1
    --max-count-increase 1` exits 0. A program that imports `base:atomic`
    but not `core:thread` has no `0xFE` opcode and no shared-memory flag.
 4. **Lowering checks**: emitted C contains exactly one `atomic_*_explicit`
@@ -393,8 +393,8 @@ SPEC.md when its slice lands:
 
 E760-E769 have no user on any `origin` branch (checked with
 `git grep -E "E76[0-9]"` over every remote branch on 2026-12-10).
-E750-E751 belong to the trap handler, KERNEL-SUITABILITY.md takes
-E720-E739 and LANGUAGE-GAPS.md E700-E719. This design takes E760-E769;
+E750-E751 belong to the trap handler, docs/status/kernel-suitability.md takes
+E720-E739 and docs/status/language-gaps.md E700-E719. This design takes E760-E769;
 the registry is not edited here.
 
 | Code | Rule |
@@ -417,7 +417,7 @@ existing type errors, not new codes.
 
 Slices land in order; each has exits a command can check. Every exit
 includes: the count gate
-`python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1
+`python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1
 --max-count-increase 1` exits 0, and emitted C and both Wasm artifacts of
 the existing benchmark programs are byte-identical.
 

@@ -203,9 +203,9 @@ jobs:
       # GCC comes from build-essential in ci_bootstrap.sh, a second compiler
       # family whose UBSan reads the same emitted C.
       - name: GCC UBSan over the differential corpus
-        run: python kernel_k0_checks.py ubsan --jobs 4
+        run: python tools/checks/kernel_k0_checks.py ubsan --jobs 4
       - name: Emitted C is identical from two checkout paths
-        run: python kernel_k0_checks.py reproducible --jobs 4
+        run: python tools/checks/kernel_k0_checks.py reproducible --jobs 4
   correctness-x64:
     name: correctness (x64)
     if: ${{ always() }}

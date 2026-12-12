@@ -11,33 +11,33 @@ in this document was measured; every figure is labelled *estimate* or *target*.
 
 ## 1. What exists today
 
-- `print` is a reserved compiler intrinsic (`frontend.py:262`), variadic, with
-  arguments joined by one space (`runtime.py:933-936`, `backend.py:814-819`).
+- `print` is a reserved compiler intrinsic (`crank_lang/frontend/frontend.py:262`), variadic, with
+  arguments joined by one space (`crank_lang/interpreter/runtime.py:933-936`, `crank_lang/backends/c/backend.py:814-819`).
   It needs no capability (`HOST-ABI.md:36`; accepted as a diagnostic channel
-  only in `docs/DESIGN-ORDER.md:234`, D3-5, branch `docs/design-order`).
-- The printer is generated per type by each backend: `backend.py:652-677`
-  (C), `direct_wasm_io.py:76-104` (Direct Wasm), `runtime.py:966-969`
+  only in `docs/design/design-order.md:234`, D3-5, branch `docs/design-order`).
+- The printer is generated per type by each backend: `crank_lang/backends/c/backend.py:652-677`
+  (C), `crank_lang/backends/direct_wasm/direct_wasm_io.py:76-104` (Direct Wasm), `crank_lang/interpreter/runtime.py:966-969`
   (interpreter). Records, enums, arrays, slices and buffers print
   structurally; `str` prints raw; `bool` prints `true`/`false`.
 - Integers go through libc `printf("%lld"/"%llu")` natively
-  (`c_runtime.h:94-96`) and through the host import `integer` on Wasm
+  (`runtime/c/c_runtime.h:94-96`) and through the host import `integer` on Wasm
   (`HOST-ABI.md:28`).
-- Floats print as `%.9g` (f32) or `%.17g` (f64): `c_runtime.h:89-93`,
-  `runtime.py:969`, and a BigInt reimplementation of `%g` in the JS host
-  (`wasm-runtime.mjs:2-38`) behind the `number` import (`HOST-ABI.md:29`).
+- Floats print as `%.9g` (f32) or `%.17g` (f64): `runtime/c/c_runtime.h:89-93`,
+  `crank_lang/interpreter/runtime.py:969`, and a BigInt reimplementation of `%g` in the JS host
+  (`runtime/js/wasm-runtime.mjs:2-38`) behind the `number` import (`HOST-ABI.md:29`).
   So `0.1` prints as `0.10000000000000001`: round-trip safe, not shortest.
   A NaN prints as `nan` everywhere (`SPEC.md:572-573`).
 - Three formatters must agree by hand. The Wasmtime check host does not
-  implement `number` at all (`docs/PORTABILITY.md:115-117`), and float
+  implement `number` at all (`docs/guides/portability.md:115-117`), and float
   formatting parity is outside the foundation corpus
-  (`docs/FOUNDATION-EXECUTION.md:30`).
+  (`docs/history/foundation-execution.md:30`).
 - `print` rejects error unions and anything containing one (E193,
-  `SPEC.md:320-322`, `frontend.py:1826`) and values whose type graph reaches
+  `SPEC.md:320-322`, `crank_lang/frontend/frontend.py:1826`) and values whose type graph reaches
   another module's private field (`SPEC.md:548-549`). So `core.text.Text`
   (`core/text.crk:8-10`) cannot be printed outside its module.
 - An error is an immutable UTF-8 string (`SPEC.md:504`). `main` prints a
   returned error and exits 1 (`SPEC.md:596-597`); freestanding returns status
-  1 without printing (`docs/FREESTANDING.md:27`).
+  1 without printing (`docs/reference/freestanding.md:27`).
 - Byte output is `write_stdout` under `using IO`, wrapped by
   `core.io.write_all` (`core/io.crk:7-10`). There is no `Stream` type, no
   writer, no integer-to-bytes function and no way to format into a caller's
@@ -55,7 +55,7 @@ user types, identical on four backends, and competitive with C.
 | Beat C, Rust, Go, Zig | No run-time format parsing, no dynamic dispatch on the hot path, two-digit integer kernel, shortest-float kernel in Crank source | Section 9 |
 | Safety | Every write is bounds-checked against the scratch; no `%n`, no type/argument mismatch can compile | Reject tests, section 10 |
 | Zero cost when unused | A program that does not import `core:format` emits the same artifact as before; float tables are emitted only when a float is formatted | `cmp` of emitted C and Wasm |
-| Explicit allocators and capabilities | No function here takes or reaches an allocator; the only growing sink is a `ByteBuf` the caller passes; streams are capability values passed as arguments | `alloc_profile.py` reports 0 allocations |
+| Explicit allocators and capabilities | No function here takes or reaches an allocator; the only growing sink is a `ByteBuf` the caller passes; streams are capability values passed as arguments | `crank_lang/tooling/alloc_profile.py` reports 0 allocations |
 | One failure rule | Every write and `flush` returns `!void` and is `try`d at its line. The writer keeps no sticky error | Section 4.3 |
 | Qualified calls | `format.text(mut w, s)`, `Display.format(x, mut w)`; no `x.to_string()`, no `w.print()` | Trait rule, `SPEC.md:864-866` on `feat/traits-2` |
 | No hidden intent in names | A name says its radix, notation and whether it can grow (`integer_hex_lower`, `float_fixed`, `bytebuf_writer`) | Review |
@@ -130,7 +130,7 @@ export fn scalar_utf8(out: mut []u8, scalar: u32) -> !usize
   `-inf`, `0`, `-0`. This is the ECMAScript `Number::toString` rule,
   chosen because its output is bounded (24 bytes) and widely tested.
 - **Floats, fixed and exponent precision.** Correctly rounded, ties to even
-  on the exact binary value, which is what `wasm-runtime.mjs:7-8` documents
+  on the exact binary value, which is what `runtime/js/wasm-runtime.mjs:7-8` documents
   today. Exact arithmetic uses a fixed-size stack bignum (no allocation).
   `fraction_digits` above 100 fails with `format: precision too large`.
   `float_fixed` output length is bounded by 311 + `fraction_digits` bytes.
@@ -186,7 +186,7 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> !void
 - A `Writer` borrows its stream or `ByteBuf` `mut` for its whole life, so
   two writers on one stream cannot interleave. Storing that borrow in a
   record depends on the stored-views rules of D2 (E240-E245 range in
-  `docs/DESIGN-ORDER.md`); until they land, slice F2 ships `slice_writer`
+  `docs/design/design-order.md`); until they land, slice F2 ships `slice_writer`
   and `bytebuf_writer` through a writer that holds only the scratch, with an
   explicit `drain_to_bytebuf(mut w, mut target)` call.
 
@@ -223,7 +223,7 @@ static and an unused impl emits no code (`SPEC.md:879-880` there).
     string with `\xNN` for bytes that are not valid UTF-8.
   - records `Name { field: value, ... }`; enums `Name.Variant(payload)` or
     `Name.Variant`. This is today's structural printer shape
-    (`backend.py:663-677`) with the record name and braces made uniform and
+    (`crank_lang/backends/c/backend.py:663-677`) with the record name and braces made uniform and
     the empty `()` of payload-free variants removed.
   - `Debug` for records and enums is produced by the compiler on request,
     `impl Debug for Point = derive`, once D1's derive lands (`= derive` is
@@ -235,7 +235,7 @@ static and an unused impl emits no code (`SPEC.md:879-880` there).
     rejected).
 - A `Display` or `Debug` impl must not allocate through hidden means: it
   receives only `ref Self` and `mut Writer`, and allocators are explicit
-  arguments (`docs/MEMORY-DESIGN.md` D3 on `docs/memory-design`), so it has
+  arguments (`docs/design/memory-design.md` D3 on `docs/memory-design`), so it has
   no allocator to reach.
 
 ### 4.4 Options: explicit functions, one record
@@ -300,7 +300,7 @@ try format.write(mut w, "{}: {:>8} items, {:.2} ms, {?}\n", name, count, elapsed
 ```
 
 - `format.write` is a compiler-known function, like `print` today
-  (`frontend.py:262`); the language gains no general variadics and no macro
+  (`crank_lang/frontend/frontend.py:262`); the language gains no general variadics and no macro
   system. The format must be a string literal (E340). The expansion is a
   block whose value is `!void`; the first failing call returns, so the one
   `try` on the line covers a failure at that line.
@@ -319,7 +319,7 @@ try format.write(mut w, "{}: {:>8} items, {:.2} ms, {?}\n", name, count, elapsed
 
 - An error's Display is its message, unchanged; its Debug is
   `error("message")` with 4.5 escapes. With typed errors
-  (`docs/TYPED-ERRORS-DESIGN.md` on `docs/typed-errors-design`, lines
+  (`docs/design/typed-errors-design.md` on `docs/typed-errors-design`, lines
   188-222) Display is `error_message(e)` and Debug is the qualified variant
   name (`fs.Error.IsDirectory`). Both are static strings: rendering an error
   never allocates and cannot itself fail except through the writer.
@@ -337,7 +337,7 @@ try format.write(mut w, "{}: {:>8} items, {:.2} ms, {?}\n", name, count, elapsed
   the same messages.
 - `main` keeps printing a returned error's message and exiting 1
   (`SPEC.md:596-597`); freestanding keeps returning 1 silently
-  (`docs/FREESTANDING.md:27`).
+  (`docs/reference/freestanding.md:27`).
 
 ### 4.8 `print`
 
@@ -394,9 +394,9 @@ What is taken and what is refused:
 
 | Design | Interaction |
 | --- | --- |
-| Memory (`docs/MEMORY-DESIGN.md`, `docs/memory-design`) | D3 explicit allocators: no function here has an allocator parameter, so none can allocate. D6 one failure rule: adopted as 4.2. The freestanding profile gets `base:format` and `slice_writer`; `stream_writer` needs the hosted or bounded profile. `--memory-limit` is unaffected: formatting reserves nothing. |
-| Concurrency (`docs/CONCURRENCY-DESIGN.md`, `docs/concurrency-design`) | A `Writer` holds an exclusive `mut` borrow, so it follows the spawn rules for `mut` places (its section 2.4): one task per writer, no shared stdout writer. Tasks format into their own scratch and hand finished slices to one owner. No lock is hidden in a stream. |
-| Collections (`docs/COLLECTIONS.md`, `feat/collections`) | `import "core:format"` binds `format`; the split of section 3 follows its base/core rule (a base module importing core is rejected, lines 180-183). Collections get `Debug` impls in their own modules: `impl(comptime T: Type) Debug for List(T) where T: Debug`. |
+| Memory (`docs/design/memory-design.md`, `docs/memory-design`) | D3 explicit allocators: no function here has an allocator parameter, so none can allocate. D6 one failure rule: adopted as 4.2. The freestanding profile gets `base:format` and `slice_writer`; `stream_writer` needs the hosted or bounded profile. `--memory-limit` is unaffected: formatting reserves nothing. |
+| Concurrency (`docs/design/concurrency-design.md`, `docs/concurrency-design`) | A `Writer` holds an exclusive `mut` borrow, so it follows the spawn rules for `mut` places (its section 2.4): one task per writer, no shared stdout writer. Tasks format into their own scratch and hand finished slices to one owner. No lock is hidden in a stream. |
+| Collections (`docs/reference/collections.md`, `feat/collections`) | `import "core:format"` binds `format`; the split of section 3 follows its base/core rule (a base module importing core is rejected, lines 180-183). Collections get `Debug` impls in their own modules: `impl(comptime T: Type) Debug for List(T) where T: Debug`. |
 | Traits (`feat/traits-2`) | Needs only what is specified there: qualified trait calls, generic impls with bounds, impls for built-ins in the trait's module. `= derive` for `Debug` waits for D1's derive; until then `Debug` impls are hand-written. |
 | Stdlib D3 (`docs/STDLIB-DESIGN.md`, `docs/design-stdlib`) | Supersedes the names of its section 4.3 (`core.fmt`, `str`, `int`) and keeps its content: scratch-backed writer, digit generation in Crank source, E142. Its `fmt-ints` benchmark is slice F1's exit. |
 | Typed errors (`docs/typed-errors-design`) | 4.7. The four messages become one `format.Error` enum. |
@@ -407,7 +407,7 @@ What is taken and what is refused:
 The library is Crank source. No backend gains a formatting routine; that is
 the parity argument: the same code runs four times.
 
-- **Interpreter.** Runs the library as ordinary code. `runtime.py:966-969`
+- **Interpreter.** Runs the library as ordinary code. `crank_lang/interpreter/runtime.py:966-969`
   stays for `print` only. Float formatting will be slow here; the
   differential tests use a few thousand values, not millions.
 - **Native C.** Digit tables are `static const` arrays; the two-digit copy
@@ -419,7 +419,7 @@ the parity argument: the same code runs four times.
   `core:format`, so the freestanding build links it unchanged.
 - **Clang Wasm.** Same C. The `integer` and `number` imports
   (`HOST-ABI.md:28-29`) are not imported by a module that uses only
-  `core:format`, which closes the `docs/PORTABILITY.md:115` gap for such
+  `core:format`, which closes the `docs/guides/portability.md:115` gap for such
   programs.
 - **Direct Wasm.** Tables go in the data segment with the string literals
   (`SPEC.md:631-632`). `u64` decimal uses the 10^8 split of 4.1; two-digit
@@ -430,7 +430,7 @@ the parity argument: the same code runs four times.
 
 ## 8. Diagnostics: E340-E349
 
-The registry in `docs/DESIGN-ORDER.md` (branch `docs/design-order`, lines
+The registry in `docs/design/design-order.md` (branch `docs/design-order`, lines
 135-147) stops at E300-E309 and is stale. The coordinator's assignment of
 2026-12-10 gives text formatting **E340-E349 and W340-W349** (E310-E319 typed
 errors, E320-E329 interop, E330-E339 cleanup). The registry is not edited
@@ -453,9 +453,9 @@ trap codes: run-time failures are error values (4.7).
 
 No benchmark has been run. Programs live under `benchmarks/programs/` with
 C, Rust, Go and Zig twins, each under the count gate
-(`python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1
---max-count-increase 1`); native counts from `native_instruction_profile.py`,
-Wasm counts from `wasm_instruction_profile.py`. Timing is secondary.
+(`python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1
+--max-count-increase 1`); native counts from `crank_lang/tooling/native_instruction_profile.py`,
+Wasm counts from `tools/profiling/wasm_instruction_profile.py`. Timing is secondary.
 
 | Program | Work | Baselines | Target (not measured) |
 | --- | --- | --- | --- |
@@ -472,7 +472,7 @@ Rules:
   is over the recovered bit patterns; a separate test checks Crank's digits
   against the reference implementation's on a fixed corpus.
 - Each program reports allocations; Crank must report 0
-  (`python3 alloc_profile.py`).
+  (`python3 crank_lang/tooling/alloc_profile.py`).
 - Size: bytes added to a Wasm module by `Display.format` of one `u64`
   (target under 1 KiB, *estimate*) and of one `f64` (target under 14 KiB
   with the full table, *estimate*).
@@ -488,7 +488,7 @@ Rules:
 | F2 | `core/format.crk`: `Writer`, `slice_writer`, `bytebuf_writer`, `bytes`/`text`/`byte`/`scalar`/`repeat`, padding; E344 | reject tests for E344; a program not importing the module is `cmp`-identical in emitted C and Wasm; full `fmt-ints` meets its target |
 | F3 | `Display` and `Debug` for built-ins, `str`, `Text`; escapes | needs `feat/traits-2` merged; escape table test identical on four backends; `fmt-debug` with hand-written impls recorded |
 | F4 | `float_shortest` for `f32`/`f64` | round-trip on 10^6 random bit patterns per width plus the boundary corpus (subnormals, powers of two and ten) on native, a 10^4 subset on the other three; digits equal the reference corpus; `fmt-floats` meets its target; decision on a `mul_high_u64` intrinsic recorded with counts |
-| F5 | `float_fixed`, `float_exponent`; `print` floats move to shortest if question 1 is accepted; `number` import retired | fixed/exponent equal `%.*f`/`%.*e` of the C baseline on the corpus; golden outputs updated in one commit; `wasm-runtime.mjs` formatter deleted |
+| F5 | `float_fixed`, `float_exponent`; `print` floats move to shortest if question 1 is accepted; `number` import retired | fixed/exponent equal `%.*f`/`%.*e` of the C baseline on the corpus; golden outputs updated in one commit; `runtime/js/wasm-runtime.mjs` formatter deleted |
 | F6 | `stream_writer` over `core:io` `Stream` (after D3.1) and E142; `format.write` sugar, E340-E343 | reject test per code; expansion equals the hand-written calls (identical emitted C for a fixed example); `fmt-log` meets its target |
 | F7 | `Debug` derive (after D1 derive) | derived output equals the hand-written impls of F3 byte for byte |
 

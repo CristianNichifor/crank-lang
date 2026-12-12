@@ -4,13 +4,13 @@ import json
 import tempfile
 import unittest
 
-from direct_wasm import DirectWasmBackend
-from direct_wasm_memory import call_cycle_functions, without_frame
-from frontend import Fault
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.backends.direct_wasm.direct_wasm_memory import call_cycle_functions, without_frame
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
-import wasm_instruction_profile as profile
+from tools.profiling import wasm_instruction_profile as profile
 
 SOURCE = """
 type Row { value: u64, calls: u64 }
@@ -102,7 +102,7 @@ class FrameElisionTests(unittest.TestCase):
             DirectWasmBackend(self.ir, elide_frames=1)
 
     def test_frame_is_kept_when_any_other_stack_pointer_use_remains(self):
-        from wasm_binary import OP, const, global_get, global_set, local_get, local_set
+        from crank_lang.backends.direct_wasm.wasm_binary import OP, const, global_get, global_set, local_get, local_set
         restore = local_get(3) + global_set(0)
         body = local_get(0) + restore + OP['return'] + const(1, 'i64') + restore
         self.assertEqual(without_frame(body, 3, 2, 0), local_get(0) + OP['return'] + const(1, 'i64'))

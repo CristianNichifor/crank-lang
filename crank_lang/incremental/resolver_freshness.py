@@ -9,8 +9,8 @@ from io import BytesIO, TextIOWrapper
 from pathlib import Path
 import re
 
-from frontend import Fault
-from modules import _parse_module, named_collections, parse_import, resolve_import
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import _parse_module, named_collections, parse_import, resolve_import
 
 FORMAT = "unified.resolver-observations.v1"
 POLICY = "local-selective-core-fallback.v1"

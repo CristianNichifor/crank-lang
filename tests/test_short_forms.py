@@ -1,4 +1,4 @@
-"""Short spellings of existing syntax (docs/SYNTAX-ERGONOMICS.md): each emits the code of its long form."""
+"""Short spellings of existing syntax (docs/design/syntax-ergonomics.md): each emits the code of its long form."""
 from pathlib import Path
 import re
 import shutil
@@ -7,10 +7,10 @@ import sys
 import tempfile
 import unittest
 
-from conformance import checked
-from frontend import Fault
-from modules import compile_path
-from source_formatter import format_source
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import compile_path
+from crank_lang.tooling.source_formatter import format_source
 
 ROOT = Path(__file__).resolve().parent.parent
 

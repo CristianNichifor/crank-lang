@@ -6,8 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
-import benchmark_config_resident as resident
-from benchmark_config_arena import verification_cases
+from tools.bench import benchmark_config_resident as resident
+from tools.bench.benchmark_config_arena import verification_cases
 
 
 @unittest.skipUnless(shutil.which('clang'), 'native compiler required')

@@ -50,13 +50,13 @@ class FloatTextMirrorTests(unittest.TestCase):
 
     def test_f64_mirror_matches_python_repr(self):
         sys.path.insert(0, str(ROOT))
-        from float_text import float_text
+        from crank_lang.interpreter.float_text import float_text
         for value in sample_values():
             self.assertEqual(float_text(value, 64), repr(value))
 
     def test_f32_mirror_matches_shortest_f32(self):
         sys.path.insert(0, str(ROOT))
-        from float_text import float_text
+        from crank_lang.interpreter.float_text import float_text
         rng = random.Random(13)
         for bits in [rng.getrandbits(32) for _ in range(500)] + [0x7f7fffff, 0x00000001, 0x80000000]:
             value = struct.unpack("<f", struct.pack("<I", bits))[0]
@@ -65,7 +65,7 @@ class FloatTextMirrorTests(unittest.TestCase):
 
     def test_js_host_mirror_matches_python_mirror(self):
         sys.path.insert(0, str(ROOT))
-        from float_text import float_text
+        from crank_lang.interpreter.float_text import float_text
         rng = random.Random(17)
         cases = [(64, rng.getrandbits(64)) for _ in range(400)] + [(32, rng.getrandbits(32)) for _ in range(400)]
         cases += [(64, struct.unpack("<Q", struct.pack("<d", v))[0]) for v in sample_values()]
@@ -75,7 +75,7 @@ class FloatTextMirrorTests(unittest.TestCase):
                   " if (w === 32) { v.setUint32(0, Number(h)); out.push(formatFloat(v.getFloat32(0), 32)); }"
                   " else { v.setBigUint64(0, BigInt(h)); out.push(formatFloat(v.getFloat64(0), 64)); } }"
                   "console.log(out.join('\\n'));")
-        result = subprocess.run(["node", "--input-type=module", "-e", script, (ROOT / "wasm-runtime.mjs").as_uri(),
+        result = subprocess.run(["node", "--input-type=module", "-e", script, (ROOT / "runtime/js/wasm-runtime.mjs").as_uri(),
                                  json.dumps([[w, str(b)] for w, b in cases])],
                                 capture_output=True, text=True, check=True, timeout=120)
         expected = [float_text(struct.unpack("<f" if w == 32 else "<d",

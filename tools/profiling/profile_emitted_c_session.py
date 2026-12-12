@@ -15,13 +15,15 @@ from pathlib import Path
 import pstats
 import subprocess
 
-import benchmark_scalability as scaling
-from benchmark_semantic_session import (
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_scalability as scaling
+from tools.bench.benchmark_semantic_session import (
     _emitted_bundle_sha256, canonical_ir_sha256, compile_fresh_stable,
 )
-import semantic_session
+from crank_lang.incremental import semantic_session
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "unified.emitted-c-session-profile.v1"
 SCENARIOS = ("cold", "unchanged", "leaf-body")
 MAX_FUNCTIONS = 60
@@ -73,7 +75,7 @@ def run(output_dir, *, lines=10_000, modules=40):
     session = None
     receipts = []
     try:
-        from emitted_c import CEmissionSession
+        from crank_lang.backends.c.emitted_c import CEmissionSession
         session = CEmissionSession()
         for scenario in SCENARIOS:
             scaling.mutate(work, scenario)
@@ -81,7 +83,7 @@ def run(output_dir, *, lines=10_000, modules=40):
             runtime.validate()
             reference = compile_fresh_stable(workload.source)
             reference_ir = canonical_ir_sha256(reference)
-            from backend import CBackend
+            from crank_lang.backends.c.backend import CBackend
             reference_backend = CBackend(reference, profile="hosted")
             ref_source, ref_manifest = reference_backend.generate()
             reference_bundle = _emitted_bundle_sha256(

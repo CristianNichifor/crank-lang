@@ -6,12 +6,12 @@ import subprocess
 import tempfile
 import unittest
 
-from backend_ops import numeric_type
-from direct_wasm import DirectWasmBackend
+from crank_lang.backends.shared.backend_ops import numeric_type
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 import test_direct_wasm as scalar
-from wasm_binary import OP, local_get
-from wasm_code import decode
-import wasm_numeric as numeric
+from crank_lang.backends.direct_wasm.wasm_binary import OP, local_get
+from crank_lang.backends.direct_wasm.wasm_code import decode
+from crank_lang.backends.direct_wasm import wasm_numeric as numeric
 
 
 TYPES = ("i32", "u32", "u8", "i64", "u64", "usize", "f32", "f64")
@@ -68,7 +68,7 @@ class InlineNumericTests(unittest.TestCase):
     def execute(self, directory, cases):
         result = subprocess.run(
             [scalar.NODE, "--input-type=module", "-e", RUNNER,
-             (scalar.ROOT / "wasm-runtime.mjs").as_uri(), str(directory)],
+             (scalar.ROOT / "runtime/js/wasm-runtime.mjs").as_uri(), str(directory)],
             input=json.dumps(cases), capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)

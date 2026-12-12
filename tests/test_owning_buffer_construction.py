@@ -4,13 +4,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build, native_call
-from backend_cleanup import DestructionPlans, ForEachBuffer, ReleaseBuffer
-from backend_layouts import BackendLayouts
-from frontend import Fault, Ty, compile_source
-from ir import lower
-from runtime import Cell, Interpreter, Result
-from wasm_binary import Module
+from crank_lang.backends.c.backend import build, native_call
+from crank_lang.backends.shared.backend_cleanup import DestructionPlans, ForEachBuffer, ReleaseBuffer
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.frontend.frontend import Fault, Ty, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter, Result
+from crank_lang.backends.direct_wasm.wasm_binary import Module
 import test_direct_wasm as scalar
 
 
@@ -111,7 +111,7 @@ class OwningBufferTests(unittest.TestCase):
         self.assertEqual(actual, [{'value': str(v)} for _, _, v in vectors])
 
     def test_grow_oom_requires_old_and_new_slabs_to_coexist(self):
-        from direct_wasm import build as build_direct
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 
         checker = self.checked("""
             type Item { bytes: Buffer(u8) }

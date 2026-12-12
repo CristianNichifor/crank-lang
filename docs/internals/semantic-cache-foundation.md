@@ -22,7 +22,7 @@ untrusted serialized records or create files. Failures raise the normal frontend
 
 ## Dependency boundaries observed in the current compiler
 
-`ParseCache` in `modules.py` retains unmodified parse trees by resolved path and
+`ParseCache` in `crank_lang/frontend/modules.py` retains unmodified parse trees by resolved path and
 source-text digest. Each use gets a deep copy. Every new `ModuleLoader` still
 reads sources, resolves imports and assigns module identities, public mappings,
 type operands, private names and generic template names in traversal order.
@@ -117,7 +117,7 @@ mtime, file size and a manifest alone never authorize reuse.
 
 ## Opt-in persistent semantic session
 
-`semantic_session.py` adds actual process-local whole-program semantic reuse.
+`crank_lang/incremental/semantic_session.py` adds actual process-local whole-program semantic reuse.
 The manifest API above still always checks and lowers; ordinary `compile_path`,
 CLI commands, builds and backend behavior retain their existing APIs.
 
@@ -139,7 +139,7 @@ session.close()
 Run from the compiler root:
 
 ```sh
-python -I -S semantic_session.py /tmp/semantic-client.py examples/numeric.crk
+python -I -S crank_lang/incremental/semantic_session.py /tmp/semantic-client.py examples/numeric.crk
 ```
 
 This runs the client in the same interpreter as the compiler and session. The

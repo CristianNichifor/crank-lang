@@ -15,8 +15,8 @@ class EmittedCSessionProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "profile"
             result = subprocess.run(
-                [sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"),
-                 str(ROOT / "profile_emitted_c_session.py"), "--output-dir", str(output),
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
+                 str(ROOT / "tools/profiling/profile_emitted_c_session.py"), "--output-dir", str(output),
                  "--lines", "40", "--modules", "2"],
                 cwd=ROOT, capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -38,8 +38,8 @@ class EmittedCSessionProfileTests(unittest.TestCase):
 
     def test_cli_rejects_workloads_above_hosted_bound(self):
         result = subprocess.run(
-            [sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"),
-             str(ROOT / "profile_emitted_c_session.py"), "--output-dir", "/tmp/unused-profile",
+            [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
+             str(ROOT / "tools/profiling/profile_emitted_c_session.py"), "--output-dir", "/tmp/unused-profile",
              "--lines", "10001"],
             cwd=ROOT, capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)

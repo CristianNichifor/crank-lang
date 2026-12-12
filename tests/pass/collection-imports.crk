@@ -1,4 +1,4 @@
-// Collection imports (docs/COLLECTIONS.md): a namespace per module, qualified
+// Collection imports (docs/reference/collections.md): a namespace per module, qualified
 // calls and types, an alias, the base: root and a legacy selective import.
 import "core:text"
 import "core:bytebuf" as bytes

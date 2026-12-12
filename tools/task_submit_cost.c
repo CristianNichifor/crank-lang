@@ -1,6 +1,6 @@
 /* Pool submission cost probe for task_forms.TASK_SUBMIT_COST: times
    uni_task_group on trivial tasks against running them inline.
-   clang -O2 -pthread -I . tools/task_submit_cost.c -o task_submit_cost && ./task_submit_cost */
+   clang -O2 -pthread -I runtime/c tools/task_submit_cost.c -o task_submit_cost && ./task_submit_cost */
 #define UNI_THREADS 4
 #include "c_runtime.h"
 #include <time.h>

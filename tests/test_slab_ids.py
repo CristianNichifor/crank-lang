@@ -6,9 +6,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from frontend import Fault, Ty, compile_source, niche_tag, NICHE_EMPTY
-from backend_layouts import BackendLayouts
-import wasm_allocator
+from crank_lang.frontend.frontend import Fault, Ty, compile_source, niche_tag, NICHE_EMPTY
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.backends.direct_wasm import wasm_allocator
 
 from test_arena_domains import Interpreter, build, build_direct, native_call
 
@@ -223,7 +223,7 @@ class SlabTests(unittest.TestCase):
         self.compare(source, 31 + 31 * 1000)
 
     def test_verifier_rejects_an_unproven_unchecked_index(self):
-        from ir_verify import verify_ir
+        from crank_lang.ir.ir_verify import verify_ir
         for proof, slab in (('trust-me', True), ('slab-brand', False)):
             ir = self.compile(TREE.replace('return check(mut nodes,root)+nodes.len*1000',
                                            'mut plain=try buffer_reserve(usize,1) try buffer_push(mut plain,nodes.len)\n'
@@ -370,7 +370,7 @@ class NicheTests(unittest.TestCase):
         # Every element occupies at least one byte, so a capacity, and with it
         # every id, stays below the allocation limit on each backend.
         self.assertLess(wasm_allocator.CAP, NICHE_EMPTY)
-        header = (Path(helpers.__file__).parent.parent / 'c_runtime.h').read_text()
+        header = (Path(helpers.__file__).parent.parent / 'runtime/c/c_runtime.h').read_text()
         self.assertIn('#define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)', header)
         self.assertEqual(NICHE_EMPTY, 2**32 - 1)
         self.compare(CAP, 1)

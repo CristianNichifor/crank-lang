@@ -7,7 +7,7 @@ sys.path.insert(0, str(ROOT))
 
 import tempfile
 
-from modules import compile_path
+from crank_lang.frontend.modules import compile_path
 
 
 def warnings_of(source):

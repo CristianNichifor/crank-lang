@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 import copy
 import re
-import affine
+from crank_lang.semantics import affine
 from array import array
 from copy import deepcopy, _keep_alive
-from compiler_data import Interner, NO_ID
+from crank_lang.frontend.compiler_data import Interner, NO_ID
 
 _NONE_TYPE = type(None)
 
@@ -500,7 +500,7 @@ def in_core_collection(token):
     if not path: return False
     from pathlib import Path
     try:
-        return Path(path).resolve().parent == Path(__file__).resolve().parent / "core"
+        return Path(path).resolve().parent == Path(__file__).resolve().parents[2] / "core"
     except OSError:
         return False
 
@@ -1247,7 +1247,7 @@ class Parser:
             _TASK_FORMS_PARSED[0] = True
             return TIME_CLOCK
         if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
-            # namespace.Type, bound by a collection import (docs/COLLECTIONS.md),
+            # namespace.Type, bound by a collection import (docs/reference/collections.md),
             # or T.Item, an associated type of a type parameter.
             self.take(); name = f"{name}.{self.ident().text}"
         if name == "Buffer":
@@ -1285,7 +1285,7 @@ class Parser:
             try:
                 nodes.append(self.decl())
                 if self.caught:
-                    from error_handlers import misplaced
+                    from crank_lang.frontend.error_handlers import misplaced
                     raise misplaced(self.caught[0])
                 nodes += self.variant_records
             except Fault as e:
@@ -1295,21 +1295,21 @@ class Parser:
                 if self.pos == start: self.take()
                 while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "pub", "type", "enum", "error", "context", "test", "module", "import", "keypolicy", "const", "trait", "impl"}: self.take()
         if getattr(self, "distinct_seen", False):
-            from distinct_types import check_operation_lists
+            from crank_lang.frontend.distinct_types import check_operation_lists
             check_operation_lists(nodes, self.diagnostics)
         exports = {}
         if any(n.kind in _MODULE_CONSTANT_KINDS for n in nodes):
             nodes = resolve_aliases_and_constants(nodes, self.diagnostics, exports)
-        from traits import expand
+        from crank_lang.frontend.traits import expand
         attrs = dict(exports)
         return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics, attrs), attrs=attrs)
     def decl(self):
         t = self.take()
         if t.text == "keypolicy":
-            from key_policies import parse_declaration
+            from crank_lang.frontend.key_policies import parse_declaration
             return parse_declaration(self, t)
         if t.text in {"trait", "impl"}:
-            import traits
+            from crank_lang.frontend import traits
             return traits.parse_trait(self, t) if t.text == "trait" else traits.parse_impl(self, t)
         if t.text in {"module", "import"}:
             parts = []
@@ -1317,7 +1317,7 @@ class Parser:
             return Node(t.text, t, "".join(parts))
         if t.text == "export" or (t.text == "pub" and t.kind == "id"):
             # pub is the visibility keyword; export is its synonym for now
-            # (docs/COLLECTIONS.md). pub(package) limits importers to the
+            # (docs/reference/collections.md). pub(package) limits importers to the
             # declaring file's directory; export(core) is that scope in core/.
             pub = t.text == "pub"
             scope = None
@@ -1384,7 +1384,7 @@ class Parser:
             value = self.expr(); self.accept(";")
             return Node("const", name, name.text, [value], {"type": ty})
         if t.text == "distinct" and t.kind == "id" and self.t.text == "type":
-            from distinct_types import parse_declaration
+            from crank_lang.frontend.distinct_types import parse_declaration
             return parse_declaration(self, t)
         if t.text in {"type", "context"}:
             name = self.ident().text
@@ -1413,7 +1413,7 @@ class Parser:
             if abi.kind != "string" or abi.text != '"C"':
                 raise Fault("E210", 'Only extern "C" is supported', abi)
             if self.t.text == "type":
-                from c_interop import parse_extern_type
+                from crank_lang.frontend.c_interop import parse_extern_type
                 return parse_extern_type(self, t)
             if self.accept("allocator"):
                 name = self.ident().text
@@ -1443,7 +1443,7 @@ class Parser:
                 while True:
                     # Name ":" Trait is a bound; anything else stays an affine constraint.
                     if self.t.kind == "id" and self.tokens[self.pos + 1].text == ":":
-                        from traits import parse_bound
+                        from crank_lang.frontend.traits import parse_bound
                         parse_bound(self, bounds)
                     else: constraints.append(self.expr(record=False))
                     if not self.accept(","): break
@@ -1488,7 +1488,7 @@ class Parser:
                     self.diagnostics.append(Fault("E717", f"{code.text!r} is not a trap code that every backend reports", code,
                                                   f"Use one of {', '.join(PORTABLE_TRAPS)}.").diagnostic)
             test = Node("test", t, label.text[1:-1], self.block(), attrs)
-            from error_handlers import uses_try
+            from crank_lang.frontend.error_handlers import uses_try
             if uses_try(test): attrs["body_end"] = self.tokens[self.pos - 1]  # as for a !void function
             return test
         raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
@@ -1501,7 +1501,7 @@ class Parser:
             try:
                 statement = self.stmt()
                 if len(self.caught) > outer_caught:
-                    from error_handlers import place_handlers
+                    from crank_lang.frontend.error_handlers import place_handlers
                     stmts.extend(place_handlers(statement, self.caught[outer_caught:]))
                     del self.caught[outer_caught:]
                 stmts.append(statement)
@@ -1968,7 +1968,7 @@ class Parser:
             if p < minimum: break
             self.take()
             if text == "catch" and (self.t.text == "|" or self.t.text in LEAVING):
-                from error_handlers import parse_handler
+                from crank_lang.frontend.error_handlers import parse_handler
                 n = parse_handler(self, t, n, record); continue
             n = Node("binary", t, text, [n, self.expr(p + 1, record)])
         return n
@@ -1997,7 +1997,7 @@ def entry_result(ty):
     return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
 
 class ViewTypes:
-    """Which types carry views (docs/STORED-VIEWS.md).
+    """Which types carry views (docs/reference/stored-views.md).
 
     The checker and GenericData share these answers. Inside a generic body
     Cursor(T) has no instance yet, so its template answers with the arguments
@@ -2027,7 +2027,7 @@ class Checker(ViewTypes):
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
                  _owned_generic_data=False):
         if _analysis_reuse is not None or _source_body_reuse is not None:
-            from incremental_functions import _Transaction
+            from crank_lang.incremental.incremental_functions import _Transaction
             if any(value is not None and type(value) is not _Transaction
                    for value in (_analysis_reuse, _source_body_reuse)):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
@@ -2092,7 +2092,7 @@ class Checker(ViewTypes):
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
     def in_fallible_test(self):
         """Whether the code being checked belongs to a test that uses try."""
-        from error_handlers import TEST_RESULT
+        from crank_lang.frontend.error_handlers import TEST_RESULT
         return self.ret is TEST_RESULT
     def error_enum(self, ty, node):
         """The declaration behind the E of a typed union E!T; None for !T."""
@@ -2150,7 +2150,7 @@ class Checker(ViewTypes):
         return n.value
     def view_result(self, ty):
         """E![]T or E!Record whose record has only read-only view fields: the
-        success value borrows like the bare view or record (docs/STORED-VIEWS.md)."""
+        success value borrows like the bare view or record (docs/reference/stored-views.md)."""
         return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and (self.readonly_view_record(ty.elem) or self.view_enum(ty.elem))
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
@@ -2353,7 +2353,7 @@ class Checker(ViewTypes):
                           "Function values pass numbers and bool; wrap other data in a direct call.")
             return
         if ty.name == "CFn":
-            from c_interop import valid_c_function_type, c_layout_records
+            from crank_lang.frontend.c_interop import valid_c_function_type, c_layout_records
             if not valid_c_function_type(ty, c_layout_records(self.records)):
                 self.fail("E215", f"CFn({', '.join(map(str, ty.args))}) is not a C function type", node,
                           "CFn(fn(A..) -> R) takes C scalars, pointers, CFn and extern C types.")
@@ -2577,7 +2577,7 @@ class Checker(ViewTypes):
         return re.sub(r"\bm\d+__", "", str(ty))
     def numeric_distinct(self, name):
         """A distinct type that erases to a number is zero-initialised like one (C6)."""
-        from distinct_types import base_type
+        from crank_lang.frontend.distinct_types import base_type
         while name in self.distinct: name = base_type(self.distinct[name]).name
         return name in NUMBERS
     def reject_distinct_operand(self, ty, node, operation):
@@ -2652,7 +2652,7 @@ class Checker(ViewTypes):
         return self.expr(node)
     def expect_type(self, want, got, node):
         if want.name in RAW_POINTER_TYPES or want.name == "CFn":
-            from c_interop import nullability_violation, pointer_converts
+            from crank_lang.frontend.c_interop import nullability_violation, pointer_converts
             if nullability_violation(want, got):
                 self.fail("E218", f"{got} may be null where {want} is required", node,
                           "Test it at this line: try c.non_null(p).")
@@ -2685,7 +2685,7 @@ class Checker(ViewTypes):
                 return
         if not self.compatible(want, got):
             if self.distinct:
-                from distinct_types import conversion_hint
+                from crank_lang.frontend.distinct_types import conversion_hint
                 distinct_hint = conversion_hint(self, want, got)
                 if distinct_hint is not None:
                     self.fail("E400", f"Expected {self.type_name(want)}, found {self.type_name(got)}", node, distinct_hint)
@@ -2705,20 +2705,20 @@ class Checker(ViewTypes):
         return found
     def check_program(self):
         if not getattr(self, "escaping_done", False) and not getattr(self, "escaping_probe", False):
-            import closures_escaping
+            from crank_lang.frontend import closures_escaping
             if closures_escaping.uses_escaping(self.program):
                 self.escaping_done = True
                 return closures_escaping.check_two_pass(self)
-        from generic_data import GenericData
+        from crank_lang.frontend.generic_data import GenericData
         try:
             if _TASK_FORMS_PARSED[0]:
-                from task_forms import rewrite
+                from crank_lang.frontend.task_forms import rewrite
                 rewrite(self.program)
             if _ERROR_INCLUDE_PARSED[0]:
-                from error_handlers import expand_includes
+                from crank_lang.frontend.error_handlers import expand_includes
                 expand_includes(self.program)
             if _ERROR_TEXT_PARSED[0]:
-                from error_handlers import add_text_functions
+                from crank_lang.frontend.error_handlers import add_text_functions
                 add_text_functions(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
@@ -2747,11 +2747,11 @@ class Checker(ViewTypes):
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
         if any(n.attrs.get("distinct") for n in self.records.values()):
-            import distinct_types
+            from crank_lang.frontend import distinct_types
             distinct_types.index(self)
-        from traits import index
+        from crank_lang.frontend.traits import index
         index(self)
-        from mut_returns import place_function
+        from crank_lang.frontend.mut_returns import place_function
         for fn in self.functions.values():
             tag = fn.attrs.get("trait_impl")
             dispatcher = self.trait_dispatch.get((tag[0], tag[1])) if tag else None
@@ -2781,7 +2781,7 @@ class Checker(ViewTypes):
         for ty, node in data_arguments:
             try: self.valid_type(ty, node, allow_slice=True)
             except Fault as error: self.diagnostics.append(error.diagnostic)
-        from c_interop import c_layout_records, validate_c_layout
+        from crank_lang.frontend.c_interop import c_layout_records, validate_c_layout
         c_records = c_layout_records(self.records)
         self.diagnostics.extend(self.atomic_cell_type_diagnostics())
         for n in self.records.values():
@@ -2797,7 +2797,7 @@ class Checker(ViewTypes):
                     if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
-                    # Stored views (docs/STORED-VIEWS.md): a record field or a payload may be a view.
+                    # Stored views (docs/reference/stored-views.md): a record field or a payload may be a view.
                     view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice"
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
@@ -2847,13 +2847,13 @@ class Checker(ViewTypes):
             if owned is not None:
                 self.diagnostics.append(Diagnostic("E713", f"An enum with a view payload cannot also own storage in {owned.value}", owned.token,
                                                    "Use one enum for views and another for owned values."))
-        from key_policies import validate_declarations
+        from crank_lang.frontend.key_policies import validate_declarations
         validate_declarations(self)
         check_exported_pointers(self)
         if self.trait_dispatch:
-            from traits import mark_instance_checked
+            from crank_lang.frontend.traits import mark_instance_checked
             mark_instance_checked(self)
-        import closures
+        from crank_lang.frontend import closures
         closures.collect_templates(self)
         # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
@@ -2866,7 +2866,7 @@ class Checker(ViewTypes):
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 if n.kind == "test":
-                    from error_handlers import TEST_RESULT, uses_try
+                    from crank_lang.frontend.error_handlers import TEST_RESULT, uses_try
                     if uses_try(n): self.ret = TEST_RESULT
                 if self.ret.name == "error" and self.ret.size:
                     try:
@@ -2876,14 +2876,14 @@ class Checker(ViewTypes):
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
                 if n.attrs.get("bounds") and self.trait_dispatch:
                     # T.Item of a bounded parameter is opaque here and fixed per instance.
-                    from traits import associated_types
+                    from crank_lang.frontend.traits import associated_types
                     self.generics |= set(associated_types(self, n))
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
                         if n.attrs.get("callback"):
-                            from c_interop import validate_callback
+                            from crank_lang.frontend.c_interop import validate_callback
                             validate_callback(n, c_records)
                         for typed in (*params, n):
                             hidden = self.exposes_private(typed.attrs["type" if typed is not n else "return"])
@@ -2974,14 +2974,14 @@ class Checker(ViewTypes):
         if _ERROR_TEXT_PARSED[0]:
             # A program with an error enum never skips a source body check, so
             # every call names its text function by now.
-            from error_handlers import drop_unused_text
+            from crank_lang.frontend.error_handlers import drop_unused_text
             drop_unused_text(self)
         # Its calls now name the concrete copies, so the unchecked template goes.
         for n in [n for n in self.program.children if n.attrs.get("instance_checked")]:
             self.program.children.remove(n)
             self.functions.pop(n.value, None)
         if self.distinct and not self.diagnostics and not getattr(self, "escaping_probe", False):
-            import distinct_types
+            from crank_lang.frontend import distinct_types
             distinct_types.erase(self)
         return self.diagnostics
     def check_literal_match(self, n):
@@ -3044,7 +3044,7 @@ class Checker(ViewTypes):
         """True for void, !void and E!void: a body with such a result may simply end."""
         return ty == VOID or ty.name == "error" and ty.elem == VOID
     def returns(self, body):
-        from error_handlers import diverges
+        from crank_lang.frontend.error_handlers import diverges
         return diverges(body)
     def block(self, body, iteration_root=None):
         """Check a block. In a lowered Iter loop the statements after the item
@@ -3072,7 +3072,7 @@ class Checker(ViewTypes):
                         self.failed_catches.add(n.attrs["catch_handler"])
                     # A statement a task form generated after a spawn fails only when that spawn did.
                     if not (n.attrs.get("task_follow_up") and self.diagnostics):
-                        import closures
+                        from crank_lang.frontend import closures
                         closures.report(self, e.diagnostic)
                 # A lowered for-in declares its cursor in this block, before the loop.
                 hoisted = n.attrs.pop("cursor_bind", None)
@@ -3211,7 +3211,7 @@ class Checker(ViewTypes):
         declared = self.scopes[-1][n.value] = Binding(ty, True, True, True)
         if self.index_sink is not None: self.index_declaration(n.value, declared, n)
     def check_destructure(self, n):
-        from ownership import owns
+        from crank_lang.semantics.ownership import owns
         ty = n.attrs["type"]
         n.value = ty.name  # the resolved record, however the pattern spelled it
         self.valid_type(ty, n)
@@ -3285,11 +3285,11 @@ class Checker(ViewTypes):
                 returned = None
                 call = init.children[0] if init.kind == "prefix" else None
                 if call is not None and call.kind == "call" and call.children[0].kind == "member" and self.trait_dispatch:
-                    from traits import resolve_call
+                    from crank_lang.frontend.traits import resolve_call
                     resolve_call(self, call)
                 if (call is not None and call.kind == "call" and call.children[0].kind == "name"
                         and call.children[0].value in self.place_functions):
-                    from mut_returns import expand
+                    from crank_lang.frontend.mut_returns import expand
                     returned = expand(self, n, init)
                 self.check_alias_bind(n, init)
                 if returned is not None: self.expect_type(returned, n.attrs["resolved"], init)
@@ -3318,7 +3318,7 @@ class Checker(ViewTypes):
             ty = self.expr(left, projection_base=True)
             # A plain field reached through an owning element is written in place:
             # no owner is created, dropped or duplicated by the store.
-            from ownership import owns
+            from crank_lang.semantics.ownership import owns
             # A field of an owning element is written in place; an owning field
             # is replaced with its old owner destroyed first (see below).
             field = left.kind == "member" and (self.plain_value(ty) or owns(ty, self.records))
@@ -3424,7 +3424,7 @@ class Checker(ViewTypes):
                 self.block(n.attrs["body"], n.attrs.get("iteration_root"))
                 self.block(n.attrs["else"])
                 if n.attrs.get("catch_handler"):
-                    from error_handlers import diverges, drop_unread
+                    from crank_lang.frontend.error_handlers import diverges, drop_unread
                     drop_unread(n.attrs["body"])
                     handled = n.attrs.get("may_end") and self.lookup(n.attrs["catch_handler"], n).ty.elem == VOID
                     if not handled and not diverges(n.attrs["body"]):
@@ -3433,13 +3433,13 @@ class Checker(ViewTypes):
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             if len(n.children) == 2:
-                from range_loops import lower_range
+                from crank_lang.frontend.range_loops import lower_range
                 return lower_range(self, n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
             if self.distinct: self.reject_distinct_operand(ty, n, "for iteration")
             if ty.name not in {"array", "slice", "buffer"}:
-                from traits import lower_for
+                from crank_lang.frontend.traits import lower_for
                 return lower_for(self, n, ty)
             n.attrs.pop("trait_scope", None)
             borrowed = self.owning_element(ty.elem)
@@ -3520,7 +3520,7 @@ class Checker(ViewTypes):
         return self.buffer_element_kind(ty) == 'owning' or self.owns_value(ty)
 
     def owns_value(self, ty):
-        from ownership import owns
+        from crank_lang.semantics.ownership import owns
         if ty.name in {'slice', 'ref'}: return False
         return owns(ty, self.records) or self.contains_owning_buffer(ty)
     def plain_value(self, ty):
@@ -3558,7 +3558,7 @@ class Checker(ViewTypes):
     def check_repeated(self, n):
         """Every element of { repeat value } is a copy, so a call in value may only build data."""
         if n.kind == "call":
-            from distinct_types import operation
+            from crank_lang.frontend.distinct_types import operation
             if not ("enum_constructor" in n.attrs or n.children[0].value in NUMERIC_INTRINSICS or self.distinct and operation(self, n)):
                 self.fail("E103", "repeat takes a value that can be copied without running code again", n,
                           "Bind it first: let value = ..., then { repeat value }.")
@@ -3575,7 +3575,7 @@ class Checker(ViewTypes):
         if k == "static_table":
             return n.attrs["static_table"].ty
         if k == "enum_is" or k == "enum_take":
-            from error_handlers import check_access
+            from crank_lang.frontend.error_handlers import check_access
             return check_access(self, n)
         if k == "literal":
             if "constant_type" in n.attrs:
@@ -3786,10 +3786,10 @@ class Checker(ViewTypes):
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
                 if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
                 if self.in_fallible_test():
-                    from error_handlers import report_try
+                    from crank_lang.frontend.error_handlers import report_try
                     report_try(self, n, ty)
                 elif ty.size != self.ret.size:
-                    from error_handlers import convert_try
+                    from crank_lang.frontend.error_handlers import convert_try
                     convert_try(self, n, ty)
                 return ty.elem
             ty = self.read_through(source, ty)
@@ -4032,7 +4032,7 @@ class Checker(ViewTypes):
         n.attrs = {"type": Ty("MutPtr", args=(ty,)), "raw_address": True, "device_address": True}
         return self.expr(n)
     def check_ptr_volatile(self, n, operation, args):
-        """Lower ptr.read_volatile/ptr.write_volatile (KERNEL-SUITABILITY.md 3.16).
+        """Lower ptr.read_volatile/ptr.write_volatile (docs/status/kernel-suitability.md 3.16).
 
         The tree is the allocation model's access trap, with a divisor that
         is zero for every address: no hosted pointer has an allocation, so
@@ -4169,7 +4169,7 @@ class Checker(ViewTypes):
         return Ty("error", Ty("buffer", Ty("u8")))
     def call(self, n):
         if self.distinct:
-            from distinct_types import operation, check_operation
+            from crank_lang.frontend.distinct_types import operation, check_operation
             found = operation(self, n)
             if found is not None: return check_operation(self, n, *found)
         callee = n.children[0]
@@ -4216,13 +4216,13 @@ class Checker(ViewTypes):
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
         if callee.kind == "name" and callee.value == "closure_in" and not any(callee.value in scope for scope in self.scopes):
-            import closures_escaping
+            from crank_lang.frontend import closures_escaping
             if not getattr(self, "escaping_probe", False):
                 self.fail("E231", "closure_in is only available while checking escaping closures", n)
             return closures_escaping.check_creation(self, n)
         if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
                 and not any(callee.value in scope for scope in self.scopes)):
-            import closures
+            from crank_lang.frontend import closures
             checked = closures.specialise_call(self, n)
             if checked is not None: return checked
             callee = n.children[0]
@@ -4230,14 +4230,14 @@ class Checker(ViewTypes):
             binding = self.lookup(callee.value, callee)
             owned = binding.ty.elem if binding.ty.name == "ref" and binding.ty.elem is not None else binding.ty
             if owned.name == "fn" and owned.size == "own":
-                import closures_escaping
+                from crank_lang.frontend import closures_escaping
                 callee.attrs["resolved"] = owned
                 return closures_escaping.check_own_call(self, n, owned)
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)
         if self.trait_dispatch and callee.kind == "member":
-            from traits import resolve_call
+            from crank_lang.frontend.traits import resolve_call
             resolve_call(self, n)
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
@@ -4249,13 +4249,13 @@ class Checker(ViewTypes):
             self.fail("E395", f"{name} returns a mutable alias; bind it with let x = mut {name}(...)", n)
         n.attrs["callee"] = name
         if name == "error_message" or name == "error_name":
-            from error_handlers import check_text_call
+            from crank_lang.frontend.error_handlers import check_text_call
             return check_text_call(self, n, name, args)
-        from key_policies import INTRINSICS, check_call
+        from crank_lang.frontend.key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
         if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)
         if name.startswith("@c."):
-            from c_interop import check_c_operation
+            from crank_lang.frontend.c_interop import check_c_operation
             return check_c_operation(self, n, name[len("@c."):], args)
         if name in ALLOCATOR_INTRINSICS:
             if name == "native_allocator":
@@ -4310,7 +4310,7 @@ class Checker(ViewTypes):
                 return Ty("error", Ty("Arena"))
             if name == "arena_from_address":
                 # The kernel's allocator hook: memory the embedder already owns
-                # (KERNEL-SUITABILITY.md 3.1, 3.2). Only a native freestanding
+                # (docs/status/kernel-suitability.md 3.1, 3.2). Only a native freestanding
                 # build can reach it; hosted builds report allocation failure.
                 if not self.unsafe_depth:
                     self.fail("E375", "arena_from_address requires lexical unsafe", n)
@@ -4603,7 +4603,7 @@ class Checker(ViewTypes):
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
             if name in {"print", "assert_eq"}:
                 if self.distinct:
-                    from distinct_types import mentions
+                    from crank_lang.frontend.distinct_types import mentions
                     for arg, ty in zip(args, types):
                         if mentions(self, ty):
                             self.fail("E405", f"Cannot {name} a value of distinct type {self.type_name(ty)}", arg,
@@ -4650,7 +4650,7 @@ class Checker(ViewTypes):
         if self.index_sink is not None:
             self.index_sink.reference(n.children[0].token, name, fn, None)
         if fn.attrs.get("instance_checked"):
-            from traits import instance_call
+            from crank_lang.frontend.traits import instance_call
             name, fn, args = instance_call(self, n, fn, args)
         if fn.attrs.get("foreign") and not self.unsafe_depth:
             self.fail("E211", f"Foreign call {name} requires a lexical unsafe block", n)
@@ -4698,7 +4698,7 @@ class Checker(ViewTypes):
                     for associated in fn.attrs.get("trait_types", ()):
                         mapping[associated] = Ty(f"{argument_type.name}.{associated}")
                 if fn.attrs.get("bounds"):
-                    from traits import bind_associated, check_bound
+                    from crank_lang.frontend.traits import bind_associated, check_bound
                     check_bound(self, fn, p, argument_type, arg)
                     bind_associated(self, fn, p.value, argument_type, mapping, arg)
                 continue
@@ -4887,7 +4887,7 @@ class Checker(ViewTypes):
             for associated in fn.attrs.get("trait_types", ()):
                 mapping[associated] = Ty(f"{value.name}.{associated}")
         if fn.attrs.get("bounds"):
-            from traits import bind_associated, check_bound
+            from crank_lang.frontend.traits import bind_associated, check_bound
             check_bound(self, fn, p, value, arg)
             bind_associated(self, fn, parameter, value, mapping, arg)
     def comptime_argument_node(self, value, token):
@@ -5040,7 +5040,7 @@ class Checker(ViewTypes):
         return result
 
 def compile_source(source):
-    from compiler_profile import phase
+    from crank_lang.tooling.compiler_profile import phase
     with phase("parse"):
         parser = Parser(source)
         try: program = parser.program()
@@ -5052,10 +5052,10 @@ def compile_source(source):
             and not any(node.kind == "import" for node in program.children):
         # The prelude (Host, stdio) lives in core.host, so such sources go
         # through the module loader with the source as an in-memory entry.
-        from modules import ModuleLoader
+        from crank_lang.frontend.modules import ModuleLoader
         loader = ModuleLoader()
         from pathlib import Path
-        entry = Path(__file__).resolve().parent / "<source>.crk"
+        entry = Path(__file__).resolve().parents[2] / "<source>.crk"
         loader.inline_sources[entry] = source
         try:
             with phase("checking"):
@@ -5082,7 +5082,7 @@ _C_KEYWORDS = frozenset("auto break case char const continue default do double e
 
 def validate_foreign_declaration(fn, c_records=None):
     """The C ABI is closed: scalars, []u8, and with base:c pointers, CFn and extern "C" types."""
-    from c_interop import foreign_call_type, foreign_slice
+    from crank_lang.frontend.c_interop import foreign_call_type, foreign_slice
     c_records = c_records or {}
     def reject(message, node=fn): raise Fault("E210", message, node.token)
     symbol = fn.attrs.get("c_symbol", "")
@@ -5171,12 +5171,12 @@ def reject_foreign_features(program, target, evidence=None):
     evidence is an optional explicit LoweredNativeEvidence from the producer
     of program. It replaces only the body walk, and only for that program.
     """
-    from compiler_profile import phase
+    from crank_lang.tooling.compiler_profile import phase
     with phase("native evidence"):
         if evidence is None:
             token = native_only_feature_token(program)
         else:
-            from ir import LoweredNativeEvidence
+            from crank_lang.ir.ir import LoweredNativeEvidence
             if type(evidence) is not LoweredNativeEvidence:
                 raise TypeError("evidence must come from lower_with_native_evidence")
             token = (_declared_native_only_token(program) if evidence.certifies(program)

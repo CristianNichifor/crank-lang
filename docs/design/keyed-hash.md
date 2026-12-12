@@ -8,11 +8,11 @@ the collision attack in the next section still applies to the fixed seed.
 ## Problem
 
 `core.map`, `core.set` and the config tables bucket keys with
-`hash_bytes_unstable` ([core/text.crk](../core/text.crk)): a public function
+`hash_bytes_unstable` ([core/text.crk](../../core/text.crk)): a public function
 with public constants (originally the fold `h = (h * 31 + byte) % 1000000007`).
 The function and its constants are public, so anyone who controls keys can
 choose a set that lands in one bucket for every table size
-([examples/map-words.crk](../examples/map-words.crk) does it for sizes up to
+([examples/map-words.crk](../../examples/map-words.crk) does it for sizes up to
 64). Each operation then scans one O(n) chain and n inserts cost O(n^2).
 For a config file or any parsed input this is a denial-of-service path.
 Growth does not help: doubling keeps colliding keys together.
@@ -46,7 +46,7 @@ Replace the fold with a keyed hash and give every table its own key.
   output. Bucket order is already unspecified and not observable through
   the public API, so differential tests are unaffected as long as no
   program prints iteration order. Audit iteration APIs before landing.
-- Reproducible runs (tests, benchmarks, `bench_changed.py` instruction
+- Reproducible runs (tests, benchmarks, `tools/bench/bench_changed.py` instruction
   counts) need a fixed key: `UNI_HASH_SEED=<hex>` on the host side, which
   also lets a fuzzer replay a failure. Without it the key is random.
 - Freestanding profiles have no entropy import. They take the key from the
@@ -56,7 +56,7 @@ Replace the fold with a keyed hash and give every table its own key.
 ## Cost
 
 SipHash-1-3 costs a few cycles per byte plus a fixed finalization, more than
-the current fold for short keys. Measure with `bench_changed.py` on the
+the current fold for short keys. Measure with `tools/bench/bench_changed.py` on the
 config-arena and map suites before landing; if short keys regress
 measurably, keep the keyed finalizer over a faster unkeyed fold (option 4
 applied to all keys) and accept weaker guarantees, documented as such.

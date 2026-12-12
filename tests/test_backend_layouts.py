@@ -6,9 +6,9 @@ import subprocess
 from types import SimpleNamespace
 import unittest
 
-from backend_layouts import (Array, BackendLayouts, Field, Pointer, Reference,
+from crank_lang.backends.shared.backend_layouts import (Array, BackendLayouts, Field, Pointer, Reference,
                              SCALARS, Struct, Union, NATIVE64, calculate_layout)
-from frontend import Ty, VOID
+from crank_lang.frontend.frontend import Ty, VOID
 
 
 def record(kind, *fields):
@@ -179,8 +179,8 @@ class BackendLayoutTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
     def test_actual_emitter_layouts_with_clang(self):
-        from backend import CBackend
-        from ir import ProgramIR
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.ir.ir import ProgramIR
         backend = CBackend(ProgramIR(records=fixtures()))
         types = [Ty(n) for n in SCALARS if n != 'void'] + [Ty('str')]
         types += [Ty(n) for n in fixtures()]
@@ -190,7 +190,7 @@ class BackendLayoutTests(unittest.TestCase):
             ('error', VOID, None), ('error', Ty('Choice'), None))]
         names = {ty: backend.ctype(ty) for ty in types}
         # Use the runtime's actual typedefs, without its platform functions.
-        runtime = Path(__file__).resolve().parents[1].joinpath('c_runtime.h').read_text()
+        runtime = Path(__file__).resolve().parents[1].joinpath('runtime/c/c_runtime.h').read_text()
         prelude = runtime.split('#ifdef __wasm__', 1)[0]
         prelude += '\n' + '\n'.join(decl for _, decl in backend.types.values())
 

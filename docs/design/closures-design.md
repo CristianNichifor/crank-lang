@@ -1,10 +1,10 @@
 # Closures design
 
-Status: slice 1 and the `mut` captures of slice 2 implemented (closures.py,
+Status: slice 1 and the `mut` captures of slice 2 implemented (crank_lang/frontend/closures.py,
 SPEC.md "Closures"); thin values to `ref fn` are specialised like literals
 rather than passed through the two-word ABI. Slice 3 (escaping `own fn`) is
 implemented with an arena-resident environment and literal-flow
-devirtualisation (closures_escaping.py, section 3.4.1); its erased code word
+devirtualisation (crank_lang/frontend/closures_escaping.py, section 3.4.1); its erased code word
 (function table, C function pointer) and slice 4 are design. Builds on the non-capturing function values in
 SPEC.md "Function values (slice 1)" and on TRAITS-DESIGN.md section 3
 (`docs/design-traits`), whose capture lists and codes E229-E231 it keeps.
@@ -14,7 +14,7 @@ Section 8 is the slice plan.
 
 - No implicit allocation: creating, passing or calling a closure costs no
   allocation; escaping storage names its allocator (owner decision,
-  ALLOCATOR-AUTHORITY.md).
+  docs/reference/allocator-authority.md).
 - One failure rule: every fallible operation is `try` at the line where it
   can fail, including the allocation of an escaping environment.
 - Calls are qualified; a closure is called with ordinary call syntax `f(x)`
@@ -113,7 +113,7 @@ analysis; they match the explicit-allocator rule.
 ### 3.4.1 Implemented lowering of `own fn`
 
 The value is the {code, env} pair of 3.3 with the environment in the arena.
-Lowering is still done on the checked source tree (`closures_escaping.py`),
+Lowering is still done on the checked source tree (`crank_lang/frontend/closures_escaping.py`),
 so all four backends see ordinary records, enums, arena buffers, `match` and
 direct calls and none has closure-specific code:
 
@@ -144,7 +144,7 @@ direct calls and none has closure-specific code:
   out of line; so one literal is a tag compare plus an inlinable direct call,
   a few are a compare chain. Other sites use the full dispatcher.
 - A read-only `match borrow` of an arena-rooted enum is normalised to its
-  owner in `arena_provenance.py`, like a read-only iteration binding; that is
+  owner in `crank_lang/semantics/arena_provenance.py`, like a read-only iteration binding; that is
   what lets a dispatcher take an arena-backed value by `ref`.
 - Diagnostics: every stray closure literal (not an argument to a `ref fn`
   parameter and not the last argument of `closure_in`) is E233; E231 is only
@@ -173,7 +173,7 @@ is lowered to the record
 - The environment buffer is dropped when `closure_make_n` returns; its bytes
   stay in the arena until `arena_reset`, which E230 orders after every call.
   Nothing needs dropping because no capture owns anything.
-- `arena_provenance.py` gives an `EnvPtr` the same storage leaf as a buffer, so
+- `crank_lang/semantics/arena_provenance.py` gives an `EnvPtr` the same storage leaf as a buffer, so
   it follows the arena through calls and containers and keeps the arena alive to
   the last use; as the pointer owns nothing, liveness decides at a reset.
 
@@ -235,7 +235,7 @@ belong to the D1 range E220-E239, where E229-E231 already name them.
 ## 6. Interactions
 
 - Effects: a closure body's effects and allocator summary join those of the
-  function that calls it (function_effects.py treats the specialised call as
+  function that calls it (crank_lang/semantics/function_effects.py treats the specialised call as
   a direct call).
 - Incremental reuse: each closure literal's identity is its enclosing
   function plus its index; it is part of the enclosing function's semantic
@@ -253,11 +253,11 @@ belong to the D1 range E220-E239, where E229-E231 already name them.
 
 `benchmarks/closures/main.crk`: `each(items, fn [copy k, ref acc_limit] ...)`
 summing a large slice, against the same loop written by hand in one program,
-both printed. Gate: `python3 bench_changed.py --base origin/dev --candidate
+both printed. Gate: `python3 tools/bench/bench_changed.py --base origin/dev --candidate
 HEAD --samples 1 --exclude-suites config-arena --max-count-increase 1`;
 acceptance is executed instructions of the closure loop within 1% of the
 hand-inlined loop on native, Clang Wasm and Direct Wasm (instruction counts,
-`wasm_instruction_profile.py` for Direct Wasm).
+`tools/profiling/wasm_instruction_profile.py` for Direct Wasm).
 
 ### 7.1 Two-word lowering: benchmark comparison plan
 
@@ -288,8 +288,8 @@ Metrics, per backend (native, Clang Wasm, Direct Wasm; interpreter for
 parity only):
 
 1. Executed instructions of the call loop (native: `perf stat -e
-   instructions:u` through `native_instruction_profile.py`; Direct Wasm:
-   `wasm_instruction_profile.py`). Acceptance: C within 1% of A on the
+   instructions:u` through `crank_lang/tooling/native_instruction_profile.py`; Direct Wasm:
+   `tools/profiling/wasm_instruction_profile.py`). Acceptance: C within 1% of A on the
    one-literal program; C no worse than A by more than 5% on the 8-literal
    program. D: within 1% of C on the one-literal program; on the 8-literal
    program report D against C (indirect call against tag `match`).
@@ -303,10 +303,10 @@ parity only):
    `_only_` dispatchers must not grow it by more than 2% on the suite.
 
 Command (to run after 23:00 Copenhagen):
-`python3 bench_changed.py --base 9ee240a --candidate HEAD --samples 1
+`python3 tools/bench/bench_changed.py --base 9ee240a --candidate HEAD --samples 1
 --exclude-suites config-arena --max-count-increase 1`, once with
 `DIRECT_LITERALS` patched to 0 for B; for D against C,
-`python3 bench_changed.py --base 8adf685 --candidate HEAD --samples 1
+`python3 tools/bench/bench_changed.py --base 8adf685 --candidate HEAD --samples 1
 --exclude-suites config-arena --max-count-increase 1` on `feat/closures-env-ptr`.
 Record each number with its command and artifact path. Under D all three
 programs take the two-word form (`moves.crk`'s 256-byte array capture

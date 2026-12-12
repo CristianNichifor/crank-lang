@@ -175,7 +175,7 @@ def sections(output):
 @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
 class DropMatrixTests(unittest.TestCase):
     def test_each_container_and_event_drops_each_value_once(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         for container in CONTAINERS:
             with self.subTest(container=container), tempfile.TemporaryDirectory() as folder:
                 results = fuzz.execute(program(container), folder)

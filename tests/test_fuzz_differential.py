@@ -2,7 +2,7 @@
 
 Each seed's program must print the same bytes and reach the same outcome
 (success or trap) on the interpreter, native C, Clang Wasm and Direct Wasm.
-The longer run is `python3 fuzz_differential.py --seeds 0:500 --jobs 4`.
+The longer run is `python3 tools/checks/fuzz_differential.py --seeds 0:500 --jobs 4`.
 """
 from pathlib import Path
 import shutil
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import fuzz_differential as fuzz  # noqa: E402
+from tools.checks import fuzz_differential as fuzz  # noqa: E402
 
 SEEDS = range(8)
 
@@ -22,7 +22,7 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(fuzz.generate(seed), fuzz.generate(seed))
 
     def test_generated_programs_check(self):
-        from conformance import checked
+        from tools.checks.conformance import checked
         with tempfile.TemporaryDirectory() as temp:
             for seed in range(60):
                 path = Path(temp) / f'{seed}.crk'
@@ -30,7 +30,7 @@ class GeneratorTests(unittest.TestCase):
                 checked(path)
 
     def test_elision_programs_check(self):
-        from conformance import checked
+        from tools.checks.conformance import checked
         with tempfile.TemporaryDirectory() as temp:
             for seed in range(40):
                 self.assertEqual(fuzz.generate_elision(seed), fuzz.generate_elision(seed))

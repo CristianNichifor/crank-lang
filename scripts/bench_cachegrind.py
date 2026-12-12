@@ -16,11 +16,12 @@ cachegrind writes report/cachegrind.{json,md} plus cg_annotate per-function
 totals (and a base/candidate diff) for every run. timing alternates base and
 candidate binaries (ABBA) and reports the median of per-pair ratios with a
 bootstrap 95% interval; on a shared runner that is direction only. See
-docs/BENCH-MEASUREMENT.md.
+docs/guides/bench-measurement.md.
 """
 
 import argparse
 from fractions import Fraction
+import importlib
 import json
 import math
 import os
@@ -52,7 +53,11 @@ MAX_REPEATS = 64
 def build(args):
     tree = args.tree.resolve()
     sys.path.insert(0, str(tree))
-    import benchmark_programs as bp  # the tree's own harness, compiler and ports
+    # The tree's own harness, compiler and ports; before the packages it lay in the root.
+    if (tree / 'tools' / 'bench').is_dir():
+        from tools.bench import benchmark_programs as bp
+    else:
+        bp = importlib.import_module('benchmark_programs')
     tools = {'clang': shutil.which('clang'), 'rustc': None, 'go': None, 'zig': None, 'node': None}
     if not tools['clang']:
         raise SystemExit('clang is required')

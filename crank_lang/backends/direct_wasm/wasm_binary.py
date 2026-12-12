@@ -355,7 +355,7 @@ class Module:
 
         Calls and exports are renumbered. Raises if a kept function or an
         export still refers to a dropped one."""
-        from wasm_code import CALL, decode
+        from crank_lang.backends.direct_wasm.wasm_code import CALL, decode
         dead = set(dead)
         for index in dead:
             self._index(index)
@@ -440,7 +440,7 @@ class Module:
         declarations included; a hint is (offset, size 1, value 0)."""
         if not self.failure_status_functions:
             return []
-        from wasm_code import CALL, IF, decode
+        from crank_lang.backends.direct_wasm.wasm_code import CALL, IF, decode
         result = []
         for index in range(first_defined, len(self._functions)):
             body = self._bodies[index]

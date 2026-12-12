@@ -37,7 +37,7 @@ over Clang's inline budget.
 
 Measured against both header-inline alternatives (user-space instructions,
 `crank build FILE --target native --release --native-artifact exe`, then
-`python3 native_instruction_profile.py --json PROGRAM`):
+`python3 crank_lang/tooling/native_instruction_profile.py --json PROGRAM`):
 
 | program                       | per-module | leaves <= 200 lines | closures <= 256 lines | one unit |
 |-------------------------------|-----------:|--------------------:|----------------------:|---------:|
@@ -118,7 +118,7 @@ Smoke check, not a benchmark (`examples/map-words.crk`,
 `crank build ... --target native --release --native-lto thin --native-artifact exe -o DIR`
 run twice): the first build left 6 `llvmcache-*` entries, the second build
 added none and took 0.40 s wall against 2.04 s for the first (`time`, one run
-each, warm disk). `python3 native_instruction_profile.py --json DIR/program`
+each, warm disk). `python3 crank_lang/tooling/native_instruction_profile.py --json DIR/program`
 reported 320,260 instructions for the ThinLTO program and 321,588 for the
 one-unit program; this example is dominated by start-up and says nothing about
 hot-loop inlining. The code point and fmt-ints programs in the table above are
@@ -183,7 +183,7 @@ it; the one-unit source keeps `static inline` and is unchanged.
 
 word-count, 400,000 words of 1,500 distinct (`examples/word-count.crk`, input
 of 100 lines of 4,000 generated words), user-space instructions from
-`python3 native_instruction_profile.py --json --input FILE PROGRAM`, one run
+`python3 crank_lang/tooling/native_instruction_profile.py --json --input FILE PROGRAM`, one run
 each:
 
 | build                                         | instructions |
@@ -246,7 +246,7 @@ leaving one unit for toolchains without it.
 `--release` now selects ThinLTO when `ld.lld` is present (see the LTO note
 above). User-space instructions, `crank build FILE --target native --release
 --native-artifact exe --native-lto none|auto`, then
-`python3 native_instruction_profile.py --json [--input FILE] PROGRAM`, one
+`python3 crank_lang/tooling/native_instruction_profile.py --json [--input FILE] PROGRAM`, one
 run each (word-count repeated twice: within 2,000 instructions):
 
 | program | one unit | ThinLTO before | ThinLTO after reachable single calls |
@@ -269,7 +269,7 @@ under the new count, cost word-count 1.6M instructions.
 Caveats: fmt-ints and core.format_digits are not on this branch; they were
 measured on a scratch merge of perf/fmt-digits whose header-inline rule was
 dropped. The code point for-in program needs the iteration branches and was
-not measured (untested). The benchmark gate ran on this default (bench_changed.py
+not measured (untested). The benchmark gate ran on this default (tools/bench/bench_changed.py
 --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1
 --exclude-suites config-arena, exit 0 on 2a0b674).
 

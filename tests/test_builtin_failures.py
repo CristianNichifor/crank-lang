@@ -17,12 +17,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import direct_wasm_io
-import os_host
-from backend import CBackend
-from direct_wasm_memory import MemoryEmitter
-from error_handlers import BUILTIN_FAILURES
-from runtime import Interpreter
+from crank_lang.backends.direct_wasm import direct_wasm_io
+from crank_lang.backends.c import os_host
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
+from crank_lang.frontend.error_handlers import BUILTIN_FAILURES
+from crank_lang.interpreter.runtime import Interpreter
 
 # The method of each backend that turns a call into its result, by the name.
 DISPATCH = {"interpreter": (Interpreter, "call"), "c": (CBackend, "call"), "direct": (MemoryEmitter, "invoke_call")}

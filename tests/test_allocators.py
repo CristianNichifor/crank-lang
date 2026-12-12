@@ -2,10 +2,10 @@
 from pathlib import Path
 import tempfile
 import unittest
-from backend import build
-from direct_wasm import build as build_direct
-from frontend import Fault
-from resource_profile import prepare_freestanding, verify_freestanding_wasm
+from crank_lang.backends.c.backend import build
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault
+from crank_lang.backends.shared.resource_profile import prepare_freestanding, verify_freestanding_wasm
 import test_arena_domains as helpers
 from test_fixed_region import backing,canaries,probe
 

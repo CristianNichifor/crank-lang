@@ -14,9 +14,9 @@ Reference: https://webassembly.github.io/spec/core/exec/numerics.html
 from dataclasses import dataclass
 from functools import lru_cache
 
-from backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
-from wasm_binary import OP, const, local_get, local_set, local_tee, uleb
-from wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, UNREACHABLE, decode
+from crank_lang.backends.shared.backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
+from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee, uleb
+from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, UNREACHABLE, decode
 
 
 @dataclass(frozen=True)

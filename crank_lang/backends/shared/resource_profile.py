@@ -3,7 +3,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 
-from frontend import (
+from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS,
     BYTEBUF_INTRINSICS, Fault, Ty, expression_children, NUMERIC_INTRINSICS,
 )
@@ -131,7 +131,7 @@ def _call_chain(parents, name, callee=None):
 
 
 # base: files that must reach no OS, libc or system-heap intrinsic, by
-# collection name and path from the repository root (docs/COLLECTIONS.md).
+# collection name and path from the repository root (docs/reference/collections.md).
 # base:pool and base:fixed_buffers still allocate from the system heap; each
 # joins this table once it takes its storage from an allocator parameter.
 CHECKED_BASE_MODULES = {"base:views": "core/views.crk", "base:atomic": "base/atomic.crk",
@@ -154,7 +154,7 @@ def check_base_modules(ir, base_modules=None):
     function pays one pass over its function table. E740 is the first code of
     the base-profile block E740-E749."""
     from pathlib import Path
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parents[3]
     table = CHECKED_BASE_MODULES if base_modules is None else base_modules
     names = {str((root / path).resolve()): name for name, path in table.items()}
 
@@ -217,7 +217,7 @@ def has_wasm_evidence(output):
 
 def prepare_freestanding(ir):
     """Return a filtered IR and reachability evidence without changing the input."""
-    from frontend import reject_foreign_features
+    from crank_lang.frontend.frontend import reject_foreign_features
     reject_foreign_features(ir, "freestanding")
     region = _prepare_fixed_regions(ir)
     if region is not None: return region
@@ -307,7 +307,7 @@ def prepare_freestanding(ir):
 
 def _prepare_fixed_regions(ir):
     """Closed-world region-allocation proof, distinct from hosted allocation."""
-    from frontend import NUMBERS
+    from crank_lang.frontend.frontend import NUMBERS
     roots = dict.fromkeys([*(["main"] if "main" in ir.functions else []),
                            *(fn.value for fn in ir.tests), *ir.exports.values()])
     pending, reachable, nodes_by_function = list(roots), set(roots), {}

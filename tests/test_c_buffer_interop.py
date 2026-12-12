@@ -5,10 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend import CBackend, build
-from frontend import Fault
-from ir import lower
-from modules import compile_path
+from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,7 +123,7 @@ class CBufferInteropTests(unittest.TestCase):
         self.reject('extern "C" fn bad(bytes:ref []u8)->void; fn main() {}')
 
     def test_byte_slice_declarations_remain_native_only(self):
-        from frontend import reject_foreign_features
+        from crank_lang.frontend.frontend import reject_foreign_features
         ir = self.compile('extern "C" fn inspect(bytes:[]u8)->void; fn main() {}')
         with self.assertRaisesRegex(Fault, 'native target'):
             reject_foreign_features(ir, 'wasm')
@@ -140,11 +140,11 @@ class CBufferInteropTests(unittest.TestCase):
         self.assertEqual(diagnostics[0].code, 'E210')
 
     def test_forged_foreign_declaration_still_fails_ir_verification(self):
-        from frontend import Ty
+        from crank_lang.frontend.frontend import Ty
         ir = self.compile('extern "C" fn inspect(bytes:[]u8)->void; fn main() {}')
         function = next(iter(ir.foreign_functions.values()))
         function.attrs['params'][0].attrs['type'] = Ty('slice', Ty('u16'))
-        from ir_verify import IRInvariantError, verify_ir
+        from crank_lang.ir.ir_verify import IRInvariantError, verify_ir
         with self.assertRaises(IRInvariantError):
             verify_ir(ir)
 

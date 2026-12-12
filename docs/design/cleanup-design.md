@@ -34,7 +34,7 @@ Everything below follows from that sentence:
    (ROADMAP.md:8-29 tracks the C baseline this must not regress).
 2. **Safety.** No leak on any language-level exit, no double free, no use of
    a destroyed owner; the four engines agree on output and live-allocation
-   counts (docs/OPERATIONAL-CONTRACT.md:93).
+   counts (docs/reference/operational-contract.md:93).
 3. **Zero cost when unused.** A program with no `Drop` impl and no
    `MustConsume` type compiles to the same bytes as today (obligation Z1).
 4. **Explicit allocators and capabilities.** Destruction receives no hidden
@@ -58,12 +58,12 @@ arena region.
 
 - Owners are destroyed after their last statically established use, at a full
   statement boundary inside the declaring block (SPEC.md:387-388). The pass
-  inserts `drop` nodes (liveness.py:232); a live view or a pending defer
-  extends the root's lifetime (SPEC.md:388-389, liveness.py:132-140).
+  inserts `drop` nodes (crank_lang/semantics/liveness.py:232); a live view or a pending defer
+  extends the root's lifetime (SPEC.md:388-389, crank_lang/semantics/liveness.py:132-140).
 - The analysis is conservative over branches and loops; earliest release on
   every path is not promised (SPEC.md:389-391).
 - Several owners dying at one statement drop in reverse declaration order
-  (docs/OPERATIONAL-CONTRACT.md:78).
+  (docs/reference/operational-contract.md:78).
 - Unconsumed temporaries die at the end of their full statement; each
   `while` condition evaluation has its own boundary (SPEC.md:391-394).
 - Return values are captured before cleanup (SPEC.md:385). Pending owning
@@ -74,52 +74,52 @@ arena region.
 
 ### 3.2 Order inside a value (typed destruction plans)
 
-`DestructionPlans._plan` (backend_cleanup.py:96-141) is the single source:
+`DestructionPlans._plan` (crank_lang/backends/shared/backend_cleanup.py:96-141) is the single source:
 
 | Type | Order | Source |
 | --- | --- | --- |
-| record | owning fields in **reverse** declaration order | backend_cleanup.py:136-137 |
-| enum | active variant's payload, then the tag is cleared | backend_cleanup.py:132-134 |
-| fixed array | ascending index | backend_cleanup.py:125-126 |
-| buffer | committed elements ascending, then the backing | backend_cleanup.py:112-114, SPEC.md:185 |
-| error union | payload only on success | backend_cleanup.py:123-124 |
-| `Arena`, `ByteBuf`, `NativeAllocator` | one release action | backend_cleanup.py:103-108 |
-| `ref`, slice, scalars, `str`, `Allocator` | nothing (`owns=False`) | backend_cleanup.py:97-102, :139-140 |
+| record | owning fields in **reverse** declaration order | crank_lang/backends/shared/backend_cleanup.py:136-137 |
+| enum | active variant's payload, then the tag is cleared | crank_lang/backends/shared/backend_cleanup.py:132-134 |
+| fixed array | ascending index | crank_lang/backends/shared/backend_cleanup.py:125-126 |
+| buffer | committed elements ascending, then the backing | crank_lang/backends/shared/backend_cleanup.py:112-114, SPEC.md:185 |
+| error union | payload only on success | crank_lang/backends/shared/backend_cleanup.py:123-124 |
+| `Arena`, `ByteBuf`, `NativeAllocator` | one release action | crank_lang/backends/shared/backend_cleanup.py:103-108 |
+| `ref`, slice, scalars, `str`, `Allocator` | nothing (`owns=False`) | crank_lang/backends/shared/backend_cleanup.py:97-102, :139-140 |
 
 ### 3.3 Scope exit and defer
 
 - Per scope, inner to outer: deferred calls in reverse registration order,
   then the remaining owners in reverse registration order
-  (backend_cleanup.py:206-217; interpreter runtime.py:332-340; SPEC.md:401).
-- A defer is a call (frontend.py:1372), returns `void` (frontend.py:1377) and
+  (crank_lang/backends/shared/backend_cleanup.py:206-217; interpreter crank_lang/interpreter/runtime.py:332-340; SPEC.md:401).
+- A defer is a call (crank_lang/frontend/frontend.py:1372), returns `void` (crank_lang/frontend/frontend.py:1377) and
   cannot contain `try`; a fallible call is handled with `catch`
-  (frontend.py:1376). All three are E150.
+  (crank_lang/frontend/frontend.py:1376). All three are E150.
 - Names and context bindings bind at registration; values are read at exit
   (SPEC.md:401-402, SPEC.md:685-686). The native backend re-emits the
-  expression at each exit under the saved environment (backend.py:1076-1089):
+  expression at each exit under the saved environment (crank_lang/backends/c/backend.py:1076-1089):
   there is no runtime defer list. The interpreter keeps a per-block Python
-  list (runtime.py:309, :318-320).
-- A defer may borrow an owner but not move one (ownership.py:135-138), and an
-  owner with a pending deferred use cannot be moved (ownership.py:51,
-  SPEC.md:240-241). Both are E160 (ownership.py:28).
+  list (crank_lang/interpreter/runtime.py:309, :318-320).
+- A defer may borrow an owner but not move one (crank_lang/semantics/ownership.py:135-138), and an
+  owner with a pending deferred use cannot be moved (crank_lang/semantics/ownership.py:51,
+  SPEC.md:240-241). Both are E160 (crank_lang/semantics/ownership.py:28).
 - Exit emission does not consume scope registrations, so several exits share
   one policy (SPEC.md:582-584).
 
 ### 3.4 Moves, traps, arenas
 
 - Use after move is rejected; branches join conservatively to "possibly
-  moved" (ownership.py:44-47, SPEC.md:239). Outer owners cannot move inside a
-  loop (ownership.py:49).
+  moved" (crank_lang/semantics/ownership.py:44-47, SPEC.md:239). Outer owners cannot move inside a
+  loop (crank_lang/semantics/ownership.py:49).
 - A move captures the value and then clears the source
-  (backend_sequence.py:5-10, backend.py:369-370, backend.py:1038;
+  (crank_lang/backends/shared/backend_sequence.py:5-10, crank_lang/backends/c/backend.py:369-370, crank_lang/backends/c/backend.py:1038;
   SPEC.md:577-578). The cleared descriptor is what makes a later scope-exit
   destruction of a possibly-moved local release nothing. (Read from source,
   not executed for this document.)
 - Traps and host aborts bypass owners and defers; a trap inside a defer stops
-  the remaining cleanup (SPEC.md:403-405, runtime.py:329-331,
-  docs/OPERATIONAL-CONTRACT.md:94).
-- `Arena` destruction is one action (backend_cleanup.py:105-106,
-  c_arena_runtime.h:161). Children carved from it remain individually
+  the remaining cleanup (SPEC.md:403-405, crank_lang/interpreter/runtime.py:329-331,
+  docs/reference/operational-contract.md:94).
+- `Arena` destruction is one action (crank_lang/backends/shared/backend_cleanup.py:105-106,
+  runtime/c/c_arena_runtime.h:161). Children carved from it remain individually
   counted owners: releasing a carve does not restore bump space, and reset
   requires no live children (SPEC.md:824-826). Reset and implicit arena
   destruction are checked against the emitted drop schedule (SPEC.md:815-817).
@@ -137,7 +137,7 @@ arena region.
 4. Task scopes add a new exit kind whose order is specified only in the
    concurrency design.
 5. The order rules live in three places (SPEC.md:381-405, :580-584,
-   docs/OPERATIONAL-CONTRACT.md:74-85). This document is the one statement;
+   docs/reference/operational-contract.md:74-85). This document is the one statement;
    SPEC.md takes it over when slice S0 lands.
 
 ## 4. Decided rules
@@ -175,14 +175,14 @@ Unchanged from 3.1-3.3, restated as the normative list:
    to its original domain.
 7. **Error paths**: a `try` that propagates destroys pending arguments
    first, then applies rule 3 up to the handler. A builder destroys committed
-   elements exactly once (docs/OPERATIONAL-CONTRACT.md:60).
+   elements exactly once (docs/reference/operational-contract.md:60).
 8. **Return**: the value is captured first, then rule 3.
 9. **Task scopes**: R7.
 10. **Traps**: nothing runs.
 
 Record fields stay reverse (C++ order) and arrays stay ascending. Rust uses
 declaration order for fields; switching would change every existing schedule
-for no measured gain, and docs/OPERATIONAL-CONTRACT.md:85 forbids it.
+for no measured gain, and docs/reference/operational-contract.md:85 forbids it.
 
 ### R3. `defer`
 
@@ -305,7 +305,7 @@ D3's E142 is the first instance of this rule; `Writer` implements
 4. A `MustConsume` value may live in arena storage; R5 still applies to it,
    and the arena cannot be reset while it is live (rule 2).
 5. Fixed-region arenas still scrub the used prefix on reset and destruction
-   (SPEC.md:828-830, c_arena_runtime.h:151-165); the scrub is the bulk
+   (SPEC.md:828-830, runtime/c/c_arena_runtime.h:151-165); the scrub is the bulk
    action's cost and is not elided.
 
 ### R7. Task scopes
@@ -347,7 +347,7 @@ The concurrency design fixes the order
    `else` asymmetry by restructuring.
 5. Partial moves out of a record with a `Drop` impl are rejected (E332);
    records without one keep today's behaviour.
-6. Moving out of a loop-outer owner stays rejected (ownership.py:49).
+6. Moving out of a loop-outer owner stays rejected (crank_lang/semantics/ownership.py:49).
 
 ### R9. Traps
 
@@ -401,11 +401,11 @@ What Crank takes and why:
 
 | | Interpreter | Native C | Clang Wasm | Direct Wasm |
 | --- | --- | --- | --- | --- |
-| Today | `block` runs defers then resources in `finally` for language exits only (runtime.py:307-340); `release` (runtime.py:363); `drop` statement (runtime.py:438) | `cleanup(depth)` re-emits defers and `destroy` per exit (backend.py:1076-1089); plan actions (backend.py:1041-1075); `drop` statement (backend.py:1189) | same emitted C as native | `drop` and `defer` statements (direct_wasm.py:164) over the shared plans (SPEC.md:580-584) |
-| `Drop` (S2) | `release` calls the impl function with the value bound `mut` before releasing fields | new plan action `CallDrop(symbol)` placed first in the record or enum plan (backend_cleanup.py:128-138); emitted as a direct call taking the address | same C; Clang may inline | `call` to the impl's function index with the value's address, then the existing field actions |
+| Today | `block` runs defers then resources in `finally` for language exits only (crank_lang/interpreter/runtime.py:307-340); `release` (crank_lang/interpreter/runtime.py:363); `drop` statement (crank_lang/interpreter/runtime.py:438) | `cleanup(depth)` re-emits defers and `destroy` per exit (crank_lang/backends/c/backend.py:1076-1089); plan actions (crank_lang/backends/c/backend.py:1041-1075); `drop` statement (crank_lang/backends/c/backend.py:1189) | same emitted C as native | `drop` and `defer` statements (crank_lang/backends/direct_wasm/direct_wasm.py:164) over the shared plans (SPEC.md:580-584) |
+| `Drop` (S2) | `release` calls the impl function with the value bound `mut` before releasing fields | new plan action `CallDrop(symbol)` placed first in the record or enum plan (crank_lang/backends/shared/backend_cleanup.py:128-138); emitted as a direct call taking the address | same C; Clang may inline | `call` to the impl's function index with the value's address, then the existing field actions |
 | `MustConsume` (S1) | none: frontend check | none | none | none |
-| E332 (S3) | none: ownership check (ownership.py) | none; no flag | none | none |
-| Arena bulk elision (S4) | skip `release` of proven children; arena release sets the live count | omit `destroy` for elided owners in `cleanup`; `uni_arena_destroy`/`uni_arena_reset` (c_arena_runtime.h:155-165) already drop the region | same | same decision from the shared schedule; `arena_destroy`/`arena_reset` (wasm_arena.py:121-122) |
+| E332 (S3) | none: ownership check (crank_lang/semantics/ownership.py) | none; no flag | none | none |
+| Arena bulk elision (S4) | skip `release` of proven children; arena release sets the live count | omit `destroy` for elided owners in `cleanup`; `uni_arena_destroy`/`uni_arena_reset` (runtime/c/c_arena_runtime.h:155-165) already drop the region | same | same decision from the shared schedule; `arena_destroy`/`arena_reset` (crank_lang/backends/direct_wasm/wasm_arena.py:121-122) |
 | Task scopes | sequential executor: join order equals spawn order | per the concurrency design's lowering | same | same |
 
 The elision and E331/E332 decisions are made once, on the shared schedule and
@@ -418,9 +418,9 @@ Each is a check a slice must pass and report with its command and artifact.
 
 | Id | Obligation | Evidence |
 | --- | --- | --- |
-| Z1 | A program with no `Drop` impl and no `MustConsume` type emits byte-identical C and Wasm before and after each slice | `cmp` of emitted C and of both `.wasm` files for the benchmark programs; `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` reports +0 |
-| Z2 | A type with `owns=False` emits no destruction (backend_cleanup.py:139-140) | unit test on the plan; `grep` of emitted C |
-| Z3 | A defer costs exactly its call at each exit: no registration store, no list | instruction count of a function with `defer f()` equals the same function with `f()` written at each exit (`wasm_instruction_profile.py`; native `native_instruction_profile.py`) |
+| Z1 | A program with no `Drop` impl and no `MustConsume` type emits byte-identical C and Wasm before and after each slice | `cmp` of emitted C and of both `.wasm` files for the benchmark programs; `python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` reports +0 |
+| Z2 | A type with `owns=False` emits no destruction (crank_lang/backends/shared/backend_cleanup.py:139-140) | unit test on the plan; `grep` of emitted C |
+| Z3 | A defer costs exactly its call at each exit: no registration store, no list | instruction count of a function with `defer f()` equals the same function with `f()` written at each exit (`tools/profiling/wasm_instruction_profile.py`; native `crank_lang/tooling/native_instruction_profile.py`) |
 | Z4 | An all-path move emits no destruction of the source and no surviving clear | emitted Wasm for the fixture contains no store to the source after the move; native count equal to a hand-written C transfer |
 | Z5 | Bulk elision: destroying an arena with N trivially-planned children costs instructions independent of N | counts at N = 1, 1 000, 100 000 differ only by the scrub of a fixed region |
 | Z6 | `MustConsume` and E332 are compile-time only | Z1 on fixtures that use them, compared with the same fixtures with the marker removed |
@@ -462,8 +462,8 @@ by this branch; the owner adds the row.
 | E335-E339 | unassigned |
 | W330 | binding of a `Drop` type never used after its initialiser; destroyed at once (R1) |
 
-Existing codes keep their meaning: E150 for defer form (frontend.py:1372-1377),
-E160 for moves and deferred uses (ownership.py:28, :51, :137), E142 for
+Existing codes keep their meaning: E150 for defer form (crank_lang/frontend/frontend.py:1372-1377),
+E160 for moves and deferred uses (crank_lang/semantics/ownership.py:28, :51, :137), E142 for
 `Writer` (Q2), E303 and E307-E308 for task scopes.
 
 ## 11. Open owner questions
@@ -475,6 +475,6 @@ E160 for moves and deferred uses (ownership.py:28, :51, :137), E142 for
 | Q3 | Should `MustConsume` also be enforced on `try` propagation paths (full linearity)? | **No.** It would force a `catch` around every `try` while such a value is live. The abandon path plus the already-propagating error is a stated loss |
 | Q4 | Is the marker name `MustConsume` right? Alternatives: `MustClose`, `Linear` | **`MustConsume`**: it says what the checker demands and is not tied to files; `Linear` is jargon and would be inaccurate given Q3 |
 | Q5 | Should an explicit `base` function end a value early (Rust's `drop(x)`)? | **No** for now. Last-use timing already ends it; add `base.discard(move x)` only when a fixture needs to end a value that a later defer or view would otherwise extend |
-| Q6 | May record field order change to declaration order to match Rust? | **No.** Not observable without `Drop`, forbidden by docs/OPERATIONAL-CONTRACT.md:85 today, and C++ interop wrappers expect reverse order |
+| Q6 | May record field order change to declaration order to match Rust? | **No.** Not observable without `Drop`, forbidden by docs/reference/operational-contract.md:85 today, and C++ interop wrappers expect reverse order |
 | Q7 | Should `Drop` run when a Wasm instance traps? | **No** (R9). A host that needs reclamation uses a fresh instance, as today |
 | Q8 | May a `Drop` body receive a context (`using C`) to reach an allocator or logger? | **No.** It would make destruction depend on the `with` bindings at an invisible point, and tasks do not inherit them (E302) |

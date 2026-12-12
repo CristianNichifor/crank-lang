@@ -18,9 +18,10 @@ import subprocess
 import sys
 import time
 
-import benchmark_scalability as scaling
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_scalability as scaling
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SIZES = scaling.SIZES
 ARMS = ('session', 'fresh')
 FUNCTION_REUSE_ARMS = ('function-reuse', 'fresh-stable')
@@ -99,9 +100,9 @@ def canonical_ir_sha256(ir):
     fail closed; repeated completed objects emit references rather than duplicate
     potentially large subgraphs. No semantic/dynamic record fields are omitted.
     """
-    from affine import Affine
-    from frontend import Node, Token, Ty
-    from ir import ProgramIR
+    from crank_lang.semantics.affine import Affine
+    from crank_lang.frontend.frontend import Node, Token, Ty
+    from crank_lang.ir.ir import ProgramIR
     allowed = (ProgramIR, Node, Token, Ty, Affine)
     digest = hashlib.sha256()
     seen, active = {}, set()
@@ -187,9 +188,9 @@ def _cache(session):
 
 def compile_fresh(path):
     """Keep loader/checker/source locals out of the persistent worker frame."""
-    from modules import compile_path
-    from ir import lower
-    from frontend import Fault
+    from crank_lang.frontend.modules import compile_path
+    from crank_lang.ir.ir import lower
+    from crank_lang.frontend.frontend import Fault
     program, checker, diagnostics, sources = compile_path(path)
     if diagnostics:
         d = diagnostics[0]
@@ -199,9 +200,9 @@ def compile_fresh(path):
 
 def compile_fresh_stable(path):
     """Fresh identity-aware lowering for the function-reuse comparison arm."""
-    from modules import ModuleLoader
-    from ir import lower
-    from frontend import Fault
+    from crank_lang.frontend.modules import ModuleLoader
+    from crank_lang.ir.ir import lower
+    from crank_lang.frontend.frontend import Fault
     _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(path)
     if diagnostics:
         d = diagnostics[0]
@@ -213,7 +214,7 @@ def run_worker(config):
     """Private strict-bootstrap worker; never call through ordinary imports."""
     if config.get('benchmark_kind') in ('emitted-c', EMITTED_C_ARTIFACT_KIND):
         return run_emitted_c_worker(config)
-    import semantic_session
+    from crank_lang.incremental import semantic_session
     if not semantic_session._BOOTSTRAPPED:
         raise RuntimeError('Worker requires the strict semantic source bootstrap')
     accepted_arms = ARMS + FUNCTION_REUSE_ARMS if config.get('benchmark_kind') == 'function-reuse' else ARMS
@@ -233,7 +234,7 @@ def run_worker(config):
     session = semantic_session.SemanticSession(max_entries=1) if config['arm'] == 'session' else None
     reuse_session = None
     if config['arm'] == 'function-reuse':
-        from incremental_functions import FunctionReuseSession
+        from crank_lang.incremental.incremental_functions import FunctionReuseSession
         reuse_session = FunctionReuseSession()
     result = {'phase': 'incomplete', 'arm': config['arm'], 'work_dir': str(work),
               'workload': {'name': workload.name, 'requested_lines': workload.requested_lines,
@@ -313,7 +314,7 @@ def _emitted_bundle_sha256(source, manifest, native_header, native_modules, nati
 
 def run_emitted_c_worker(config):
     """Strict worker timing compile plus C emission, never native linking."""
-    import semantic_session
+    from crank_lang.incremental import semantic_session
     if not semantic_session._BOOTSTRAPPED:
         raise RuntimeError('Worker requires the strict semantic source bootstrap')
     benchmark_kind = config.get('benchmark_kind')
@@ -338,7 +339,7 @@ def run_emitted_c_worker(config):
         lines=config['workload']['requested_lines'], modules=config['workload']['modules'])
     emission_session = None
     if config['arm'] == candidate_arm:
-        from emitted_c import CEmissionSession
+        from crank_lang.backends.c.emitted_c import CEmissionSession
         emission_session = CEmissionSession()
     result = {'phase': 'incomplete', 'benchmark_kind': benchmark_kind, 'arm': config['arm'],
               'work_dir': str(work),
@@ -378,7 +379,7 @@ def run_emitted_c_worker(config):
                               'reused_bodies': emission.body_hits}
         else:
             ir = compile_fresh_stable(workload.source)
-            from backend import CBackend
+            from crank_lang.backends.c.backend import CBackend
             backend = CBackend(ir, profile=config.get('profile', 'hosted'))
             source, manifest = backend.generate()
             native_header, native_modules, native_entry = (
@@ -722,7 +723,7 @@ def _launch(destination, config, label, *, deadline=None, clock=time.monotonic):
     if request.exists() or response.exists():
         raise ValueError('Worker evidence already exists')
     scaling.write_json(request, config)
-    command = [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(Path(__file__).resolve()), '_worker', str(request), str(response)]
+    command = [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(Path(__file__).resolve()), '_worker', str(request), str(response)]
     if deadline is None:
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     else:

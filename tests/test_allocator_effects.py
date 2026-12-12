@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from allocator_effects import require_allocation_free_effects
+from crank_lang.semantics.allocator_effects import require_allocation_free_effects
 
 
 def empty_effect():

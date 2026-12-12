@@ -6,9 +6,9 @@ import subprocess
 import tempfile
 import unittest
 
-from backend import build, native_call
-from direct_wasm import build as build_direct
-from frontend import compile_source
+from crank_lang.backends.c.backend import build, native_call
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parents[1]
 TYPES = ('i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'bool')
@@ -33,7 +33,7 @@ class ScalarHostArguments(unittest.TestCase):
                     with self.subTest(ty=ty, value=value):
                         self.assertEqual(native_call(native, 'take_'+ty, [str(value)]), value)
                         for directory in (native, direct):
-                            result = subprocess.run(['node', ROOT/'wasm-call.mjs', directory,
+                            result = subprocess.run(['node', ROOT/'runtime/js/wasm-call.mjs', directory,
                                                      'take_'+ty, str(value)], capture_output=True, text=True, timeout=15)
                             self.assertEqual(result.returncode, 0, result.stderr)
                             self.assertEqual(result.stdout.strip(), str(value))
@@ -51,7 +51,7 @@ class ScalarHostArguments(unittest.TestCase):
                 for value in [*values, '1.5', '', '1_0', 'NaN']:
                     with self.subTest(ty=ty, value=value):
                         with self.assertRaises(ValueError): native_call(directory, 'take', [value])
-                        result = subprocess.run(['node',ROOT/'wasm-call.mjs',directory,'take',value],
+                        result = subprocess.run(['node',ROOT/'runtime/js/wasm-call.mjs',directory,'take',value],
                                                 capture_output=True,text=True,timeout=15)
                         self.assertNotEqual(result.returncode,0)
                         self.assertTrue('range' in result.stderr or 'decimal' in result.stderr,result.stderr)

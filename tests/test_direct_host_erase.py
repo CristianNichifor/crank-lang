@@ -6,9 +6,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from direct_wasm_memory import erased_host_bindings
-from wasm_binary import OP, const, local_get, local_set, local_tee, memory_op
-from wasm_code import decode, reuse_checked_byte_loads, LOCAL_GET
+from crank_lang.backends.direct_wasm.direct_wasm_memory import erased_host_bindings
+from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee, memory_op
+from crank_lang.backends.direct_wasm.wasm_code import decode, reuse_checked_byte_loads, LOCAL_GET
 from tests.test_iteration import compile_file, kinds
 
 ROOT = Path(__file__).resolve().parent

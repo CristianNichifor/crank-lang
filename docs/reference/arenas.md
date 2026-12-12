@@ -1,6 +1,6 @@
 # Hosted arenas
 
-> **Design decisions superseded** by [MEMORY-DESIGN.md](MEMORY-DESIGN.md) (2026-12-10), the design authority for allocators, memory bounds, profiles and the failure model. This file remains the reference for implemented behaviour.
+> **Design decisions superseded** by [docs/design/memory-design.md](../design/memory-design.md) (2026-12-10), the design authority for allocators, memory bounds, profiles and the failure model. This file remains the reference for implemented behaviour.
 
 The committed flat-buffer checkpoint was verified across interpreter, native C,
 Clang Wasm and Direct Wasm: 1,084/1,084 checks, 108 sanitizer fixtures and 564
@@ -10,7 +10,7 @@ The current working implementation also supports finite nested owning elements
 and explicit arena-backed Text, List, Map, Set and ByteBuf. The combined
 integration gate passed 1,108/1,108 checks, 112 sanitizer fixtures and 580
 differential entry comparisons across 147 supported fixtures, with none
-unsupported. See [arena collections](ARENA-COLLECTIONS.md).
+unsupported. See [arena collections](arena-collections.md).
 It adds no implicit allocator selection or capability-bundle syntax.
 
 ## Operations

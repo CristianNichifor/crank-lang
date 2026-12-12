@@ -6,11 +6,11 @@ import sys
 import tempfile
 import unittest
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from frontend import Fault, Ty
-from runtime import Cell, Interpreter, Result
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault, Ty
+from crank_lang.interpreter.runtime import Cell, Interpreter, Result
 import test_direct_wasm as scalar
 from test_packet_program import frame
 
@@ -278,7 +278,7 @@ class OwnedListTests(unittest.TestCase):
                     build_direct(ir, out, wasm_memory_pages=2)
                 encoded = json.dumps([(wire.hex(), status, text) for wire, status, text in cases])
                 result = subprocess.run(['node','--input-type=module','-e',script,
-                                         (ROOT/'wasm-runtime.mjs').as_uri(),out,encoded],
+                                         (ROOT/'runtime/js/wasm-runtime.mjs').as_uri(),out,encoded],
                                         capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -289,7 +289,7 @@ class OwnedListTests(unittest.TestCase):
         build(ir, native, optimize=True)
         build_direct(ir, direct)
         for command in ([sys.executable, ROOT/'crank','run',PROGRAM], [native/'program'],
-                        ['node',ROOT/'wasm-call.mjs',native], ['node',ROOT/'wasm-call.mjs',direct]):
+                        ['node',ROOT/'runtime/js/wasm-call.mjs',native], ['node',ROOT/'runtime/js/wasm-call.mjs',direct]):
             for wire, status, output in packet_cases():
                 with self.subTest(command=command, wire=wire.hex()[:16], expected=output):
                     result = subprocess.run(command, input=wire, capture_output=True, timeout=30)

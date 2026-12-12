@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
-from wasm_binary import Module, global_get
+from crank_lang.backends.direct_wasm.wasm_binary import Module, global_get
 
 FIXTURES = Path(__file__).resolve().parent / 'pass'
 
@@ -154,7 +154,7 @@ class WasmOwnershipTests(unittest.TestCase):
 
     @unittest.skipUnless(scalar.NODE, 'Node required for bounded-memory allocator harness')
     def test_allocator_under_actual_memory_growth_failure(self):
-        from wasm_allocator import install_allocator
+        from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator
 
         module = Module()
         module.declare_memory(2, max_pages=3, export='memory')

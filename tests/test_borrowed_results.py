@@ -17,7 +17,7 @@ class BorrowedResultTests(unittest.TestCase):
     def compare(self,source,expected):
         return helpers.ArenaDomainTests.compare(self,PRELUDE+source,expected)
     def reject(self,source,codes=('E103','E110','E120','E122','E160','E171','E172')):
-        from frontend import Fault
+        from crank_lang.frontend.frontend import Fault
         with self.assertRaises(Fault) as caught:self.compile(PRELUDE+source)
         self.assertIn(caught.exception.diagnostic.code,codes)
         self.assertFalse(caught.exception.diagnostic.code.startswith('I'))
@@ -389,11 +389,11 @@ class BorrowedResultTests(unittest.TestCase):
         '''.replace('BACKING',raw),97)
 
     def test_reference_layout_cleanup_and_internal_return_abi_are_nonowning(self):
-        from frontend import Ty
-        from ownership import owns
-        from backend_layouts import BackendLayouts
-        from backend_cleanup import DestructionPlans
-        from wasm_abi import signature
+        from crank_lang.frontend.frontend import Ty
+        from crank_lang.semantics.ownership import owns
+        from crank_lang.backends.shared.backend_layouts import BackendLayouts
+        from crank_lang.backends.shared.backend_cleanup import DestructionPlans
+        from crank_lang.backends.direct_wasm.wasm_abi import signature
         owner=Ty('buffer',Ty('u8'))
         reference=Ty('ref',owner)
         outcome=Ty('error',reference)

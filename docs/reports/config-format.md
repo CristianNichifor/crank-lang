@@ -1,6 +1,6 @@
 # Configuration format
 
-[The report example](../examples/config-report.crk) reads a configuration from
+[The report example](../../examples/config-report.crk) reads a configuration from
 stdin. The parser validates UTF-8 before parsing any lines. A leading BOM is a
 syntax error. Lines end in LF or CRLF, and the final terminator is optional.
 Any CR outside CRLF is a syntax error, including in comments.
@@ -65,13 +65,13 @@ From the repository root:
 ./crank run examples/config-report.crk < examples/config/malformed.cfg
 ```
 
-The [valid sample](../examples/config/sample.cfg) produces:
+The [valid sample](../../examples/config/sample.cfg) produces:
 
 ```text
 entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794
 ```
 
-The [duplicate-key sample](../examples/config/malformed.cfg) exits 1 with:
+The [duplicate-key sample](../../examples/config/malformed.cfg) exits 1 with:
 
 ```text
 error duplicate-key bytes 41 45
@@ -81,7 +81,7 @@ To run the same input on direct Wasm:
 
 ```sh
 ./crank build examples/config-report.crk --target wasm --wasm-backend direct -o outputs/config-report
-node wasm-call.mjs outputs/config-report < examples/config/sample.cfg
+node runtime/js/wasm-call.mjs outputs/config-report < examples/config/sample.cfg
 ```
 
 The full-input report and digest provide a reproducible check for larger

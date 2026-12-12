@@ -7,10 +7,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frontend import Fault
-from ir import lower
-from modules import compile_path
-from runtime import Interpreter
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.interpreter.runtime import Interpreter
 
 ROOT = Path(__file__).resolve().parent
 EXPECTED = ["19", "19", "0", "42", "1512"]
@@ -97,7 +97,7 @@ class IterationTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_fixture_agrees_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute((ROOT / "pass" / "iteration-for-in.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
@@ -107,7 +107,7 @@ class IterationTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_base_iter_module_and_collection_reads_agree_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute((ROOT / "pass" / "iteration-base.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
@@ -117,7 +117,7 @@ class IterationTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_bounded_generic_functions_agree_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute((ROOT / "pass" / "iteration-generic.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
@@ -127,7 +127,7 @@ class IterationTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_borrowed_items_and_map_entries_agree_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute((ROOT / "pass" / "iteration-collections.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
@@ -137,7 +137,7 @@ class IterationTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_slab_and_text_code_points_agree_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute((ROOT / "pass" / "iteration-slab-text.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})

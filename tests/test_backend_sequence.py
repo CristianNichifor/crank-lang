@@ -3,8 +3,8 @@ from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 import unittest
 
-from frontend import Ty, BOOL, VOID
-from backend_sequence import (
+from crank_lang.frontend.frontend import Ty, BOOL, VOID
+from crank_lang.backends.shared.backend_sequence import (
     Gate, Parameter, StepKind as K, plan_assignment, plan_call,
     plan_constructor, plan_eager, plan_return, plan_short_circuit,
     plan_condition, plan_move,

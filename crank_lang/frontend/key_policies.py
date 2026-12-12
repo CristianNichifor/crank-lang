@@ -1,5 +1,5 @@
 """Nominal, statically bound key policies; no runtime function values."""
-from frontend import BOOL, VOID, Fault, Node, Ty, expression_children, type_operand, NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import BOOL, VOID, Fault, Node, Ty, expression_children, type_operand, NUMERIC_INTRINSICS
 
 INTRINSICS = frozenset({'key_hash', 'key_equal', 'key_policy_check'})
 PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'f64_to_bits', 'f32_to_bits', 'view'}) | NUMERIC_INTRINSICS
@@ -152,7 +152,7 @@ def validate_effects(ir):
         function = ir.functions.get(name)
         if function is None:
             raise Fault('E185', f'Key-policy function {name} has no checked body', ir.program.token)
-        from native_callback_effects import require_native_callback_free
+        from crank_lang.semantics.native_callback_effects import require_native_callback_free
         try:
             require_native_callback_free(ir, name)
         except ValueError as error:

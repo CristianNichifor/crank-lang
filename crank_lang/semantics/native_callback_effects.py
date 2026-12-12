@@ -10,8 +10,8 @@ No summary is published for provider-free programs. Verification recomputes
 from current lowered IR rather than trusting a stale dictionary/certificate.
 """
 from collections import defaultdict, deque
-from frontend import Ty, Node, expression_children, NUMERIC_INTRINSICS
-from ownership import owns
+from crank_lang.frontend.frontend import Ty, Node, expression_children, NUMERIC_INTRINSICS
+from crank_lang.semantics.ownership import owns
 
 FIELD = 'native_callback_effects'
 FLAG = 'unknown_native_provider'

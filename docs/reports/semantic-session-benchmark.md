@@ -6,7 +6,7 @@ successful IR reuse with `SemanticSession`. It does not measure a
 faster CLI invocation: separate CLI processes share no semantic session.
 
 The workload comes from the deterministic multi-module arithmetic generator in
-`benchmark_scalability.py`. It exercises imports and generic specialization with
+`tools/bench/benchmark_scalability.py`. It exercises imports and generic specialization with
 an independently calculated checksum. Source-line counts describe synthetic
 source, not the size or complexity of a production application. Small test
 shapes establish harness correctness; they establish no large-scale performance
@@ -22,7 +22,7 @@ both edits require full checking and lowering. The fresh arm calls
 not isolate parsing cost or establish a benefit over a parse-cache baseline.
 
 `SemanticSession` runs through its source-only bootstrap before any compiler
-imports, with `python -I -S semantic_session.py CLIENT`. Each size/round/arm starts a new worker; its four scenario samples share that
+imports, with `python -I -S crank_lang/incremental/semantic_session.py CLIENT`. Each size/round/arm starts a new worker; its four scenario samples share that
 worker and cache.
 The worker explicitly sets `SemanticSession(max_entries=1)`, retaining at most
 one complete whole-program snapshot rather than the API default of eight. This
@@ -84,7 +84,7 @@ python -m unittest discover -s tests -p test_semantic_session_benchmark.py -v
 A small verification shape can be selected explicitly:
 
 ```sh
-python benchmark_semantic_session.py verify --output-dir /tmp/semantic-smoke \
+python tools/bench/benchmark_semantic_session.py verify --output-dir /tmp/semantic-smoke \
   --sizes small --lines 40 --modules 2
 ```
 
@@ -99,8 +99,8 @@ run the experiment from a clean committed compiler checkout while other workers
 are idle:
 
 ```sh
-python benchmark_semantic_session.py verify --output-dir /tmp/semantic-session --sizes small medium large
-python benchmark_semantic_session.py measure --output-dir /tmp/semantic-session --sizes small medium large --rounds 3
+python tools/bench/benchmark_semantic_session.py verify --output-dir /tmp/semantic-session --sizes small medium large
+python tools/bench/benchmark_semantic_session.py measure --output-dir /tmp/semantic-session --sizes small medium large --rounds 3
 ```
 
 Verification performs 24 untimed compile requests: three sizes, two arms and
@@ -120,7 +120,7 @@ artifacts. Use a new directory to repeat; existing evidence is preserved.
 The normal short experiment is now:
 
 ```sh
-python benchmark_semantic_session.py quick --output-dir /tmp/semantic-quick
+python tools/bench/benchmark_semantic_session.py quick --output-dir /tmp/semantic-quick
 ```
 
 It fixes one approximately 50k-line workload, cold/unchanged/leaf-body scenarios
@@ -144,7 +144,7 @@ scalar-leaf `FunctionReuseSession`.
 A separate mode exercises the newer producer on the same arithmetic generator:
 
 ```sh
-python benchmark_semantic_session.py quick-function-reuse \
+python tools/bench/benchmark_semantic_session.py quick-function-reuse \
   --output-dir /tmp/function-reuse-quick
 ```
 
@@ -170,21 +170,21 @@ lowering and emission on the same deterministic arithmetic generator. Its
 default `standard-50k` profile keeps the 50k protocol:
 
 ```sh
-python benchmark_semantic_session.py quick-emitted-c \
+python tools/bench/benchmark_semantic_session.py quick-emitted-c \
   --output-dir /tmp/emitted-c-quick
 ```
 
 Select the explicit `hosted-10k` profile for slower shared hosted runners:
 
 ```sh
-python benchmark_semantic_session.py quick-emitted-c \
+python tools/bench/benchmark_semantic_session.py quick-emitted-c \
   --workload-profile hosted-10k --output-dir /tmp/emitted-c-hosted-quick
 ```
 
 For the 100k scaling check, select one scenario per invocation:
 
 ```sh
-python benchmark_semantic_session.py quick-emitted-c \
+python tools/bench/benchmark_semantic_session.py quick-emitted-c \
   --workload-profile hosted-100k --scenario leaf-body \
   --output-dir /tmp/emitted-c-100k-leaf
 ```
@@ -233,7 +233,7 @@ Evidence uses `emitted-c-verification.json`, `emitted-c-raw.json`, and
 return contract. It compares the complete C bundle without returning an IR:
 
 ```sh
-python benchmark_semantic_session.py quick-emitted-c-artifact \
+python tools/bench/benchmark_semantic_session.py quick-emitted-c-artifact \
   --workload-profile hosted-100k --scenario cold \
   --output-dir /tmp/emitted-c-artifact-100k-cold
 ```
@@ -256,7 +256,7 @@ snapshot state, so their measurements are labeled separately and are not
 substitutes for the historical inspectable compile comparison.
 
 For a shared-runner observation, manually dispatch the
-[`emitted C benchmark` workflow](../.github/workflows/benchmark-emitted-c.yml).
+[`emitted C benchmark` workflow](../../.github/workflows/benchmark-emitted-c.yml).
 Its compiler benchmark mode defaults to `hosted-10k`; the workload selector also
 offers `standard-50k` and `hosted-100k`. It uses a standard Ubuntu 24.04 x64 runner,
 runs Python compilation and C

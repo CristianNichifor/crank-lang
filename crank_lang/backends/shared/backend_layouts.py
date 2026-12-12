@@ -9,8 +9,8 @@ Void has a representation but deliberately has no object layout.
 """
 from dataclasses import dataclass
 from typing import TypeAlias
-from backend_cleanup import DestructionPlans
-from frontend import Ty, VOID, niche_tag, NICHE_EMPTY
+from crank_lang.backends.shared.backend_cleanup import DestructionPlans
+from crank_lang.frontend.frontend import Ty, VOID, niche_tag, NICHE_EMPTY
 
 
 @dataclass(frozen=True)

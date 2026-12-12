@@ -9,7 +9,7 @@ syntax tree, so unary `-` is told from binary), none follows unary `-`
 or `!`, trailing whitespace goes, blank lines collapse to at most one and
 the file ends with one newline.
 """
-from frontend import Fault, Node, Parser, lex
+from crank_lang.frontend.frontend import Fault, Node, Parser, lex
 
 INDENT = "    "
 OPENERS = {"{": "}", "(": ")", "[": "]"}
@@ -142,7 +142,7 @@ def format_file(path, *, check=False, skip_invalid=False):
     """
     import sys
     from pathlib import Path
-    from frontend import compile_source
+    from crank_lang.frontend.frontend import compile_source
     p = Path(path)
     source = p.read_text()
     formatted = format_source(source)

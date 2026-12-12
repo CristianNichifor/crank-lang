@@ -30,29 +30,29 @@ without a citation is a decision or a plan, not a description of what exists.
 - The default domain is implicit. `buffer`, `buffer_fill`, `buffer_reserve`
   and `clone` allocate from an allocator with process or Wasm-instance
   lifetime (`SPEC.md:520`).
-- Native C calls `malloc` (`c_runtime.h:171`). Clang Wasm keeps a free list
-  of `{size, next, free}` blocks over linear memory (`c_runtime.h:123`).
+- Native C calls `malloc` (`runtime/c/c_runtime.h:171`). Clang Wasm keeps a free list
+  of `{size, next, free}` blocks over linear memory (`runtime/c/c_runtime.h:123`).
   Direct Wasm has its own allocator and grows memory when no block fits
-  (`wasm_allocator.py:78`). The interpreter keeps its own arena slot table
-  (`runtime.py:221`).
-- One request is capped at 64 MiB on every backend (`c_runtime.h:119`,
-  `wasm_allocator.py:5`, `runtime.py:704`). The cap is per request, not a
-  total (`docs/RESOURCE-PROFILES.md:11`).
+  (`crank_lang/backends/direct_wasm/wasm_allocator.py:78`). The interpreter keeps its own arena slot table
+  (`crank_lang/interpreter/runtime.py:221`).
+- One request is capped at 64 MiB on every backend (`runtime/c/c_runtime.h:119`,
+  `crank_lang/backends/direct_wasm/wasm_allocator.py:5`, `crank_lang/interpreter/runtime.py:704`). The cap is per request, not a
+  total (`docs/reference/resource-profiles.md:11`).
 - `Arena`, `Allocator`, `SystemAllocator` and `NativeAllocator` are
-  builtin types (`frontend.py:234`); the four form the closed provider set
-  (`frontend.py:252`).
+  builtin types (`crank_lang/frontend/frontend.py:234`); the four form the closed provider set
+  (`crank_lang/frontend/frontend.py:252`).
 - `arena(bytes)` takes its backing from the default allocator
-  (`c_arena_runtime.h:93`). `arena_from_slice(mut backing)` borrows a local
-  `[N]u8` and allocates nothing (`frontend.py:1690`,
-  `c_arena_runtime.h:102`, `docs/FIXED-REGIONS.md:5`).
+  (`runtime/c/c_arena_runtime.h:93`). `arena_from_slice(mut backing)` borrows a local
+  `[N]u8` and allocates nothing (`crank_lang/frontend/frontend.py:1690`,
+  `runtime/c/c_arena_runtime.h:102`, `docs/reference/fixed-regions.md:5`).
 - A carve charges a 16-byte header plus the payload rounded to 16 bytes
-  (`SPEC.md:810`, `runtime.py:726`). An instance has eight arena slots
-  (`c_arena_runtime.h:17`, `runtime.py:705`, `SPEC.md:824`).
+  (`SPEC.md:810`, `crank_lang/interpreter/runtime.py:726`). An instance has eight arena slots
+  (`runtime/c/c_arena_runtime.h:17`, `crank_lang/interpreter/runtime.py:705`, `SPEC.md:824`).
 - Growth and release follow the block's original domain, not the allocator
-  in scope (`SPEC.md:812`, `docs/ALLOCATOR-AUTHORITY.md:19`). The buffer
-  descriptor has no allocator field (`docs/ALLOCATOR-AUTHORITY.md:19`).
+  in scope (`SPEC.md:812`, `docs/reference/allocator-authority.md:19`). The buffer
+  descriptor has no allocator field (`docs/reference/allocator-authority.md:19`).
 - Header tags route live blocks only. Lifetime safety comes from static
-  provenance (`SPEC.md:826`, `arena_provenance.py:1`), and reset is checked
+  provenance (`SPEC.md:826`, `crank_lang/semantics/arena_provenance.py:1`), and reset is checked
   against the emitted cleanup schedule (`SPEC.md:816`).
 
 ### Explicit authority
@@ -60,47 +60,47 @@ without a citation is a decision or a plan, not a description of what exists.
 - `Allocator` is admitted only as a mutable formal; a direct mutable
   `Arena`, `SystemAllocator` or forwarded `Allocator` supplies it
   (`SPEC.md:837`). The checker requires `mut` and a direct name
-  (`frontend.py:1669`, `frontend.py:1889`).
+  (`crank_lang/frontend/frontend.py:1669`, `crank_lang/frontend/frontend.py:1889`).
 - `system_allocator()` takes no arguments and returns the opaque system
-  authority (`frontend.py:1662`).
+  authority (`crank_lang/frontend/frontend.py:1662`).
 - `native_allocator` needs lexical `unsafe` and a declared descriptor
-  (`frontend.py:1657`).
+  (`crank_lang/frontend/frontend.py:1657`).
 - Core library entry points already take the authority as an argument:
   `core/owned_list.crk:61`, `core/map.crk:268`, `core/key_map.crk:211`,
   `core/set.crk:47`, `core/arena_text.crk:7`, `core/arena_bytebuf.crk:5`.
 - There is no ambient routing: no `using` allocator, no vtable, no user
-  deallocator ABI (`docs/ALLOCATOR-AUTHORITY.md:25`).
+  deallocator ABI (`docs/reference/allocator-authority.md:25`).
 - The language does have one implicit mechanism: `using C` passes a context
   by hidden pointer (`SPEC.md:514`), and `IO` is a builtin empty context
-  (`SPEC.md:517`, `frontend.py:1097`) that `read_stdin` and `write_stdout`
-  require (`frontend.py:1720`).
+  (`SPEC.md:517`, `crank_lang/frontend/frontend.py:1097`) that `read_stdin` and `write_stdout`
+  require (`crank_lang/frontend/frontend.py:1720`).
 
 ### Profiles and bounds
 
 - `--profile` accepts `hosted` (default) and `freestanding` (`crank.py:213`,
-  `resource_profile.py:12`). Freestanding requires the Wasm target
-  (`resource_profile.py:27`).
+  `crank_lang/backends/shared/resource_profile.py:12`). Freestanding requires the Wasm target
+  (`crank_lang/backends/shared/resource_profile.py:27`).
 - Freestanding rejects reachable default-heap and hosted-arena allocation
-  (`resource_profile.py:14`) and host calls including `print`
-  (`resource_profile.py:18`); fixed-region allocation is admitted when every
+  (`crank_lang/backends/shared/resource_profile.py:14`) and host calls including `print`
+  (`crank_lang/backends/shared/resource_profile.py:18`); fixed-region allocation is admitted when every
   reachable allocation comes from a fixed local region
-  (`docs/FREESTANDING.md:21`). The emitted module is checked for no imports
-  and no `memory.grow` (`resource_profile.py:325`).
+  (`docs/reference/freestanding.md:21`). The emitted module is checked for no imports
+  and no `memory.grow` (`crank_lang/backends/shared/resource_profile.py:325`).
 - `--wasm-memory-pages N` (2 to 65,536, Wasm only: `crank.py:215`,
-  `resource_profile.py:36`) makes initial and maximum memory equal
-  (`backend.py:1786`, `direct_wasm.py:288`), verified on the binary
-  (`resource_profile.py:361`) and recorded in `module.memory.json`
-  (`resource_profile.py:20`).
+  `crank_lang/backends/shared/resource_profile.py:36`) makes initial and maximum memory equal
+  (`crank_lang/backends/c/backend.py:1786`, `crank_lang/backends/direct_wasm/direct_wasm.py:288`), verified on the binary
+  (`crank_lang/backends/shared/resource_profile.py:361`) and recorded in `module.memory.json`
+  (`crank_lang/backends/shared/resource_profile.py:20`).
 - Native builds have no memory bound: `uni_allocate` checks only the
-  per-request cap before `malloc` (`c_runtime.h:170`).
+  per-request cap before `malloc` (`runtime/c/c_runtime.h:170`).
 
 ### Failure
 
 - Allocating operations return `!T` (for example `allocator_reserve`,
-  `frontend.py:1682`); ignoring an error value is rejected (`SPEC.md:506`). Failed growth leaves the old contents,
-  descriptor and bump position unchanged (`docs/ARENAS.md:62`).
+  `crank_lang/frontend/frontend.py:1682`); ignoring an error value is rejected (`SPEC.md:506`). Failed growth leaves the old contents,
+  descriptor and bump position unchanged (`docs/reference/arenas.md:62`).
 - Language errors unwind and release owners. Traps do not unwind and give no
-  reclamation guarantee (`docs/ARENAS.md:77`).
+  reclamation guarantee (`docs/reference/arenas.md:77`).
 - Result returns are already cheap: error results travel in registers on
   native and as a returned flag on Wasm (#71, 17fa009; #72, 577037e).
 - A sticky `Buffer` prototype exists only on `feat/sticky-verify` (4330743,
@@ -125,13 +125,13 @@ the freestanding profile.**
 | --- | --- | --- |
 | `Allocator` (borrowed authority) | `base:` | A type and a calling rule; no storage of its own |
 | `allocator_reserve`, `allocator_bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
-| `Arena`, `arena_from_slice`, `arena_reserve`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/FIXED-REGIONS.md:5`) |
+| `Arena`, `arena_from_slice`, `arena_reserve`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
 | `Buffer`, `ByteBuf`, slices, `!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
 | Pool | `base:pool` | After it takes an allocator; today it calls `buffer_reserve` (`core/pool.crk:24`), so today it is hosted |
 | `system_allocator()`, `SystemAllocator` | `core:mem` | `malloc` on native, `memory.grow` on Wasm |
-| `arena(bytes)` | `core:mem` | Its backing is a system allocation (`c_arena_runtime.h:93`) |
+| `arena(bytes)` | `core:mem` | Its backing is a system allocation (`runtime/c/c_arena_runtime.h:93`) |
 | `buffer`, `buffer_fill`, `buffer_reserve`, `clone` | `core:mem` | Shorthand for the system provider (`SPEC.md:520`) |
-| `native_allocator`, `NativeAllocator` | `vendor:` wrappers only, when one ships | Needs `unsafe` and a C descriptor (`frontend.py:1657`) |
+| `native_allocator`, `NativeAllocator` | `vendor:` wrappers only, when one ships | Needs `unsafe` and a C descriptor (`crank_lang/frontend/frontend.py:1657`) |
 
 Module rules that bear on this design (owner decisions, 2026-12-10; none is
 implemented):
@@ -145,7 +145,7 @@ implemented):
 - Calls are qualified: `mem.system_allocator()`, `slab.push(...)`. There is
   no `value.method()` call syntax.
 - Names are private by default. The visibility keyword becomes `pub`; today
-  it is `export` (`modules.py:224`), kept as a temporary synonym during the
+  it is `export` (`crank_lang/frontend/modules.py:224`), kept as a temporary synonym during the
   migration (`origin/feat/collections:docs/COLLECTIONS.md:68`).
   `pub(package)` makes a name visible to its package, the directory, and
   generalizes today's `export(core)` (`SPEC.md:530`).
@@ -182,7 +182,7 @@ Mapping of today's files, for planning only:
 
 - The only way to choose where fresh storage comes from is an argument of
   type `mut Allocator`, `mut Arena` or `mut SystemAllocator`. This is what
-  the checker enforces today (`frontend.py:1673`).
+  the checker enforces today (`crank_lang/frontend/frontend.py:1673`).
 - No allocator travels through `using`. The existing context mechanism
   (`SPEC.md:514`) stays for user contexts and is not extended to allocation.
   A context cannot own a buffer today (`SPEC.md:516`); that restriction
@@ -199,7 +199,7 @@ Mapping of today's files, for planning only:
 
 Cost when unused: a program that never names an authority keeps its current
 code. The claim is checked by artifact comparison, as
-`docs/ARENAS.md:84` already requires.
+`docs/reference/arenas.md:84` already requires.
 
 ## D4, D5: resource profiles
 
@@ -219,20 +219,20 @@ stands behind it:
 
 1. **Validation.** The compiler computes the providers reachable from the
    entry points. `freestanding` rejects any system or hosted-arena source,
-   which is what `resource_profile.py:44` does today.
+   which is what `crank_lang/backends/shared/resource_profile.py:44` does today.
 2. **Binding.** The system provider is bound once per program or instance.
    Under `bounded` it is the same allocator with a hard total.
 3. **Evidence.** The build writes the profile, the bound and the artifact
    hash, extending `module.profile.json` and `module.memory.json`
-   (`resource_profile.py:19`).
+   (`crank_lang/backends/shared/resource_profile.py:19`).
 
 How the bound is enforced:
 
 | Backend | Mechanism | State |
 | --- | --- | --- |
-| Clang Wasm, Direct Wasm | initial pages = maximum pages | exists (`backend.py:1786`, `direct_wasm.py:288`) |
-| Native C | live-byte counter in `uni_allocate` and its release; a request that would pass the limit returns null, which is already "allocation failed" | exists; compiled only under `--memory-limit` (`c_memory_limit.py`) |
-| Interpreter | the same counter on its allocation model | exists (`runtime.py`) |
+| Clang Wasm, Direct Wasm | initial pages = maximum pages | exists (`crank_lang/backends/c/backend.py:1786`, `crank_lang/backends/direct_wasm/direct_wasm.py:288`) |
+| Native C | live-byte counter in `uni_allocate` and its release; a request that would pass the limit returns null, which is already "allocation failed" | exists; compiled only under `--memory-limit` (`crank_lang/backends/c/c_memory_limit.py`) |
+| Interpreter | the same counter on its allocation model | exists (`crank_lang/interpreter/runtime.py`) |
 
 `--memory-limit` is the one user-facing bound option (owner decision,
 2026-12-10). It takes a byte count with units, for example
@@ -241,12 +241,12 @@ How the bound is enforced:
 option stays as an alias, and giving both with different values is an error. On Wasm the bound covers static data, stack and heap, because it is
 the whole linear memory. On native it covers heap payload bytes only; stack
 and static data are outside it, and the evidence file says so. Thresholds
-need not match across backends (`docs/BOUNDED-MEMORY.md:26`); each backend is
+need not match across backends (`docs/reference/bounded-memory.md:26`); each backend is
 tested against its own stated budget.
 
 What a profile never does: it does not change which domain releases a live
 block, and constructing a marker in source never grants a host right
-(`docs/RESOURCE-PROFILES.md:27`).
+(`docs/reference/resource-profiles.md:27`).
 
 Profiles are selected on the command line or in the build configuration,
 next to the named collection roots. No profile is read from the environment.
@@ -261,12 +261,12 @@ fail.
 | --- | --- |
 | Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `allocator_reserve`, `arena_reserve`, `slab_reserve`, every library constructor | `!T`, `try` at the call |
 | Append to an existing container: `buffer_push`, ByteBuf appends, `slab_push`, map and set insert | `!T`, `try` at the call |
-| Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused, unchanged (`docs/ARENAS.md:77`) |
+| Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused, unchanged (`docs/reference/arenas.md:77`) |
 
 - Allocation failure is an ordinary error value. It never traps and never
   aborts the process. Ignoring an error value is rejected (`SPEC.md:506`).
 - A failed operation leaves the container's contents, length and domain
-  position unchanged (`docs/ARENAS.md:62`).
+  position unchanged (`docs/reference/arenas.md:62`).
 - There is no sticky or deferred failure state, no verify call, no
   verified/unverified typestate and no relaxed trap. A reader sees every
   place a program can fail.
@@ -351,7 +351,7 @@ Phase 2 is done when all of these hold:
    a hosted embedding. Its design belongs with the host ABI document; this
    document only fixes that the capability is explicit and is not an
    allocator.
-8. `bench_changed.py --max-count-increase 1` shows no regression on the
+8. `tools/bench/bench_changed.py --max-count-increase 1` shows no regression on the
    benchmark programs for the default profile.
 
 Not required for exit: a reserve-covers-push proof, a native freestanding
@@ -366,19 +366,19 @@ target, a total-memory proof that includes stack depth.
 | 3 | Evidence file fields; byte-identity test for the default profile | 1 |
 | 4 | `base:pool` over `allocator: mut Allocator`; freestanding build test | collections landing |
 | 5 | `IO` capability | host ABI design |
-| 6 | Reserve-covers-push proof, only if a program shows a measured gain under `bench_changed.py --max-count-increase 1` | a measured candidate |
+| 6 | Reserve-covers-push proof, only if a program shows a measured gain under `tools/bench/bench_changed.py --max-count-increase 1` | a measured candidate |
 
 ## Risks and open points
 
 - **Native bound is heap-only.** It is weaker than the Wasm bound. The
   evidence file must state the scope so the two are not read as equal.
-- **Eight arena slots** (`c_arena_runtime.h:17`) is a fixed table. A library
+- **Eight arena slots** (`runtime/c/c_arena_runtime.h:17`) is a fixed table. A library
   stack that nests arenas can exhaust it; the error is "allocation failed"
-  (`docs/ARENAS.md:20`). Raising it changes the token layout
-  (`docs/ARENAS.md:67`) and is out of scope here.
-- **Fixed regions live on the stack** (`docs/FIXED-REGIONS.md:13`), so a
+  (`docs/reference/arenas.md:20`). Raising it changes the token layout
+  (`docs/reference/arenas.md:67`) and is out of scope here.
+- **Fixed regions live on the stack** (`docs/reference/fixed-regions.md:13`), so a
   freestanding memory bound depends on stack size, which no profile proves
-  (`docs/BOUNDED-MEMORY.md:31`).
+  (`docs/reference/bounded-memory.md:31`).
 - **`try` on every push is visible noise** in tight loops. The answer is a
   stated reserve plus a proof, not a deferred state; the d70cb4f numbers show
   the checked form already beats C `-O3` on binary-trees natively. Other
@@ -389,9 +389,9 @@ target, a total-memory proof that includes stack depth.
 
 | Document | Status after this one |
 | --- | --- |
-| `docs/ALLOCATION-DOMAINS-DESIGN.md` | Superseded. Its first slice is implemented (`docs/ARENAS.md:5`); its proof obligations remain the reference for the analysis. |
-| `docs/RESOURCE-PROFILES.md` | Superseded. Its proposed stages are replaced by D4 and D5. |
-| `docs/ALLOCATOR-AUTHORITY.md` | Reference for the implemented API. Design decisions are here (D1 to D3). |
-| `docs/BOUNDED-MEMORY.md` | Reference for the Wasm page budget. The bound option and profile are decided here (D5). |
-| `docs/ARENAS.md` | Reference for the implemented arena API and limits. Placement and failure model are decided here. |
+| `docs/design/allocation-domains-design.md` | Superseded. Its first slice is implemented (`docs/reference/arenas.md:5`); its proof obligations remain the reference for the analysis. |
+| `docs/reference/resource-profiles.md` | Superseded. Its proposed stages are replaced by D4 and D5. |
+| `docs/reference/allocator-authority.md` | Reference for the implemented API. Design decisions are here (D1 to D3). |
+| `docs/reference/bounded-memory.md` | Reference for the Wasm page budget. The bound option and profile are decided here (D5). |
+| `docs/reference/arenas.md` | Reference for the implemented arena API and limits. Placement and failure model are decided here. |
 | `docs/STICKY-ALLOC-DESIGN.md` (branch `docs/design-sticky-alloc`, not on `dev`) | Rejected by D6. `feat/sticky-verify` and `perf/sticky-slab-proto` are not merged; their counts stay as evidence. |

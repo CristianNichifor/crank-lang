@@ -6,8 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
-import profile_config_native
-import profile_config_reference
+from tools.profiling import profile_config_native
+from tools.profiling import profile_config_reference
 from tests.test_config_program import oracle, summary
 
 

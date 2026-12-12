@@ -1,6 +1,6 @@
 # Semantic-session phase profiles
 
-`profile_semantic_session.py` records narrow compiler-phase evidence for the
+`tools/profiling/profile_semantic_session.py` records narrow compiler-phase evidence for the
 strict, source-only `SemanticSession` bootstrap. It is not a timing benchmark
 and does not emit C, Wasm, native objects, or CLI attribution.
 
@@ -38,7 +38,7 @@ drift fails closed before the profile is accepted.
 Run a bounded profile through the strict bootstrap:
 
 ```sh
-python -I -S semantic_session.py profile_semantic_session.py \
+python -I -S crank_lang/incremental/semantic_session.py tools/profiling/profile_semantic_session.py \
   --output-dir outputs/semantic-session-profile \
   --lines 40 --modules 2
 ```

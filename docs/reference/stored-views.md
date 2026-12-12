@@ -2,7 +2,7 @@
 
 Status: slices 1 to 3 implemented on `feat/stored-views`, slices 4 to 6 (views
 in results, enum payloads and type arguments) on `feat/views-in-results`. Extends D2 section 4
-(`docs/HANDLES-DESIGN.md` on `docs/design-handles`), which allowed only
+(`docs/design/handles-design.md` on `docs/design-handles`), which allowed only
 immutable view-carrying records and left `mut` views, iterators and
 subslice writes open. Unblocks `core:format` `Writer` over caller scratch,
 text code-point iterators and integer formatting into `out[at..]`.
@@ -17,7 +17,7 @@ the result when all its views borrow read-only slice parameters.**
 No lifetime annotations: the binding is the lifetime. A parameter is kept
 alive and untouched by the caller for the whole call (existing `mut`
 parameter exclusivity, SPEC "Mutable parameter exclusivity"). A local is
-pinned by `origins.py` (slice 2, below).
+pinned by `crank_lang/semantics/origins.py` (slice 2, below).
 
 ## Language
 
@@ -57,7 +57,7 @@ pinned by `origins.py` (slice 2, below).
 
 ## Slice 2: local sources and returned records
 
-- **Origins.** `origins.py` gives a view-carrying record the origin set of
+- **Origins.** `crank_lang/semantics/origins.py` gives a view-carrying record the origin set of
   its view fields, like a slice local, and a call returning one the origins
   of its summarised parameters. While the record is live (liveness, not
   scope), its origins are pinned: writing or `mut`-passing them other than
@@ -89,7 +89,7 @@ literal, an immutable name, or `a.len`, so no argument evaluated between them
 can change it, and one range's end is the other's start (the same name, or
 literals in order). Slicing traps unless `start <= end <= len`, so the ranges
 are disjoint whenever both exist. The checker marks the later argument and
-`origins.py` excludes roots held only by proven subslices from its read and
+`crank_lang/semantics/origins.py` excludes roots held only by proven subslices from its read and
 write checks for that argument. Mutable bounds, unrelated names and overlapping
 literals stay E112.
 
@@ -114,7 +114,7 @@ fallback adds its own. Nothing else changes about how long a view may live.**
 - A call given a view of a temporary returns a view of a temporary, which no
   binding may hold (E171), also where the union has not been taken apart yet.
 - A `mut` record local is rebound only to a record over the origins it was
-  built with (E245). `origins.py` compares origin sets, so a shadowed name, a
+  built with (E245). `crank_lang/semantics/origins.py` compares origin sets, so a shadowed name, a
   `try`, a fallback or a generic `mut T` parameter cannot hide another source.
 - The result of a spawned task has no known origin, so a view in it cannot be
   bound after `task.join` (E171).
@@ -149,7 +149,7 @@ other part of it could be borrowed instead.
 
 `Option([]u8)`, `Option(Entry)` and every other generic record, enum or
 function take `[]T` or a view-carrying type as a type argument, written or
-inferred. **An instance is ordinary code: the checker and `origins.py` run over
+inferred. **An instance is ordinary code: the checker and `crank_lang/semantics/origins.py` run over
 the concrete copy, so the rules above need no generic counterpart.** A generic
 body that nothing calls has no copy: there the checker substitutes the arguments
 into the template, which settles what may hold a view (E713), what is a `ref`
@@ -174,7 +174,7 @@ E245 (D2 block): view field fixed at construction or read-only. D2's other
 codes are taken by slabs, so the escape and source checks use gaps-block
 entries that `feat/gaps-g1` does not use: E713 view-carrying record escapes,
 E714 view field or payload not borrowed from a named slice or array binding, E715
-storage written while a live view-carrying record borrows it. `docs/LANGUAGE-GAPS.md`
+storage written while a live view-carrying record borrows it. `docs/status/language-gaps.md`
 pencilled E713-E714 for run-time traps; that design must renumber.
 
 ## Later slices

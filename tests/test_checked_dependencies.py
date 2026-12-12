@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import checked_dependencies
-from checked_dependencies import checked_function_dependencies
-from ir import lower
-from modules import ModuleLoader
+from crank_lang.incremental import checked_dependencies
+from crank_lang.incremental.checked_dependencies import checked_function_dependencies
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import ModuleLoader
 
 
 class CheckedDependencyTests(unittest.TestCase):
@@ -209,7 +209,7 @@ class CheckedDependencyTests(unittest.TestCase):
         self.assertIsNot(changed[branches[0]].direct_callees[0], leaf_ref)
 
     def test_record_edges_are_shared_only_within_one_summary_request(self):
-        from frontend import Ty
+        from crank_lang.frontend.frontend import Ty
         source = """
             type Leaf { value:i32 }
             enum Branch { Empty, Data([2]Leaf) }
@@ -359,7 +359,7 @@ class CheckedDependencyTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in constructed.call_args_list], list(expected))
 
     def test_selection_does_not_skip_or_precede_global_malformed_metadata(self):
-        from frontend import Ty
+        from crank_lang.frontend.frontend import Ty
         ir, _ = self.summaries('fn selected()->i32 { return 1 } fn omitted()->i32 { return 2 }')
         # The type walk sees malformed metadata in the omitted function before
         # the materialization decision can inspect or omit any function.

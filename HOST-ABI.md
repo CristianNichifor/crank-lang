@@ -13,7 +13,7 @@ adapters. The generated `module.h` uses fixed-width C integers, including a
 64-bit `usize` and an 8-bit `bool`. Public aggregate layout and raw-pointer FFI
 are not established by this internal layout machinery.
 
-`native_call` and `wasm-call.mjs` validate integer arguments before loading or
+`native_call` and `runtime/js/wasm-call.mjs` validate integer arguments before loading or
 invoking the module: decimal strings must denote values in the declared integer
 range, and booleans must be 0 or 1. The Python adapter also rejects fractional
 numeric inputs instead of silently truncating them. The Wasm adapter uses BigInt
@@ -99,14 +99,14 @@ program order. `print` retains its existing capability-free diagnostic behavior;
 
 ## JavaScript integration
 
-`instantiate(bytes, write, io)` in `wasm-runtime.mjs` accepts a text callback and
+`instantiate(bytes, write, io)` in `runtime/js/wasm-runtime.mjs` accepts a text callback and
 optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
 `io.files` object (`open(pathBytes, write)`, `read(handle, view)`, `write(handle, view)`,
 `close(handle)`, and optionally `createNew(pathBytes)` for `fs.create_new`, which
 is `Unavailable` without it, and `openBeneath(handle, pathBytes, directory)` and
-`list(handle)` for `core.dir`; `wasm-node-files.mjs` is the Node adapter, whose
+`list(handle)` for `core.dir`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
 directory calls need Linux's `/proc/self/fd` because Node has no `openat`). Without `io.files`,
-as in the browser worker (`wasm-worker.mjs`), `file_open` returns -2 and every
+as in the browser worker (`runtime/js/wasm-worker.mjs`), `file_open` returns -2 and every
 `core.fs` call fails with `fs.Error.Unavailable` (`files are not available`). It returns an instance facade
 whose exports guard against synchronous same-instance reentry. Every entry releases
 the guard in `finally`, including after traps and host exceptions. Custom hosts
@@ -148,7 +148,7 @@ that line. The engine's own call stack has no check in the module: the host maps
 the engine's error (`RangeError` in V8, `TrapCode.STACK_OVERFLOW` in Wasmtime)
 to R011.
 
-`instantiate` in `wasm-runtime.mjs` does both. A call into the module throws a
+`instantiate` in `runtime/js/wasm-runtime.mjs` does both. A call into the module throws a
 `WebAssembly.RuntimeError` whose `message` and `trapReport` are the line without
 its newline; a trap with no report keeps the engine's message and has no
 `trapReport`. A `--wasi` module also writes the line to file descriptor 2 before

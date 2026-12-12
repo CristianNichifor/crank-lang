@@ -77,19 +77,19 @@ kernel target still rejects `base:atomic` (E767).
 
 Native allocator providers (`extern "C" allocator`, `NativeAllocator`) never
 reach a freestanding object, so their runtime keeps its traps rather than
-gaining `UNI_NO_TRAP` refusals: `c_provider_runtime.h` includes
+gaining `UNI_NO_TRAP` refusals: `runtime/c/c_provider_runtime.h` includes
 `<stdlib.h>` and aborts on a broken provider contract, a hosted operation.
 The freestanding profile already filters them (E212); the kernel target
 reports E721 at the declaration or the first `NativeAllocator` use, before
-the `--foreign-object` opt-in is consulted, and `c_provider_domains.h` stops
+the `--foreign-object` opt-in is consulted, and `runtime/c/c_provider_domains.h` stops
 with an `#error` under `UNI_FREESTANDING` should any emission path bypass
 that check. A kernel module takes memory from the embedder with
 `arena_from_address` instead (`tests/test_kernel_k4.py`).
 
-`python3 kernel_k0_checks.py ubsan` compiles the emitted C of every positive
+`python3 tools/checks/kernel_k0_checks.py ubsan` compiles the emitted C of every positive
 differential-corpus fixture with GCC `-fsanitize=undefined
 -fno-sanitize-recover=undefined`, runs it and requires the Clang executable's
-exit status and stdout. `python3 kernel_k0_checks.py reproducible` builds
+exit status and stdout. `python3 tools/checks/kernel_k0_checks.py reproducible` builds
 the same fixtures from two checkout paths and requires byte-identical C.
 
 ## What the boundary does not promise
@@ -111,12 +111,12 @@ The fixed-region slice borrows a direct local byte array, accounting for headers
 alignment, simultaneous owners and retired growth slabs. Allocation exhaustion
 is an ordinary error with no fallback heap. Both backends emit fixed memory
 minimum=maximum for region-only modules. Nested List, Text, Map, Set and ByteBuf
-are admitted only through the checked fixed provider. See FIXED-REGIONS.md.
+are admitted only through the checked fixed provider. See docs/reference/fixed-regions.md.
 
 Lexically switchable allocators require a further lifetime and provenance design.
 An owner returned from a scope must release through its original domain, and that
 domain must outlive both the owner and its loans. Adding a hidden context pointer
-alone does not establish either property. See [resource profiles](RESOURCE-PROFILES.md).
+alone does not establish either property. See [resource profiles](resource-profiles.md).
 
 ## CI verification
 

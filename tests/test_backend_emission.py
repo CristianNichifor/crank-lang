@@ -6,9 +6,9 @@ import subprocess
 from types import SimpleNamespace
 import unittest
 
-from backend import CBackend
-from frontend import Ty
-from ir import ProgramIR
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.frontend.frontend import Ty
+from crank_lang.ir.ir import ProgramIR
 
 
 class BackendEmissionTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class BackendEmissionTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
     def test_generated_assertions_reject_unsupported_pointer_abi(self):
         backend = CBackend(ProgramIR())
-        runtime = Path(__file__).resolve().parents[1].joinpath('c_runtime.h').read_text()
+        runtime = Path(__file__).resolve().parents[1].joinpath('runtime/c/c_runtime.h').read_text()
         source = runtime.split('#ifdef __wasm__', 1)[0] + backend.layout_assertions()
         for target, accepted in [('x86_64-unknown-linux-gnu', True),
                                  ('wasm32-unknown-unknown', True),

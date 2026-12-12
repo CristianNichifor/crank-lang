@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault, compile_source
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault, compile_source
 
 LIB = """module lib
 export enum Kind { Open, Frozen(i32) }

@@ -5,9 +5,9 @@ import subprocess
 import tempfile
 import unittest
 
-from frontend import Fault
-from ir import lower
-from runtime import Cell, Interpreter, view_of
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter, view_of
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,7 +140,7 @@ class WasmAggregateTests(unittest.TestCase):
         self.assertEqual(self.differential(checker, [('value', [])]), [{'value': '6100'}])
 
     def test_layout_larger_than_memory32_is_rejected(self):
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         checker = self.checked('fn unused(value: [1048576][1048576]i32) {} '
                                'export fn value() -> i32 { return 42 }')
         for program in (checker, lower(checker)):
@@ -383,7 +383,7 @@ class WasmAggregateTests(unittest.TestCase):
                 self.assertEqual(json.loads(result.stdout), {'imports': 0, 'bytes': size})
 
     def test_public_owner_and_context_abi_rejected(self):
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         sources = [
             'type Owner { data: Buffer(u8) } export fn consume(value: Owner) {}',
             'context C { x: i32 } export fn get() -> i32 using C { return context.x }',

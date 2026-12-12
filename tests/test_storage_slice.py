@@ -1,14 +1,14 @@
-"""Independent checks for the uniform-capacity storage slice (docs/OPERATIONAL-CONTRACT.md)."""
+"""Independent checks for the uniform-capacity storage slice (docs/reference/operational-contract.md)."""
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Cell, Interpreter, Result
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Cell, Interpreter, Result
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]

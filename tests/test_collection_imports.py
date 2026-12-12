@@ -1,4 +1,4 @@
-"""Collection imports, slice 1 (docs/COLLECTIONS.md)."""
+"""Collection imports, slice 1 (docs/reference/collections.md)."""
 import subprocess
 import sys
 import tempfile
@@ -6,10 +6,10 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
-import modules
-import resolver_freshness as freshness
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend import modules
+from crank_lang.incremental import resolver_freshness as freshness
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/pass/collection-imports.crk'
@@ -71,8 +71,8 @@ class CollectionImportTests(unittest.TestCase):
             self.assertEqual(caught.exception.diagnostic.code, code, name)
 
     def test_qualified_and_selective_imports_lower_to_the_same_program(self):
-        from backend import CBackend
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         def emitted(source):
             ir = checked(self.write('main.crk', source))
             return CBackend(ir).generate(), DirectWasmBackend(ir).generate()
@@ -88,8 +88,8 @@ class CollectionImportTests(unittest.TestCase):
                              (0, ['1', '3', '2', '2', '1', '7', '7']), (backend, run.stderr))
 
     def test_base_atomic_spellings_lower_to_the_same_program(self):
-        from backend import CBackend
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         body = 'fn main() {{ mut c = {0}cell(u32, 1) print({0}load(u32, c, {0}Order.relaxed)) }}\n'
         qualified = checked(self.write('main.crk', 'import "base:atomic"\n' + body.format('atomic.')))
         selective = checked(self.write('main.crk', 'import base.atomic.{Order, cell, load}\n' + body.format('')))
@@ -131,9 +131,9 @@ class CollectionImportTests(unittest.TestCase):
         self.write('main.crk', QUALIFIED)
         client = self.write('client.py', textwrap.dedent('''
             from pathlib import Path
-            from semantic_session import SemanticSession
-            from benchmark_semantic_session import canonical_ir_sha256
-            from conformance import checked
+            from crank_lang.incremental.semantic_session import SemanticSession
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.checks.conformance import checked
             entry = Path(__file__).parent / 'main.crk'
             session = SemanticSession(max_entries=2)
             fresh = canonical_ir_sha256(checked(entry))
@@ -141,7 +141,7 @@ class CollectionImportTests(unittest.TestCase):
             assert canonical_ir_sha256(session.compile(entry)) == fresh
             assert (session.hits, session.misses) == (1, 1), (session.hits, session.misses)
         '''))
-        run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(client)],
+        run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(client)],
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 

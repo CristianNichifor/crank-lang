@@ -1,4 +1,4 @@
-"""Hashed-index config parser (docs/OPERATIONAL-CONTRACT.md section 15).
+"""Hashed-index config parser (docs/reference/operational-contract.md section 15).
 
 The hashed program must be observationally identical to the frozen linear
 parser: same grammar, UTF-8 rule, diagnostic order and digest. Its only
@@ -15,12 +15,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Interpreter
 from test_config_program import oracle, vectors, diagnostic
-import benchmark_config_hashed as harness
+from tools.bench import benchmark_config_hashed as harness
 
 ROOT = Path(__file__).resolve().parents[1]
 HASHED = ROOT / 'examples/config-hashed-report.crk'
@@ -181,7 +181,7 @@ class HashedConfigTests(unittest.TestCase):
             def check(pages, rows):
                 encoded = [(w.hex(), [[s, t.hex()] for s, t in allowed]) for w, allowed in rows]
                 r = subprocess.run(['node', '--input-type=module', '-e', script,
-                                    (ROOT / 'wasm-runtime.mjs').as_uri(), self.folder / f'{engine}-{pages}'],
+                                    (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), self.folder / f'{engine}-{pages}'],
                                    input=json.dumps(encoded), text=True, capture_output=True, timeout=120)
                 self.assertEqual(r.returncode, 0, (engine, pages, r.stderr[-600:]))
             with self.subTest(engine=engine):

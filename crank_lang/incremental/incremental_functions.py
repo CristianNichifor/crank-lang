@@ -13,13 +13,13 @@ from hashlib import sha256
 from threading import Lock
 import copy
 
-from compiler_profile import phase
-from frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, INT_BINARY_INTRINSICS,
+from crank_lang.tooling.compiler_profile import phase
+from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, INT_BINARY_INTRINSICS,
                       INT_UNARY_INTRINSICS, INT_CHECKED_INTRINSICS)
-from immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
+from crank_lang.ir.immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
-from liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
-from generic_compact_replay import (_GenericBody, _capture_generic_body,
+from crank_lang.incremental.liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
+from crank_lang.incremental.generic_compact_replay import (_GenericBody, _capture_generic_body,
                                     _match_generic_body, _lower_generic_calls,
                                     _checked_generic_call, _current_recipe_calls,
                                     _lowered_recipe_calls)
@@ -80,7 +80,7 @@ def _closed_scalar_node(node):
 
 
 def _replayable_substitution(value):
-    from affine import Affine
+    from crank_lang.semantics.affine import Affine
     if type(value) is int:
         return True
     if type(value) is Affine:
@@ -467,7 +467,7 @@ class _Transaction:
                     'source_signature_sha256', 'source_body_sha256',
                     'source_location_sha256')) != revisions:
                 return None
-            from semantic_identity import canonical_substitution
+            from crank_lang.incremental.semantic_identity import canonical_substitution
             if tuple((name, canonical_substitution(value, lowerer.data))
                      for name, value in mapping) != canonical:
                 return None
@@ -686,12 +686,12 @@ class FunctionReuseSession:
     reused after dependency validation. No speedup is implied.
     """
     def __init__(self, *, verify_executable_hash=False):
-        from semantic_session import SemanticSession
+        from crank_lang.incremental.semantic_session import SemanticSession
         self._guard = SemanticSession(max_entries=1, verify_executable_hash=verify_executable_hash)
         self._entries = _Entries()
         # Unchanged sources (by path and SHA-256) reuse their parse tree and
         # syntax identity; each request still receives a private deep copy.
-        from modules import ParseCache
+        from crank_lang.frontend.modules import ParseCache
         self._parse_cache = ParseCache(collect_identities=True)
 
     def clear(self):
@@ -704,7 +704,7 @@ class FunctionReuseSession:
         self._guard.close()
 
     def _validate(self, *, _check_compiler=True):
-        from semantic_session import CompilerDrift
+        from crank_lang.incremental.semantic_session import CompilerDrift
         try:
             self._guard._validate(_check_compiler=_check_compiler)
         except CompilerDrift:
@@ -718,8 +718,8 @@ class FunctionReuseSession:
 
     def _stage(self, entry, *, snapshot_mode, _allow_parser_replay=False,
                _defer_compiler_validation=False):
-        from semantic_session import CompilerDrift
-        from checked_dependencies import _checked_function_dependencies
+        from crank_lang.incremental.semantic_session import CompilerDrift
+        from crank_lang.incremental.checked_dependencies import _checked_function_dependencies
         self._validate()
         dep = self._guard._runtime.dependencies
         invocation = str(Path(entry).absolute())

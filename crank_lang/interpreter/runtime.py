@@ -7,13 +7,13 @@ import math
 import struct
 import sys
 import threading
-from frontend import (
+from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
 )
-from backend_layouts import BackendLayouts
-from ownership import owns
-from call_count_sums import call_count_additions, wrap
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.semantics.ownership import owns
+from crank_lang.ir.call_count_sums import call_count_additions, wrap
 
 @dataclass(frozen=True)
 class FunctionValue:
@@ -55,7 +55,7 @@ class EnvPointer:
 
 def shortest_float_text(value, width):
     """The text core/format_float prints, from its Python mirror float_text."""
-    from float_text import float_text
+    from crank_lang.interpreter.float_text import float_text
     return float_text(value, width)
 
 
@@ -269,7 +269,7 @@ DEEP_PYTHON_FRAMES = 200_000
 class Interpreter:
     def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None,
                  native_evidence=None, memory_limit=None):
-        from frontend import reject_foreign_features
+        from crank_lang.frontend.frontend import reject_foreign_features
         reject_foreign_features(checker.program if hasattr(checker, "program") and not hasattr(checker, "exports") else checker,
                                 "interpreter", native_evidence)
         self.checker = checker
@@ -293,7 +293,7 @@ class Interpreter:
         self.drop_owners = []
         self.drop_temporaries = []
         # Only programs with a Drop impl pay for tracking Drop owners.
-        from backend_cleanup import DestructionPlans
+        from crank_lang.backends.shared.backend_cleanup import DestructionPlans
         self.drop_plans = (DestructionPlans(self.checker.records)
                            if any(isinstance(r.attrs.get("drop"), str) for r in self.checker.records.values()) else None)
         self.return_scopes = []
@@ -815,10 +815,10 @@ class Interpreter:
                     if "error_code" in n.attrs: v = Result(None, EnumValue(n.attrs["error_code"]))
                     elif "error_codes" in n.attrs: v = Result(None, EnumValue(dict(n.attrs["error_codes"])[v.error]))
                     elif "error_runs" in n.attrs:
-                        from error_handlers import mapped_code
+                        from crank_lang.frontend.error_handlers import mapped_code
                         v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag)))
                     elif len(n.children) > 1:
-                        from error_handlers import Node, bridge_call
+                        from crank_lang.frontend.error_handlers import Node, bridge_call
                         caught = Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)
                         v = Result(None, self.expr(bridge_call(n, caught)))
                     raise Propagate(v)
@@ -1273,7 +1273,7 @@ class Interpreter:
             # The interpreter has no memory at a raw address.
             return Result(error="allocation failed")
         if name == "host_file_open":
-            import os_dirs
+            from crank_lang.interpreter import os_dirs
             return os_dirs.open_file(bytes(self.expr(args[0])), self.expr(args[1]))
         if name == "host_file_read":
             import os
@@ -1283,10 +1283,10 @@ class Interpreter:
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)
         if name in {"host_dir_open", "host_dir_open_file"}:
-            import os_dirs
+            from crank_lang.interpreter import os_dirs
             return os_dirs.open_beneath(self.expr(args[0]), bytes(self.expr(args[1])), name == "host_dir_open")
         if name == "host_dir_list":
-            import os_dirs
+            from crank_lang.interpreter import os_dirs
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
             try: raw = os_dirs.listing(handle)
             except OSError: return -1

@@ -2,8 +2,8 @@
 from pathlib import Path
 import tempfile
 import unittest
-from conformance import checked
-from frontend import Fault
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
 import test_arena_domains as helpers
 
 PACKETS = '''module packets

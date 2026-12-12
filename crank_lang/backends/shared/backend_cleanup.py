@@ -10,7 +10,7 @@ from copy import copy
 from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
-from frontend import Ty, niche_tag
+from crank_lang.frontend.frontend import Ty, niche_tag
 
 
 @dataclass(frozen=True)

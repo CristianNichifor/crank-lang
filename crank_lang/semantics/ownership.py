@@ -4,8 +4,8 @@ No partial moves: a move consumes a complete local/parameter binding. Loops may
 borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
-from error_handlers import diverges
-from frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
+from crank_lang.frontend.error_handlers import diverges
+from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
 
 def owns(ty, records):
     if ty.name in {"ref", "slice"} or ty.size == "id": return False  # An Id names its element type without holding one.
@@ -27,7 +27,7 @@ def affine(ty, records):
 
 def cleanup_trait(checker, name):
     """A trait of base/drop.crk, found by the module that declares it and never by spelling alone."""
-    from traits import source_name
+    from crank_lang.frontend.traits import source_name
     for (trait, method), fn in getattr(checker, "trait_dispatch", {}).items():
         if method == "" and fn.attrs.get("trait_module") == "base.drop" and source_name(trait) == name: return trait
     return None
@@ -47,7 +47,7 @@ def drop_predicate(checker, records):
     that holds one: those may not be moved on only some paths (E332), which is
     what lets every backend know statically whether a value is still live.
     """
-    from traits import implements, impl_self_type, show
+    from crank_lang.frontend.traits import implements, impl_self_type, show
     trait = cleanup_trait(checker, "Drop")
     impls = [fn for fn in getattr(checker, "trait_methods", {}).get("drop", [])
              if trait is not None and fn.attrs["trait_impl"][0] == trait]
@@ -76,7 +76,7 @@ def drop_predicate(checker, records):
 
 def bind_drop_functions(checker, ir):
     """Name each Drop record's impl function in record.attrs["drop"], for the CallDrop plan action."""
-    from traits import impl_self_type
+    from crank_lang.frontend.traits import impl_self_type
     trait = cleanup_trait(checker, "Drop")
     for name, fn in ir.functions.items():
         impl = fn.attrs.get("trait_impl")
@@ -95,7 +95,7 @@ def must_consume_predicate(checker, records):
     (base/drop.crk) or contains such a value. None keeps the ownership pass
     free of any extra work for programs that never name the marker.
     """
-    from traits import implements, impl_self_type, show
+    from crank_lang.frontend.traits import implements, impl_self_type, show
     marker = cleanup_trait(checker, "MustConsume")
     markers = [fn for fn in getattr(checker, "trait_methods", {}).get("", [])
                if marker is not None and fn.attrs["trait_impl"][0] == marker]
@@ -447,7 +447,7 @@ class Ownership:
 
 def check_ownership(ir, *, _analysis_reuse=None, must_consume=None, has_drop=None):
     if _analysis_reuse is not None:
-        from incremental_functions import _Transaction
+        from crank_lang.incremental.incremental_functions import _Transaction
         if type(_analysis_reuse) is not _Transaction:
             raise TypeError("Analysis reuse requires the compiler's private transaction")
     """Check ir; return its warnings (W330) for the caller to report."""

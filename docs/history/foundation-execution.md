@@ -12,7 +12,7 @@ not completed features. Benchmark archives remain historical evidence.
 | 3. Library invariants | Private fields, controlled construction, lexical module isolation | Implemented and independently verified: private fields, controlled construction and both directions of module-name isolation. Gate: 935/935 conformance, 329 units, 89 sanitizer cases, 502 Wasm entry comparisons. |
 | 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Text implemented and gated (8ea9fa2). UTF-8-keyed Map construction, lookup, add, copyable set and rehash implemented and gated (1a7dcd4). Insert-only UTF-8 Set implemented and gated (3dc3062). Owning update/removal and Set removal are implemented and gated (1,067/1,067 checks). Explicit nominal copyable-key policies and core.key_map/core.key_set passed the combined 1,129/1,129 integration gate. Owning-key readonly borrowing is implemented and passed the 1,136/1,136 integration gate described below. |
 | 5. Reference application | Hashed config duplicate detection and equivalent cross-language benchmarks | Hashed parser and equivalent ports implemented and gated. Five-round measurements at d2ef56e passed 1,585 preflight comparisons and independent audit; archived in benchmarks/config-hashed/results/d2ef56e. Linear sources and archives remain unchanged. Comparisons include library and allocation differences, not compiler effects alone. |
-| 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Hosted flat arenas implemented and gated (1,084/1,084 checks): provenance, actual-cleanup reset checks, original-domain growth, zero-capacity identity and live-block routing. See [the API](ARENAS.md). Nested ownership/provenance, explicit arena-backed List/Text/Map/Set/ByteBuf and the arena config parser are implemented. Their combined gate passed 1,108/1,108 checks with 112 sanitizer fixtures and 580 differential entry comparisons. The audited five-round hosted arena benchmark at 5fc5e15 includes mandatory peak RSS for all seven variants (archive commit ec7efb6). Fixed-region arenas and closed borrowed allocator authority passed the combined 1,129/1,129 gate: 115 sanitizer fixtures, 598 differential entries across 150 supported fixtures, zero unsupported. Targeted Wasmtime checks passed 48 calls across eight modules. See FIXED-REGIONS.md and ALLOCATOR-AUTHORITY.md. |
+| 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Hosted flat arenas implemented and gated (1,084/1,084 checks): provenance, actual-cleanup reset checks, original-domain growth, zero-capacity identity and live-block routing. See [the API](../reference/arenas.md). Nested ownership/provenance, explicit arena-backed List/Text/Map/Set/ByteBuf and the arena config parser are implemented. Their combined gate passed 1,108/1,108 checks with 112 sanitizer fixtures and 580 differential entry comparisons. The audited five-round hosted arena benchmark at 5fc5e15 includes mandatory peak RSS for all seven variants (archive commit ec7efb6). Fixed-region arenas and closed borrowed allocator authority passed the combined 1,129/1,129 gate: 115 sanitizer fixtures, 598 differential entries across 150 supported fixtures, zero unsupported. Targeted Wasmtime checks passed 48 calls across eight modules. See docs/reference/fixed-regions.md and docs/reference/allocator-authority.md. |
 | 7. Portability | Repeatable ARM64 and standalone Wasm validation | ARM64 emulation smoke passed. Wasmtime 51.0.0 passed 114 calls across 22 Direct/Clang modules at clean commit e8f1510, independently audited. Real ARM64 hardware and ARM sanitizer validation are deferred to GitHub Actions after repository publication, as requested. |
 
 Implementation workers and an independent reviewer share a working tree with
@@ -49,7 +49,7 @@ and two-page allocation failure followed by recovery and zero-live checks.
 
 Wasmtime API reference: <https://bytecodealliance.github.io/wasmtime-py/>.
 ARM64 emulation commands and limitations are in
-[the operational contract](OPERATIONAL-CONTRACT.md#storage-specific-arm64-smoke).
+[the operational contract](../reference/operational-contract.md#storage-specific-arm64-smoke).
 
 ## Latest integration checkpoint
 
@@ -67,7 +67,7 @@ six-page OOM input was 560,000 bytes; Direct consumed 131,072 bytes per call and
 Clang consumed 65,536, so these failures occurred before input reading finished.
 Both guests then handled ordinary calls successfully on the same instance.
 Trap checks used fresh instances and establish no post-trap recovery guarantee.
-Earlier reports remain unchanged. See [Portability evidence](PORTABILITY.md)
+Earlier reports remain unchanged. See [Portability evidence](../guides/portability.md)
 for the corpus, reproduction command and exclusions.
 
 Current integration: indexed replacement/removal, owning Map update/removal and
@@ -173,7 +173,7 @@ and strict integer argument validation in the native/Node scalar host adapters.
 The full integration gate passed on frozen sources; these remain performance
 candidates until measured. The LTO default remains disabled.
 
-The controlled [optimization benchmark](OPTIMIZATION-BENCHMARK.md) compares
+The controlled [optimization benchmark](../reports/optimization-benchmark.md) compares
 native none/thin/full within one snapshot and Direct baseline/candidate on
 identical parser/library sources. It requires semantic preflight, frozen clean
 sources, paired rounds, mandatory whole-process RSS and a quiet measurement
@@ -210,7 +210,7 @@ is the explicit trade-off, so LTO stays opt-in. AST-copy compile_path paired
 median reductions were 17.81% and 18.78% on two programs; all exact IR comparisons
 passed and the slow parser outlier was retained. Ranges cross no-change for
 several comparisons; there is no universal speedup claim. See
-[the archived results](../benchmarks/optimizations/results/918bb13/NOTES.md).
+[the archived results](../../benchmarks/optimizations/results/918bb13/NOTES.md).
 
 ## Warm-runtime experiment after 638735c
 
@@ -227,7 +227,7 @@ module objects and emitter-derived private types. It includes a fresh Arena,
 parse, summary and cleanup per call, excludes input loading and formatting, and
 checks original errors, every report field and zero live owners outside timers.
 It does not add a public aggregate/pointer ABI. CLI and resident metrics remain
-separate. See [the resident contract](CONFIG-RESIDENT-BENCHMARK.md).
+separate. See [the resident contract](../reports/config-resident-benchmark.md).
 
 The frozen `/tmp/warm-runtime-gate` passed 1,136/1,136 cases, compiler units
 (586 discovered separately), 116 native sanitizer fixtures and 302 differential
@@ -254,7 +254,7 @@ The final gate passed 1,136/1,136 conformance cases, compiler units (590
 separately discovered), 116 native sanitizer fixtures and 604 differential
 entries across 151 supported fixtures. All ten frozen files matched.
 Log SHA-256: `fc23b7ae7dedf821ba22f6e1a99256ae13b84900a349a14d374024cac83c5417`.
-See the [complete experiment archive](../benchmarks/optimizations/results/9978d44/NOTES.md).
+See the [complete experiment archive](../../benchmarks/optimizations/results/9978d44/NOTES.md).
 
 Resident native results are separate from CLI timings. Same-mode baseline and
 candidate generated C and ELF .text are byte-identical, yet one control median
@@ -279,7 +279,7 @@ Log SHA-256: `55fb79ea76a7db92538273687d4c690cc2d949612224ff28ff73a9b0e3d3346a`.
 Report SHA-256: `a0da43ec93aa580e9739865f5f6564ebb131a7141fac5015c75cacb6993fe2f3`.
 Sixteen focused regression methods passed independently. No timings were run.
 
-See [read-only library access](READONLY-LIBRARY-ACCESS.md). Generic borrowed
+See [read-only library access](../reference/readonly-library-access.md). Generic borrowed
 lookup results (`!ref V`) and reusable slices of owning elements were separate
 follow-up slices; see the entries below. No threading or cross-thread safety claim is made.
 
@@ -296,7 +296,7 @@ allocator policy or collection layout changed.
 Map/KeyMap `get_ref` borrows values; `get_key_ref` borrows stored keys. Set/KeySet
 `get_ref` borrows stored keys. Lookups allocate nothing, retain the containing
 collection/domain roots and release query-key dependencies after the call.
-Existing copy/consume APIs remain unchanged. See [BORROWED-LOOKUP.md](BORROWED-LOOKUP.md).
+Existing copy/consume APIs remain unchanged. See [docs/reference/borrowed-lookup.md](../reference/borrowed-lookup.md).
 
 The full `/tmp/borrowed-results-gate` passed 1,146/1,146 cases, compiler units
 (631 methods inventoried separately), 118 native sanitizer fixtures and 608
@@ -318,7 +318,7 @@ nested allocation-domain dependencies. Computed traversal sources run once.
 Mutable owning-element slices, owner extraction/copy and stored views remain
 excluded. The descriptor layout and collection allocation policy are unchanged.
 
-See [OWNING-SLICES.md](OWNING-SLICES.md). No benchmark or threading claim is made.
+See [docs/reference/owning-slices.md](../reference/owning-slices.md). No benchmark or threading claim is made.
 
 The full `/tmp/owning-slices-gate-2` passed 1,151/1,151 checks, compiler units,
 119 native sanitizer fixtures and 610 differential entry comparisons across
@@ -338,7 +338,7 @@ client session. Sources are reread and keyed by resolved path/content; cached
 trees are copied before module resolution, checking or lowering. All semantic
 checks still run. This is the first incremental-frontend prerequisite, not
 incremental type checking or a measured compile-time improvement. See
-[FRONTEND-CACHE.md](FRONTEND-CACHE.md).
+[docs/internals/frontend-cache.md](../internals/frontend-cache.md).
 
 The borrowing benchmark and standalone Wasmtime extensions are implemented
 as a separate slice. The workload populates arena-backed owning Map/List values,
@@ -370,7 +370,7 @@ SHA-256 `919cbc0c73395a050187a485d1547d21f49bfd36f5169c5d1a1f7f95d38c66b4`.
 The borrowing workload additionally passed an untraced native
 ASan/UBSan/LeakSanitizer probe with repeated borrowed, copying and control calls.
 Clean-commit verification is required before measurement; no new timings are
-claimed. See [BORROWING-BENCHMARK.md](BORROWING-BENCHMARK.md).
+claimed. See [docs/reports/borrowing-benchmark.md](../reports/borrowing-benchmark.md).
 
 The larger remaining foundations are user-defined allocator implementations,
 an explicit foreign-code/unsafe boundary, semantic frontend dependency reuse,
@@ -383,4 +383,4 @@ completed five paired rounds: 90 samples, 135 checked warmups and nine separate
 peak-RSS observations. Independent review reproduced source/artifact hashes,
 seeded order, summaries and report rendering. Borrowing won every fourth-call
 pair across all three engines; first-call Clang Wasm favored copying, with no
-causal explanation established. See the [archived evidence](../benchmarks/borrowing/results/b2743e5/NOTES.md).
+causal explanation established. See the [archived evidence](../../benchmarks/borrowing/results/b2743e5/NOTES.md).

@@ -11,11 +11,13 @@ It prints one JSON record of raw events; summarize() derives the per-entry
 metrics against the oracle summary in the parent harness.
 """
 import argparse
+import importlib
 import json
 import re
 import sys
 from collections import Counter
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 PROGRAM = 'examples/config-arena-report.crk'
 HASH = 'core.text.hash_bytes_unstable'
@@ -110,8 +112,12 @@ def count(root, wire, program=None):
     root = Path(root).resolve()
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
-    from conformance import checked
-    from runtime import Interpreter
+    if (root / 'crank_lang').is_dir():
+        from tools.checks.conformance import checked
+        from crank_lang.interpreter.runtime import Interpreter
+    else:  # a tree from before the packages
+        checked = importlib.import_module('conformance').checked
+        Interpreter = importlib.import_module('runtime').Interpreter
     ir = checked(Path(program) if program else root / PROGRAM)
     lines = []
     vm = counting_interpreter(Interpreter, root)(

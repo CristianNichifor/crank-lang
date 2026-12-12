@@ -6,8 +6,8 @@ pending deferred expressions remain live through their scope's cleanup boundary.
 import hashlib
 import json
 
-from frontend import Node, expression_children
-from ownership import owns
+from crank_lang.frontend.frontend import Node, expression_children
+from crank_lang.semantics.ownership import owns
 
 
 def uses(node):

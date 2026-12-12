@@ -2,10 +2,10 @@
 from pathlib import Path
 import tempfile
 import unittest
-from backend import build, native_call
-from frontend import Fault, compile_source
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build, native_call
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 
 FIXTURE = Path(__file__).parent / 'pass/buffer-replace-swap-remove.crk'
@@ -105,7 +105,7 @@ class IndexedTransferTests(unittest.TestCase):
                     self.assertEqual(native_call(temp, 'probe', args), 1)
 
     def test_prefix_bounds_before_wasm_index_narrowing(self):
-        from direct_wasm import build as build_direct
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
         checker = self.checked('''
             fn replace(index:usize) -> !i32 {
                 mut rows = try buffer_reserve(i32, 8)

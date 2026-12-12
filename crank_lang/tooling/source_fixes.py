@@ -16,10 +16,10 @@ from functools import cached_property
 from pathlib import Path
 import re
 
-from error_handlers import nodes_of
-from fix_imports import Refusal, source_files
-from fix_rules import RULES, SYNTAX_RULES, TYPED_RULES, SpanParser, type_arguments
-from frontend import Fault, Node, Token
+from crank_lang.frontend.error_handlers import nodes_of
+from crank_lang.tooling.fix_imports import Refusal, source_files
+from crank_lang.tooling.fix_rules import RULES, SYNTAX_RULES, TYPED_RULES, SpanParser, type_arguments
+from crank_lang.frontend.frontend import Fault, Node, Token
 
 
 def apply(text, places):
@@ -127,9 +127,9 @@ def compile_text(path, text, *, imported=False):
 
     imported compiles it as a module of an empty program: some modules export
     what the root file of a program may not."""
-    from backend import CBackend
-    from direct_wasm import DirectWasmBackend
-    from modules import ModuleLoader
+    from crank_lang.backends.c.backend import CBackend
+    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+    from crank_lang.frontend.modules import ModuleLoader
     path = Path(path).resolve()
     found = Evidence()
 
@@ -387,7 +387,7 @@ class FileFix:
         self.done = sorted((trial.places[key] for key in trial.offsets), key=lambda p: p.line)
         self.refused = sorted(trial.refused, key=lambda p: p.line)
         if self.text != self.source:
-            from source_formatter import format_source, significant
+            from crank_lang.tooling.source_formatter import format_source, significant
             formatted = format_source(self.text)
             if formatted is None or significant(formatted) != significant(self.text): raise Refusal("the rewritten file cannot be formatted")
             self.text = formatted

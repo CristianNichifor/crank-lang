@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend import build
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 from test_numeric_intrinsics import CTYPE, bounds
 
@@ -73,7 +73,7 @@ class WideArithmeticTests(unittest.TestCase):
 
 class WideRecordTests(unittest.TestCase):
     def test_signed_and_narrow_operands_are_rejected(self):
-        from frontend import compile_source
+        from crank_lang.frontend.frontend import compile_source
         for call in ('int.mul_wide(a, a)', 'int.add_carry(a, a, false)'):
             diagnostics = compile_source(f'fn main() -> i32 {{ let a: i64 = 3 let r = {call} return 0 }}')[-1]
             self.assertEqual([d.code for d in diagnostics][:1], ['E380'], call)

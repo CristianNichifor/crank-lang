@@ -3,9 +3,9 @@
 This pass validates representation contracts, not source ownership or lifetime
 soundness. Those remain the responsibility of ownership/origins/provenance.
 """
-from c_interop import pointer_converts
-from frontend import validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
-from ownership import owns
+from crank_lang.frontend.c_interop import pointer_converts
+from crank_lang.frontend.frontend import validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
+from crank_lang.semantics.ownership import owns
 
 
 class IRInvariantError(Fault):
@@ -299,7 +299,7 @@ def verify_ir(ir):
         if pending_error is not None:
             raise pending_error
     if ir.native_providers:
-        from native_callback_effects import verify_native_callback_effects
+        from crank_lang.semantics.native_callback_effects import verify_native_callback_effects
         try: verify_native_callback_effects(ir)
         except ValueError as error:
             fail(str(error), next(iter(ir.functions.values()), next(iter(ir.native_providers.values()))))

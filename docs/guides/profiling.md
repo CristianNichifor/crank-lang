@@ -19,7 +19,7 @@ each call site (file, line, enclosing function, allocating callee, domain).
 | `reallocs` | growths of a live allocation |
 | `peak_live_bytes` | highest live bytes of that row |
 
-**Interpreter (exact, backend independent).** `alloc_profile.py` observes
+**Interpreter (exact, backend independent).** `crank_lang/tooling/alloc_profile.py` observes
 every `Buffer` and owned `Arena` the interpreter creates, resizes or releases
 and reconciles them at each call and release. Bytes are payload bytes:
 capacity times the native64 element stride; an owned arena counts its budget
@@ -47,13 +47,13 @@ Clang Wasm and Direct Wasm have no allocation hook; use the interpreter.
 
 Schema `uni.profile.functions` v1, native release build only. Reports
 user-space instructions, branches, branch misses and minor faults
-(`native_instruction_profile.py`, perf_event_open; deterministic to a few
-instructions), peak RSS (`benchmark_rss.py`, wait4) and, when `perf` is
+(`crank_lang/tooling/native_instruction_profile.py`, perf_event_open; deterministic to a few
+instructions), peak RSS (`crank_lang/tooling/benchmark_rss.py`, wait4) and, when `perf` is
 installed, each function's share of instructions (sampled, so approximate).
 Anything the machine cannot measure is listed under `unavailable`.
 
 Per-function executed Wasm instructions (Direct and Clang Wasm, exact) are
-measured by `wasm_instruction_profile.py`, either for an exported function
+measured by `tools/profiling/wasm_instruction_profile.py`, either for an exported function
 taking a round count or, with `--main [--input FILE]`, for one whole run of
 `main` with the given stdin (start-up included, like the native count). It
 is not yet wired into `crank profile`.
@@ -61,7 +61,7 @@ is not yet wired into `crank profile`.
 ## Compiler: `profile --compiler file.crk [--memory]`
 
 Schema `uni.profile.compiler` v1. Compiles the file to a native program in a
-scratch directory and aggregates `compiler_profile.py` phases: calls,
+scratch directory and aggregates `crank_lang/tooling/compiler_profile.py` phases: calls,
 inclusive and exclusive wall time. `--memory` adds each phase's peak Python
 heap from tracemalloc (children included); tracing slows the compile, so read
 times from a run without it. Clang and the linker run as subprocesses: their

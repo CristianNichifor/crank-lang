@@ -1,11 +1,11 @@
 # Roadmap history
 
-Implementation history moved verbatim from [ROADMAP.md](../ROADMAP.md) on
+Implementation history moved verbatim from [ROADMAP.md](../../ROADMAP.md) on
 2026-12-10 (relative links adjusted for this folder).
 
 ## Status and decisions (2026-12-10)
 
-Moved from [ROADMAP.md](../ROADMAP.md) on 2026-12-11. The competitor table of
+Moved from [ROADMAP.md](../../ROADMAP.md) on 2026-12-11. The competitor table of
 that run stays in ROADMAP.md.
 
 - Builds take about 0.6 s, mostly in clang.
@@ -24,7 +24,7 @@ that run stays in ROADMAP.md.
 - **Native release** builds at `-O3` (pending merge); `--target-cpu` is
   opt-in only.
 - **Additions bounded by call count** are accepted on all four backends
-  ([SPEC.md, Additions bounded by call count](../SPEC.md#additions-bounded-by-call-count)).
+  ([SPEC.md, Additions bounded by call count](../../SPEC.md#additions-bounded-by-call-count)).
 - **Fused try `buffer_push`** is pending a timing decision.
 
 ## Status for new sessions (2026-12-10)
@@ -43,11 +43,11 @@ Merged into `dev` on 2026-12-10, each measured with alternating paired runs:
   session/fresh 1.13 -> 0.87.
 - #62: slice keys validated once per insert. The non-validating copies are
   visible only to bundled `core` modules (`export(core) fn`; E204 otherwise).
-- #63: data layout step 1 (`compiler_data.py`: id types, `IndexVec`,
+- #63: data layout step 1 (`crank_lang/frontend/compiler_data.py`: id types, `IndexVec`,
   `HashIndex`, `Interner`, `BitSet`). The frontend interns identifiers and
   operators, with artifacts unchanged.
 - #64: Direct Wasm frame elision for slot-free functions, plus
-  `wasm_instruction_profile.py` (executed counts per opcode class, `--v8`
+  `tools/profiling/wasm_instruction_profile.py` (executed counts per opcode class, `--v8`
   inlining summary). `benchmark` -10%, `clone_benchmark` -5%.
 
 The `perf/phase2-integration` PR combines:
@@ -83,7 +83,7 @@ The `perf/phase2-integration` PR combines:
 - **Tooling:**
   - `python3 uni.py verify --parallel` runs every shard in its own output
     folder.
-  - `bench_changed.py --base origin/dev` benchmarks only the suites the
+  - `tools/bench/bench_changed.py --base origin/dev` benchmarks only the suites the
     changed files cover.
 
 Tried and kept off `dev`:
@@ -124,11 +124,11 @@ Workflow:
      gap is calls V8 never inlines because inputs finish in Liftoff.
    - Remaining calls include `skip_space` (25K on medium); a leaf inliner
      with loops slowed first calls.
-   - Measure `perf/wasm-leaf-inline` on a quiet machine with `bench_changed.py`.
+   - Measure `perf/wasm-leaf-inline` on a quiet machine with `tools/bench/bench_changed.py`.
 5. **Ownership and drop insertion.** Investigate why these phases rose on
    the integration branch.
 6. **Data layout step 2.** Hash-consed `TypeId` table, then a flat AST with
-   side tables ([compiler data layout](COMPILER-DATA-LAYOUT.md)).
+   side tables ([compiler data layout](../internals/compiler-data-layout.md)).
 7. **Library.** The config-arena reference ports still copy the composite
    key into a separate stored key.
 
@@ -341,7 +341,7 @@ mutable bodies. Changing serialization alone cannot eliminate that cost.
 Broader incremental checking requires complete layout, generic-body, provenance and effect
 dependencies, with conservative fallback for analyses not yet decomposed.
 
-The [immutable analysis pilot](IMMUTABLE-ANALYSIS-PILOT.md) isolates
+The [immutable analysis pilot](../internals/immutable-analysis-pilot.md) isolates
 straight-line scalar binding and liveness behind a private test adapter.
 One binder visits the normal function order and keeps binding IDs and
 liveness facts request-local. A compatibility adapter writes the results
@@ -480,7 +480,7 @@ and compiler data structures remain prerequisites for self-hosting.
 
 The expression evaluator and binary packet report now run through the interpreter,
 native code, Clang Wasm and direct Wasm. Equivalent C, Rust, Go and Zig ports share
-protocols and independent expected results. `benchmark_programs.py` validates
+protocols and independent expected results. `tools/bench/benchmark_programs.py` validates
 outputs before timing native processes and separates Wasm guest execution from
 host startup and compilation. See benchmarks/programs/RESULTS.md and its archived
 raw report for the first local measurements. These two workloads are a baseline,
@@ -498,16 +498,16 @@ The first measured optimization promotes non-address-taken scalar parameters,
 bindings and read-only loop elements to Wasm locals. Mutable references retain
 addressable storage, and deferred reads preserve lexical binding identity.
 Native builds can select only the executable with `--native-artifact exe`.
-See [the paired measurements](../benchmarks/programs/SCALAR-LOCALS.md) for fresh and
+See [the paired measurements](../../benchmarks/programs/SCALAR-LOCALS.md) for fresh and
 warmed execution, build times and remaining variation. The next performance step
 is investigating module-compilation variance and measuring small-helper inlining
 or further memory-traffic reductions against the expression workload.
 
 Scalar error returns now construct eligible successes and failures directly in
 the caller's existing result slot, preserving the ABI and evaluation-before-cleanup
-ordering. [Profiling](../benchmarks/programs/error-results-profile/README.md) confirms
+ordering. [Profiling](../../benchmarks/programs/error-results-profile/README.md) confirms
 512,415 fewer copies per large expression input and no unreachable functions in
-either workload. [Paired measurements](../benchmarks/programs/ERROR-RESULTS.md) establish
+either workload. [Paired measurements](../../benchmarks/programs/ERROR-RESULTS.md) establish
 smaller code and frames, but do not establish a runtime speedup; medium first-call
 performance and Node module-compilation variance remain unresolved.
 
@@ -523,7 +523,7 @@ across the interpreter, native code and both Wasm backends.
 collections of admitted copyable elements and finite nested owning records, enums, arrays and buffers. An initialized prefix,
 typed destruction and consuming insertion preserve ownership on success and
 failure. The [chunk collection](../examples/owning-buffer.uni) demonstrates transfer
-and read-only scalar projection. [Owning-buffer contract](OWNING-BUFFER-TEST-CONTRACT.md)
+and read-only scalar projection. [Owning-buffer contract](../reference/owning-buffer-test-contract.md)
 
 `buffer_pop` now returns the last initialized element, while explicit `buffer_grow`
 relocates the committed prefix and preserves the source on allocation failure.
@@ -532,8 +532,8 @@ This does not complete arbitrary owning-element storage or generic collections.
 Replacement, indexed extraction and deep clone remain future work. Nested owning
 elements now reuse the existing recursive destruction and relocation plans. Scoped borrowed enum matching and read-only owning
 buffer traversal now expose contents without consumption. Explicit concrete generic
-records/enums now share those rules. [Buffer contract](BUFFER-FOUNDATION.md) and
-[proposed resource profiles](RESOURCE-PROFILES.md) distinguish the implemented
+records/enums now share those rules. [Buffer contract](../reference/buffer-foundation.md) and
+[proposed resource profiles](../reference/resource-profiles.md) distinguish the implemented
 slices from future requirements.
 
 The nested-storage extension passed 923/923 conformance cases, compiler units,
@@ -546,15 +546,15 @@ are not part of this verified slice.
 ## Enforced modularity: freestanding kernels
 
 The freestanding milestone provides an import-free, heap-free Wasm kernel with
-artifact evidence and [separate compile/runtime measurements](../benchmarks/freestanding/results/ad7a5b1/report.md). The
-[freestanding build contract](FREESTANDING.md) limits this to Wasm; it does
+artifact evidence and [separate compile/runtime measurements](../../benchmarks/freestanding/results/ad7a5b1/report.md). The
+[freestanding build contract](../reference/freestanding.md) limits this to Wasm; it does
 not claim native bare-metal support or a maximum stack bound. Hosted behavior
 remains the default.
 
-The fixed [Wasm memory budget](BOUNDED-MEMORY.md) bounds one instance domain
+The fixed [Wasm memory budget](../reference/bounded-memory.md) bounds one instance domain
 without changing the allocator ABI. Scoped borrowed collection elements and
 matching now have a [visitor example](../examples/borrowed-visitor.uni). Concrete generic records/enums now have a [numeric and owning example](../examples/generic-data.uni)
-and a [bounded contract](GENERIC-DATA-CONTRACT.md). Generic functions over these data shapes now support the library-defined
+and a [bounded contract](../reference/generic-data-contract.md). Generic functions over these data shapes now support the library-defined
 [FixedBuffer](../core/fixed_buffers.uni), with filled construction and checked copying
 access for eligible copyable elements. Owning buffers now provide last-element extraction and failure-safe explicit growth.
 The library-defined [List](../core/owned_list.uni) now wraps these primitives for
@@ -566,27 +566,27 @@ descriptor. The storage extension migrates every Buffer to data/length/capacity,
 while slices and public scalar exports retain their existing ABI. Call-scoped
 mutable projections lock the containing root; deferred projections resolve their
 address at cleanup. Complete-local copyable moves preserve their source.
-See the [operational contract](OPERATIONAL-CONTRACT.md).
-The [owned packet reporter](OWNED-PACKET-REPORT.md) validates binary input,
+See the [operational contract](../reference/operational-contract.md).
+The [owned packet reporter](../reports/owned-packet-report.md) validates binary input,
 borrows the collected payloads and consumes records in reverse order. No compiler
-changes were needed for this library/program slice. The [ByteBuf foundation](BYTEBUF.md) now supports owned binary construction,
+changes were needed for this library/program slice. The [ByteBuf foundation](../reference/bytebuf.md) now supports owned binary construction,
 clear/reuse and zero-copy finish, demonstrated by the binary chunk joiner.
-The [UTF-8 validation library](UTF8.md) now checks byte slices without heap or
+The [UTF-8 validation library](../reference/utf8.md) now checks byte slices without heap or
 host dependencies, with a byte-preserving CLI/Wasm witness. Validation alone does
 not establish a persistent Text invariant: mutable backing can change afterward.
-The [configuration-parser reference program](CONFIG-FORMAT.md) now combines
+The [configuration-parser reference program](../reports/config-format.md) now combines
 these libraries without compiler changes: owned source-order entries, decoded
 values, typed original-byte spans and bounded-memory error recovery. Its format
 is deliberately smaller than TOML; duplicate checking is currently quadratic.
-[Equivalent configuration benchmarks](../benchmarks/config/RESULTS.md) now cover
+[Equivalent configuration benchmarks](../../benchmarks/config/RESULTS.md) now cover
 C, Rust, Go, Zig and all compiled Unified backends with frozen source/input hashes
-and exact oracle checks. The [experimental source package](MVP-QUICKSTART.md)
+and exact oracle checks. The [experimental source package](../guides/mvp-quickstart.md)
 provides minimal reproducible archive and build/smoke commands; it is not a stable
-release. The [native diagnostic profile](../benchmarks/config/profile/FINDINGS.md)
+release. The [native diagnostic profile](../../benchmarks/config/profile/FINDINGS.md)
 now localizes most of the measured native gap to duplicate comparison, with
 allocation/read/UTF-8 costs much smaller in these probes. Native `[]u8` equality
 now uses length-guarded, empty-safe memcmp while Wasm retains its existing loop.
-The [paired experiment](../benchmarks/config/native-byte-equality/RESULTS.md) records
+The [paired experiment](../../benchmarks/config/native-byte-equality/RESULTS.md) records
 a 1.744× median paired native process speed ratio on the configuration workload
 after the full sanitizer gate. Hashed collections remain a route out of quadratic
 duplicate lookup; Wasm allocator profiling remains a separate experiment.

@@ -7,10 +7,10 @@ VERSION = 1
 
 
 def profile_native(path, folder, data=b"", release=True, top=20):
-    import backend
-    import native_instruction_profile as native
-    from benchmark_rss import run_with_peak_rss
-    from modules import compile_path
+    from crank_lang.backends.c import backend
+    from crank_lang.tooling import native_instruction_profile as native
+    from crank_lang.tooling.benchmark_rss import run_with_peak_rss
+    from crank_lang.frontend.modules import compile_path
     _, checker, diagnostics, _ = compile_path(Path(path))
     if diagnostics: raise ValueError(diagnostics[0].render(Path(path).read_text(), str(path)))
     backend.build(checker, folder, "native", release)

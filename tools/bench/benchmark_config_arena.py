@@ -15,10 +15,11 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.test_config_program import oracle, summary, vectors
-from benchmark_rss import METHOD as RSS_METHOD, prepare_collector, run_with_peak_rss
+from crank_lang.tooling.benchmark_rss import METHOD as RSS_METHOD, prepare_collector, run_with_peak_rss
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 WASM = ('direct-wasm', 'clang-wasm')
 SEED = 815293
 NODE_FLAGS = ['--no-wasm-lazy-compilation']
@@ -87,20 +88,20 @@ def sha(data):
 
 
 def workloads():
-    from benchmark_config_hashed import workloads as shared_workloads
+    from tools.bench.benchmark_config_hashed import workloads as shared_workloads
     return shared_workloads()
 
 
 def sources():
-    paths = [ROOT/'c_arena_runtime.h', ROOT/'benchmark_rss.py', ROOT/'benchmark_rss.c', ROOT/'tests/test_benchmark_rss.py', ROOT/'tests/test_config_rss.py', *ROOT.glob('*.py'), *ROOT.glob('*.h'), *ROOT.glob('*.mjs'),
+    paths = [ROOT/'runtime/c/c_arena_runtime.h', ROOT/'crank_lang/tooling/benchmark_rss.py', ROOT/'crank_lang/tooling/benchmark_rss.c', ROOT/'tests/test_benchmark_rss.py', ROOT/'tests/test_config_rss.py', ROOT/'crank.py', *ROOT.glob('crank_lang/**/*.py'), *ROOT.glob('tools/**/*.py'), *ROOT.glob('runtime/c/*.h'), *ROOT.glob('runtime/js/*.mjs'), *ROOT.glob('tools/**/*.mjs'),
              *ROOT.glob('core/*.crk'), *ROOT.glob('benchmarks/config-arena/main.*'), *ROOT.glob('benchmarks/config-arena/*.mjs'),
              ROOT/'examples/config-arena-report.crk', ROOT/'tests/test_config_program.py',
-             *ROOT.glob('examples/config/*.cfg'), ROOT/'tests/test_config_benchmarks.py', ROOT/'tests/test_config_hashed.py', ROOT/'tests/test_config_hashed_harness.py', ROOT/'tests/test_config_arena_harness.py', ROOT/'tests/test_nested_arena_domains.py', ROOT/'tests/test_arena_domains.py', ROOT/'tests/test_config_arena.py', ROOT/'tests/test_config_arena_index.py', ROOT/'tests/test_config_arena_ab.py', ROOT/'tests/test_config_arena_counters.py', ROOT/'tests/test_arena_bytebuf.py', ROOT/'docs/ARENA-COLLECTIONS.md', ROOT/'docs/ARENAS.md',
-             ROOT/'benchmarks/config-arena/README.md', ROOT/'docs/CONFIG-ARENA.md',
+             *ROOT.glob('examples/config/*.cfg'), ROOT/'tests/test_config_benchmarks.py', ROOT/'tests/test_config_hashed.py', ROOT/'tests/test_config_hashed_harness.py', ROOT/'tests/test_config_arena_harness.py', ROOT/'tests/test_nested_arena_domains.py', ROOT/'tests/test_arena_domains.py', ROOT/'tests/test_config_arena.py', ROOT/'tests/test_config_arena_index.py', ROOT/'tests/test_config_arena_ab.py', ROOT/'tests/test_config_arena_counters.py', ROOT/'tests/test_arena_bytebuf.py', ROOT/'docs/reference/arena-collections.md', ROOT/'docs/reference/arenas.md',
+             ROOT/'benchmarks/config-arena/README.md', ROOT/'docs/reports/config-arena.md',
              ROOT/'tests/test_fixed_region.py', ROOT/'tests/test_fixed_region_boundaries.py', ROOT/'tests/test_allocators.py', ROOT/'tests/test_key_policies.py',
              ROOT/'tests/pass/fixed-region.crk', ROOT/'tests/pass/allocator-authority.crk', ROOT/'tests/pass/key-policy.crk', ROOT/'tests/support/fixed-region-collections.crk',
-             ROOT/'docs/FIXED-REGIONS.md', ROOT/'docs/ALLOCATOR-AUTHORITY.md', ROOT/'docs/KEY-POLICIES.md',
-             ROOT/'native_build.py', ROOT/'tests/test_native_incremental.py', ROOT/'docs/native-incremental.md',
+             ROOT/'docs/reference/fixed-regions.md', ROOT/'docs/reference/allocator-authority.md', ROOT/'docs/reference/key-policies.md',
+             ROOT/'crank_lang/backends/c/native_build.py', ROOT/'tests/test_native_incremental.py', ROOT/'docs/internals/native-incremental.md',
              ROOT/'tests/test_readonly_owners.py', ROOT/'tests/test_owning_key_policies.py',
              ROOT/'examples/owning-key-policies.crk']
     return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted(set(paths))}
@@ -127,7 +128,7 @@ def native_build_cache(dest):
 
 def memory_limits(binary):
     """Record emitted local memory limits outside measured intervals."""
-    from resource_profile import _Reader, _sections
+    from crank_lang.backends.shared.resource_profile import _Reader, _sections
     memory = _Reader(_sections(binary).get(5, b'\0'))
     if memory.leb() != 1:
         raise ValueError('expected exactly one local memory')
@@ -147,7 +148,7 @@ def memory_limits(binary):
 def execution_args(dest, key, tools, expected, warmups=0):
     if key not in WASM:
         return [str(artifact(dest,key))]
-    return [tools['node'], *NODE_FLAGS, str(ROOT/'benchmark_programs_wasm.mjs'),
+    return [tools['node'], *NODE_FLAGS, str(ROOT/'tools/bench/benchmark_programs_wasm.mjs'),
             str(artifact(dest,key)), str(warmups), str(expected[0]),
             base64.b64encode(expected[1]).decode()]
 
@@ -174,12 +175,12 @@ def execute(dest, key, tools, wire, expected, warmups=0):
 
 
 def collision_cases():
-    from benchmark_config_hashed import collision_cases as shared_collisions
+    from tools.bench.benchmark_config_hashed import collision_cases as shared_collisions
     return shared_collisions()
 
 
 def verification_cases():
-    from benchmark_config_hashed import verification_cases as shared_cases
+    from tools.bench.benchmark_config_hashed import verification_cases as shared_cases
     return shared_cases()
 
 

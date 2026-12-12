@@ -8,7 +8,7 @@ backend sees a function that returns a pointer.
 """
 import copy
 
-from frontend import Ty
+from crank_lang.frontend.frontend import Ty
 
 PLACE_KINDS = {"name", "member", "index", "literal", "binary"}
 
@@ -65,11 +65,11 @@ def expand(checker, bind, init):
     actual = checker.expr(root, projection_base=True)
     expected = borrowed.attrs["type"]
     if generics:
-        from traits import _application, show, unify
+        from crank_lang.frontend.traits import _application, show, unify
         if unify(expected, _application(checker, actual), generics, bindings) is None:
             checker.fail("E103", f"{fn.value} borrows {expected}, not {actual}", root)
         expected = checker.substitute(expected, bindings)
-        from frontend import type_operand
+        from crank_lang.frontend.frontend import type_operand
         for param, arg in zip(params, args):
             # An explicit type argument must name the type the borrowed place has.
             if param.value in generics and checker.substitute(type_operand(arg), {}) != bindings.get(param.value):

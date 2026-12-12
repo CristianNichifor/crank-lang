@@ -8,24 +8,24 @@ pointer. Export wrappers in direct_wasm reset it after traps. Internal calls nev
 reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
-from frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages
-from liveness import expression_children
-from bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
+from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages
+from crank_lang.semantics.liveness import expression_children
+from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
                           length_fact, sum_fact, descriptor_untouched, loop_invariant_facts)
-from backend_sequence import plan_call, Parameter, StepKind
-from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
-from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
+from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
+from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
+from crank_lang.backends.direct_wasm.wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, local_tee, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
-from direct_wasm import FunctionEmitter, IO_INTRINSICS
-from backend_layouts import niche_tag
-from backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
+from crank_lang.backends.direct_wasm.direct_wasm import FunctionEmitter, IO_INTRINSICS
+from crank_lang.backends.shared.backend_layouts import niche_tag
+from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
-from wasm_allocator import CAP
-from wasm_code import Unsupported, decode, LOCAL_GET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET
+from crank_lang.backends.direct_wasm.wasm_allocator import CAP
+from crank_lang.backends.direct_wasm.wasm_code import Unsupported, decode, LOCAL_GET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET
 
 
 def add_offset(address, offset):
@@ -248,7 +248,7 @@ def call_cycle_functions(ir):
     Kahn elimination removes functions whose callees all terminate the graph;
     what remains reaches a call cycle.
     """
-    from frontend import Node
+    from crank_lang.frontend.frontend import Node
     calls = {}
     for name, fn in ir.functions.items():
         targets, pending, seen = set(), [fn], set()
@@ -739,7 +739,7 @@ class MemoryEmitter(FunctionEmitter):
     def propagate_message(self, node, code):
         """Return from a !T function with the message of a typed error's code (W311),
         or after the report of any error, then given as a str, in a test."""
-        from error_handlers import Node, bridge_call, text_function
+        from crank_lang.frontend.error_handlers import Node, bridge_call, text_function
         called, caught = node.children[1].children[:2]
         enum = self.backend.ir.records.get(caught.attrs["resolved"].name)
         if enum is not None and len(enum.children) == 1 and called.value == text_function("error_message", enum.value):
@@ -1812,7 +1812,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += overflow + OP["if"] + BLOCK_VOID
                 target = self.fn.attrs["return"]
                 if reported:
-                    from frontend import Node
+                    from crank_lang.frontend.frontend import Node
                     code += self.propagate_message(n, self.expr(Node("literal", n.token, "integer overflow", attrs={"resolved": Ty("str")})))
                 elif self.ires:
                     code += self.ires_finish(self.ires_static("integer overflow", source), const(1, "i32"))
@@ -2600,7 +2600,7 @@ class MemoryEmitter(FunctionEmitter):
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
         if name in IO_INTRINSICS:
-            from direct_wasm_io import emit_io
+            from crank_lang.backends.direct_wasm.direct_wasm_io import emit_io
             return emit_io(self, n)
         if name == "view":
             return self.borrow(args[0])

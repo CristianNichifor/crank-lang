@@ -1,6 +1,6 @@
 import unittest
 
-from wasm_code import flatten_or, forward_loads, mask_tests
+from crank_lang.backends.direct_wasm.wasm_code import flatten_or, forward_loads, mask_tests
 
 GET, SET, TEE = 0x20, 0x21, 0x22
 IF_I32, ELSE, END, BR_IF = b"\x04\x7f", b"\x05", b"\x0b", b"\x0d\x00"

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SUPPORT = ROOT / "benchmarks" / "freestanding"
 UNI = ROOT / "examples" / "freestanding-kernel.crk"
 C = SUPPORT / "kernel.c"
@@ -29,11 +29,11 @@ VARIANTS = {
     "handwritten-c-native": "module.so",
 }
 COMPILER_SOURCES = (
-    "crank.py", "modules.py", "frontend.py", "ir.py", "enum_lowering.py", "ownership.py",
-    "liveness.py", "origins.py", "affine.py", "compiler_data.py", "resource_profile.py", "backend.py", "c_runtime.h",
-    "backend_access.py", "backend_cleanup.py", "backend_layouts.py", "backend_ops.py",
-    "backend_sequence.py", "direct_wasm.py", "direct_wasm_memory.py", "direct_wasm_io.py",
-    "wasm_abi.py", "wasm_allocator.py", "wasm_binary.py", "wasm_numeric.py",
+    "crank.py", "crank_lang/frontend/modules.py", "crank_lang/frontend/frontend.py", "crank_lang/ir/ir.py", "crank_lang/ir/enum_lowering.py", "crank_lang/semantics/ownership.py",
+    "crank_lang/semantics/liveness.py", "crank_lang/semantics/origins.py", "crank_lang/semantics/affine.py", "crank_lang/frontend/compiler_data.py", "crank_lang/backends/shared/resource_profile.py", "crank_lang/backends/c/backend.py", "runtime/c/c_runtime.h",
+    "crank_lang/backends/shared/backend_access.py", "crank_lang/backends/shared/backend_cleanup.py", "crank_lang/backends/shared/backend_layouts.py", "crank_lang/backends/shared/backend_ops.py",
+    "crank_lang/backends/shared/backend_sequence.py", "crank_lang/backends/direct_wasm/direct_wasm.py", "crank_lang/backends/direct_wasm/direct_wasm_memory.py", "crank_lang/backends/direct_wasm/direct_wasm_io.py",
+    "crank_lang/backends/direct_wasm/wasm_abi.py", "crank_lang/backends/direct_wasm/wasm_allocator.py", "crank_lang/backends/direct_wasm/wasm_binary.py", "crank_lang/backends/direct_wasm/wasm_numeric.py",
 )
 ENVIRONMENT = {
     "quiet_window": "Coordinator-approved project quiet window. Unrelated machine activity is uncontrolled.",

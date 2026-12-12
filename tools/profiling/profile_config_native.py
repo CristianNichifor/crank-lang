@@ -6,11 +6,13 @@ from pathlib import Path
 import re
 import subprocess
 
-from backend import CBackend
-from conformance import checked
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from crank_lang.backends.c.backend import CBackend
+from tools.checks.conformance import checked
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 PROGRAM = ROOT / "examples/config-report.crk"
 PHASES = ("input", "utf8", "duplicates", "fields", "growth")
 COUNTERS = (
@@ -254,8 +256,8 @@ def diagnostic_header(mode):
 
 def derive_sources(emitter, source):
     # The backend splices the float formatter into the runtime only for programs that print floats.
-    from backend import include_float_formatter
-    header = (ROOT / "c_runtime.h").read_text()
+    from crank_lang.backends.c.backend import include_float_formatter
+    header = (ROOT / "runtime/c/c_runtime.h").read_text()
     text = next((candidate for candidate in (include_float_formatter(header, False), include_float_formatter(header, True))
                  if candidate in source), header)
     runtime = literal(source, text, "embedded C runtime").span()

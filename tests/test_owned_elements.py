@@ -182,7 +182,7 @@ export fn probe()->usize {return keep() catch 0}
         # counts after each replacement mean no leak, and a second destroy of
         # the same owner would drop the count below the starting value.
         import tempfile
-        from backend import build, native_call
+        from crank_lang.backends.c.backend import build, native_call
         source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('export fn probe')] + '''fn steps()->!usize {
     mut a=try arena(4096)
     mut h=Holder{id:1,bytes:try fill(mut a,2)}
@@ -245,8 +245,8 @@ export fn probe()->usize {let n=keep() catch 1 return n*10+(live_allocations() a
         self.compare(source, 370)
 
     def test_arena_field_replacement_records_the_destroyed_roots(self):
-        from arena_provenance import ArenaCleanupVerifier, walk
-        from frontend import Fault
+        from crank_lang.semantics.arena_provenance import ArenaCleanupVerifier, walk
+        from crank_lang.frontend.frontend import Fault
         ir = self.compile(ARENA_FIELD_REPLACE)
         arena = next(identity for identity, info in ir.binding_info.items()
                      if info['kind'] == 'local' and info['type'].name == 'Arena')

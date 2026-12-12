@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 from contextlib import contextmanager
 import copy
 import math
-import affine
+from crank_lang.semantics import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token, RAW_POINTER_TYPES
 ADDRESS_WORD = Ty("usize")
 
 
@@ -107,7 +107,7 @@ class Lowerer:
         if type(stable_bindings) is not bool:
             raise TypeError("stable_bindings must be a boolean")
         if _function_reuse is not None:
-            from incremental_functions import _Transaction
+            from crank_lang.incremental.incremental_functions import _Transaction
             if type(_function_reuse) is not _Transaction:
                 raise TypeError("_function_reuse must be a compiler reuse transaction")
         consumed = getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
@@ -134,7 +134,7 @@ class Lowerer:
         self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
-        from compiler_profile import phase
+        from crank_lang.tooling.compiler_profile import phase
         with phase("native evidence"):
             self.ir.source_native_only_token = native_only_feature_token(checker.program)
         if self._function_reuse is not None:
@@ -245,7 +245,7 @@ class Lowerer:
     def _with_associated_types(self, original, mapping, site):
         """Bind T.Item of each bounded parameter to the type its impl fixes for this instance."""
         if not mapping or not original.attrs.get("bounds"): return mapping
-        from traits import associated_types, impl_for
+        from crank_lang.frontend.traits import associated_types, impl_for
         found = associated_types(self.checker, original)
         if not found: return mapping
         mapping = dict(mapping)
@@ -278,7 +278,7 @@ class Lowerer:
                                      for value in revisions)):
             self._active_recipe_invalid = True
             return
-        from semantic_identity import canonical_substitution
+        from crank_lang.incremental.semantic_identity import canonical_substitution
         ordered_mapping = tuple((key, copy.deepcopy(value)) for key, value in mapping.items())
         canonical = tuple((key, canonical_substitution(value, self.data))
                           for key, value in ordered_mapping)
@@ -331,7 +331,7 @@ class Lowerer:
         if source_id is None:
             target.attrs.pop("function_instance_id", None)
             return
-        from semantic_identity import function_instance_id
+        from crank_lang.incremental.semantic_identity import function_instance_id
         identity = function_instance_id(
             source_id,
             tuple((param.value, param.comptime) for param in signature.params),
@@ -353,7 +353,7 @@ class Lowerer:
             return
         n.attrs = self.subst(n.attrs, mapping)
         if n.kind == "call" and "key_policy_operation" in n.attrs:
-            from key_policies import lower_call
+            from crank_lang.frontend.key_policies import lower_call
             try:
                 lower_call(n, self.ir.records)
             except Fault as error:
@@ -391,7 +391,7 @@ class Lowerer:
                 dispatch = self.checker.functions[name].attrs.get("trait_dispatch") if name in self.checker.functions else None
                 if dispatch:
                     # Static trait dispatch: the bounded call becomes a direct call to the impl.
-                    from traits import impl_for
+                    from crank_lang.frontend.traits import impl_for
                     name, bindings = impl_for(self.checker, dispatch, bindings["Self"], self.active_instantiation or n.token)
                 name = self.specialize(name, bindings, self.active_instantiation or n.token)
                 injections = n.attrs.get("allocator_injections", {})
@@ -421,7 +421,7 @@ class Lowerer:
         consumed = getattr(self.checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
         if consumed != self._transfer_owned_functions:
             raise RuntimeError("Checker lowering mode does not match its ownership state")
-        from compiler_profile import phase
+        from crank_lang.tooling.compiler_profile import phase
         symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
         with phase("specialization"):
             include_tests = getattr(self.checker, "include_tests", True)
@@ -462,7 +462,7 @@ class Lowerer:
                 fn.value = f"__test_{i}"
                 entry = fn
                 if "test_try" in fn.attrs:
-                    from error_handlers import split_test
+                    from crank_lang.frontend.error_handlers import split_test
                     entry = split_test(fn, f"__test_{i}_body")
                     self.ir.functions[entry.value] = entry
                 self.ir.functions[fn.value] = fn
@@ -514,40 +514,40 @@ class Lowerer:
         endless = None
         if self._self_recursive:
             # Read from the matches as written; reported after the ownership and origin errors.
-            from self_recursion import endless_recursion
+            from crank_lang.semantics.self_recursion import endless_recursion
             endless = endless_recursion(fn for name, fn in self.ir.functions.items() if name in self._self_recursive)
         if endless is None and len(self.ir.functions) > 1:
-            from self_recursion import mutual_recursion
+            from crank_lang.semantics.self_recursion import mutual_recursion
             endless = mutual_recursion(self.ir.functions)
-        from enum_lowering import lower_matches
+        from crank_lang.ir.enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
-        from ownership import check_ownership, owns
+        from crank_lang.semantics.ownership import check_ownership, owns
         for context in self.ir.contexts.values():
             if owns(Ty(context.value),self.ir.records):
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
         with phase("ownership"):
-            from ownership import must_consume_predicate, drop_predicate
+            from crank_lang.semantics.ownership import must_consume_predicate, drop_predicate
             has_drop = drop_predicate(self.checker, self.ir.records)
             self.checker.warnings += check_ownership(
                 self.ir, _analysis_reuse=self._function_reuse,
                 must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)
             if has_drop is not None:
-                from ownership import bind_drop_functions
+                from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
         with phase("literal validation"):
             for fn in self.ir.functions.values():
                 if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
                     _validate_literals(fn)
-        from liveness import analyze_liveness, insert_last_use_drops
-        from origins import analyze_origins
+        from crank_lang.semantics.liveness import analyze_liveness, insert_last_use_drops
+        from crank_lang.semantics.origins import analyze_origins
         with phase("liveness"):
             analyze_liveness(self.ir, stable=self.stable_bindings)
         with phase("origins"):
             analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
         with phase("brands"):
-            from origins import analyze_brands
+            from crank_lang.semantics.origins import analyze_brands
             analyze_brands(self.ir)
-        from arena_provenance import analyze_arena_provenance, verify_arena_cleanup
+        from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
             analyze_arena_provenance(self.ir)
         with phase("drop insertion"):
@@ -556,12 +556,12 @@ class Lowerer:
             verify_arena_cleanup(self.ir)
         if endless is not None: raise endless
         if self.ir.native_providers:
-            from native_callback_effects import analyze_native_callback_effects
+            from crank_lang.semantics.native_callback_effects import analyze_native_callback_effects
             analyze_native_callback_effects(self.ir)
         self.ir.program = program
-        from key_policies import validate_effects
+        from crank_lang.frontend.key_policies import validate_effects
         validate_effects(self.ir)
-        from ir_verify import verify_ir
+        from crank_lang.ir.ir_verify import verify_ir
         with phase("IR verification"):
             verify_ir(self.ir)
         return self.ir
@@ -577,7 +577,7 @@ def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
     if checker.__dict__.get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
     checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
-    from compiler_profile import phase
+    from crank_lang.tooling.compiler_profile import phase
     with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse, _owned_entry=True).lower()
@@ -595,7 +595,7 @@ def _readable_faults(checker):
 
 
 def lower(checker, *, stable_bindings=False, _function_reuse=None):
-    from compiler_profile import phase
+    from crank_lang.tooling.compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
     with phase("lower"), _readable_faults(checker):

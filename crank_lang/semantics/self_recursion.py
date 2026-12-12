@@ -11,8 +11,8 @@ on every path. A cycle in which some function has a path that does not make the
 next call, such as is_even and is_odd with a base case, is legal.
 """
 import re
-from error_handlers import endless
-from frontend import Fault
+from crank_lang.frontend.error_handlers import endless
+from crank_lang.frontend.frontend import Fault
 
 # What evaluating an expression does first: call the function again, or possibly
 # leave it (an error propagated by try, a failed assertion).

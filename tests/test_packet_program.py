@@ -6,9 +6,9 @@ import sys
 import tempfile
 import unittest
 
-from backend import build as build_clang
-from conformance import checked
-from direct_wasm import build as build_direct
+from crank_lang.backends.c.backend import build as build_clang
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / 'examples/packet-report.crk'
@@ -78,13 +78,13 @@ class PacketProgramTests(unittest.TestCase):
     def test_clang_wasm(self):
         folder = self.folder / 'clang'
         build_clang(self.ir, folder, target='wasm', optimize=True)
-        self.compare(['node', ROOT / 'wasm-call.mjs', folder])
+        self.compare(['node', ROOT / 'runtime/js/wasm-call.mjs', folder])
 
     @unittest.skipUnless(shutil.which('node'), 'Node required for direct Wasm')
     def test_direct_wasm(self):
         folder = self.folder / 'direct'
         build_direct(self.ir, folder)
-        self.compare(['node', ROOT / 'wasm-call.mjs', folder])
+        self.compare(['node', ROOT / 'runtime/js/wasm-call.mjs', folder])
 
     def check_port(self, compiler, args):
         if not shutil.which(compiler):

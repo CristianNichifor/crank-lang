@@ -17,20 +17,20 @@ class ReplayPreflightTests(unittest.TestCase):
             script.write_text("from pathlib import Path\nroot = Path(__file__).parent\n" +
                               textwrap.dedent(body))
             result = subprocess.run(
-                [sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"), str(script)],
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
                 capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_preflight_declines_stale_recipes_before_thaw_and_preserves_leaf_hits(self):
         self.client(r'''
             from unittest.mock import patch
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-            from frontend import Fault
-            from immutable_ir import freeze_functions
-            from incremental_functions import FunctionReuseSession
-            import incremental_functions as reuse
-            import ir as lowering
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.ir.immutable_ir import freeze_functions
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.incremental import incremental_functions as reuse
+            from crank_lang.ir import ir as lowering
 
             generic = root / 'generic.crk'
             generic_source = ('module generic\n'
@@ -185,11 +185,11 @@ class ReplayPreflightTests(unittest.TestCase):
     def test_replay_remaps_specialization_after_request_order_changes(self):
         self.client(r'''
             from unittest.mock import patch
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-            from immutable_ir import freeze_functions
-            from incremental_functions import FunctionReuseSession
-            import incremental_functions as reuse
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from crank_lang.ir.immutable_ir import freeze_functions
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.incremental import incremental_functions as reuse
 
             (root / 'generic.crk').write_text(
                 'module generic\nexport fn identity(comptime T:Type,x:T)->T { return x }\n')

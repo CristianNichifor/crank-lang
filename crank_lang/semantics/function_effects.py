@@ -6,8 +6,8 @@ resource effects. Unknown syntax and calls fail closed.
 """
 from collections import defaultdict, deque
 
-from frontend import Node, Ty, expression_children, NUMERIC_INTRINSICS, TRAPPING_NUMERIC_INTRINSICS
-from ownership import owns
+from crank_lang.frontend.frontend import Node, Ty, expression_children, NUMERIC_INTRINSICS, TRAPPING_NUMERIC_INTRINSICS
+from crank_lang.semantics.ownership import owns
 
 _KNOWN_NODES = frozenset({
     'bind', 'destructure', 'assign', 'drop', 'return', 'expr', 'expr_stmt',

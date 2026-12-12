@@ -9,13 +9,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build as clang_build
-from direct_wasm import build as direct_build
-from frontend import compile_source
-from modules import compile_path
-from resource_profile import verify_wasm_memory
+from crank_lang.backends.c.backend import build as clang_build
+from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
+from crank_lang.frontend.frontend import compile_source
+from crank_lang.frontend.modules import compile_path
+from crank_lang.backends.shared.resource_profile import verify_wasm_memory
 from test_wasm_binary import read_uleb, sections
-from wasm_binary import uleb
+from crank_lang.backends.direct_wasm.wasm_binary import uleb
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -239,7 +239,7 @@ class BoundedMemoryTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, args, stderr='failed Wasm link')
             return run(args, **opts)
 
-        with patch('backend.subprocess.run', side_effect=fail_wasm_link):
+        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=fail_wasm_link):
             with self.assertRaises(subprocess.CalledProcessError):
                 clang_build(self.checked('fn main() -> i32 { return 7 }'), out, target='both')
         self.assertEqual(snapshot(), original)
@@ -250,7 +250,7 @@ class BoundedMemoryTests(unittest.TestCase):
         other = self.checked('export fn replacement() -> i32 { return 7 }')
         for engine in ENGINES:
             out = self.directory / engine
-            verifier = ('direct_wasm' if engine == 'direct' else 'backend') + '.verify_wasm_memory'
+            verifier = ('crank_lang.backends.direct_wasm.direct_wasm' if engine == 'direct' else 'crank_lang.backends.c.backend') + '.verify_wasm_memory'
             with self.subTest(engine=engine):
                 files, _ = self.build(engine, first, out, profile='freestanding', wasm_memory_pages=2)
                 original = {p: p.read_bytes() for p in files}
@@ -261,7 +261,7 @@ class BoundedMemoryTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), data, path.name)
                 if engine != 'direct':
                     rejection = subprocess.CalledProcessError(1, ['clang'], stderr='failed link')
-                    with patch('backend.subprocess.run', side_effect=rejection):
+                    with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=rejection):
                         with self.assertRaises(subprocess.CalledProcessError):
                             self.build(engine, other, out)
                     for path, data in original.items():

@@ -6,8 +6,8 @@ import io
 import base64
 import tempfile
 import subprocess
-from frontend import compile_source, Fault
-from backend import build
+from crank_lang.frontend.frontend import compile_source, Fault
+from crank_lang.backends.c.backend import build
 from urllib.parse import urlparse
 from crank import ROOT, evaluate
 
@@ -23,10 +23,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(data)
     def do_GET(self):
         path = urlparse(self.path).path
-        if path == "/": return self.respond(200, (ROOT / "playground.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/": return self.respond(200, (ROOT / "crank_lang/tooling/playground.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/favicon.ico": return self.respond(204, b"", "image/x-icon")
         if path in {"/wasm-runtime.mjs","/wasm-worker.mjs"}:
-            return self.respond(200,(ROOT/path[1:]).read_bytes(),"text/javascript; charset=utf-8")
+            return self.respond(200,(ROOT/"runtime"/"js"/path[1:]).read_bytes(),"text/javascript; charset=utf-8")
         if path == "/examples":
             return self.respond(200, {str(p.relative_to(ROOT / "examples")): p.read_text() for p in sorted((ROOT / "examples").rglob("*.crk"))})
         if path in {"/module.wasm", "/module.json"}:
@@ -54,7 +54,7 @@ class Handler(BaseHTTPRequestHandler):
                 directory.mkdir(parents=True,exist_ok=True)
                 with tempfile.TemporaryDirectory(prefix="build-",dir=directory) as tmp:
                     if backend == "direct":
-                        from direct_wasm import build as build_direct
+                        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                         artifacts,manifest=build_direct(checker,tmp)
                     else:
                         artifacts,manifest=build(checker,tmp,target="wasm")

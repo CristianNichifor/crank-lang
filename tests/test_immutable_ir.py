@@ -4,14 +4,14 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from backend import CBackend
-from frontend import Node, Token
-from immutable_ir import (SnapshotError, freeze_function, thaw_function,
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.frontend.frontend import Node, Token
+from crank_lang.ir.immutable_ir import (SnapshotError, freeze_function, thaw_function,
                           thaw_function_with_context, FunctionSnapshot,
                           FrozenNode, FrozenOrderedMapping, FrozenSequence,
                           FrozenSet, Handle)
-from ir import lower
-from modules import compile_path
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 
 SOURCE = '''type Pair {second:i32,first:i32}

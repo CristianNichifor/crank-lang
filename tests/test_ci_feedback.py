@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import ci_stream, ci_verify
-import conformance
+from tools.checks import conformance
 
 
 class ObservedBytes(io.BytesIO):
@@ -261,7 +261,7 @@ class NestedUnitLogTests(unittest.TestCase):
              patch.object(conformance, 'verify_native_c_import_sanitizers', return_value=[]), \
              patch.object(conformance, 'checked', return_value=EmptyIR()), \
              patch.object(conformance, 'build', side_effect=fake_build), \
-             patch('direct_wasm.build', return_value=None), command_patch:
+             patch('crank_lang.backends.direct_wasm.direct_wasm.build', return_value=None), command_patch:
             status = conformance.verify()
         return root, status
 

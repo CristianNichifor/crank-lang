@@ -12,11 +12,12 @@ import statistics
 import sys
 import time
 
-from allocator_effects import require_allocation_free_effects
-import benchmark_config_arena as arena
-import benchmark_optimizations as control
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from crank_lang.semantics.allocator_effects import require_allocation_free_effects
+from tools.bench import benchmark_config_arena as arena
+from tools.bench import benchmark_optimizations as control
 
-ROOT=Path(__file__).resolve().parent
+ROOT=Path(__file__).resolve().parents[2]
 PROGRAM=Path('benchmarks/borrowing/main.crk')
 ENGINES=('native','direct','clang')
 FUNCTIONS=('control','benchmark','clone_benchmark')
@@ -57,7 +58,7 @@ def host_snapshot(proc=Path('/proc'),cpu=Path('/sys/devices/system/cpu')):
 
 def nodes(value):
     """Visit every structured Node field, including future arms/metadata."""
-    from frontend import Node
+    from crank_lang.frontend.frontend import Node
     pending=[value];seen=set()
     while pending:
         item=pending.pop()
@@ -120,7 +121,7 @@ def runner_command(dest,engine,function,iterations,warmups,calls,timed,tools):
     manifest=json.loads((dest/engine/'module.json').read_text());spec=manifest[function]
     if spec['params']!=['usize'] or spec['return']!='u64':raise ValueError('Borrowing scalar ABI drift')
     prefix=([str(dest/'native/runner'),str(dest/'native/module.so')] if engine=='native' else
-            [tools['node'],*arena.NODE_FLAGS,str(dest/'source/borrowing_wasm_runner.mjs'),str(dest/engine/'module.wasm')])
+            [tools['node'],*arena.NODE_FLAGS,str(dest/'source/tools/bench/borrowing_wasm_runner.mjs'),str(dest/engine/'module.wasm')])
     return [*prefix,spec['symbol'],str(iterations),str(warmups),str(calls),str(int(timed)),str(expected(function,iterations))]
 
 
@@ -196,7 +197,7 @@ def assert_unchanged(dest,record):
 
 
 def prepare(dest,iterations):
-    from conformance import checked
+    from tools.checks.conformance import checked
     if (dest/'source').exists():raise ValueError('Choose a fresh borrowing verification directory')
     before=control.state();tools={name:shutil.which(name) for name in ('clang','node','wasm-ld','ld')};tools['python']=sys.executable
     if not all(tools.values()):raise RuntimeError('Clang, native/Wasm linkers and Node are required')
@@ -207,7 +208,7 @@ def prepare(dest,iterations):
         target=source/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/name,target)
     commands=build_commands(dest)
     for command in commands.values():arena.command(command)
-    native_command=[tools['clang'],'-std=c11','-O2','-Wall','-Wextra','-Werror',str(source/'borrowing_native_runner.c'),'-ldl','-o',str(dest/'native/runner')]
+    native_command=[tools['clang'],'-std=c11','-O2','-Wall','-Wextra','-Werror',str(source/'tools/bench/borrowing_native_runner.c'),'-ldl','-o',str(dest/'native/runner')]
     arena.command(native_command)
     record={'format':'unified.borrowing-benchmark.v1','phase':'verify','source_state':before,
             'snapshot_pins':control.pins(source),'tools':pinned_tools,'commands':commands,'native_runner_command':native_command,

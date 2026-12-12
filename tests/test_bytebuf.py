@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build
-from backend_cleanup import DestructionPlans, ReleaseBuffer
-from backend_layouts import BackendLayouts
-from conformance import checked
-from direct_wasm import build as build_direct
-from frontend import Fault, Ty
-from runtime import Cell, Interpreter, Result, Slice
+from crank_lang.backends.c.backend import build
+from crank_lang.backends.shared.backend_cleanup import DestructionPlans, ReleaseBuffer
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault, Ty
+from crank_lang.interpreter.runtime import Cell, Interpreter, Result, Slice
 import test_direct_wasm as scalar
 
 
@@ -103,7 +103,7 @@ class ByteBufTests(unittest.TestCase):
         for directory in (clang,direct):
             with self.subTest(directory=directory.name):
                 result = subprocess.run(['node','--input-type=module','-e',script,
-                                         (ROOT/'wasm-runtime.mjs').as_uri(),directory],
+                                         (ROOT/'runtime/js/wasm-runtime.mjs').as_uri(),directory],
                                         capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -196,7 +196,7 @@ class ByteBufTests(unittest.TestCase):
         self.assertEqual((list(b), list(source), vm.live), ([9,8], [7,6,5], 1))
         def room(n):
             return vm.invoke(ir.functions['room'], {'b': Cell(b), 'n': Cell(n)})
-        with patch('runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
+        with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
             self.assertEqual(extend([3]), Result(error='allocation failed'))
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [4,3])
             alloc.reset_mock()
@@ -209,7 +209,7 @@ class ByteBufTests(unittest.TestCase):
             alloc.assert_not_called()
         self.assertIs(b.data, initial)
         self.assertEqual((list(b), vm.live), ([9,8], 1))
-        with patch('runtime.bytearray', create=True, side_effect=[MemoryError(),bytearray(3)]) as alloc:
+        with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=[MemoryError(),bytearray(3)]) as alloc:
             self.assertEqual(extend([3]), Result())
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [4,3])
         self.assertEqual((list(b),len(b.data),vm.live), ([9,8,3],3,1))
@@ -234,7 +234,7 @@ class ByteBufTests(unittest.TestCase):
             return vm.invoke(ir.functions['more'], {'b': Cell(buf),'n': Cell(n)})
         self.assertEqual(exact(cap+1), Result(error='allocation failed'))
         b = exact(0).value
-        with patch('runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
+        with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
             self.assertEqual(more(b,1), Result(error='allocation failed'))
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [8,1])
             alloc.reset_mock()
@@ -244,7 +244,7 @@ class ByteBufTests(unittest.TestCase):
         vm.invoke(ir.functions['discard'], {'b': Cell(b)})
         b = exact(cap//2+1).value
         backing = b.data
-        with patch('runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
+        with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
             self.assertEqual(more(b,cap), Result(error='allocation failed'))
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [cap])
             alloc.reset_mock()

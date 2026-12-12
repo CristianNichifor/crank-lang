@@ -84,7 +84,7 @@ A collection import resolves in exactly one place:
 
 Legacy selective imports (`import core.text.{Text}`, `import lib.{f}`) keep
 today's order: beside the importer first, then the bundled `core.*` fallback
-([SPEC.md, Modules and target contract](../SPEC.md#modules-and-target-contract)).
+([SPEC.md, Modules and target contract](../../SPEC.md#modules-and-target-contract)).
 
 Relative imports of project files keep the legacy form until slice 2 gives
 every project an implicit root (working name `project:`, the directory of
@@ -235,9 +235,9 @@ language server, the formatter and sandboxed validators share one parser:
 | Module | Contents |
 | --- | --- |
 | `core:crank/token` | token kinds and spans |
-| `core:crank/lexer` | [docs/SELFHOST-LEXER.md](SELFHOST-LEXER.md) |
+| `core:crank/lexer` | [docs/internals/selfhost-lexer.md](../internals/selfhost-lexer.md) |
 | `core:crank/ast` | syntax tree records, arena-allocated |
-| `core:crank/parser` | [docs/SELFHOST-PARSER.md](SELFHOST-PARSER.md) |
+| `core:crank/parser` | [docs/internals/selfhost-parser.md](../internals/selfhost-parser.md) |
 | `core:crank/ir` | typed IR, added with the checker port |
 
 `core:crank` is one package: helpers shared between these files are

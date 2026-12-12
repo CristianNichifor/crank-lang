@@ -44,7 +44,7 @@ of the name within one impl must be the same type (E221 otherwise).
 A function bounded by `where T: Iter` may loop over a `ref T` and may name
 `T.Item` and `T.Cursor` in its signature and body. Inside the function they are
 opaque types; each instance binds them to the types the impl for its `T`
-writes (`ir.py`, `_with_associated_types`). A name the bounds do not declare is
+writes (`crank_lang/ir/ir.py`, `_with_associated_types`). A name the bounds do not declare is
 E392.
 
     fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: Iter {
@@ -156,7 +156,7 @@ instead of implementing `Iter`.
 Deterministic executed Wasm instructions per round of a 64-item filtered count
 (`benchmarks/iteration/loop_for.crk` against the same loop written by hand in
 `loop_hand.crk`), from
-`python3 wasm_instruction_profile.py --rounds 0 1000 --json <source>`:
+`python3 tools/profiling/wasm_instruction_profile.py --rounds 0 1000 --json <source>`:
 
 | engine      | hand loop | for-in |
 |-------------|-----------|--------|
@@ -179,7 +179,7 @@ pays a bounds check per byte.
 
 Native user-space instructions of a whole run with `verify(1000000)` in `main`
 (`crank build --target native --release`, then
-`python3 native_instruction_profile.py --json PROGRAM`); startup jitter is a
+`python3 crank_lang/tooling/native_instruction_profile.py --json PROGRAM`); startup jitter is a
 few tens of instructions:
 
 | program    | hand loop   | for-in      |

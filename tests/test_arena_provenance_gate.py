@@ -2,11 +2,11 @@
 from pathlib import Path
 import unittest
 
-from arena_provenance import (ALLOCATOR_INTRINSICS, ARENA_INTRINSICS, contains_arena,
+from crank_lang.semantics.arena_provenance import (ALLOCATOR_INTRINSICS, ARENA_INTRINSICS, contains_arena,
                               needs_arena_provenance, walk)
-from frontend import Ty, compile_source
-from ir import lower
-from modules import compile_path
+from crank_lang.frontend.frontend import Ty, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parent.parent
 

@@ -1,13 +1,13 @@
 """Scalar leaves of structural equality use typed Wasm comparisons directly."""
 from pathlib import Path
 import unittest
-from direct_wasm import DirectWasmBackend
-from frontend import compile_source
-from conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.frontend.frontend import compile_source
+from tools.checks.conformance import checked
 import test_direct_wasm as direct_tests
-from wasm_numeric import comparison
-from wasm_binary import local_get, OP
-from wasm_abi import SCALARS as _WASM_SCALARS
+from crank_lang.backends.direct_wasm.wasm_numeric import comparison
+from crank_lang.backends.direct_wasm.wasm_binary import local_get, OP
+from crank_lang.backends.direct_wasm.wasm_abi import SCALARS as _WASM_SCALARS
 
 # A function value ('fn') is a table slot, not a numeric leaf.
 SCALARS = {name: kind for name, kind in _WASM_SCALARS.items() if name != 'fn'}

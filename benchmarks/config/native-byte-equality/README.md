@@ -11,8 +11,8 @@ Run from the repository root with Git, Clang, Node and Python:
 ```sh
 candidate=1f80d0389f9750af8b5af14879afbd89f2339629
 output=outputs/native-byte-equality/local
-python3 benchmark_native_byte_equality.py verify --candidate "$candidate" --output-dir "$output"
-python3 benchmark_native_byte_equality.py measure --candidate "$candidate" --output-dir "$output" --samples 9
+python3 tools/bench/benchmark_native_byte_equality.py verify --candidate "$candidate" --output-dir "$output"
+python3 tools/bench/benchmark_native_byte_equality.py measure --candidate "$candidate" --output-dir "$output" --samples 9
 ```
 
 `verify` creates both source snapshots from Git commits under an empty output

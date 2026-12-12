@@ -11,12 +11,12 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import run_tests
-from backend import build
-from conformance import checked, command
-from direct_wasm import build as build_direct
-from frontend import Fault, compile_source
-from source_formatter import format_source
+from crank_lang.tooling import run_tests
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked, command
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.tooling.source_formatter import format_source
 
 TRAPS = ROOT / "tests/fixtures/test-traps.crk"
 FAILURES = ROOT / "tests/fixtures/test-failures.crk"
@@ -190,10 +190,10 @@ class CompiledRunnerTests(unittest.TestCase):
         import contextlib
         import io
         import crank
-        from frontend import Token
+        from crank_lang.frontend.frontend import Token
         refusal = Fault("W001", "Direct Wasm: unsupported", Token("id", "x", 0, 1, 1, 1))
         out = io.StringIO()
-        with patch("direct_wasm.build", side_effect=refusal), contextlib.redirect_stdout(out), \
+        with patch("crank_lang.backends.direct_wasm.direct_wasm.build", side_effect=refusal), contextlib.redirect_stdout(out), \
                 patch.object(sys, "argv", ["crank", "test", "--backend", "all", str(TRAPS)]):
             self.assertEqual(crank.main(), 0)
         self.assertIn("SKIP [direct-wasm] ", out.getvalue())
@@ -270,8 +270,8 @@ class LeakTests(unittest.TestCase):
 
     def forgetful(self, *args):
         """A compiler that forgets to destroy Lost."""
-        import backend_cleanup
-        import runtime
+        from crank_lang.backends.shared import backend_cleanup
+        from crank_lang.interpreter import runtime
         plan, release = backend_cleanup.DestructionPlans._plan, runtime.Interpreter.release
 
         def without_lost(plans, ty):
@@ -285,11 +285,11 @@ class LeakTests(unittest.TestCase):
 
     def eager(self, count_only):
         """A compiler that releases Lost twice, or only counts its release twice."""
-        import backend
-        import direct_wasm_memory
-        import runtime
-        from frontend import Ty
-        from wasm_binary import OP, call, const, global_get, global_set
+        from crank_lang.backends.c import backend
+        from crank_lang.backends.direct_wasm import direct_wasm_memory
+        from crank_lang.interpreter import runtime
+        from crank_lang.frontend.frontend import Ty
+        from crank_lang.backends.direct_wasm.wasm_binary import OP, call, const, global_get, global_set
         release = runtime.Interpreter.release
         emit, destroy = backend.CBackend.emit_destruction, direct_wasm_memory.MemoryEmitter.destroy
 

@@ -14,7 +14,7 @@ paired within a worker and alternate which side runs first between rounds.
 One extra worker per arm records compiler phases and reuse counters without
 contributing timings.
 
-    python3 benchmark_edit_reuse.py --output-dir outputs/edit-reuse --rounds 3
+    python3 tools/bench/benchmark_edit_reuse.py --output-dir outputs/edit-reuse --rounds 3
 
 This compares ``CEmissionSession.emit`` with compile plus C emission inside a
 warmed process. It excludes process start, native compilation and linking.
@@ -30,8 +30,9 @@ import statistics
 import subprocess
 import sys
 import time
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 WORKLOAD = ROOT / "benchmarks" / "edit-reuse" / "workload"
 WORKLOAD_SHA256 = "1c2f33d74ccac712422b66e57f214f519afc67f95c54130d6ee429c0f63c623c"
 FORMAT = "unified.edit-reuse-benchmark.v2"
@@ -95,7 +96,7 @@ def mutate(root, scenario):
 
 def reuse_gate(function):
     """Name the first signature rule that keeps a function out of reuse."""
-    from incremental_functions import _scalar
+    from crank_lang.incremental.incremental_functions import _scalar
     attrs = function.attrs
     identity = attrs.get("function_instance_id")
     if type(identity) is not tuple or len(identity) != 2:
@@ -147,13 +148,13 @@ def _phases(profiler, total_ns):
 
 
 def run_worker(config):
-    import semantic_session
+    from crank_lang.incremental import semantic_session
     if not semantic_session._BOOTSTRAPPED:
         raise RuntimeError("Worker requires the strict semantic source bootstrap")
-    from backend import CBackend
-    from benchmark_semantic_session import _emitted_bundle_sha256, compile_fresh_stable
-    from compiler_profile import CompilerProfiler
-    from emitted_c import CEmissionSession
+    from crank_lang.backends.c.backend import CBackend
+    from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256, compile_fresh_stable
+    from crank_lang.tooling.compiler_profile import CompilerProfiler
+    from crank_lang.backends.c.emitted_c import CEmissionSession
 
     work = Path(config["work_dir"])
     entry = prepare(work / "workload")
@@ -232,7 +233,7 @@ def _launch(destination, arm, mode, round_index):
     config = work / "config.json"
     config.write_text(json.dumps({"work_dir": str(work), "mode": mode, "arm": arm,
                                   "round": round_index, "result": str(work / "result.json")}))
-    subprocess.run([sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"),
+    subprocess.run([sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
                     str(Path(__file__).resolve()), "--worker", str(config)],
                    cwd=ROOT, check=True)
     return json.loads((work / "result.json").read_text())

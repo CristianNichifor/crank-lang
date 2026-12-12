@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import build, native_call
-from frontend import compile_source
+from crank_lang.backends.c.backend import build, native_call
+from crank_lang.frontend.frontend import compile_source
 # Bind native_build.run to the real subprocess.run now: backend imports
-# native_build lazily, and patch('backend.subprocess.run') replaces the shared
+# native_build lazily, and patch('crank_lang.backends.c.backend.subprocess.run') replaces the shared
 # subprocess.run, so a first import under that patch would keep a bare mock.
-import native_build  # noqa: F401
+from crank_lang.backends.c import native_build  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARY = 'export fn twice(n: i32) -> i32 { return n * 2 }'
@@ -58,7 +58,7 @@ class NativeArtifactTests(unittest.TestCase):
                 _, _, checked, errors = compile_source(source)
                 self.assertFalse(errors)
                 with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
-                    with patch('backend.subprocess.run', wraps=subprocess.run) as link:
+                    with patch('crank_lang.backends.c.backend.subprocess.run', wraps=subprocess.run) as link:
                         artifacts, _ = build(checked, tmp, target, True, native_artifact=choice)
                     self.assertEqual({p.name for p in artifacts} & BINARIES, expected)
                     self.assertEqual({p.name for p in Path(tmp).iterdir()} & BINARIES, expected)
@@ -77,7 +77,7 @@ class NativeArtifactTests(unittest.TestCase):
         keys = {}
         for cpu in (None, 'x86-64' if platform.machine() in {'x86_64', 'AMD64'} else 'generic'):
             with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
-                with patch('native_build.run', wraps=subprocess.run) as compile_:
+                with patch('crank_lang.backends.c.native_build.run', wraps=subprocess.run) as compile_:
                     build(checked, tmp, 'native', True, native_artifact='exe', target_cpu=cpu)
                 commands = [c.args[0] for c in compile_.call_args_list if '-c' in c.args[0]]
                 self.assertTrue(commands)
@@ -114,7 +114,7 @@ class NativeArtifactTests(unittest.TestCase):
         _, _, checker, _ = compile_source(LIBRARY)
         for target, choice in [('native', 'dll'), ('native', 'exe'), ('both', 'both'),
                                ('wasm', 'shared'), ('invalid', None)]:
-            with self.subTest(target=target, choice=choice), patch('backend.subprocess.run') as link:
+            with self.subTest(target=target, choice=choice), patch('crank_lang.backends.c.backend.subprocess.run') as link:
                 with self.assertRaises(ValueError):
                     build(checker, self.directory / 'out', target, native_artifact=choice)
                 link.assert_not_called()

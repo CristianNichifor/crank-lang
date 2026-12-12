@@ -59,9 +59,9 @@ consumers.
 | Arbitrary `ProgramIR` or `Checker` mutation after construction | No trusted identity | Disable emission reuse for ordinary `CBackend(checker_or_ir)` calls without a session-owned key |
 
 The resource digest must include at least the files read by `generate()`:
-`c_runtime.h`, `c_arena_runtime.h`, `uni_allocator_provider.h`,
-`c_provider_runtime.h`, `c_provider_domains.h`, and, for a program that
-prints a float, `c_pow5_tables.h` and `c_float_ryu.h`. Hashing all seven
+`runtime/c/c_runtime.h`, `runtime/c/c_arena_runtime.h`, `runtime/c/uni_allocator_provider.h`,
+`runtime/c/c_provider_runtime.h`, `runtime/c/c_provider_domains.h`, and, for a program that
+prints a float, `runtime/c/c_pow5_tables.h` and `runtime/c/c_float_ryu.h`. Hashing all seven
 unconditionally is simple and safe. The current semantic compiler identity
 hashes root `*.py` files and does not cover these headers.
 

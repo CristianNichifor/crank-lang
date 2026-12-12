@@ -28,57 +28,57 @@ operator overloading.
 ## 2. Today (confirmed)
 
 - **Types.** `i32 i64 u8 u32 u64 usize f32 f64` and nothing else
-  (frontend.py:233, backend_ops.py:108). There is no `i8`, `i16`, `u16` or
+  (crank_lang/frontend/frontend.py:233, crank_lang/backends/shared/backend_ops.py:108). There is no `i8`, `i16`, `u16` or
   `isize`. `usize` is 64 bits on every target, including wasm32
-  (SPEC.md:599, backend_ops.py:110).
+  (SPEC.md:599, crank_lang/backends/shared/backend_ops.py:110).
 - **Overflow is checked by default: confirmed.** `+ - * <<` on every integer
   type, signed and unsigned, carry an OVERFLOW check against the exact
-  mathematical result (backend_ops.py:141-142; SPEC.md:409, SPEC.md:612). The
-  interpreter raises R002 (runtime.py:248); native uses
+  mathematical result (crank_lang/backends/shared/backend_ops.py:141-142; SPEC.md:409, SPEC.md:612). The
+  interpreter raises R002 (crank_lang/interpreter/runtime.py:248); native uses
   `__builtin_*_overflow` or a division test for 64-bit multiply
-  (backend.py:1297-1307); Direct Wasm checks at the type's own width
-  (wasm_numeric.py:143-187, u8 at :211). `--release` changes the Clang level
+  (crank_lang/backends/c/backend.py:1297-1307); Direct Wasm checks at the type's own width
+  (crank_lang/backends/direct_wasm/wasm_numeric.py:143-187, u8 at :211). `--release` changes the Clang level
   only (crank.py:221); it never removes a check.
 - **Checks are dropped only by proof**: range facts (SPEC.md:483-488) and
   additions bounded by call count, which lower to a defined 64-bit wrapping
   add (SPEC.md:409-434).
 - **Wrapping exists for u64 only**: `wrapping_add`, `wrapping_mul`
-  (SPEC.md:121-124, frontend.py:1803-1804, backend.py:799-801,
-  direct_wasm.py:634, runtime.py:924-926). No subtraction, no other width, no
+  (SPEC.md:121-124, crank_lang/frontend/frontend.py:1803-1804, crank_lang/backends/c/backend.py:799-801,
+  crank_lang/backends/direct_wasm/direct_wasm.py:634, crank_lang/interpreter/runtime.py:924-926). No subtraction, no other width, no
   saturating or fallible form.
 - **Division** truncates toward zero and the remainder takes the dividend's
-  sign (backend_ops.py:10). A zero divisor traps (backend_ops.py:133,
-  runtime.py:574 R005). `MIN / -1` traps; `MIN % -1` is 0
-  (backend_ops.py:134-138).
+  sign (crank_lang/backends/shared/backend_ops.py:10). A zero divisor traps (crank_lang/backends/shared/backend_ops.py:133,
+  crank_lang/interpreter/runtime.py:574 R005). `MIN / -1` traps; `MIN % -1` is 0
+  (crank_lang/backends/shared/backend_ops.py:134-138).
 - **Shifts.** The count must be in `[0, width)` or the shift traps
-  (SPEC.md:567, backend_ops.py:140, runtime.py:579). `<<` is checked
+  (SPEC.md:567, crank_lang/backends/shared/backend_ops.py:140, crank_lang/interpreter/runtime.py:579). `<<` is checked
   multiplication by `2**count`, so it traps when a set bit would be lost
-  (backend_ops.py:11, backend.py:1309-1331). `>>` is arithmetic for signed
-  and logical for unsigned (backend_ops.py:12).
+  (crank_lang/backends/shared/backend_ops.py:11, crank_lang/backends/c/backend.py:1309-1331). `>>` is arithmetic for signed
+  and logical for unsigned (crank_lang/backends/shared/backend_ops.py:12).
 - **Floats** are IEEE 754 and arithmetic never traps (SPEC.md:569-573,
-  backend_ops.py:14-16). Emitted C is built with
-  `-ffp-contract=off -fno-fast-math` (backend.py:1740); `-O3` keeps both
-  (backend.py:1755-1757). NaN payload bits are unspecified and NaN prints as
+  crank_lang/backends/shared/backend_ops.py:14-16). Emitted C is built with
+  `-ffp-contract=off -fno-fast-math` (crank_lang/backends/c/backend.py:1740); `-O3` keeps both
+  (crank_lang/backends/c/backend.py:1755-1757). NaN payload bits are unspecified and NaN prints as
   `nan` (SPEC.md:573, SPEC.md:711-712).
 - **Inconsistency found.** `sqrt` traps on a negative argument on every
-  backend (runtime.py:947, backend.py:827, wasm_numeric.py:295), although
+  backend (crank_lang/interpreter/runtime.py:947, crank_lang/backends/c/backend.py:827, crank_lang/backends/direct_wasm/wasm_numeric.py:295), although
   SPEC.md:569 says float arithmetic never traps. `-0.0` and NaN pass the
   guard, because `x < 0` is false for both.
 - **Conversions.** `as` is the only numeric conversion, numeric types only
-  (frontend.py:765-766, frontend.py:1563-1566 E103). It is checked: a value
-  the target cannot represent traps (backend_ops.py:147-161, runtime.py:248);
+  (crank_lang/frontend/frontend.py:765-766, crank_lang/frontend/frontend.py:1563-1566 E103). It is checked: a value
+  the target cannot represent traps (crank_lang/backends/shared/backend_ops.py:147-161, crank_lang/interpreter/runtime.py:248);
   a NaN, an infinity or an out-of-range float traps when cast to an integer
-  (SPEC.md:573, backend_ops.py:18, :155, runtime.py:243). Casts to floats
-  never trap (backend_ops.py:16). There is no implicit widening; only
-  unsuffixed literals take their type from context (frontend.py:1064).
+  (SPEC.md:573, crank_lang/backends/shared/backend_ops.py:18, :155, crank_lang/interpreter/runtime.py:243). Casts to floats
+  never trap (crank_lang/backends/shared/backend_ops.py:16). There is no implicit widening; only
+  unsuffixed literals take their type from context (crank_lang/frontend/frontend.py:1064).
 - **Literals** are decimal only: `int(text)` or `float(text)`
-  (frontend.py:713).
+  (crank_lang/frontend/frontend.py:713).
 - **Boundaries.** `extern` admits `i32 u32 i64 u64 f32 f64` and byte
   slices; narrow integers and `usize` are excluded (SPEC.md:28-29,
-  SPEC.md:727-731, frontend.py:1981). Exports validate u8 and bool ranges
+  SPEC.md:727-731, crank_lang/frontend/frontend.py:1981). Exports validate u8 and bool ranges
   (SPEC.md:706).
 - **SIMD.** None. The Direct Wasm code reader rejects SIMD opcodes
-  (wasm_code.py:4, :92). Native code still gets SSE2 from Clang's
+  (crank_lang/backends/direct_wasm/wasm_code.py:4, :92). Native code still gets SSE2 from Clang's
   auto-vectoriser (section 11).
 
 ## 3. Integer rules
@@ -110,7 +110,7 @@ The three families are distinct on purpose: *wrapping* is modular arithmetic
 counters), *checked* turns a would-be trap into an error the caller handles
 with `try` or `catch`. `mul_wide` exists because wyhash-style mixing
 needs the high half and wasm32 has no 128-bit multiply: emitted C already
-carries a private `__multi3` for it (backend.py:33-34).
+carries a private `__multi3` for it (crank_lang/backends/c/backend.py:33-34).
 
 **I3. No sigil operators and no wrapping types.** Zig's `+%`, `+|` and
 Swift's `&+` are compact, but one character decides whether a line can
@@ -142,7 +142,7 @@ signs. No `isize` (a signed 64-bit count is `i64`), no 128-bit types
 (`mul_wide` and `add_carry` cover the uses).
 
 **W2. Arithmetic is at the type's own width.** There is no C-style promotion
-to `int`: `u8` 200 + 100 traps, as it does today (wasm_numeric.py:211-214).
+to `int`: `u8` 200 + 100 traps, as it does today (crank_lang/backends/direct_wasm/wasm_numeric.py:211-214).
 Mixed-width operands are a type error; widen with `as`.
 
 **W3. Storage.** A narrow value occupies exactly its width in records,
@@ -170,12 +170,12 @@ Anything else in a boundary position is E383.
 
 **F1. IEEE 754 binary32 and binary64, round to nearest even, always.**
 `+ - * /` never trap. f32 arithmetic rounds to f32 at every operation
-(backend_ops.py:14); the interpreter keeps emulating that (runtime.py:239-241).
+(crank_lang/backends/shared/backend_ops.py:14); the interpreter keeps emulating that (crank_lang/interpreter/runtime.py:239-241).
 
 **F2. Fast-math is never implicit and there is no switch for it.** No
 reassociation, no reciprocal substitution, no "no NaNs" assumption, no
 contraction: `a * b + c` is two roundings on every backend. The build flags
-in backend.py:1740 are part of the language contract, not tuning. Code that
+in crank_lang/backends/c/backend.py:1740 are part of the language contract, not tuning. Code that
 wants a reassociated reduction writes it with explicit vectors (section 7),
 where the order is in the source.
 
@@ -287,39 +287,39 @@ promises it.
 
 | Feature | Interpreter | Native C | Clang Wasm | Direct Wasm |
 | --- | --- | --- | --- | --- |
-| wrapping | Python int masked to N bits, as runtime.py:926 | unsigned arithmetic in the same-width type, cast back (backend.py:801 pattern) | same C | bare `iNN.add/sub/mul`, then extend for narrow types (direct_wasm.py:634 pattern) |
+| wrapping | Python int masked to N bits, as crank_lang/interpreter/runtime.py:926 | unsigned arithmetic in the same-width type, cast back (crank_lang/backends/c/backend.py:801 pattern) | same C | bare `iNN.add/sub/mul`, then extend for narrow types (crank_lang/backends/direct_wasm/direct_wasm.py:634 pattern) |
 | saturating | clamp | `__builtin_*_overflow` then select the bound | same C | compare and `select`; no branch |
 | checked `!T` | Result value | overflow flag feeds the existing error result | same C | flag feeds the hidden result slot (SPEC.md:678-680) |
-| `mul_wide` | Python int | `unsigned __int128` | same C plus the existing `__multi3` (backend.py:33) | four `i64.mul` on 32-bit halves |
+| `mul_wide` | Python int | `unsigned __int128` | same C plus the existing `__multi3` (crank_lang/backends/c/backend.py:33) | four `i64.mul` on 32-bit halves |
 | bit counts, rotate | Python | `__builtin_popcountll/clzll/ctzll` with the zero case made explicit | same C | `popcnt/clz/ctz/rotl/rotr` |
-| `i8 i16 u16` | bounds in `coerce` (runtime.py:245-248) | `int8_t` etc. with `__builtin_*_overflow` into a narrow result | same C | i32 carrier, `load8_s/u`, `load16_s/u`, `store8/16`; overflow as the u8 path (wasm_numeric.py:211) |
+| `i8 i16 u16` | bounds in `coerce` (crank_lang/interpreter/runtime.py:245-248) | `int8_t` etc. with `__builtin_*_overflow` into a narrow result | same C | i32 carrier, `load8_s/u`, `load16_s/u`, `store8/16`; overflow as the u8 path (crank_lang/backends/direct_wasm/wasm_numeric.py:211) |
 | `float.sqrt` | `math.sqrt` guarded to return NaN | `__builtin_sqrt`, no guard | same C | `f64.sqrt`, no guard |
 | `float.min/max` | explicit NaN and zero cases | explicit sequence, not `fmin` | same C | `fNN.min/max` |
-| `to_int_saturating` | clamp | ordered compares then cast | same C | `iNN.trunc_sat_fNN_s/u` (0xFC prefix; wasm_code.py:86-90 decodes that prefix) |
+| `to_int_saturating` | clamp | ordered compares then cast | same C | `iNN.trunc_sat_fNN_s/u` (0xFC prefix; crank_lang/backends/direct_wasm/wasm_code.py:86-90 decodes that prefix) |
 | `core:math` | interprets the Crank source | compiled Crank | compiled Crank | compiled Crank |
-| vectors | tuple of lane values through the scalar rules | Clang vector extension types, `__builtin_shufflevector`, `__builtin_convertvector`; SSE2 and NEON are baseline; other targets scalarise in Clang | same C with `-msimd128` added only when the module uses `base:simd`; `--wasm-simd off` omits the flag and Clang scalarises | slice S2: N scalar locals per vector. Slice S3: `v128` (type 0x7B, 0xFD opcodes), which needs wasm_code.py and wasm_binary.py to accept them |
+| vectors | tuple of lane values through the scalar rules | Clang vector extension types, `__builtin_shufflevector`, `__builtin_convertvector`; SSE2 and NEON are baseline; other targets scalarise in Clang | same C with `-msimd128` added only when the module uses `base:simd`; `--wasm-simd off` omits the flag and Clang scalarises | slice S2: N scalar locals per vector. Slice S3: `v128` (type 0x7B, 0xFD opcodes), which needs crank_lang/backends/direct_wasm/wasm_code.py and crank_lang/backends/direct_wasm/wasm_binary.py to accept them |
 
 The module manifest (`module.json`) records `simd128` as a required feature
 when it is used, so a host can refuse early. `--target-cpu` stays opt-in
-(backend.py:1544-1556) and never changes results. The count gate
+(crank_lang/backends/c/backend.py:1544-1556) and never changes results. The count gate
 (ROADMAP.md:34-36) needs weights for vector opcodes before slice S3: 1 for
 lane arithmetic and 16 for `f64x2.div/sqrt` (estimate, two scalar f64 ops).
 
 ## 9. Interaction with other designs
 
-- **Memory** (`docs/MEMORY-DESIGN.md` on `docs/memory-design`). Numerics
+- **Memory** (`docs/design/memory-design.md` on `docs/memory-design`). Numerics
   allocates nothing and takes no allocator. Sizes and counts stay `usize`;
   `--memory-limit` values with units are parsed with checked multiplication
   so a unit suffix cannot overflow silently. Vector fields raise a record's
   alignment to 16, so arenas, pools and slabs must honour 16-byte alignment
   requests; that is the only new demand on allocators.
-- **Concurrency** (`docs/CONCURRENCY-DESIGN.md` on `docs/concurrency-design`).
+- **Concurrency** (`docs/design/concurrency-design.md` on `docs/concurrency-design`).
   Every type here is copyable and may cross a `spawn` under the existing rule
   (E304). There is no rounding mode or exception flag state, so tasks cannot
   observe each other through the float environment. Atomics are not part of
   this design; when they arrive their arithmetic follows I2's naming
   (`wrapping` in the name).
-- **Collections** (`docs/COLLECTIONS.md` on `feat/collections`). New modules
+- **Collections** (`docs/reference/collections.md` on `feat/collections`). New modules
   `base:int`, `base:float`, `base:simd` (intrinsics, no OS) and `core:math`
   (depends on `base:float` only). `base:` admits a fixed module list (E292),
   so that list gains a name in the slice that adds each module. No existing
@@ -350,7 +350,7 @@ Swift is the closest relative on integers: operators trap and `&+ &- &*`
 wrap (unverified). Crank differs from Rust and Zig in one respect that
 matters for benchmarks: their fastest modes drop the checks, Crank's does
 not, so every comparison is against Rust with `overflow-checks=yes` and Zig
-`ReleaseSafe` (benchmark_programs.py:284-289) and the cost has to be removed
+`ReleaseSafe` (tools/bench/benchmark_programs.py:284-289) and the cost has to be removed
 by proof.
 
 Sources:
@@ -379,7 +379,7 @@ Sources:
 
 ROADMAP.md:27-29 and :49 record 91.6M instructions for Crank against 70.8M
 for C at `-O3`. Measured on origin/dev 3db5a65, 200000 steps (the `large`
-case, benchmark_programs.py:197), clang 22.1.8, x86-64, one run each:
+case, tools/bench/benchmark_programs.py:197), clang 22.1.8, x86-64, one run each:
 
 | Binary | Instructions |
 | --- | ---: |
@@ -406,7 +406,7 @@ clang -std=c11 -O3 -g -ffp-contract=off -fno-fast-math \
 sed -E 's/^( *)if \(u_v_[0-9]+ < 0\) uni_trap\(\);$/\1;/' $S/crank/module.c > $S/noguard.c
 clang <same flags> -I $S/crank $S/noguard.c -o $S/noguard -lm
 printf '200000\n' > $S/large.in
-python3 native_instruction_profile.py $S/<binary> --input $S/large.in
+python3 crank_lang/tooling/native_instruction_profile.py $S/<binary> --input $S/large.in
 ```
 
 What the disassembly shows (`objdump -d --no-show-raw-insn`, mnemonic counts
@@ -441,10 +441,10 @@ slice lands.
 | B6 | dot-f64: dot product and sum of a long f64 slice | `simd.Vector(f64, 2)`, `reduce_add` | about 2x fewer instructions than the scalar loop; a strict-IEEE C loop cannot be vectorised without `-ffast-math`, so this is where explicit vectors beat C at equal semantics |
 | B7 | nbody (existing) | F3 | at or below the C port, unchanged output |
 
-Evidence for every exit: `python3 bench_changed.py --base origin/dev
+Evidence for every exit: `python3 tools/bench/bench_changed.py --base origin/dev
 --candidate HEAD --samples 1 --max-count-increase 1` for the four-backend
-counts, `native_instruction_profile.py` for native totals and
-`wasm_instruction_profile.py` for Wasm, each with its artifact path.
+counts, `crank_lang/tooling/native_instruction_profile.py` for native totals and
+`tools/profiling/wasm_instruction_profile.py` for Wasm, each with its artifact path.
 
 ## 12. Slice plan
 
@@ -453,7 +453,7 @@ counts, `native_instruction_profile.py` for native totals and
 | N1 | `base:int` wrapping, saturating, checked, carry, wide, bit counts, rotate, floor division, on the existing types; W380 on the bare spellings | differential tests at every type's bounds on four backends; B1; no count increase on existing programs |
 | N2 | `i8 i16 u16`; boundary rules W5; E383 | boundary-value differential tests for every operator and cast pair; B4 |
 | N3 | `base:float`; `float.sqrt` without a trap; saturating and checked float-to-int | bit-exact differential tests including signed zeros, infinities, NaN class; B7 |
-| N4 | `int.truncate/saturate/checked_cast`; literals C4; E381, E382 | rejection tests for each code; fuzz_differential.py extended to the named casts |
+| N4 | `int.truncate/saturate/checked_cast`; literals C4; E381, E382 | rejection tests for each code; tools/checks/fuzz_differential.py extended to the named casts |
 | N5 | `core:math` in Crank | identical bits on four backends for a fixed input table; error bound against a reference recorded in its doc |
 | S1 | `base:simd` 128-bit on interpreter, native and Clang Wasm; E385-E389 | lane-wise differential tests against the scalar rules; B2, B3, B5, B6 on native |
 | S2 | Direct Wasm scalar fallback for vectors | same differential tests pass on Direct Wasm; modules without vectors are byte-identical to before |
@@ -466,7 +466,7 @@ on N2 for the 16-bit lanes.
 ## 13. Diagnostic codes
 
 Block **E380-E389 and W380-W389**, assigned to numerics by the coordinator on
-2026-12-10. The registry in `docs/DESIGN-ORDER.md` on `docs/design-order`
+2026-12-10. The registry in `docs/design/design-order.md` on `docs/design-order`
 (section 3) does not list this block yet and is not edited here; its owner
 records it. The block is full: an eleventh error needs a new assignment.
 

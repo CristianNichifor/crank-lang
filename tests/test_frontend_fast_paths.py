@@ -3,8 +3,8 @@ import copy
 import unittest
 from unittest.mock import patch
 
-import frontend
-from frontend import Node, Parser, Token, Ty, compile_source
+from crank_lang.frontend import frontend
+from crank_lang.frontend.frontend import Node, Parser, Token, Ty, compile_source
 
 
 def codes(source):

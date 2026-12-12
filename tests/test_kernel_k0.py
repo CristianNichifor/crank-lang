@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import kernel_k0_checks
+from tools.checks import kernel_k0_checks
 
 ROOT = Path(__file__).resolve().parents[1]
 MIX = ROOT / "examples" / "freestanding-mix-checksum.crk"
@@ -331,9 +331,9 @@ export fn rotr32(x: u32) -> u32 { return int.rotate_right(x, 1) }
     DYNAMIC = "export fn shl(x: u32, n: u32) -> u32 { return int.wrapping_shift_left(x, n) }"
 
     def evidence(self, source, output, **options):
-        from direct_wasm import build as build_direct
-        from frontend import compile_source
-        from native_freestanding import no_trap_wasm_evidence
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+        from crank_lang.frontend.frontend import compile_source
+        from crank_lang.backends.c.native_freestanding import no_trap_wasm_evidence
         _, _, checker, diagnostics = compile_source(source)
         self.assertEqual(diagnostics, [], [d.message for d in diagnostics])
         build_direct(checker, output, **options)

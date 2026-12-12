@@ -25,7 +25,7 @@ outlive it. Everything here is target-neutral: each emitter keeps the facts
 in its own state and asks these functions what holds.
 """
 
-from liveness import expression_children
+from crank_lang.semantics.liveness import expression_children
 
 EXITS = frozenset({"return", "break", "continue"})
 # Members that are not stored record fields.
@@ -712,7 +712,7 @@ def callee_result_bounds(call, ir, cache):
     if fn is None:
         return frozenset()
     if callee.value not in cache:
-        from direct_wasm_memory import address_taken_bindings
+        from crank_lang.backends.direct_wasm.direct_wasm_memory import address_taken_bindings
         cache[callee.value] = result_below_parameters(fn, address_taken_bindings(fn, ir))
     return cache[callee.value]
 

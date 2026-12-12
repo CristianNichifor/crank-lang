@@ -8,10 +8,10 @@ import sys
 import tempfile
 import unittest
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Interpreter
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -212,7 +212,7 @@ class ConfigProgramTests(unittest.TestCase):
                 def check(cases):
                     encoded=[(wire.hex(),status,text.hex()) for wire,(status,text) in cases]
                     r=subprocess.run(['node','--input-type=module','-e',script,
-                                      (ROOT/'wasm-runtime.mjs').as_uri(),out],
+                                      (ROOT/'runtime/js/wasm-runtime.mjs').as_uri(),out],
                                      input=json.dumps(encoded),text=True,capture_output=True,timeout=40)
                     self.assertEqual(r.returncode,0,r.stderr)
                 check(self.cases)

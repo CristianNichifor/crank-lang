@@ -9,9 +9,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from frontend import Fault, compile_source  # noqa: E402
-from ir import lower  # noqa: E402
-from source_formatter import format_source, significant  # noqa: E402
+from crank_lang.frontend.frontend import Fault, compile_source  # noqa: E402
+from crank_lang.ir.ir import lower  # noqa: E402
+from crank_lang.tooling.source_formatter import format_source, significant  # noqa: E402
 
 POSITIONS = {"line", "column", "col", "start", "end"}
 

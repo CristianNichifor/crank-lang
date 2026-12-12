@@ -2,7 +2,7 @@
 
 Slice 1 of [the tooling plan](TOOLING-SELFHOST-PLAN.md) section 2: one layout,
 no options, printed from the lossless token stream of `frontend.lex`.
-Implementation: `source_formatter.py`.
+Implementation: `crank_lang/tooling/source_formatter.py`.
 
 ```sh
 ./crank fmt a.crk b.crk        # rewrite in place

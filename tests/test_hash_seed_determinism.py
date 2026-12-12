@@ -11,9 +11,9 @@ SEEDS = ("0", "1", "4242")
 SCRIPT = r'''
 import sys
 from pathlib import Path
-from conformance import compile_path, checked
-from direct_wasm import build
-import backend
+from tools.checks.conformance import compile_path, checked
+from crank_lang.backends.direct_wasm.direct_wasm import build
+from crank_lang.backends.c import backend
 import tempfile
 root = Path(sys.argv[1])
 for path in sorted((root / "tests" / "reject").glob("*.crk")):

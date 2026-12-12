@@ -6,10 +6,10 @@ import subprocess
 import tempfile
 import unittest
 
-from backend import build as build_clang
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Interpreter, shortest_float_text
+from crank_lang.backends.c.backend import build as build_clang
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Interpreter, shortest_float_text
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/pass/wasm-host-io.crk'
@@ -49,7 +49,7 @@ class WasmHostIOTests(unittest.TestCase):
             with self.subTest(backend=directory.name):
                 result = subprocess.run(
                     [NODE, *flags, '--unhandled-rejections=strict', '--input-type=module',
-                     '-e', PRELUDE + script, (ROOT / 'wasm-runtime.mjs').as_uri(),
+                     '-e', PRELUDE + script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
                      directory / 'module.wasm'], capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
 

@@ -4,8 +4,8 @@ import subprocess
 import sys
 import unittest
 
-from frontend import compile_source
-from wasm_binary import Module, _read_uleb
+from crank_lang.frontend.frontend import compile_source
+from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / 'examples' / 'function-values.crk'
@@ -22,7 +22,7 @@ def section_ids(data):
 
 
 def direct_module(source):
-    from direct_wasm import DirectWasmBackend
+    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
     _, _, checker, diagnostics = compile_source(source)
     assert not diagnostics, [d.message for d in diagnostics]
     return DirectWasmBackend(checker).generate()[0]

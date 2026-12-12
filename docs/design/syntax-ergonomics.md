@@ -53,9 +53,9 @@ problem (section 4).
 | # | Question | Recommended answer |
 | --- | --- | --- |
 | Q1 | May a `!void` function end without `return`? Success becomes implicit; failure stays visible. | Yes. A function without an error already ends this way. |
-| Q2 | Is a range loop worth new syntax? [PARITY-AUDIT.md](PARITY-AUDIT.md) G7 chose `range.half_open(0, n)` with "no new syntax". | Yes, reverse G7: `a..b` already means this in slices. |
+| Q2 | Is a range loop worth new syntax? [docs/status/parity-audit.md](../status/parity-audit.md) G7 chose `range.half_open(0, n)` with "no new syntax". | Yes, reverse G7: `a..b` already means this in slices. |
 | Q3 | Keep `return fail(X)` beside `fail X`? | Only during migration. Warn, rewrite with `crank fix`, then reject. |
-| Q4 | Do we want `if` and `match` as values? [LANGUAGE-GAPS.md](LANGUAGE-GAPS.md) 4.1 rule 5 says no. | Keep no. About 40 sites in the tree would change (section 4). |
+| Q4 | Do we want `if` and `match` as values? [docs/status/language-gaps.md](../status/language-gaps.md) 4.1 rule 5 says no. | Keep no. About 40 sites in the tree would change (section 4). |
 | Q5 | Should the first `format.write` have the `{:>8.2}` mini-language? | No. Ship `{}` first; keep `padded_*` calls for columns. |
 
 ## 1. What was measured
@@ -106,7 +106,7 @@ Part of proposal 5 is available today by writing `view("...")` instead of a numb
 Unless a proposal says otherwise: old code keeps working; the change becomes an existing
 tree form in the parser or checker, so no backend changes; the LSP needs
 nothing beyond the shared parser. `crank fmt` never changes tokens, so
-migration belongs to a `crank fix` rule ([TOOLING-DESIGN.md](TOOLING-DESIGN.md)).
+migration belongs to a `crank fix` rule ([docs/design/tooling-design.md](tooling-design.md)).
 "Today" lines are quoted from real code, shortened where marked `...`.
 
 ### 1. `fail X`, and leaving directly after `catch`
@@ -149,7 +149,7 @@ constants for six bytes.
   or `u8` when there is none. It also works in match ranges: `'a'..='z' { }`.
 - **Ambiguity:** none; `'` is an invalid character today.
 - **May be misread:** as a Unicode character. Reject `'é'` and suggest a string.
-  A future character type must be decided with this (TEXT-FORMAT-DESIGN.md already writes `' '` as a fill byte).
+  A future character type must be decided with this (docs/design/text-format-design.md already writes `' '` as a fill byte).
 - **Fix tool:** no; it cannot know whether 48 means `'0'`. The lexer, formatter and editor grammar need the token.
 
 ### 3. Payload-free variants without `()`
@@ -188,7 +188,7 @@ loops convert exactly.
 - **May be misread:** whether the end is included. Match ranges use `..=` for that, so the two stay distinct.
 - **Cost:** lower it to exactly today's `while` and the proof that removes
   bounds checks still applies. A body with `continue` must advance the index
-  first, and that loses the proof (+4.2% above). `bounds_facts.py` must learn this form **before** it ships.
+  first, and that loses the proof (+4.2% above). `crank_lang/ir/bounds_facts.py` must learn this form **before** it ships.
   No loop in the converted 155 has a `continue`.
 - **Fix tool:** yes, where the bound is not written and the index is not used afterwards.
 
@@ -297,7 +297,7 @@ try format.byte(mut out, NEWLINE)
 try format.write(mut out, "malformed lines: {}\n", count)
 ```
 
-This is slice F6 of [TEXT-FORMAT-DESIGN.md](TEXT-FORMAT-DESIGN.md) 4.6, not a new idea. It becomes the
+This is slice F6 of [docs/design/text-format-design.md](text-format-design.md) 4.6, not a new idea. It becomes the
 same calls at compile time, with one `try` and no general variadics. The log summariser has 24 such calls, 345 tokens, 8% of the program.
 
 The design's `{:>8}` and `{:.2}` specs are exactly the signs the owner wants to
@@ -349,7 +349,7 @@ What follows is judgement:
 - **Views inside error unions and `Option`: yes, but as ownership work.** The log summariser returns offsets and
   cuts the line again in the caller, because `E!Entry` with a `[]u8` field is E713.
   This hurts readers more than any spelling in this document. The syntax already exists; the missing part is origin tracking
-  (E3 in LANGUAGE-GAPS.md 3.1, [STORED-VIEWS.md](STORED-VIEWS.md)). Give it its own task.
+  (E3 in docs/status/language-gaps.md 3.1, [docs/reference/stored-views.md](../reference/stored-views.md)). Give it its own task.
 - **String errors in `core`: finish the migration.** 102 exported functions still return `!T` and 21 return
   `E!T` (one-line signatures, counted by `grep`). That is why the log summariser has 11 handlers. Proposal 1 shortens each one; typed errors with `include`
   remove them. Do `map`, `owned_list`, `text`, `format` and the buffer builtins first.
@@ -373,11 +373,11 @@ What follows is judgement:
 | `catch { ... }` without `\|e\|` | Proposal 1 covers the common case |
 | Optional braces, significant indentation | No gain, and harder to recover from errors |
 | General string interpolation | Hides formatting cost and failure; `format.write` shows both |
-| Guards in `match`, tuples | Decided in LANGUAGE-GAPS.md 4.1 and 4.3 |
+| Guards in `match`, tuples | Decided in docs/status/language-gaps.md 4.1 and 4.3 |
 | A local with the same name as a module | Would remove most `import ... as`, but `text.len` would have two meanings |
 
 Two small gaps are worth closing but are not ranked: `|=`, `&=`, `^=`, `<<=`, `>>=` and `%=` are missing (17 sites),
-and `0x` and `_` in numbers are already designed (NUMERICS-DESIGN.md C4).
+and `0x` and `_` in numbers are already designed (docs/design/numerics-design.md C4).
 
 **Already good; do not change:** `and` and `or`; `try` in front of the call; `E!T`; `let` and `mut`; `match` that must cover
 every case; `_` as the only catch-all; `defer`; qualified names; one formatter without options; no semicolons; `test "name"`; `traps R005`.

@@ -10,8 +10,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from frontend import compile_source  # noqa: E402
-from loop_accumulators import bounded_accumulator_operations  # noqa: E402
+from crank_lang.frontend.frontend import compile_source  # noqa: E402
+from crank_lang.ir.loop_accumulators import bounded_accumulator_operations  # noqa: E402
 
 SOURCE = """module tests.loop_accumulators
 
@@ -119,7 +119,7 @@ CHECKED_MUL = re.compile(r'= uni_checked_i64_mul\(')
 
 
 def lowered(source=SOURCE):
-    from ir import lower
+    from crank_lang.ir.ir import lower
     _, _, checker, diagnostics = compile_source(source)
     assert not diagnostics, diagnostics
     return lower(checker)
@@ -186,7 +186,7 @@ class LoopAccumulatorBackendTests(unittest.TestCase):
                     self.assertEqual(len(CHECKED_MUL.findall(emitted)), 4)
 
     def test_direct_wasm_emits_the_accumulators_unchecked(self):
-        from direct_wasm import build
+        from crank_lang.backends.direct_wasm.direct_wasm import build
         sizes = []
         with TemporaryDirectory() as tmp:
             for name, patch in (('proven', None), ('checked', frozenset())):
@@ -194,7 +194,7 @@ class LoopAccumulatorBackendTests(unittest.TestCase):
                 out = Path(tmp, name)
                 if patch is None: build(checker, out)
                 else:
-                    with mock.patch('direct_wasm.module_bounded_accumulator_operations', return_value=patch):
+                    with mock.patch('crank_lang.backends.direct_wasm.direct_wasm.module_bounded_accumulator_operations', return_value=patch):
                         build(checker, out)
                 sizes.append((out / 'module.wasm').stat().st_size)
         self.assertLess(sizes[0], sizes[1])

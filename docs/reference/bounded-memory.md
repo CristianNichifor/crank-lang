@@ -1,6 +1,6 @@
 # Fixed Wasm linear-memory budgets
 
-> **Design decisions superseded** by [MEMORY-DESIGN.md](MEMORY-DESIGN.md) (2026-12-10), the design authority for allocators, memory bounds, profiles and the failure model. This file remains the reference for implemented behaviour.
+> **Design decisions superseded** by [docs/design/memory-design.md](../design/memory-design.md) (2026-12-10), the design authority for allocators, memory bounds, profiles and the failure model. This file remains the reference for implemented behaviour.
 
 `--wasm-memory-pages N` gives a compiled Wasm instance one fixed linear memory:
 its initial size and maximum size are both `N` pages of 65,536 bytes. The option
@@ -48,15 +48,15 @@ Always use the recorded hash to identify the binary covered by the evidence.
 
 ## Compile and exercise exhaustion
 
-The [bounded-memory example](../examples/bounded-memory.crk) tries fill, owning
+The [bounded-memory example](../../examples/bounded-memory.crk) tries fill, owning
 reservation and clone requests that exceed the space in a two-page instance.
 Its bitmask reports which operations returned the expected allocation error,
 while checks inside the program validate surviving values and cleanup.
 
 ```sh
 ./crank build examples/bounded-memory.crk --target wasm --wasm-backend direct --wasm-memory-pages 2 -o outputs/bounded-memory
-node wasm-call.mjs outputs/bounded-memory arena_probe
-node wasm-call.mjs outputs/bounded-memory live
+node runtime/js/wasm-call.mjs outputs/bounded-memory arena_probe
+node runtime/js/wasm-call.mjs outputs/bounded-memory live
 ```
 
 The expected results are `7` and `0`. Replace `--wasm-backend direct` with
@@ -72,8 +72,8 @@ This delivers a single fixed instance domain with implicit provenance. It does
 not let source code choose between allocators or reset an arena while owners are
 live. Lexical allocator substitution needs a domain identity and a lifetime rule
 that survives returned owners, nested aggregates and deferred destruction. See
-[resource profiles](RESOURCE-PROFILES.md) and the
-[owning-buffer contract](OWNING-BUFFER-TEST-CONTRACT.md).
+[resource profiles](resource-profiles.md) and the
+[owning-buffer contract](owning-buffer-test-contract.md).
 
 ## The bounded profile
 
@@ -83,4 +83,4 @@ the same `--memory-limit` and adds `module.profile.json`, which records the
 bound, what it covers per target (the native bound is heap-only, the Wasm
 bound sits inside fixed linear memory), the provider set and the artifact
 hashes. Without `--memory-limit` it is rejected with E810 rather than built as
-hosted. See "Resource profiles" in [SPEC.md](../SPEC.md).
+hosted. See "Resource profiles" in [SPEC.md](../../SPEC.md).

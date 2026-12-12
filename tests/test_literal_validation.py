@@ -1,8 +1,8 @@
 """Lowered literal range checks report the first failure in source preorder."""
 import unittest
 
-from frontend import Fault, compile_source
-from ir import _validate_literals, lower
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import _validate_literals, lower
 
 SOURCE = '''fn main() {
  mut a: u8 = 1

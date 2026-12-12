@@ -10,8 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import bench_changed
-import native_instruction_profile as profile
+from tools.bench import bench_changed
+from crank_lang.tooling import native_instruction_profile as profile
 
 
 class ParseTests(unittest.TestCase):
@@ -64,7 +64,7 @@ class AttributionTests(unittest.TestCase):
             path = Path(tmp) / 'module.ir.json'
             path.write_text('{"functions": [{"value": "build"}, {"value": "check"}]}')
             names = profile.crank_symbols(path)
-        from native_build import internal_function_symbol
+        from crank_lang.backends.c.native_build import internal_function_symbol
         self.assertEqual(names[internal_function_symbol('build')], 'build')
         self.assertEqual(names[internal_function_symbol('check')], 'check')
         self.assertEqual(names['uni_check'], 'check')

@@ -6,11 +6,11 @@ import sys
 import tempfile
 import unittest
 
-import benchmark_programs as bench
-from backend import build, native_call
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Interpreter
+from tools.bench import benchmark_programs as bench
+from crank_lang.backends.c.backend import build, native_call
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
 
 

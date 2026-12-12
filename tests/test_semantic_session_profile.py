@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-import profile_semantic_session as profile
+from tools.profiling import profile_semantic_session as profile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,8 +18,8 @@ class SemanticSessionProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'profile'
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'),
-                 str(ROOT / 'profile_semantic_session.py'), '--output-dir', str(output),
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'),
+                 str(ROOT / 'tools/profiling/profile_semantic_session.py'), '--output-dir', str(output),
                  '--lines', '40', '--modules', '2'],
                 cwd=ROOT, capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -86,10 +86,10 @@ class SemanticSessionProfileTests(unittest.TestCase):
             (destination / 'sentinel').write_text('keep')
             client = directory / 'client.py'
             client.write_text(
-                'import profile_semantic_session\n'
+                'from tools.profiling import profile_semantic_session\n'
                 f'profile_semantic_session.run({str(destination)!r})\n')
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(client)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(client)],
                 cwd=ROOT, capture_output=True, text=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('absent or empty', result.stderr)
@@ -102,7 +102,7 @@ class SemanticSessionProfileTests(unittest.TestCase):
             client = directory / 'client.py'
             client.write_text(
                 'from pathlib import Path\n'
-                'import profile_semantic_session as profile\n'
+                'from tools.profiling import profile_semantic_session as profile\n'
                 'original = profile.scaling.inventory\n'
                 'calls = 0\n'
                 'def inventory(root):\n'
@@ -114,7 +114,7 @@ class SemanticSessionProfileTests(unittest.TestCase):
                 '    return original(root)\n'
                 f'profile.scaling.inventory = inventory\nprofile.run({str(destination)!r}, lines=40, modules=2)\n')
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(client)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(client)],
                 cwd=ROOT, capture_output=True, text=True, timeout=90)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('source changed during profile', result.stderr)

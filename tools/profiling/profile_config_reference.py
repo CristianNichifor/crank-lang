@@ -3,10 +3,12 @@
 from pathlib import Path
 import re
 
-from benchmark_config import command, sha
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench.benchmark_config import command, sha
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'benchmarks/config/main.c'
 DUPLICATE_SCAN = '''        for (size_t i = 0; i < items->len; ++i) {
             if (equal_field(data, section, items->data[i].section) &&

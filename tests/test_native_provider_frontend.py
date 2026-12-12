@@ -4,10 +4,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from conformance import checked
-from frontend import Fault, Node, Ty, compile_source, expression_children, reject_foreign_features
-from ir import lower
-from ir_verify import verify_ir
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault, Node, Ty, compile_source, expression_children, reject_foreign_features
+from crank_lang.ir.ir import lower
+from crank_lang.ir.ir_verify import verify_ir
 
 DECL = 'extern "C" allocator pool;\n'
 OPEN = 'mut a=try native_allocator(pool) '
@@ -78,7 +78,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
         self.assertIn(bindings['b'][0], bindings['rows'][1]['arena_roots'])
 
     def test_actual_cleanup_rejects_early_provider_close(self):
-        from arena_provenance import verify_arena_cleanup
+        from crank_lang.semantics.arena_provenance import verify_arena_cleanup
         ir = self.compile(DECL+'fn probe()->!usize { unsafe { '+OPEN+
                           'let bytes=try allocator_reserve(mut a,u8,1) return bytes.len } }')
         body = ir.functions['probe'].children[0].attrs['body']
@@ -156,11 +156,11 @@ class NativeProviderFrontendTests(unittest.TestCase):
                 with self.assertRaises(Fault): reject_foreign_features(ir, target)
         type_only = self.compile('fn borrow(a:mut NativeAllocator) {}')
         with self.assertRaises(Fault): reject_foreign_features(type_only, 'wasm')
-        from runtime import Interpreter
+        from crank_lang.interpreter.runtime import Interpreter
         with self.assertRaises(Fault): Interpreter(ir)
 
     def test_unused_generic_native_features_survive_lowering(self):
-        from runtime import Interpreter
+        from crank_lang.interpreter.runtime import Interpreter
         sources = [
             'fn helper(comptime T:Type,a:mut NativeAllocator) {}',
             'fn helper(comptime T:Type) -> i32 { unsafe { return c_value(1) } }',

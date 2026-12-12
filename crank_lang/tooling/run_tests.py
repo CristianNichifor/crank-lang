@@ -11,9 +11,9 @@ import signal
 import subprocess
 import tempfile
 
-from error_handlers import TRY_FAILED, TRY_FAILED_END
+from crank_lang.frontend.error_handlers import TRY_FAILED, TRY_FAILED_END
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 TIMEOUT = 15  # seconds for one test
 TRAP_REPORT = re.compile(r"(?:.*:\d+:\d+: )?error\[(R\d+)\]: .*")
 
@@ -97,7 +97,7 @@ def _native_child(library, symbol, output, errors, leaks):
     import ctypes
     import faulthandler
     import os
-    from conformance import no_core_dump
+    from tools.checks.conformance import no_core_dump
     no_core_dump()
     # An inherited handler would write after the trap report.
     faulthandler.disable()
@@ -165,7 +165,7 @@ def run_wasm(folder, manifest, selected, timeout=TIMEOUT):
     while remaining:
         names = [f"__test_{case.index}" for case in remaining]
         with tempfile.TemporaryFile() as errors:
-            node = subprocess.Popen(["node", str(ROOT / "wasm-test.mjs"), str(folder), *names],
+            node = subprocess.Popen(["node", str(ROOT / "runtime/js/wasm-test.mjs"), str(folder), *names],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
             try:
                 for line in _lines(node.stdout, timeout):

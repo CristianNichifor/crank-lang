@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import ci_aggregate
-import conformance
+from tools.checks import conformance
 
 
 def receipt(phase, *, source_hash='source-hash', **overrides):

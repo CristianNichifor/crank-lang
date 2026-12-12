@@ -7,9 +7,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frontend import Fault
-from ir import lower
-from modules import compile_path
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parent
 REJECTS = {
@@ -42,7 +42,7 @@ class MutReturnTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_fixture_agrees_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute((ROOT / "pass" / "mut-returns.crk").read_text(), folder)
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
@@ -51,7 +51,7 @@ class MutReturnTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_for_mut_over_iter_mut_agrees_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute((ROOT / "pass" / "iteration-for-mut.crk").read_text(), folder)
         self.assertFalse(fuzz.divergence(results), results)
@@ -61,7 +61,7 @@ class MutReturnTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_generic_iter_mut_impls_agree_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         expected = {"mut-returns-generic.crk": ["1", "42"], "iteration-for-mut-generic.crk": ["11", "21", "31"],
                     "iteration-map-mut.crk": ["55", "9"], "iteration-buffer-iter.crk": ["3", "15"],
                     "iteration-iter-mut-bound.crk": ["7"], "iteration-for-mut-generic-bound.crk": ["0", "8", "18"],

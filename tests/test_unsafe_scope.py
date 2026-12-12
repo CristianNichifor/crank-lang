@@ -1,8 +1,8 @@
 import unittest
 from pathlib import Path
 
-import frontend
-from frontend import compile_source, Fault, Ty, in_core_collection, plain_pointee, reject_foreign_features
+from crank_lang.frontend import frontend
+from crank_lang.frontend.frontend import compile_source, Fault, Ty, in_core_collection, plain_pointee, reject_foreign_features
 
 
 ROOT = Path(__file__).resolve().parents[1]

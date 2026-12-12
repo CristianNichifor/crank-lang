@@ -5,9 +5,9 @@ supplies the current substitutions; matching never grants source-check authority
 """
 from dataclasses import dataclass
 
-from frontend import INT, Node, Ty
-from liveness_sidecar import _ScalarBody, _project, _direct_call_head
-from semantic_identity import canonical_substitution
+from crank_lang.frontend.frontend import INT, Node, Ty
+from crank_lang.incremental.liveness_sidecar import _ScalarBody, _project, _direct_call_head
+from crank_lang.incremental.semantic_identity import canonical_substitution
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +131,7 @@ def _lowered_recipe_calls(function):
 
 def _current_recipe_calls(function, recipes, lowerer):
     """Validate fresh resolution and retain every callsite before image thaw."""
-    import affine
+    from crank_lang.semantics import affine
     calls, encountered = [], set()
     names = {(recipe[0], recipe[3]): recipe[5] for recipe in recipes}
 

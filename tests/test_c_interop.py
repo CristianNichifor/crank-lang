@@ -10,8 +10,8 @@ import sys
 import tempfile
 import unittest
 
-from c_interop import c_record_layout, pointer_converts, nullability_violation
-from frontend import Node, Ty
+from crank_lang.frontend.c_interop import c_record_layout, pointer_converts, nullability_violation
+from crank_lang.frontend.frontend import Node, Ty
 
 
 ROOT = Path(__file__).resolve().parents[1]

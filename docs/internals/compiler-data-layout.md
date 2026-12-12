@@ -10,7 +10,7 @@ interpreter/native/Wasm agreement, diagnostics and `./crank verify`.
 
 ## Implemented so far
 
-### Core prerequisites 1 to 4 (`compiler_data.py`)
+### Core prerequisites 1 to 4 (`crank_lang/frontend/compiler_data.py`)
 
 Each structure is a few flat arrays plus scalars. Ids are dense `u32` values
 assigned in insertion order from zero; `NO_ID` (`2^32 - 1`) is the only
@@ -73,18 +73,18 @@ strings, and the hash-consed type table is the rest of migration step 1.
 ## Current representation
 
 - `Node(kind: str, token: Token, children: list, attrs: dict)` in
-  `frontend.py`. Kinds and attribute keys are strings; every `Token` holds
+  `crank_lang/frontend/frontend.py`. Kinds and attribute keys are strings; every `Token` holds
   copied text and a file-name string.
 - Lowering mutates AST nodes in place, so specialization deep-copies whole
-  functions (`ir.py` `Lowerer.specialize`) and generic data instantiation
-  deep-copies templates (`generic_data.py`).
+  functions (`crank_lang/ir/ir.py` `Lowerer.specialize`) and generic data instantiation
+  deep-copies templates (`crank_lang/frontend/generic_data.py`).
 - `Ty` is a frozen dataclass with string names; equality and hashing are
   structural and recursive. Layouts are cached by concrete type and target,
   but other derived type facts are not.
 - Ownership, liveness and origin analyses walk trees and keep sets of Python
   objects.
 - Loader module numbers follow traversal order. Opt-in parsed declaration
-  identities ([syntax identities](SEMANTIC-IDENTITIES.md)) are already
+  identities ([syntax identities](semantic-identities.md)) are already
   traversal-independent; they are not yet the compiler's internal keys.
 - Direct Wasm emission builds function bodies by repeated `bytes`
   concatenation.
@@ -92,8 +92,8 @@ strings, and the hash-consed type table is the rest of migration step 1.
 
 The roadmap's connected-workload profile after #52 still recorded 116 direct
 deep copies from generic-data expansion and 46 from specialization per
-unchanged request. [Immutable function snapshots](SEMANTIC-IDENTITIES.md) and
-the [immutable analysis pilot](IMMUTABLE-ANALYSIS-PILOT.md) are the first steps
+unchanged request. [Immutable function snapshots](semantic-identities.md) and
+the [immutable analysis pilot](immutable-analysis-pilot.md) are the first steps
 toward the representation below; this document describes where that
 migration should end so the self-hosted compiler can port it directly.
 
@@ -104,7 +104,7 @@ migration should end so the self-hosted compiler can port it directly.
 - **Spans, not token copies.** One buffer per source file. A token is
   `(kind: u8, start: u32, end: u32)`. Line and column are derived lazily from
   a line-start table. Diagnostics carry `(FileId, start, end)`. This matches
-  the self-hosted lexer slice (docs/SELFHOST-LEXER.md).
+  the self-hosted lexer slice (docs/internals/selfhost-lexer.md).
 - **Interned symbols.** Identifiers, field names and module paths become a
   `Symbol` (u32) backed by one byte arena. Name comparison is integer
   comparison.
@@ -194,5 +194,5 @@ before and after, under the existing verification gate.
 
 Steps 1-3 are expected to reduce Python compile time; steps 4-6 mainly make
 the self-hosted port a transcription rather than a redesign. No speedup is
-claimed until measured with `benchmark_scalability.py` and
-`benchmark_programs.py`.
+claimed until measured with `tools/bench/benchmark_scalability.py` and
+`tools/bench/benchmark_programs.py`.

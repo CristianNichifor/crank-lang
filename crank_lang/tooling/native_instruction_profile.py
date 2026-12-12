@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Count user-space instructions of one native program run (perf_event_open).
 
-    python3 native_instruction_profile.py PROGRAM [--input FILE] [--functions] [--json]
+    python3 crank_lang/tooling/native_instruction_profile.py PROGRAM [--input FILE] [--functions] [--json]
 
 Counts instructions, branches, branch-misses and minor page faults of PROGRAM
 reading FILE on stdin, user space only, from its exec to its exit. The counter
@@ -39,7 +39,7 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'tools' / 'icount.c'
 CACHE = ROOT / 'outputs' / 'native-profile'
 EVENTS = ('instructions', 'branches', 'branch-misses', 'minor-faults')
@@ -318,7 +318,9 @@ def crank_symbols(ir_json):
     """Emitted C symbol -> Crank function name, from a native build's module.ir.json."""
     functions = json.loads(Path(ir_json).read_text())['functions']
     names = {}
-    from native_build import internal_function_symbol
+    if str(ROOT) not in sys.path:
+        sys.path.append(str(ROOT))  # run by path, or loaded by a gate that measures another tree
+    from crank_lang.backends.c.native_build import internal_function_symbol
     for function in functions:
         symbol = internal_function_symbol(function['value'], function.get('specialization_identity'))
         names[symbol] = function['value']

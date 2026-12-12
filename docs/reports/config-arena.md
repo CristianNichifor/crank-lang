@@ -64,7 +64,7 @@ not an automatic budget derived from input size.
 
 ## Benchmark preparation
 
-`benchmark_config_arena.py` is a separate harness. It reuses the hashed harness's
+`tools/bench/benchmark_config_arena.py` is a separate harness. It reuses the hashed harness's
 independent oracle vectors, three collision probes, three workload byte strings,
 seed, randomized execution order and output protocol. It targets Unified native,
 direct Wasm, Clang Wasm and standalone C/Rust/Go/Zig ports.

@@ -86,7 +86,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          timeout 300s python -I -S semantic_session.py profile_emitted_c_session.py --output-dir "$BENCH_OUTPUT/profile" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
+          timeout 300s python -I -S crank_lang/incremental/semantic_session.py tools/profiling/profile_emitted_c_session.py --output-dir "$BENCH_OUTPUT/profile" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
       - name: Run bounded emitted C comparison
         if: inputs.mode == 'benchmark'
         shell: bash
@@ -95,7 +95,7 @@ jobs:
           SCENARIO: ${{ matrix.scenario }}
         run: |
           set -o pipefail
-          python benchmark_semantic_session.py quick-emitted-c --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --scenario "${SCENARIO:-all}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
+          python tools/bench/benchmark_semantic_session.py quick-emitted-c --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --scenario "${SCENARIO:-all}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
       - name: Run bounded artifact-only C comparison
         if: inputs.mode == 'artifact'
         shell: bash
@@ -104,7 +104,7 @@ jobs:
           SCENARIO: ${{ matrix.scenario }}
         run: |
           set -o pipefail
-          python benchmark_semantic_session.py quick-emitted-c-artifact --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --scenario "${SCENARIO:-all}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
+          python tools/bench/benchmark_semantic_session.py quick-emitted-c-artifact --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --scenario "${SCENARIO:-all}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
       - name: Add report to workflow summary
         if: always()
         run: |

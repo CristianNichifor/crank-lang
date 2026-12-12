@@ -1,9 +1,9 @@
 # Allocation domains: implementation boundary
 
-> **Superseded** by [MEMORY-DESIGN.md](MEMORY-DESIGN.md) (2026-12-10), which is the design authority for allocators, memory bounds, profiles and the failure model.
+> **Superseded** by [docs/design/memory-design.md](memory-design.md) (2026-12-10), which is the design authority for allocators, memory bounds, profiles and the failure model.
 
 Status: the bounded hosted flat-buffer slice is implemented and gated
-(1,084/1,084 conformance checks); see [the API and limits](ARENAS.md). Full allocator-capability
+(1,084/1,084 conformance checks); see [the API and limits](../reference/arenas.md). Full allocator-capability
 and nested-library integration remain unimplemented. This document records the remaining
 proof obligations after the Set and Wasmtime checkpoint (`72f6f57`). It supersedes
 the scratch proposals wherever they claim header generations prevent stale
@@ -21,7 +21,7 @@ is the first slice; it is not completion of allocator capabilities for Map/List.
 - Direct Wasm has a 16-byte allocation header with an unused word at offset 12.
   Clang Wasm's `{u64 size; pointer next; int free}` header is also 16 bytes, with
   no spare word. Native allocations currently use plain `malloc`/`free`.
-- `liveness.py` inserts last-use drops after statements. Nested blocks process
+- `crank_lang/semantics/liveness.py` inserts last-use drops after statements. Nested blocks process
   their own declaration candidates. Non-mut by-value owner parameters can remain
   allocated until after the first statement even when never used. Structured exits have separate
   cleanup; match/iteration bindings must be included in that cleanup model.

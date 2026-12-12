@@ -1,6 +1,6 @@
 # Borrowed access and explicit copying
 
-`benchmark_borrowing.py` checks and compares the same scalar workload through
+`tools/bench/benchmark_borrowing.py` checks and compares the same scalar workload through
 native C/Clang, Direct Wasm and Clang Wasm. Its source is
 `benchmarks/borrowing/main.crk`; the independent byte-level digest oracle is in
 `tests/test_borrowing_workload.py`. There are no benchmark measurements merely
@@ -34,7 +34,7 @@ estimate locking overhead.
 ## Verification
 
 ```sh
-python3 benchmark_borrowing.py verify --output-dir outputs/borrowing-run
+python3 tools/bench/benchmark_borrowing.py verify --output-dir outputs/borrowing-run
 ```
 
 Use a fresh ignored or external output directory. Verification copies and pins
@@ -73,7 +73,7 @@ After committing, verify a fresh output directory from the clean snapshot, then
 the owner can measure in a quiet project window:
 
 ```sh
-python3 benchmark_borrowing.py measure --output-dir outputs/borrowing-run --samples 5
+python3 tools/bench/benchmark_borrowing.py measure --output-dir outputs/borrowing-run --samples 5
 ```
 
 Measurement requires matching committed source/tool/artifact pins. Five seeded
@@ -122,7 +122,7 @@ or compiler optimization benefit follows from adding extra copy work.
 ## Measured checkpoint
 
 The user-cleared five-round run at `b2743e5` is archived in
-[results/b2743e5](../benchmarks/borrowing/results/b2743e5/NOTES.md).
+[results/b2743e5](../../benchmarks/borrowing/results/b2743e5/NOTES.md).
 Borrowing was faster in every fourth-call pair on all three engines; first-call
 Clang Wasm favored copying. The archive retains that reversal, all observed
 ranges, separate RSS observations and independently recomputed paired statistics.

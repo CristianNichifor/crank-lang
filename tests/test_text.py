@@ -1,4 +1,4 @@
-"""Owned validated text.Text (docs/OPERATIONAL-CONTRACT.md section 12)."""
+"""Owned validated text.Text (docs/reference/operational-contract.md section 12)."""
 import ctypes
 import subprocess
 import sys
@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from frontend import Fault
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Cell, Interpreter
 from test_utf8 import accepted, scalar_vectors
 import test_direct_wasm as scalar
 

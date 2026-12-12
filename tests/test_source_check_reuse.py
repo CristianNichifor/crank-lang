@@ -13,14 +13,14 @@ from contextlib import contextmanager
 import copy
 from unittest.mock import patch
 
-from backend import CBackend
-from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-from frontend import Checker, Fault, Node, reject_foreign_features
-from incremental_functions import FunctionReuseSession
-import generic_data
-import incremental_functions as reuse
-import ir as ir_module
-from ir import Lowerer
+from crank_lang.backends.c.backend import CBackend
+from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+from crank_lang.frontend.frontend import Checker, Fault, Node, reject_foreign_features
+from crank_lang.incremental.incremental_functions import FunctionReuseSession
+from crank_lang.frontend import generic_data
+from crank_lang.incremental import incremental_functions as reuse
+from crank_lang.ir import ir as ir_module
+from crank_lang.ir.ir import Lowerer
 
 
 @contextmanager
@@ -113,7 +113,7 @@ class SourceCheckReuseTests(unittest.TestCase):
             script.write_text("from pathlib import Path\nroot = Path(__file__).parent\n"
                               + OBSERVERS + textwrap.dedent(body))
             result = subprocess.run(
-                [sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"), str(script)],
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
                 capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

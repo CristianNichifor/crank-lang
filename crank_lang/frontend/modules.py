@@ -29,11 +29,11 @@ def source_file(stem, observe=None):
     return (legacy, True) if legacy_is_file else (target, False)
 
 
-_BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.crk").resolve()
-from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
-from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
-from affine import Affine
-from frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, OS_INTRINSIC_MEMBERS
+_BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
+from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
+from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
+from crank_lang.semantics.affine import Affine
+from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, OS_INTRINSIC_MEMBERS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # Names every non-core module sees without an import (core.host).
@@ -86,7 +86,7 @@ class ParseCache:
         self.misses += 1
         identity = None
         if self._collect_identities:
-            import semantic_identity
+            from crank_lang.incremental import semantic_identity
             identities = []
             def capture_identity(program, tokens):
                 identities.append(semantic_identity.build_module_identity(
@@ -133,7 +133,7 @@ def _parse_module(path, source, *, _identity_sink=None):
     return program
 
 
-BUNDLED_CORE = Path(__file__).resolve().parent / "core"
+BUNDLED_CORE = Path(__file__).resolve().parents[2] / "core"
 
 
 def bundled_core(path):
@@ -141,7 +141,7 @@ def bundled_core(path):
     return Path(path).parent == BUNDLED_CORE
 
 
-# Collection roots (docs/COLLECTIONS.md). base: admits only the freestanding
+# Collection roots (docs/reference/collections.md). base: admits only the freestanding
 # modules: those written for it live in base/, the others in core/ until they move.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 BASE_DIRECTORY_MODULES = frozenset({"atomic", "drop", "iter", "wrapping"})
@@ -210,7 +210,7 @@ def named_collections(entry):
     when there is none. It is read only
     when an import names a collection that is not built in, so a program
     without named roots does no extra file system work. Raises ValueError
-    for a table that breaks a rule of docs/COLLECTIONS.md, Named roots.
+    for a table that breaks a rule of docs/reference/collections.md, Named roots.
     """
     table = {}
     project = Path(entry).absolute().parent
@@ -289,7 +289,7 @@ def parse_import(node, named=None):
 
 def builtin_module_name(path):
     """The dotted name of a module shipped with the compiler (base/, core/), or None for user code."""
-    try: relative = Path(path).resolve().relative_to(Path(__file__).resolve().parent)
+    try: relative = Path(path).resolve().relative_to(Path(__file__).resolve().parents[2])
     except ValueError: return None
     return ".".join(relative.with_suffix("").parts) if relative.parts[0] in {"base", "core"} else None
 
@@ -313,7 +313,7 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
         return stem.with_suffix(SOURCE_SUFFIX) if collection in COLLECTION_ROOTS else source_file(stem)[0]
     target, local_is_file = source_file(Path(importer).parent.joinpath(*module_name.split('.')), observe)
     if not local_is_file and module_name.startswith(("core.", "base.")):
-        target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
+        target = Path(__file__).parents[2].joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
     return target
 
 
@@ -391,7 +391,7 @@ class ModuleLoader:
         """The (name, directory) pairs this build consulted: () when no import named a root."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
     def deprecations(self, *, exports=True):
-        """Warnings for forms docs/COLLECTIONS.md retires, outside bundled core/.
+        """Warnings for forms docs/reference/collections.md retires, outside bundled core/.
 
         E806: a selective import of a bundled core.* module. E807 (only with
         exports): export and export(core), now spelled pub and pub(package).
@@ -430,7 +430,7 @@ class ModuleLoader:
         raise Fault(code, message, token, hint)
 
     def _stamp_declaration_identities(self, program, identity):
-        from semantic_identity import _DECLARATIONS
+        from crank_lang.incremental.semantic_identity import _DECLARATIONS
         declarations = iter(identity.declarations)
         for node in program.children:
             if node.kind not in _DECLARATIONS:
@@ -495,7 +495,7 @@ class ModuleLoader:
             resolved = resolve(trait, token)
             # Orphan rule: the trait is imported, so the type must be local.
             if self_type.name not in local_types:
-                from traits import source_name
+                from crank_lang.frontend.traits import source_name
                 if trait_module(self.trait_table[resolved]) == "base.drop" and source_name(resolved) == "Drop":
                     self.error("E330", f"impl Drop for {self_type.name} belongs in the module that declares {self_type.name}", token)
                 self.error("E227", f"Orphan impl: neither {trait} nor {self_type.name} is declared in this module", token)
@@ -526,7 +526,7 @@ class ModuleLoader:
         if path.suffix == LEGACY_SUFFIX and path not in self.inline_sources:
             self.legacy_sources.append((path, import_token))
         self.sources[str(path)] = source
-        from compiler_profile import phase
+        from crank_lang.tooling.compiler_profile import phase
         with phase("parse"):
             identity = None
             if self.stable_identities and (
@@ -534,7 +534,7 @@ class ModuleLoader:
                 # Identity capture shares this parse's lossless token stream.
                 # A non-identity ParseCache is bypassed rather than re-lexed.
                 from hashlib import sha256
-                from semantic_identity import build_module_identity
+                from crank_lang.incremental.semantic_identity import build_module_identity
                 identities = []
                 def capture_identity(parsed, tokens):
                     identities.append(build_module_identity(
@@ -653,7 +653,7 @@ class ModuleLoader:
         if pending_constants:
             # Constants that read imported ones: every import is visited now, and an
             # import cycle was refused before any value could be read through it.
-            from frontend import evaluate_pending_constants
+            from crank_lang.frontend.frontend import evaluate_pending_constants
             known = {**program.attrs.get("local_constants", {}), **constant_imports}
             folded, faults = evaluate_pending_constants(pending_constants, known)
             if faults:
@@ -920,7 +920,7 @@ class ModuleLoader:
                 if entry and n.attrs.get("export"): n.attrs["public_name"]=original
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
-        from traits import _shape, conforms, impl_parameters, impl_self_type
+        from crank_lang.frontend.traits import _shape, conforms, impl_parameters, impl_self_type
         associated = {}
         for method, dispatcher, trait in trait_checks:
             self_type = impl_self_type(method)
@@ -970,7 +970,7 @@ class ModuleLoader:
             else:
                 continue
             minted = Parser(f"fn m() {{ let {p.value} = {host['mint']}() }}").program().children[0].children[0]
-            from frontend import expression_children
+            from crank_lang.frontend.frontend import expression_children
             def restamp(n):
                 n.token = p.token
                 for c in expression_children(n): restamp(c)
@@ -985,7 +985,7 @@ class ModuleLoader:
         the program although no source imports them; their export maps land
         in implicit_symbols.
         """
-        from compiler_profile import phase
+        from crank_lang.tooling.compiler_profile import phase
         try:
             with phase("resolution"):
                 self.visit(path,entry=True)
@@ -1002,7 +1002,7 @@ class ModuleLoader:
             program.attrs["type_spellings"] = self.type_spellings
         return program
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None):
-        from compiler_profile import phase
+        from crank_lang.tooling.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
         checker.index_sink = index_sink

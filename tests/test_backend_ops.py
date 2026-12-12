@@ -3,8 +3,8 @@ from dataclasses import FrozenInstanceError
 import math
 import unittest
 
-from backend_ops import CheckKind as C, OperationKind as O
-from backend_ops import numeric_type, plan_arithmetic, plan_cast
+from crank_lang.backends.shared.backend_ops import CheckKind as C, OperationKind as O
+from crank_lang.backends.shared.backend_ops import numeric_type, plan_arithmetic, plan_cast
 
 
 class NumericPlanTests(unittest.TestCase):

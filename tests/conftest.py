@@ -3,6 +3,6 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from conformance import no_core_dump
+from tools.checks.conformance import no_core_dump
 
 no_core_dump()

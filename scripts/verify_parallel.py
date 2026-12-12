@@ -82,7 +82,7 @@ def _stop(processes):
 
 
 def run_parallel(phase='all', jobs=None, *, stream=sys.stdout):
-    from conformance import default_output_dir
+    from tools.checks.conformance import default_output_dir
     shards = plan(phase)
     jobs = len(shards) if jobs is None else jobs
     if type(jobs) is not int or jobs < 1:

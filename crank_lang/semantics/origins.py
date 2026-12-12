@@ -5,9 +5,9 @@ pin all possible backing bindings until their final use. The analysis is deliber
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
 from collections import defaultdict, deque
-from frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
-from liveness import expression_children
-from ownership import owns
+from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from crank_lang.semantics.liveness import expression_children
+from crank_lang.semantics.ownership import owns
 
 TEMPORARY = -1
 CONTEXT = -2
@@ -22,7 +22,7 @@ STATIC = -5
 class Origins:
     def __init__(self, ir, *, _analysis_reuse=None):
         if _analysis_reuse is not None:
-            from incremental_functions import _Transaction
+            from crank_lang.incremental.incremental_functions import _Transaction
             if type(_analysis_reuse) is not _Transaction:
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self._analysis_reuse = _analysis_reuse
@@ -49,7 +49,7 @@ class Origins:
         raise Fault(code, message, node.token, hint)
 
     def view_record(self, ty):
-        """A record with a []T field (docs/STORED-VIEWS.md): its origins are its views'."""
+        """A record with a []T field (docs/reference/stored-views.md): its origins are its views'."""
         decl = self.ir.records.get(ty.name) if getattr(ty, "name", None) else None
         return (decl is not None and decl.kind == "type"
                 and any(f.attrs["type"].name == "slice" for f in decl.children))
@@ -651,7 +651,7 @@ class Origins:
     def end_task_batch(self, node, pending):
         """task_forms ends a batch where two spawns share a name; here a spawn that shares storage
         with a pending one through a view ends it too."""
-        from task_forms import end_batch
+        from crank_lang.frontend.task_forms import end_batch
         self.ir.task_functions.add(self.function.value)  # arena_provenance.py ends batches on shared allocators
         return end_batch(node, pending, self.task_uses, self.task_conflict)
 
@@ -921,7 +921,7 @@ def analyze_origins(ir, *, _analysis_reuse=None):
 
 
 class Brands:
-    """Static brands for Id values (rules H1 to H7 of docs/HANDLES-DESIGN.md).
+    """Static brands for Id values (rules H1 to H7 of docs/design/handles-design.md).
 
     A brand is the slab place that minted an id. Brands of locals are a
     flow-insensitive union, parameters start symbolic and are bound to a slab

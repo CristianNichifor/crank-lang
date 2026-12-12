@@ -14,10 +14,11 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.test_config_program import oracle, summary, vectors
-from benchmark_rss import METHOD as RSS_METHOD, prepare_collector, run_with_peak_rss
+from crank_lang.tooling.benchmark_rss import METHOD as RSS_METHOD, prepare_collector, run_with_peak_rss
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 WASM = ('direct-wasm', 'clang-wasm')
 SEED = 815293
 NODE_FLAGS = ['--no-wasm-lazy-compilation']
@@ -107,7 +108,7 @@ def workloads():
 
 
 def sources():
-    paths = [ROOT/'benchmark_rss.py', ROOT/'benchmark_rss.c', ROOT/'tests/test_benchmark_rss.py', ROOT/'tests/test_config_rss.py', *ROOT.glob('*.py'), *ROOT.glob('*.h'), *ROOT.glob('*.mjs'),
+    paths = [ROOT/'crank_lang/tooling/benchmark_rss.py', ROOT/'crank_lang/tooling/benchmark_rss.c', ROOT/'tests/test_benchmark_rss.py', ROOT/'tests/test_config_rss.py', ROOT/'crank.py', *ROOT.glob('crank_lang/**/*.py'), *ROOT.glob('tools/**/*.py'), *ROOT.glob('runtime/c/*.h'), *ROOT.glob('runtime/js/*.mjs'), *ROOT.glob('tools/**/*.mjs'),
              *ROOT.glob('core/*.crk'), *ROOT.glob('benchmarks/config/main.*'),
              ROOT/'examples/config-report.crk', ROOT/'tests/test_config_program.py',
              *ROOT.glob('examples/config/*.cfg'), ROOT/'tests/test_config_benchmarks.py']
@@ -122,7 +123,7 @@ def inventory(dest, keys):
 def execution_args(dest, key, tools, expected, warmups=0):
     if key not in WASM:
         return [str(artifact(dest,key))]
-    return [tools['node'], *NODE_FLAGS, str(ROOT/'benchmark_programs_wasm.mjs'),
+    return [tools['node'], *NODE_FLAGS, str(ROOT/'tools/bench/benchmark_programs_wasm.mjs'),
             str(artifact(dest,key)), str(warmups), str(expected[0]),
             base64.b64encode(expected[1]).decode()]
 

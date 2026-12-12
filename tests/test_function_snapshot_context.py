@@ -5,11 +5,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from immutable_ir import (FunctionSnapshot, freeze_function, freeze_functions,
+from crank_lang.ir.immutable_ir import (FunctionSnapshot, freeze_function, freeze_functions,
                           thaw_function, thaw_function_with_context)
-from ir_verify import verify_ir
-from ir import lower
-from modules import compile_path
+from crank_lang.ir.ir_verify import verify_ir
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 
 SOURCE = '''
@@ -60,7 +60,7 @@ class FunctionSnapshotContextTests(unittest.TestCase):
 
     def test_batch_verifies_program_once_and_retains_requested_order(self):
         ir = self.compile()
-        with patch('immutable_ir.verify_ir', wraps=verify_ir) as verify:
+        with patch('crank_lang.ir.immutable_ir.verify_ir', wraps=verify_ir) as verify:
             snapshots = freeze_functions(ir, ('main', 'borrowed_view'))
         self.assertEqual(verify.call_count, 1)
         self.assertEqual([snapshot.name for snapshot in snapshots], ['main', 'borrowed_view'])
@@ -102,7 +102,7 @@ class FunctionSnapshotContextTests(unittest.TestCase):
         self.assertEqual(thaw_function(snapshot).attrs['return_origins'], [0])
 
     def test_compact_images_preserve_state_aliases_and_snapshot_context(self):
-        from immutable_ir import _CheckedGeneration, _ImageBuilder, _thaw_lowered_body, SnapshotError
+        from crank_lang.ir.immutable_ir import _CheckedGeneration, _ImageBuilder, _thaw_lowered_body, SnapshotError
         ir = self.compile()
         function = ir.functions['borrowed_view']
         function.attrs['token_state'] = vars(function.token)
@@ -129,7 +129,7 @@ class FunctionSnapshotContextTests(unittest.TestCase):
 
     def test_compact_image_encoder_matches_reference_builder(self):
         import marshal
-        from immutable_ir import _ImageBuilder, _function_capture_inputs
+        from crank_lang.ir.immutable_ir import _ImageBuilder, _function_capture_inputs
 
         def reference(*values):
             builder = _ImageBuilder()

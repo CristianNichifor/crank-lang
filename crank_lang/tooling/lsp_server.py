@@ -32,8 +32,8 @@ import re
 import sys
 from urllib.parse import unquote, urlparse
 
-from frontend import Fault
-from modules import LEGACY_SUFFIX, SOURCE_SUFFIX, ModuleLoader, ParseCache, source_file
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import LEGACY_SUFFIX, SOURCE_SUFFIX, ModuleLoader, ParseCache, source_file
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
@@ -192,7 +192,7 @@ def _project_files(root):
 
 def _brace_pairs(source):
     """(open, close) offsets of every matched brace pair, from the lexer so strings and comments do not count."""
-    from frontend import lex
+    from crank_lang.frontend.frontend import lex
     try:
         tokens, _ = lex(source)
     except (Fault, RecursionError):
@@ -233,7 +233,7 @@ def _binding_scope_end(source, blocks, start, end):
 
 def _collection_module(importer, collection, module_path):
     """The file `import "collection:module_path"` loads, or None for an unknown collection."""
-    import modules
+    from crank_lang.frontend import modules
     roots = getattr(modules, "COLLECTION_ROOTS", None)
     if roots is not None and hasattr(modules, "named_collections"):
         try:
@@ -357,7 +357,7 @@ class SymbolIndex:
     def _colon_values(self, file, source):
         """Start offsets of the tokens that follow a ":" in file."""
         if file not in self._after_colon:
-            from frontend import lex
+            from crank_lang.frontend.frontend import lex
             code = [t for t in lex(source)[0] if t.kind not in {"space", "nl", "comment"}]
             self._after_colon[file] = {t.start for before, t in zip(code, code[1:]) if before.text == ":"}
         return self._after_colon[file]
@@ -951,7 +951,7 @@ class Server:
 
     def semantic_tokens(self, params):
         """Checker-resolved identifiers as semantic tokens; type names come from the declarations."""
-        from frontend import lex
+        from crank_lang.frontend.frontend import lex
         path = path_from_uri(params["textDocument"]["uri"])
         analysis = self.analysis(path)
         if analysis.program is None:
@@ -1076,7 +1076,7 @@ class Server:
 
     @staticmethod
     def _parse_alone(source):
-        from frontend import Parser
+        from crank_lang.frontend.frontend import Parser
         try:
             return Parser(source).program().children
         except (Fault, RecursionError):
@@ -1203,7 +1203,7 @@ class Server:
 def _formatter():
     """The source formatter's entry point, or None when this build has none."""
     try:
-        from source_formatter import format_source
+        from crank_lang.tooling.source_formatter import format_source
     except ImportError:
         return None
     return format_source

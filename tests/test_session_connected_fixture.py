@@ -20,15 +20,15 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                 import copy
                 import json
                 from unittest.mock import patch
-                from backend import CBackend
-                from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-                from direct_wasm import DirectWasmBackend
-                from emitted_c import CEmissionSession
-                from frontend import Checker, Node
-                from ir import Lowerer
-                import generic_data
-                import incremental_functions as reuse
-                import ir as ir_module
+                from crank_lang.backends.c.backend import CBackend
+                from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+                from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+                from crank_lang.backends.c.emitted_c import CEmissionSession
+                from crank_lang.frontend.frontend import Checker, Node
+                from crank_lang.ir.ir import Lowerer
+                from crank_lang.frontend import generic_data
+                from crank_lang.incremental import incremental_functions as reuse
+                from crank_lang.ir import ir as ir_module
 
                 path = root / 'main.crk'
                 source = fixture.read_text()
@@ -134,7 +134,7 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                 session.close()
             '''))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             print(result.stdout.strip())

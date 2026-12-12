@@ -5,13 +5,13 @@ with the Direct Wasm emitter; this mixin keeps them in CBackend's state
 while statements are emitted.
 """
 
-import bounds_facts as facts_rules
-from bounds_facts import breaks_out, may_write_wide as native_may_write  # noqa: F401 (re-exported)
+from crank_lang.ir import bounds_facts as facts_rules
+from crank_lang.ir.bounds_facts import breaks_out, may_write_wide as native_may_write  # noqa: F401 (re-exported)
 
 
 def _analysis():
     # Imported on first use: stable_view_bindings sits with the Wasm emitter.
-    import direct_wasm_memory as memory
+    from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
     return memory
 
 

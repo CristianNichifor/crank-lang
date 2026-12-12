@@ -17,7 +17,7 @@ From the extracted directory:
 ```sh
 python3 scripts/smoke_mvp.py
 outputs/mvp-smoke/native/program < examples/config/sample.cfg
-node wasm-call.mjs outputs/mvp-smoke/direct < examples/config/sample.cfg
+node runtime/js/wasm-call.mjs outputs/mvp-smoke/direct < examples/config/sample.cfg
 ```
 
 The smoke script builds native release, direct Wasm and Clang Wasm, then checks
@@ -37,8 +37,8 @@ Expected output:
 entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794
 ```
 
-See [the exact format](CONFIG-FORMAT.md), [the language specification](../SPEC.md)
-and [the roadmap](../ROADMAP.md). The parser owns decoded fields, detects
+See [the exact format](../reports/config-format.md), [the language specification](../../SPEC.md)
+and [the roadmap](../../ROADMAP.md). The parser owns decoded fields, detects
 case-sensitive duplicate keys and reports original byte spans. Duplicate
 search is quadratic; this application is a benchmark witness, not a claim of
 production parser throughput.
@@ -76,6 +76,6 @@ reborrows, async scheduling and allocator capabilities remain future work.
 Freestanding and fixed-memory Wasm builds have explicit profiles; this I/O and
 allocation-using configuration application is hosted.
 
-For benchmark reproduction, use [the benchmark protocol](../benchmarks/config/README.md).
+For benchmark reproduction, use [the benchmark protocol](../../benchmarks/config/README.md).
 A full development check is `./crank verify`; leak sanitizer execution
 requires an environment where ptrace/sandbox restrictions do not block LSan.

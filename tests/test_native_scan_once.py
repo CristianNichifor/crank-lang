@@ -1,10 +1,10 @@
 import unittest
 from unittest.mock import patch
 
-import frontend
-import ir as lowering
-from frontend import Fault, compile_source, reject_foreign_features
-from ir import LoweredNativeEvidence, lower, lower_with_native_evidence
+from crank_lang.frontend import frontend
+from crank_lang.ir import ir as lowering
+from crank_lang.frontend.frontend import Fault, compile_source, reject_foreign_features
+from crank_lang.ir.ir import LoweredNativeEvidence, lower, lower_with_native_evidence
 from crank import evaluate
 
 PLAIN = ('fn leaf(x:i32)->i32 { return x+1 }\n'
@@ -92,7 +92,7 @@ class NativeScanOnceTests(unittest.TestCase):
 
     def test_lowered_ir_has_no_evidence_absent_from_its_source(self):
         from pathlib import Path
-        from modules import compile_path
+        from crank_lang.frontend.modules import compile_path
         root = Path(__file__).resolve().parent.parent
         lowered = 0
         for path in sorted((root / 'examples').glob('*.crk')):
@@ -115,7 +115,7 @@ class NativeScanOnceTests(unittest.TestCase):
         self.assertIn('E172', [d.code for d in diagnostics])
 
     def test_walk_finds_the_same_first_evidence_as_the_reference(self):
-        from frontend import Ty, _mentions_native_allocator, native_only_feature_token
+        from crank_lang.frontend.frontend import Ty, _mentions_native_allocator, native_only_feature_token
 
         def reference(program):
             pending = list(program.functions.values() if hasattr(program, 'functions') else [program])

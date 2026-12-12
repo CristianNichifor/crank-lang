@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import benchmark_edit_reuse as harness
+from tools.bench import benchmark_edit_reuse as harness
 
 EXPECTED = "edit-reuse workload 669258675"
 

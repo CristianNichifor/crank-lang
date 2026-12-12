@@ -1,4 +1,4 @@
-// Native only. See docs/C-INTEROP.md for the archive build command.
+// Native only. See docs/reference/c-interop.md for the archive build command.
 extern "C" fn byte_sum(bytes: []u8) -> u64;
 extern "C" fn byte_increment(bytes: mut []u8) -> void;
 

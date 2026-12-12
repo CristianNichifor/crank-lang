@@ -1,4 +1,4 @@
-// Slice C1 of docs/CONCURRENCY-DESIGN.md: the sequential executor.
+// Slice C1 of docs/design/concurrency-design.md: the sequential executor.
 fn step(n: i64) -> !void {
     if n == 2 { fail "step two failed" }
     print("ran", n)

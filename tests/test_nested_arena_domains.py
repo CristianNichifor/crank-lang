@@ -1,6 +1,6 @@
 """Independent nested ownership and interprocedural arena provenance tests."""
 import unittest
-from frontend import Fault
+from crank_lang.frontend.frontend import Fault
 import test_arena_domains as helpers
 
 

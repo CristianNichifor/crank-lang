@@ -1,13 +1,13 @@
 // Runs one export for each round count and prints the block counters after every call.
-//   node wasm_instruction_profile.mjs MODULE SYMBOL BLOCKS FUNCTIONS ROUNDS...
+//   node tools/profiling/wasm_instruction_profile.mjs MODULE SYMBOL BLOCKS FUNCTIONS ROUNDS...
 // Main mode runs uni_run once with INPUT on stdin, through RUNTIME (default:
 // the sibling wasm-runtime.mjs), and prints status, output and counters:
-//   node wasm_instruction_profile.mjs --main RUNTIME MODULE INPUT BLOCKS FUNCTIONS
+//   node tools/profiling/wasm_instruction_profile.mjs --main RUNTIME MODULE INPUT BLOCKS FUNCTIONS
 import {readFileSync} from 'node:fs';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 const argv=process.argv.slice(2);
 const mainMode=argv[0]==='--main';
-const runtimePath=mainMode && argv[1] ? argv[1] : fileURLToPath(new URL('./wasm-runtime.mjs', import.meta.url));
+const runtimePath=mainMode && argv[1] ? argv[1] : fileURLToPath(new URL('../../runtime/js/wasm-runtime.mjs', import.meta.url));
 const {instantiate}=await import(pathToFileURL(runtimePath).href);
 const read=(guest,prefix,keys)=>keys.map(key=>guest.exports[prefix+key].value);
 const counters=(guest,blocks,functions)=>[read(guest,'__profile_block_',Array.from({length:blocks},(_,i)=>i)),

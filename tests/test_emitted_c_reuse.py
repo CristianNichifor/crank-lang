@@ -17,18 +17,18 @@ class EmittedCReuseTests(unittest.TestCase):
             script.write_text('from pathlib import Path\n'
                               'root = Path(__file__).parent\n' + textwrap.dedent(body))
             result = subprocess.run([sys.executable, '-I', '-S',
-                                     str(ROOT / 'semantic_session.py'), str(script)],
+                                     str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                                     capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_scalability_generic_callers_reuse_c_and_preserve_helper_set(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from benchmark_scalability import generate_workload, mutate
-            from modules import ModuleLoader
-            from ir import lower
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from tools.bench.benchmark_scalability import generate_workload, mutate
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
             from pathlib import Path
 
             def emitted(result):
@@ -90,11 +90,11 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_returned_ir_and_outputs_cannot_poison_session(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from modules import ModuleLoader
-            from ir import lower
-            from backend import CBackend
-            from frontend import Node
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.frontend.frontend import Node
 
             path = root / 'main.crk'
             path.write_text('fn leaf(x:i32)->i32 { return x+1 }\\n'
@@ -148,12 +148,12 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_artifact_emission_elides_final_images_and_matches_fresh_ir_and_bundle(self):
         self.client('''
-            import checked_dependencies
-            from backend import CBackend
-            from benchmark_scalability import generate_workload, mutate
-            from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
-            from emitted_c import CEmission, CEmissionSession
-            from immutable_ir import _ImageBuilder
+            from crank_lang.incremental import checked_dependencies
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_scalability import generate_workload, mutate
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from crank_lang.backends.c.emitted_c import CEmission, CEmissionSession
+            from crank_lang.ir.immutable_ir import _ImageBuilder
             from unittest.mock import patch
 
             workload = generate_workload(root, lines=120, modules=2)
@@ -218,17 +218,17 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_only_the_private_session_handoff_skips_a_second_ir_verification(self):
         self.client('''
-            from backend import CBackend
-            from emitted_c import CEmissionSession
-            from frontend import Ty
-            from incremental_functions import FunctionReuseSession
-            from ir_verify import IRInvariantError, verify_ir
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.frontend import Ty
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.ir.ir_verify import IRInvariantError, verify_ir
             from unittest.mock import patch
 
             path = root / 'main.crk'
             path.write_text('fn main()->i32 { return 1 }')
             session = CEmissionSession()
-            with patch('ir_verify.verify_ir', wraps=verify_ir) as checked:
+            with patch('crank_lang.ir.ir_verify.verify_ir', wraps=verify_ir) as checked:
                 compiled = session.compile(path)
                 checked.assert_called_once()
                 assert checked.call_args.args[0] is compiled.ir
@@ -236,7 +236,7 @@ class EmittedCReuseTests(unittest.TestCase):
                 emitted = session.emit(path, profile='freestanding')
                 checked.assert_called_once()
                 checked.reset_mock()
-                with patch('backend._build_emitted_native', return_value=((), 0)) as link:
+                with patch('crank_lang.backends.c.backend._build_emitted_native', return_value=((), 0)) as link:
                     session.build(path, root / 'out', native_artifact='exe')
                     backend = link.call_args.args[0]
                     transaction = backend._function_emission_reuse
@@ -273,9 +273,9 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_private_backend_skips_resource_scans_only_for_arena_free_ir(self):
         self.client('''
-            import backend
-            from benchmark_semantic_session import compile_fresh_stable
-            from emitted_c import CEmissionSession
+            from crank_lang.backends.c import backend
+            from tools.bench.benchmark_semantic_session import compile_fresh_stable
+            from crank_lang.backends.c.emitted_c import CEmissionSession
             from unittest.mock import patch
 
             path = root / 'main.crk'
@@ -334,12 +334,12 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_malformed_replayed_ir_fails_lowerer_verification_before_emission(self):
         self.client('''
-            from backend import CBackend
-            from emitted_c import CEmissionSession
-            from frontend import Ty
-            from ir_verify import IRInvariantError, verify_ir
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.frontend import Ty
+            from crank_lang.ir.ir_verify import IRInvariantError, verify_ir
             from unittest.mock import patch
-            import incremental_functions
+            from crank_lang.incremental import incremental_functions
 
             path = root / 'main.crk'
             # The nominal namespace forces ordinary lowered replay, whose
@@ -357,7 +357,7 @@ class EmittedCReuseTests(unittest.TestCase):
                 return function
 
             with patch.object(incremental_functions, '_thaw_lowered_body', malformed), \\
-                 patch('ir_verify.verify_ir', wraps=verify_ir) as checked, \\
+                 patch('crank_lang.ir.ir_verify.verify_ir', wraps=verify_ir) as checked, \\
                  patch.object(CBackend, 'generate') as generate:
                 try:
                     session.emit(path)
@@ -378,14 +378,14 @@ class EmittedCReuseTests(unittest.TestCase):
             from unittest.mock import patch
             import gc
             from weakref import ref
-            from emitted_c import CEmissionSession
-            from immutable_ir import freeze_function, FunctionSnapshot, _CheckedGeneration
-            from incremental_functions import FunctionCompilation
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.ir.immutable_ir import freeze_function, FunctionSnapshot, _CheckedGeneration
+            from crank_lang.incremental.incremental_functions import FunctionCompilation
             path = root / 'main.crk'
             source = 'fn leaf(x:i32)->i32 { let n = x + 1 return n }'
             path.write_text(source)
             session = CEmissionSession()
-            with patch('incremental_functions._freeze_functions_verified',
+            with patch('crank_lang.incremental.incremental_functions._freeze_functions_verified',
                        side_effect=AssertionError('eager checked snapshots')), \\
                  patch.object(_CheckedGeneration, 'snapshot',
                               side_effect=AssertionError('eager image expansion')):
@@ -422,11 +422,11 @@ class EmittedCReuseTests(unittest.TestCase):
     def test_failed_check_and_drift_do_not_publish_generations(self):
         self.client('''
             from unittest.mock import patch
-            from emitted_c import CEmissionSession
-            from semantic_dependencies import DependencyChanged
-            from semantic_session import CompilerDrift
-            from frontend import Fault
-            import checked_dependencies
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.incremental.semantic_dependencies import DependencyChanged
+            from crank_lang.incremental.semantic_session import CompilerDrift
+            from crank_lang.frontend.frontend import Fault
+            from crank_lang.incremental import checked_dependencies
             path = root / 'main.crk'
             original = 'fn leaf(x:i32)->i32 { return x+1 }'
             path.write_text(original)
@@ -461,9 +461,9 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_strict_unchanged_emit_hashes_executable_only_at_request_boundaries(self):
         self.client('''
-            from emitted_c import CEmissionSession
+            from crank_lang.backends.c.emitted_c import CEmissionSession
             from unittest.mock import patch
-            import semantic_dependencies
+            from crank_lang.incremental import semantic_dependencies
 
             source = root / 'main.crk'
             source.write_text('fn main()->i32 { return 1 }')
@@ -480,10 +480,10 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_request_boundaries_check_identity_and_reuse_executable_digest(self):
         self.client('''
-            from emitted_c import CEmissionSession
+            from crank_lang.backends.c.emitted_c import CEmissionSession
             from unittest.mock import patch
             import os
-            import semantic_dependencies
+            from crank_lang.incremental import semantic_dependencies
 
             os.environ.pop(semantic_dependencies.STRICT_REHASH_ENV, None)
             source = root / 'main.crk'
@@ -528,12 +528,12 @@ class EmittedCReuseTests(unittest.TestCase):
         for drift in ('compiler', 'runtime'):
             with self.subTest(drift=drift):
                 self.client('drift = ' + repr(drift) + '\n' + textwrap.dedent('''
-                    from backend import CBackend
+                    from crank_lang.backends.c.backend import CBackend
                     from dataclasses import replace
-                    from emitted_c import CEmissionSession
-                    from semantic_session import CompilerDrift
+                    from crank_lang.backends.c.emitted_c import CEmissionSession
+                    from crank_lang.incremental.semantic_session import CompilerDrift
                     from unittest.mock import patch
-                    import semantic_dependencies
+                    from crank_lang.incremental import semantic_dependencies
                     import sys
 
                     source = root / 'main.crk'
@@ -546,7 +546,7 @@ class EmittedCReuseTests(unittest.TestCase):
                     generate = CBackend.generate
                     identity = semantic_dependencies._compiler_identity
                     changed = False
-                    backend_module = sys.modules['backend']
+                    backend_module = sys.modules['crank_lang.backends.c.backend']
 
                     def observe_identity(**options):
                         assert options == {'verify_executable_hash': True}, options
@@ -559,7 +559,7 @@ class EmittedCReuseTests(unittest.TestCase):
                         result = generate(backend)
                         changed = True
                         if drift == 'runtime':
-                            sys.modules['backend'] = object()
+                            sys.modules['crank_lang.backends.c.backend'] = object()
                         return result
 
                     try:
@@ -575,7 +575,7 @@ class EmittedCReuseTests(unittest.TestCase):
                                 raise AssertionError('mid-request drift accepted')
                             publish.assert_not_called()
                     finally:
-                        sys.modules['backend'] = backend_module
+                        sys.modules['crank_lang.backends.c.backend'] = backend_module
                     # Invalidation clears the last successful generation in place;
                     # no replacement generation may become observable.
                     assert session._functions._entries is previous and not previous
@@ -592,8 +592,8 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_foreign_and_provider_sources_disable_generations(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.backends.c.backend import CBackend
             path = root / 'main.crk'
             source = 'fn leaf(x:i32)->i32 { return x+1 }'
             session = CEmissionSession()
@@ -612,9 +612,9 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_artifact_emission_failure_with_runtime_drift_closes_both_caches(self):
         self.client('''
-            from backend import CBackend
-            from emitted_c import CEmissionSession
-            from semantic_session import CompilerDrift
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.incremental.semantic_session import CompilerDrift
             from unittest.mock import patch
 
             source = root / 'main.crk'
@@ -640,10 +640,10 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_cached_body_keeps_its_complete_helper_requirements(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from modules import ModuleLoader
-            from ir import lower
-            from backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.backends.c.backend import CBackend
             path = root / 'main.crk'
             source = ('fn early(x:i32)->i32 { return x+1 }\\n'
                       'fn late(x:i32)->i32 { return x+2 }\\n'
@@ -672,8 +672,8 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_emission_failure_does_not_publish_staged_fragments(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.backends.c.backend import CBackend
             from unittest.mock import patch
             path = root / 'main.crk'
             original = ('fn left(x:i32)->i32 { return x+1 }\\n'
@@ -691,10 +691,10 @@ class EmittedCReuseTests(unittest.TestCase):
                 else: raise AssertionError('injected emission failure was ignored')
             assert session._bodies == previous and session._functions._entries is entries
             recovered = session.compile(path)
-            _, checker, diagnostics, _ = __import__('modules').ModuleLoader(
+            _, checker, diagnostics, _ = __import__('crank_lang.frontend.modules', fromlist=['*']).ModuleLoader(
                 stable_identities=True).load(path)
             assert not diagnostics
-            backend = CBackend(__import__('ir').lower(checker, stable_bindings=True))
+            backend = CBackend(__import__('crank_lang.ir.ir', fromlist=['*']).lower(checker, stable_bindings=True))
             source, manifest = backend.generate()
             assert (recovered.source, recovered.manifest, recovered.native_header,
                     tuple(recovered.native_modules.items()), recovered.native_entry) == (
@@ -706,10 +706,10 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_symbol_environment_and_signature_changes_force_safe_misses(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from modules import ModuleLoader
-            from ir import lower
-            from backend import CBackend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.backends.c.backend import CBackend
             path = root / 'main.crk'
             source = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
                       'fn mode(x:i32)->i32 { return x+2 }\\n'

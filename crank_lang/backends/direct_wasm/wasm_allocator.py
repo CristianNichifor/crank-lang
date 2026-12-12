@@ -1,6 +1,6 @@
 """Dependency-free allocator helpers for direct Wasm modules."""
 
-from wasm_binary import OP, BLOCK_VOID, const, local_get, local_set, local_tee, global_get, global_set, memory_op
+from crank_lang.backends.direct_wasm.wasm_binary import OP, BLOCK_VOID, const, local_get, local_set, local_tee, global_get, global_set, memory_op
 
 CAP = 64 * 1024 * 1024
 PAGE = 65536
@@ -30,7 +30,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     release = module.declare_function(("i32",), None)
     handles = AllocatorHandles(allocate, release, live, live_bytes)
     if arena_table is not None:
-        from wasm_arena import install_arena
+        from crank_lang.backends.direct_wasm.wasm_arena import install_arena
         install_arena(module, handles, arena_table)
     code = bytearray()
     # Null release is a no-op.
@@ -41,7 +41,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     code += local_get(1) + memory_op("i32.load", 2, 8) + OP["if"] + BLOCK_VOID
     code += OP["unreachable"] + OP["end"]
     if arena_table is not None:
-        from wasm_arena import domain_release
+        from crank_lang.backends.direct_wasm.wasm_arena import domain_release
         code += domain_release(handles)
     code += local_get(1) + const(1, "i32") + memory_op("i32.store", 2, 8)
     if live_bytes is not None:
@@ -113,7 +113,7 @@ def install_region_allocator(module, arena_table):
     live = module.declare_global("i64", 0, mutable=True)
     release = module.declare_function(("i32",), None)
     handles = AllocatorHandles(None, release, live)
-    from wasm_arena import install_arena, domain_release
+    from crank_lang.backends.direct_wasm.wasm_arena import install_arena, domain_release
     install_arena(module, handles, arena_table, region_only=True)
     code = local_get(0) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
     code += local_get(0) + const(16, "i32") + OP["i32.sub"] + local_set(1)

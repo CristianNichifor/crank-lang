@@ -1,6 +1,6 @@
 # Controlled optimization comparison
 
-`benchmark_optimizations.py` compares native `none`, `thin` and `full` LTO modes
+`tools/bench/benchmark_optimizations.py` compares native `none`, `thin` and `full` LTO modes
 from one candidate snapshot, plus Direct Wasm compiled by baseline commit
 `fddf64a` and by the candidate. The baseline abbreviation is resolved to the full
 commit before `git archive` creates an immutable source archive in the output
@@ -19,7 +19,7 @@ retained and hashed.
 Run untimed verification first, using a fresh ignored or external output path:
 
 ```sh
-python3 benchmark_optimizations.py verify --output-dir outputs/optimization-comparison
+python3 tools/bench/benchmark_optimizations.py verify --output-dir outputs/optimization-comparison
 ```
 
 Verification builds all five artifacts, checks each against the existing full
@@ -34,7 +34,7 @@ After the code is committed and a matching verification has completed, the owner
 can run measurements in a quiet project window:
 
 ```sh
-python3 benchmark_optimizations.py measure --output-dir outputs/optimization-comparison --samples 5
+python3 tools/bench/benchmark_optimizations.py measure --output-dir outputs/optimization-comparison --samples 5
 ```
 
 Measurement requires a clean committed source snapshot, matching source/tool

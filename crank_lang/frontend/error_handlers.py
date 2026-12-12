@@ -13,7 +13,7 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 has to be the first thing its statement evaluates.
 """
 from dataclasses import replace
-from frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
+from crank_lang.frontend.frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
 CAUGHT = "@caught_"
@@ -240,7 +240,7 @@ def lower_catches(body, records):
     error is read before that. Any other fallback reads the error where it
     uses it, and the success path does no work for the binding.
     """
-    from ownership import affine
+    from crank_lang.semantics.ownership import affine
     result, bindings = [], {}
     for statement in body:
         if "catch_follow" not in statement.attrs:
@@ -386,7 +386,7 @@ def _builtin_failure(node):
 
 def _bundled_module(token):
     """The bundled module a token was read from, or None."""
-    from modules import builtin_module_name
+    from crank_lang.frontend.modules import builtin_module_name
     path = getattr(token, "file", None)  # empty for a source given as text
     return builtin_module_name(path) if path else None
 

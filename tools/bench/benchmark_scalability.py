@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SIZES = {"small": 10_000, "medium": 50_000, "large": 100_000}
 SEED = 0x5CA1AB1E
 EDIT_SCENARIOS = ("cold", "unchanged", "leaf-body", "public-interface")
@@ -130,7 +130,7 @@ def mutate(root, scenario):
 def pins():
     tracked = command(['git', 'ls-files', '-z'])
     require_success(tracked)
-    names = set(tracked['stdout'].split('\0')) | {'benchmark_scalability.py'}
+    names = set(tracked['stdout'].split('\0')) | {'tools/bench/benchmark_scalability.py'}
     files = {name: sha256((ROOT / name).read_bytes()) for name in sorted(names)
              if name and (ROOT / name).is_file() and not name.startswith('outputs/')}
     tools = {}
@@ -179,9 +179,9 @@ def sequence(root, evidence, config, *, timed=False, reference=None):
     runner = root / 'runner'
     runner.mkdir(exist_ok=True)
     (runner / 'verify.mjs').write_text(RUNNER)
-    shutil.copyfile(ROOT / 'wasm-runtime.mjs', runner / 'wasm-runtime.mjs')
+    shutil.copyfile(ROOT / 'runtime/js/wasm-runtime.mjs', runner / 'wasm-runtime.mjs')
     # The runtime may import sibling adapters. Preserve those imports as-is.
-    for path in ROOT.glob('*.mjs'):
+    for path in ROOT.glob('runtime/js/*.mjs'):
         if path.name != 'verify.mjs':
             shutil.copyfile(path, runner / path.name)
     result = {}
@@ -286,7 +286,7 @@ fn main() -> !void {
     runner = root / 'runner'
     runner.mkdir()
     (runner / 'verify.mjs').write_text(RUNNER)
-    for path in ROOT.glob('*.mjs'):
+    for path in ROOT.glob('runtime/js/*.mjs'):
         shutil.copyfile(path, runner / path.name)
     records = {'label': 'owning token scanner correctness control; untimed', 'expected': expected, 'engines': {}}
     write_json(root / 'result.json', records)

@@ -1,5 +1,5 @@
 """Detect the optional hosted Arena runtime without altering domain-free output."""
-from frontend import Node, Ty, TYPE_OPERAND_POSITIONS
+from crank_lang.frontend.frontend import Node, Ty, TYPE_OPERAND_POSITIONS
 
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
 _ARENA_CALLS = frozenset({

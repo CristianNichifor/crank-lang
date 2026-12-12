@@ -7,9 +7,9 @@ from functools import partial
 import unittest
 from unittest.mock import patch
 
-from direct_wasm import build as build_direct
-from direct_wasm_memory import MemoryEmitter
-from frontend import Ty,VOID
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
+from crank_lang.frontend.frontend import Ty,VOID
 import test_arena_domains as helpers
 
 
@@ -100,7 +100,7 @@ class TryPushTests(unittest.TestCase):
         ir=self.compile('''fn push(b:mut Buffer(u8))->!void {try buffer_push(mut b,7 as u8) return}
             fn work()->!i32 {mut b=try buffer_reserve(u8,1) try push(mut b) return b[0] as i32}
             export fn probe()->i32 {return work() catch -1}''')
-        from direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         default,_=DirectWasmBackend(ir).generate()
         disabled,_=DirectWasmBackend(ir,fuse_try_push=False).generate()
         enabled,_=DirectWasmBackend(ir,fuse_try_push=True).generate()

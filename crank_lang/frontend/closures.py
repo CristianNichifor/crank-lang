@@ -1,4 +1,4 @@
-"""Closure literals, slice 1 (docs/CLOSURES-DESIGN.md).
+"""Closure literals, slice 1 (docs/design/closures-design.md).
 
 A literal passed to a `ref fn` parameter specialises the callee per literal:
 the literal's body becomes an ordinary function whose leading parameters are
@@ -9,7 +9,7 @@ indirect call, and every backend sees only plain functions.
 """
 import re
 
-from frontend import (FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, is_function_type,
+from crank_lang.frontend.frontend import (FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, is_function_type,
                       type_operand)
 
 CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
@@ -325,7 +325,7 @@ def _type_arguments(checker, template, args):
         checker.valid_type(ty, arg, allow_slice=True)
         mapping[p.value] = ty
         if template.attrs.get("bounds"):
-            from traits import check_bound
+            from crank_lang.frontend.traits import check_bound
             check_bound(checker, template, p, ty, arg)
     return mapping
 

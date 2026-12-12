@@ -1,4 +1,4 @@
-"""Distinct types: nominal wrappers erased before IR (docs/DISTINCT-TYPES-DESIGN.md).
+"""Distinct types: nominal wrappers erased before IR (docs/design/distinct-types-design.md).
 
 `distinct type Name = Base` parses to a record with one hidden field, so the
 checker gives Name its own identity and the record privacy rules for free.
@@ -7,7 +7,7 @@ erase() replaces Name by Base in every type and each operation by its
 operand, so no backend sees a distinct type and a program without one
 pays nothing.
 """
-from frontend import Diagnostic, Fault, Node, Ty, borrowed_type, STRING
+from crank_lang.frontend.frontend import Diagnostic, Fault, Node, Ty, borrowed_type, STRING
 
 # The hidden field. "$" is not an identifier character, so source code can
 # neither read the field nor build the record with a literal.

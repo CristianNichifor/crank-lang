@@ -3,11 +3,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from conformance import checked
-from frontend import Fault, Node
-from runtime import Interpreter
-from backend import build
-from direct_wasm import build as build_direct
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault, Node
+from crank_lang.interpreter.runtime import Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 import test_direct_wasm as scalar
 
 POLICY = '''fn hash_key(k:i32)->u64 { return (k as u64) % 4 }

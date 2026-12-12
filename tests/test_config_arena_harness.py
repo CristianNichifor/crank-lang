@@ -6,8 +6,8 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-import benchmark_config_arena as arena
-import benchmark_config_hashed as hashed
+from tools.bench import benchmark_config_arena as arena
+from tools.bench import benchmark_config_hashed as hashed
 
 
 class ArenaHarnessTests(unittest.TestCase):
@@ -57,13 +57,13 @@ class ArenaHarnessTests(unittest.TestCase):
 
     def test_source_pins_include_domains_rss_and_arena_tests(self):
         pins = arena.sources()
-        for source in ('c_arena_runtime.h', 'arena_provenance.py', 'core/config_arena.crk',
-                       'core/map.crk', 'core/arena_text.crk', 'benchmark_rss.py', 'benchmark_rss.c',
+        for source in ('runtime/c/c_arena_runtime.h', 'crank_lang/semantics/arena_provenance.py', 'core/config_arena.crk',
+                       'core/map.crk', 'core/arena_text.crk', 'crank_lang/tooling/benchmark_rss.py', 'crank_lang/tooling/benchmark_rss.c',
                        'tests/test_config_rss.py', 'tests/test_benchmark_rss.py',
                        'tests/test_config_arena_harness.py', 'tests/test_nested_arena_domains.py',
                        'tests/test_config_arena_index.py', 'tests/test_config_arena_ab.py',
                        'tests/test_config_arena_counters.py',
-                       'benchmarks/config-arena/verify_wasm.mjs', 'native_build.py', 'docs/native-incremental.md',
+                       'benchmarks/config-arena/verify_wasm.mjs', 'crank_lang/backends/c/native_build.py', 'docs/internals/native-incremental.md',
                        'tests/test_readonly_owners.py', 'tests/test_owning_key_policies.py',
                        'examples/owning-key-policies.crk'):
             self.assertIn(source, pins)

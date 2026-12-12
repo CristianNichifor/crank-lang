@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
-from runtime import Interpreter, Result
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Interpreter, Result
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,7 +204,7 @@ fn main() {}
         self.assertEqual(vm.live, 0)
 
     def test_max_generation_retires_slot_without_aba(self):
-        from runtime import Cell
+        from crank_lang.interpreter.runtime import Cell
 
         source = '''
 import "core:pool" as core_pool

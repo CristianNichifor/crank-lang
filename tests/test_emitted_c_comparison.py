@@ -8,7 +8,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-import benchmark_semantic_session as bench
+from tools.bench import benchmark_semantic_session as bench
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,7 +76,7 @@ def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
 
 class EmittedCComparisonTests(unittest.TestCase):
     def test_workload_line_formula_matches_generator_metadata(self):
-        import benchmark_scalability as scaling
+        from tools.bench import benchmark_scalability as scaling
         with tempfile.TemporaryDirectory() as temp:
             for requested, modules in ((120, 2), (500, 3), (1300, 4)):
                 workload = scaling.generate_workload(
@@ -91,7 +91,7 @@ class EmittedCComparisonTests(unittest.TestCase):
             script = Path(directory) / 'client.py'
             script.write_text(textwrap.dedent('''
                 from pathlib import Path
-                from benchmark_semantic_session import run_worker, QUICK_SCENARIOS
+                from tools.bench.benchmark_semantic_session import run_worker, QUICK_SCENARIOS
                 base = dict(mode='verify', benchmark_kind='emitted-c',
                     work_dir=str(Path(__file__).parent / 'work'),
                     workload=dict(name='small', requested_lines=120, modules=2),
@@ -108,7 +108,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                     assert actual['emitted_bundle_sha256'] == expected['emitted_bundle_sha256']
             '''))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -118,9 +118,9 @@ class EmittedCComparisonTests(unittest.TestCase):
             script.write_text(textwrap.dedent('''
                 from pathlib import Path
                 from unittest.mock import patch
-                from benchmark_semantic_session import run_worker, QUICK_SCENARIOS, EMITTED_C_ARTIFACT_KIND, EMITTED_C_ARTIFACT_ARM
-                from emitted_c import CEmissionSession
-                from immutable_ir import _CheckedGeneration
+                from tools.bench.benchmark_semantic_session import run_worker, QUICK_SCENARIOS, EMITTED_C_ARTIFACT_KIND, EMITTED_C_ARTIFACT_ARM
+                from crank_lang.backends.c.emitted_c import CEmissionSession
+                from crank_lang.ir.immutable_ir import _CheckedGeneration
                 base = dict(mode='verify', benchmark_kind=EMITTED_C_ARTIFACT_KIND,
                     work_dir=str(Path(__file__).parent / 'work'),
                     workload=dict(name='small', requested_lines=120, modules=2),
@@ -142,7 +142,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                 assert 'emission_counters' not in emitted['samples'][0]
             '''))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -151,7 +151,7 @@ class EmittedCComparisonTests(unittest.TestCase):
             script = Path(directory) / 'client.py'
             script.write_text(textwrap.dedent('''
                 from pathlib import Path
-                from emitted_c import CEmissionSession
+                from crank_lang.backends.c.emitted_c import CEmissionSession
                 path = Path(__file__).with_name('main.crk')
                 path.write_text('fn leaf(x:i32)->i32 { return x+1 }\\n'
                                 'fn main()->i32 { return leaf(40) }\\n')
@@ -167,7 +167,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                 session.close()
             '''))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -179,7 +179,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                 import sys
                 from pathlib import Path
                 from unittest.mock import patch
-                from benchmark_semantic_session import run_worker
+                from tools.bench.benchmark_semantic_session import run_worker
                 scenario, phase = sys.argv[1:]
                 root = Path(__file__).parent
                 receipt = root / 'receipt.json'
@@ -198,7 +198,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                     measured_config = dict(base, arm='emitted-c', reference=expected, mode='measure',
                                            fingerprint_ir=False, verification_scope='preflight-only',
                                            reference_setup=setup)
-                    with patch('benchmark_semantic_session.time.perf_counter_ns', side_effect=[100, 200]) as clock:
+                    with patch('tools.bench.benchmark_semantic_session.time.perf_counter_ns', side_effect=[100, 200]) as clock:
                         timed = run_worker(measured_config)
                     assert clock.call_count == 2
                     assert timed['samples'][0]['duration_ns'] == 100
@@ -209,7 +209,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                 for phase in ('verify', 'measure'):
                     with self.subTest(scenario=scenario, phase=phase):
                         result = subprocess.run(
-                            [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'),
+                            [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'),
                              str(script), scenario, phase], capture_output=True, text=True, timeout=90)
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

@@ -1,11 +1,11 @@
 """C interop checks: C-layout records, nullable pointers and C callbacks.
 
-Maps onto the planned base:c module (docs/INTEROP-DESIGN.md section 1). The
+Maps onto the planned base:c module (docs/design/interop-design.md section 1). The
 pointer types keep the bare spellings Ptr/MutPtr already in the tree; the
 nullable forms are NullablePtr/NullableMutPtr and a C function pointer is
 CFn(fn(A..) -> R). Everything here is native-only (E212 elsewhere).
 """
-from frontend import Fault, Node, Ty, VOID, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
+from crank_lang.frontend.frontend import Fault, Node, Ty, VOID, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
 
 NON_NULL_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
 NULLABLE_POINTER_TYPES = frozenset(("NullablePtr", "NullableMutPtr"))
@@ -122,7 +122,7 @@ def valid_c_function_type(ty, c_records):
 
 def c_function_type(fn):
     """CFn type of a callback definition."""
-    from frontend import function_type
+    from crank_lang.frontend.frontend import function_type
     return Ty(C_FUNCTION_TYPE, args=(function_type(tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"]),))
 
 
@@ -372,7 +372,7 @@ def run_foreign_header_probe(compiler, imports_header, c_records, headers, direc
 
 def check_unsafe_c_operation(checker, n, operation, args, c_records):
     """c.pointer_of(slice), c.cast(p, U), c.read(p): unsafe, one C expression each."""
-    from frontend import type_operand, plain_pointee
+    from crank_lang.frontend.frontend import type_operand, plain_pointee
     arity = 2 if operation in ("cast", "write", "offset", "slice_from", "mut_slice_from") else 1
     if len(args) != arity:
         checker.fail("E108", f"c.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
@@ -476,7 +476,7 @@ def check_errno(checker, n, args):
 
 def check_c_operation(checker, n, operation, args):
     """Check a base:c call: c.null(T), c.non_null(p), c.function_of(name)."""
-    from frontend import type_operand, plain_pointee
+    from crank_lang.frontend.frontend import type_operand, plain_pointee
     c_records = c_layout_records(checker.records)
     if operation in _UNSAFE_OPERATIONS:
         return check_unsafe_c_operation(checker, n, operation, args, c_records)

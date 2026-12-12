@@ -7,9 +7,9 @@ facts onto request-owned IR for later passes.
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from checked_dependencies import _is_digest, _source_metadata
-from frontend import INT, Node, RESERVED_DECLARATIONS, Ty
-from liveness import Bindings, live_block
+from crank_lang.incremental.checked_dependencies import _is_digest, _source_metadata
+from crank_lang.frontend.frontend import INT, Node, RESERVED_DECLARATIONS, Ty
+from crank_lang.semantics.liveness import Bindings, live_block
 
 
 @dataclass(frozen=True, slots=True)

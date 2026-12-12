@@ -1,4 +1,4 @@
-// Native only; see docs/C-INTEROP.md for the explicit object build command.
+// Native only; see docs/reference/c-interop.md for the explicit object build command.
 extern "C" fn example_add(a: i32, b: i32) -> i32;
 
 export fn add(a: i32, b: i32) -> i32 {

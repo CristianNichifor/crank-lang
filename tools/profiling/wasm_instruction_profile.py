@@ -25,7 +25,7 @@ run_main() runs uni_run (the program's main) once with given stdin and
 count() totals that whole run, start-up included, with the interface of
 native_instruction_profile.count(): programs that read input or print, and
 host start-up costs, which no round-count export can measure.
-    python3 wasm_instruction_profile.py PROGRAM --main [--input FILE] [--engine E] [--json]
+    python3 tools/profiling/wasm_instruction_profile.py PROGRAM --main [--input FILE] [--engine E] [--json]
 v8_summary() runs the unmodified module under default tiering and reports
 which functions reached TurboFan and what --trace-wasm-inlining decided.
 Unknown opcodes (SIMD, GC, exceptions) raise instead of being guessed.
@@ -42,10 +42,11 @@ from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 
-from wasm_binary import sleb, uleb
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
 
-ROOT = Path(__file__).resolve().parent
-RUNNER = ROOT / 'wasm_instruction_profile.mjs'
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER = ROOT / 'tools/profiling/wasm_instruction_profile.mjs'
 NODE_FLAGS = ('--no-wasm-lazy-compilation',)
 CLASSES = ('memory_copy', 'memory_fill', 'load', 'store', 'frame_setup', 'sp_get', 'sp_set', 'global',
            'local', 'const', 'call', 'trap_guard', 'control', 'compare', 'arithmetic',
@@ -437,7 +438,7 @@ def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime
         path, stdin = Path(directory) / 'instrumented.wasm', Path(directory) / 'input'
         path.write_bytes(module)
         stdin.write_bytes(data)
-        done = subprocess.run([node, *NODE_FLAGS, str(RUNNER), '--main', str(runtime or ROOT / 'wasm-runtime.mjs'),
+        done = subprocess.run([node, *NODE_FLAGS, str(RUNNER), '--main', str(runtime or ROOT / 'runtime/js/wasm-runtime.mjs'),
                                str(path), str(stdin), str(len(blocks)), ','.join(map(str, functions))],
                               capture_output=True, text=True, timeout=timeout)
     if done.returncode:
@@ -534,8 +535,8 @@ def v8_summary(binary, symbol, rounds=10000, calls=8, *, node=None, names=None):
 
 def direct_module(source):
     """Direct Wasm binary, its function names and its stack-pointer global."""
-    from conformance import checked
-    from direct_wasm import DirectWasmBackend
+    from tools.checks.conformance import checked
+    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
     backend = DirectWasmBackend(checked(source))
     binary, manifest = backend.generate()
     names = {index: name for name, index in backend.functions.items()}

@@ -3,7 +3,7 @@ import ast
 import operator
 import unittest
 
-from benchmark_programs import (Case, binary_trees_output, check_outcome, expressions, nbody_energies,
+from tools.bench.benchmark_programs import (Case, binary_trees_output, check_outcome, expressions, nbody_energies,
                                 packet_case, packets, summarize, word_count_case)
 
 

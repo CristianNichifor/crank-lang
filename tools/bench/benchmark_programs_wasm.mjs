@@ -2,7 +2,7 @@
 // guest are bytes; stdout of this driver is one JSON measurement record.
 const nodeEntry = performance.now();
 const {readFileSync} = await import('node:fs');
-const {instantiate} = await import('./wasm-runtime.mjs');
+const {instantiate} = await import('../../runtime/js/wasm-runtime.mjs');
 const binary = readFileSync(process.argv[2]);
 const input = readFileSync(0);
 let offset = 0;

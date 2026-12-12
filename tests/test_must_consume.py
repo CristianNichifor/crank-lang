@@ -11,14 +11,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frontend import Fault
+from crank_lang.frontend.frontend import Fault
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = "impl MustConsume for File {}\n"
 
 
 def fault(path):
-    from conformance import checked
+    from tools.checks.conformance import checked
     try: checked(path)
     except Fault as error: return error.diagnostic.code
     return None
@@ -49,7 +49,7 @@ class MustConsumeTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_error_path_fixture_agrees_on_four_backends(self):
-        import fuzz_differential as fuzz
+        from tools.checks import fuzz_differential as fuzz
         source = (ROOT / "tests/pass/must-consume.crk").read_text()
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute(source, folder)
@@ -72,9 +72,9 @@ class MustConsumeTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("clang"), "Clang is required")
     def test_marker_emits_no_code(self):
         """Z6: the fixture with and without the marker emits the same C and the same Wasm."""
-        from backend import build
-        from conformance import checked
-        from direct_wasm import build as build_direct
+        from crank_lang.backends.c.backend import build
+        from tools.checks.conformance import checked
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
         source = (ROOT / "tests/pass/must-consume.crk").read_text()
         self.assertIn(MARKER, source)
         emitted = []

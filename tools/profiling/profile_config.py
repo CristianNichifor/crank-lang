@@ -10,10 +10,12 @@ import statistics
 import subprocess
 import time
 
-import benchmark_config as bench
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_config as bench
 from tests.test_config_program import summary, vectors
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SEED = 2096128
 MODES = ('baseline', 'no_duplicates', 'counters', 'phases')
 PHASES = ('input', 'utf8', 'duplicates', 'fields', 'growth')
@@ -25,7 +27,7 @@ def sha(data):
 
 def pins():
     result=bench.sources()
-    for path in [*ROOT.glob('profile_config*.py'),ROOT/'tests/test_config_profile.py']:
+    for path in [*ROOT.glob('tools/profiling/profile_config*.py'),ROOT/'tests/test_config_profile.py']:
         if path.exists():
             result[str(path.relative_to(ROOT))]=sha(path.read_bytes())
     return result
@@ -164,8 +166,8 @@ def main():
     tools={'clang':shutil.which('clang')}
     if not tools['clang']:
         parser.error('clang required')
-    import profile_config_native
-    import profile_config_reference
+    from tools.profiling import profile_config_native
+    from tools.profiling import profile_config_reference
     before=pins()
     prepared={'unified':profile_config_native.prepare(dest/'unified',tools),
               'c':profile_config_reference.prepare(dest/'c',tools)}

@@ -14,7 +14,7 @@ import platform
 import subprocess
 from pathlib import Path
 
-from frontend import Fault
+from crank_lang.frontend.frontend import Fault
 
 FREESTANDING_NATIVE_ARTIFACT = "module.freestanding.json"
 NO_TRAP_ARTIFACT = "module.no-trap.json"
@@ -81,7 +81,7 @@ def no_trap_wasm_evidence(output, binary):
     confirm it from the artifact (0x00 unreachable, apart from the filler
     directly after a return that no path executes; 0x6d..0x70 and 0x7f..0x82
     integer div/rem, which trap only on a zero or overflowing divisor)."""
-    from resource_profile import wasm_opcode_counts
+    from crank_lang.backends.shared.resource_profile import wasm_opcode_counts
     counts = wasm_opcode_counts(binary)
     divisions = sum(counts.get(opcode, 0) for opcode in (0x6d, 0x6e, 0x6f, 0x70, 0x7f, 0x80, 0x81, 0x82))
     path = Path(output) / NO_TRAP_ARTIFACT
@@ -160,10 +160,10 @@ def reject_kernel_atomics(ir):
     """Raise E767 when base:atomic is reachable in the kernel target.
 
     The kernel target is a native freestanding --no-trap object. Linux has its
-    own memory model (KERNEL-SUITABILITY.md 3.5), so C11 atomics through
-    base:atomic are not offered there (ATOMICS-DESIGN.md section 4).
+    own memory model (docs/status/kernel-suitability.md 3.5), so C11 atomics through
+    base:atomic are not offered there (docs/design/atomics-design.md section 4).
     """
-    from frontend import Fault
+    from crank_lang.frontend.frontend import Fault
     functions = getattr(ir, "functions", {})
     atomic = {name for name, fn in functions.items() if fn.attrs.get("base_atomic")}
     if not atomic: return
@@ -189,11 +189,11 @@ def reject_kernel_providers(program, providers=None):
 
     The provider runtime (c_provider_runtime.h, c_provider_domains.h) includes
     <stdlib.h> and calls abort() on a broken contract, so it is a hosted
-    operation (KERNEL-SUITABILITY.md E721) and cannot meet the no-trap rule.
+    operation (docs/status/kernel-suitability.md E721) and cannot meet the no-trap rule.
     The freestanding profile already filters every native-only feature
     (E212); this check runs first so the kernel target names the real reason.
     """
-    from frontend import Fault, native_only_feature_token
+    from crank_lang.frontend.frontend import Fault, native_only_feature_token
     providers = providers or getattr(program, "native_providers", {}) or {}
     if providers:
         raise Fault("E721", KERNEL_PROVIDER_MESSAGE, next(iter(providers.values())).token)

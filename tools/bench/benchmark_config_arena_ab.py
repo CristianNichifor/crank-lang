@@ -3,7 +3,7 @@
 Two source trees (baseline and candidate, each a git ref or a directory) are
 snapshotted under --output-dir and built with their own compiler. One command:
 
-    python3 benchmark_config_arena_ab.py run --baseline origin/dev \\
+    python3 tools/bench/benchmark_config_arena_ab.py run --baseline origin/dev \\
         --candidate HEAD --output-dir OUT [--samples 5]
 
 1. verifies native and Direct Wasm output for every oracle case without clocks,
@@ -33,18 +33,20 @@ import tarfile
 import tempfile
 import time
 
-import benchmark_config_arena as arena
-import benchmark_optimizations as control
-from benchmark_rss import METHOD as RSS_METHOD, run_with_peak_rss
-import config_arena_counters as counters
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_config_arena as arena
+from tools.bench import benchmark_optimizations as control
+from crank_lang.tooling.benchmark_rss import METHOD as RSS_METHOD, run_with_peak_rss
+from tools.bench import config_arena_counters as counters
+from tools.bench.tree_layout import in_tree
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 FORMAT = 'unified.config-arena-ab.v1'
 VARIANTS = ('baseline', 'candidate')
 BACKENDS = {'native': ('process',), 'direct-wasm': ('first', 'fourth')}
 WARMUPS = {'process': 0, 'first': 0, 'fourth': 3}
 # Same workload program and host adapters, so only the library under test differs.
-SHARED = ('examples/config-arena-report.crk', 'benchmark_programs_wasm.mjs', 'wasm-runtime.mjs',
+SHARED = ('examples/config-arena-report.crk', 'tools/bench/benchmark_programs_wasm.mjs', 'runtime/js/wasm-runtime.mjs',
           'benchmarks/config-arena/verify_wasm.mjs')
 INLINING = {'decided_to_inline': 'decided to inline!',
             'not_enough_budget': 'not enough inlining budget',
@@ -122,7 +124,7 @@ def build_commands(dest, variant):
 
 # The host adapter may differ only inside the env import object, whose entries the
 # workload binds by name; any other difference stops the run.
-IMPORTS_ONLY = 'wasm-runtime.mjs'
+IMPORTS_ONLY = 'runtime/js/wasm-runtime.mjs'
 IMPORTS_OPEN, IMPORTS_CLOSE = '  const imports = {env: {', '  }};'
 
 
@@ -300,19 +302,34 @@ def helper_reach(base_text, candidate_text, others=()):
     return entries
 
 
+def present_names(sources):
+    """sources with a shared file of an old tree under its present path."""
+    if any(name.startswith('crank_lang/') for name in sources):
+        return sources
+    moved = {Path(name).name: name for name in SHARED if name.startswith(('runtime/', 'tools/'))}
+    return {moved.get(name, name): digest for name, digest in sources.items()}
+
+
+def shared_text(tree, name):
+    """A shared file with its imports spelled by file name, so that moving a file changes nothing."""
+    return re.sub(r"""(['"])\.\.?/[^'"]*?([\w-]+\.mjs)\1""", r'\1./\2\1', in_tree(tree, name).read_text())
+
+
 def changed_sources(snapshots, trees=None, unreached=None):
     """Changed source names; unreached collects env imports the built workload must not import."""
-    base, candidate = (snapshots[v]['sources'] for v in VARIANTS)
+    base, candidate = (present_names(snapshots[v]['sources']) for v in VARIANTS)
     for name in SHARED:
         if name in base and base[name] == candidate.get(name):
             continue
-        texts = (tuple((trees[v] / name).read_text() for v in VARIANTS)
+        texts = (tuple(shared_text(trees[v], name) for v in VARIANTS)
                  if name in base and name in candidate and trees is not None else None)
+        if texts and texts[0] == texts[1]:
+            continue
         if texts and name == IMPORTS_ONLY and imports_only_changed(*texts):
             continue
         if texts and name == IMPORTS_ONLY and unreached is not None:
-            others = [(trees[v] / other).read_text() for v in VARIANTS for other in SHARED
-                      if other not in (IMPORTS_ONLY, WORKLOAD) and (trees[v] / other).exists()]
+            others = [shared_text(trees[v], other) for v in VARIANTS for other in SHARED
+                      if other not in (IMPORTS_ONLY, WORKLOAD) and in_tree(trees[v], other).exists()]
             entries = helper_reach(*texts, others)
             if entries is not None:
                 unreached.update(entries)
@@ -331,7 +348,7 @@ def wasm_imports(tools, module):
 
 
 def guest_args(tools, tree, module, expected, warmups, extra=()):
-    return [tools['node'], *arena.NODE_FLAGS, *extra, str(tree / 'benchmark_programs_wasm.mjs'),
+    return [tools['node'], *arena.NODE_FLAGS, *extra, str(in_tree(tree, 'tools/bench/benchmark_programs_wasm.mjs')),
             str(module), str(warmups), str(expected[0]), base64.b64encode(expected[1]).decode()]
 
 
@@ -377,7 +394,7 @@ def structural_counts(tree, input_name='large'):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'input.cfg'
         path.write_bytes(wire)
-        output = run([sys.executable, '-I', str(ROOT / 'config_arena_counters.py'),
+        output = run([sys.executable, '-I', str(ROOT / 'tools/bench/config_arena_counters.py'),
                       '--root', str(tree), '--input', str(path)], timeout=3600)
     raw = json.loads(output.stdout)
     return {'input': input_name, 'raw': raw, 'summary': counters.summarize(raw, expected)}

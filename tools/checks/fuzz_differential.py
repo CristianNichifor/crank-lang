@@ -6,9 +6,9 @@ values. The program runs on the interpreter, native C, Clang Wasm and Direct
 Wasm; the printed bytes and the outcome (success or trap) must agree.
 Trap text and exit signals are not compared.
 
-    python3 fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
-    python3 fuzz_differential.py --seed 17 --minimize
-    python3 fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
+    python3 tools/checks/fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
+    python3 tools/checks/fuzz_differential.py --seed 17 --minimize
+    python3 tools/checks/fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
 """
 import argparse
 import base64
@@ -21,8 +21,9 @@ import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 INTS = ('i32', 'i64', 'u8', 'u64')
 BOUNDS = {'i32': (-(1 << 31), (1 << 31) - 1), 'i64': (-(1 << 63), (1 << 63) - 1),
           'u8': (0, 255), 'u64': (0, (1 << 64) - 1), 'usize': (0, (1 << 64) - 1)}
@@ -608,8 +609,8 @@ class Inconclusive(Exception):
 
 
 def interpret(typed):
-    from frontend import Fault
-    from runtime import Interpreter
+    from crank_lang.frontend.frontend import Fault
+    from crank_lang.interpreter.runtime import Interpreter
     chunks = []
     vm = Interpreter(typed, lambda text: chunks.append((text + '\n').encode()),
                      input_reader=lambda n: b'', byte_writer=chunks.append)
@@ -627,9 +628,9 @@ def interpret(typed):
 
 def execute(source, workdir, release=False):
     """Return {backend: {'status', 'output'}} for the four executions of source."""
-    from backend import build
-    from conformance import checked
-    from direct_wasm import build as build_direct
+    from crank_lang.backends.c.backend import build
+    from tools.checks.conformance import checked
+    from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / 'main.crk'
@@ -644,7 +645,7 @@ def execute(source, workdir, release=False):
                          'output': native.stdout}
     runner = workdir / 'runner.mjs'
     runner.write_text(NODE_RUNNER)
-    wasm = subprocess.run(['node', runner, (ROOT / 'wasm-runtime.mjs').as_uri(), clang, workdir / 'direct'],
+    wasm = subprocess.run(['node', runner, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), clang, workdir / 'direct'],
                           capture_output=True, timeout=60, check=True)
     clang_wasm, direct = json.loads(wasm.stdout)
     for name, result in (('clang-wasm', clang_wasm), ('direct-wasm', direct)):
@@ -689,7 +690,7 @@ def signature(results):
 
 def minimize(source, release=False):
     """Greedy line/block deletion that keeps the program valid and the divergence shape."""
-    from frontend import Fault
+    from crank_lang.frontend.frontend import Fault
 
     def shape(text):
         with tempfile.TemporaryDirectory(prefix='fuzz-min-') as temp:

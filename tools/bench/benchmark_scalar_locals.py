@@ -10,14 +10,15 @@ import subprocess
 import sys
 import time
 
-import benchmark_programs as programs
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_programs as programs
 
 ROOT = programs.ROOT
 BASELINE = '8dd12936f081912ca57be2afe8955cc5a69cf4d3'
 ARCHIVE = ROOT / 'benchmarks/programs/results/local-2026-12-04.json'
 FROZEN = ROOT / 'outputs/program-benchmarks'
 OUT = ROOT / 'outputs/scalar-locals'
-RUNNER = ROOT / 'benchmark_programs_wasm.mjs'
+RUNNER = ROOT / 'tools/bench/benchmark_programs_wasm.mjs'
 REVISIONS = ('baseline', 'candidate')
 WARMUPS = 3
 
@@ -26,8 +27,8 @@ WARMUPS = 3
 STAGES = """
 import json, sys, time
 from pathlib import Path
-from benchmark_programs import frontend
-from direct_wasm import DirectWasmBackend, build
+from tools.bench.benchmark_programs import frontend
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build
 source, dest = map(Path, sys.argv[1:])
 a = time.perf_counter_ns()
 typed = frontend(source)
@@ -148,7 +149,7 @@ def prepare():
         raise ValueError('dataset changed since baseline')
     files = compile_sources(archive)
     out = {'archive_sha256': sha(ARCHIVE), 'baseline_revision': BASELINE, 'system': system(),
-           'source_sha256': programs.file_hashes([ROOT / p for p in [*files, 'benchmark_scalar_locals.py']]),
+           'source_sha256': programs.file_hashes([ROOT / p for p in [*files, 'tools/bench/benchmark_scalar_locals.py']]),
            'inputs': data, 'modules': {}, 'correctness': {}}
     node = out['system']['tools']['node']
     for name, values in cases.items():

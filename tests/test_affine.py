@@ -2,7 +2,7 @@
 import itertools
 import random
 import unittest
-from affine import Affine, proves
+from crank_lang.semantics.affine import Affine, proves
 
 
 class AffineProofTests(unittest.TestCase):

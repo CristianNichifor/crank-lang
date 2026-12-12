@@ -10,8 +10,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import runtime
-from runtime import Arena, Buffer, Interpreter
+from crank_lang.interpreter import runtime
+from crank_lang.interpreter.runtime import Arena, Buffer, Interpreter
 
 SCHEMA = "uni.profile.alloc"
 VERSION = 1
@@ -147,8 +147,8 @@ def _uninstall():
 
 def profile_interpreter(path, steps=50_000_000, input_reader=None):
     """Run PATH in the interpreter; return (report, program exit value)."""
-    from ir import lower_with_native_evidence
-    from modules import compile_path
+    from crank_lang.ir.ir import lower_with_native_evidence
+    from crank_lang.frontend.modules import compile_path
     _, checker, diagnostics, _ = compile_path(Path(path))
     if diagnostics: raise ValueError(diagnostics[0].render(Path(path).read_text(), str(path)))
     typed, evidence = lower_with_native_evidence(checker)
@@ -163,8 +163,8 @@ def profile_interpreter(path, steps=50_000_000, input_reader=None):
 
 def build_native(path, folder):
     """Build PATH with the allocation hook compiled in; return the program."""
-    import backend
-    from modules import compile_path
+    from crank_lang.backends.c import backend
+    from crank_lang.frontend.modules import compile_path
     _, checker, diagnostics, _ = compile_path(Path(path))
     if diagnostics: raise ValueError(diagnostics[0].render(Path(path).read_text(), str(path)))
     previous, backend.NATIVE_ALLOC_PROFILE = backend.NATIVE_ALLOC_PROFILE, True

@@ -14,21 +14,21 @@ class SessionNativeEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'client.py'
             script.write_text('from pathlib import Path\nroot = Path(__file__).parent\n' + textwrap.dedent(body))
-            result = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'),
+            result = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'),
                                      str(script)], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_one_checked_scan_per_request_without_data_templates(self):
         self.client('''
             from unittest.mock import patch
-            from frontend import native_only_feature_token
-            from emitted_c import CEmissionSession
+            from crank_lang.frontend.frontend import native_only_feature_token
+            from crank_lang.backends.c.emitted_c import CEmissionSession
             path = root / 'main.crk'
             path.write_text('fn identity(comptime T:Type, x:T)->T { return x }\\n'
                             'fn main()->i32 { return identity(i32, 7) }')
             session = CEmissionSession()
-            with patch('incremental_functions.native_only_feature_token', wraps=native_only_feature_token) as raw:
-                with patch('ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
+            with patch('crank_lang.incremental.incremental_functions.native_only_feature_token', wraps=native_only_feature_token) as raw:
+                with patch('crank_lang.ir.ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
                     cold = session.compile(path)
                     warm = session.compile(path)
                     artifact = session.emit(path)
@@ -39,8 +39,8 @@ class SessionNativeEvidenceTests(unittest.TestCase):
             # Generic data retains the conservative raw-source observation,
             # made by the loader during rewriting instead of a second walk.
             path.write_text('type Box(comptime T:Type) { value:T }\\nfn main()->i32 { return 7 }')
-            with patch('incremental_functions.native_only_feature_token', wraps=native_only_feature_token) as raw:
-                with patch('ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
+            with patch('crank_lang.incremental.incremental_functions.native_only_feature_token', wraps=native_only_feature_token) as raw:
+                with patch('crank_lang.ir.ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
                     session.compile(path)
                     raw.assert_not_called()
                     checked.assert_called_once()
@@ -49,10 +49,10 @@ class SessionNativeEvidenceTests(unittest.TestCase):
 
     def test_new_native_evidence_disables_existing_replay_before_lookup(self):
         self.client('''
-            from emitted_c import CEmissionSession
-            from benchmark_semantic_session import compile_fresh_stable, canonical_ir_sha256
-            from backend import CBackend
-            from frontend import Fault, reject_foreign_features
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from tools.bench.benchmark_semantic_session import compile_fresh_stable, canonical_ir_sha256
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.frontend.frontend import Fault, reject_foreign_features
             pure = 'fn main()->i32 { return 7 }\\n'
             additions = (
                 'fn hidden(comptime T:Type,x:T,a:mut NativeAllocator)->T { return x }',
@@ -93,9 +93,9 @@ class SessionNativeEvidenceTests(unittest.TestCase):
         ''')
 
     def test_raw_evidence_requires_a_native_only_spelling(self):
-        from frontend import native_only_feature_token
-        from incremental_functions import _may_have_raw_native_only
-        from modules import ModuleLoader
+        from crank_lang.frontend.frontend import native_only_feature_token
+        from crank_lang.incremental.incremental_functions import _may_have_raw_native_only
+        from crank_lang.frontend.modules import ModuleLoader
         sources = (
             'type Box(comptime T:Type) { value:T }\nfn main()->i32 { return 7 }',
             'fn hidden(comptime T:Type,x:T,a:mut NativeAllocator)->T { return x }\nfn main()->i32 { return 7 }',
@@ -126,7 +126,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
         self.assertIn(False, found)
 
     def test_public_mutable_source_does_not_cache_negative_feature_result(self):
-        from frontend import Parser, native_only_feature_token
+        from crank_lang.frontend.frontend import Parser, native_only_feature_token
         program = Parser('fn main()->i32 { return 7 }').program()
         self.assertIsNone(native_only_feature_token(program))
         nested = Parser('fn nested(x:[]NativeAllocator)->i32 { return 1 }').program()

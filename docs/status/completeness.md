@@ -3,7 +3,7 @@
 Status: decided gate, 2026-12-11, approved by the owner. Checklist statuses
 re-measured 2026-12-12 against `origin/dev` at c5f8b181 (#149); sections 2, 3
 and 5 still describe 6430d82b (#141). This page turns the gap inventory
-([LANGUAGE-GAPS.md](LANGUAGE-GAPS.md)) and the [roadmap](../ROADMAP.md)
+([docs/status/language-gaps.md](language-gaps.md)) and the [roadmap](../../ROADMAP.md)
 phases 2-5 into one checkable list.
 
 **Rule: self-hosting (ROADMAP phase 6) starts only after every item in the
@@ -35,26 +35,26 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F6 | Explicit allocator arguments for every allocating intrinsic; `bounded` profile | MEMORY-DESIGN D3 and D5, phase 2 exit | partial: `bounded` profile and E740 #152; `buffer`, `clone` still implicit |
 | F7 | `IO` and `Stream` read real handles at run time | ROADMAP phase 2 exit; fields are still erased (SPEC.md, "Errors, capabilities, and allocation") | partial: `File` and stdin streams carry real handles #149; `IO` fields still erased |
 | F8 | Distinct types; `core:path` and `DirCap`/`FileCap` with directory listing; `Files` deprecated | Phase 3 file I/O; logic-flaw rows of LANGUAGE-GAPS 3.15 | partial: distinct types #144; `core:path`, `DirCap`, directory listing open; wave 2 W6 |
-| F9 | Capability effects enforced, not only reported | LANGUAGE-GAPS 3.15 (E3) | designed: CAPABILITY-EFFECTS-DESIGN.md |
+| F9 | Capability effects enforced, not only reported | LANGUAGE-GAPS 3.15 (E3) | designed: docs/design/capability-effects-design.md |
 | F10 | `core:fmt` format writer | Every tool prints diagnostics | **met**: `core.format` writer #151 |
-| F11 | Narrow integers (`i8`, `i16`, `u16`); SPEC text for the numeric intrinsics | C layouts; phase 5 entry | partial: intrinsics in `frontend.py` (`INT_BINARY_INTRINSICS`, `INT_UNARY_INTRINSICS`); types designed in NUMERICS-DESIGN.md |
+| F11 | Narrow integers (`i8`, `i16`, `u16`); SPEC text for the numeric intrinsics | C layouts; phase 5 entry | partial: intrinsics in `crank_lang/frontend/frontend.py` (`INT_BINARY_INTRINSICS`, `INT_UNARY_INTRINSICS`); types designed in docs/design/numerics-design.md |
 | F12 | Stack-overflow trap R011, trap source locations, debug line mapping to `.crk` | A compiler written in Crank must be debuggable | partial: the interpreter reports code and location; native and Wasm report neither, and overflow is a raw SIGSEGV; `feat/debug-lines` has line mapping, unmerged; wave 2 W5 |
 | F13 | Test filter, `traps Rxxx` tests, leak-checked test allocator | Library quality before self-host scale | designed: LANGUAGE-GAPS 4.8 (G6); wave 2 W8 |
 | F14 | Phase 4 exit: structured tasks with cancellation run in parallel natively and are defined on Wasm; thread-safe allocator variant | ROADMAP phase 4 | partial: C1, C2 and deadlines in SPEC.md; `--threads` native only |
-| F15 | Phase 5 exit: WASI with files (path_open, preopens) under Wasmtime in CI on both Wasm backends; C records in `extern`; one component world | ROADMAP phase 5 | partial: WASI preview 1 stdio and exit only (`wasi_target.py`) |
+| F15 | Phase 5 exit: WASI with files (path_open, preopens) under Wasmtime in CI on both Wasm backends; C records in `extern`; one component world | ROADMAP phase 5 | partial: WASI preview 1 stdio and exit only (`crank_lang/backends/shared/wasi_target.py`) |
 | F16 | Per-target file variants for `core` modules | A WASI and a native `core:fs` | designed: LANGUAGE-GAPS 4.7 (G7) |
-| F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | partial: the registry is on `dev` (DESIGN-ORDER.md section 3), no test guards it; E102, E105 and E191 are documented nowhere; wave 2 W0 |
+| F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | partial: the registry is on `dev` (docs/design/design-order.md section 3), no test guards it; E102, E105 and E191 are documented nowhere; wave 2 W0 |
 | F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | open; b is `applications/log_summary` |
 | F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: four workloads above 1.25x C |
 | F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | open |
 
 ## 2. Lanes
 
-Four lanes, each working mostly on its own files. `frontend.py` and
+Four lanes, each working mostly on its own files. `crank_lang/frontend/frontend.py` and
 SPEC.md are shared by lanes A to C, so only one lane's frontend PR is in
 review at a time. Showcase tags: **a** to **e**, see section 4.
 
-### Lane A: language core (`frontend.py`, SPEC.md grammar, `tests/reject`)
+### Lane A: language core (`crank_lang/frontend/frontend.py`, SPEC.md grammar, `tests/reject`)
 
 | Step | Work | Depends on | Reuse | Showcases |
 | --- | --- | --- | --- | --- |
@@ -67,7 +67,7 @@ review at a time. Showcase tags: **a** to **e**, see section 4.
 | A7 | Distinct types | none | none | a |
 | A8 | Narrow integers; numerics SPEC text | none | none | |
 
-### Lane B: memory and runtime safety (`backend_cleanup.py`, `ownership.py`, `base/drop.crk`, `resource_profile.py`, `c_runtime.h`)
+### Lane B: memory and runtime safety (`crank_lang/backends/shared/backend_cleanup.py`, `crank_lang/semantics/ownership.py`, `base/drop.crk`, `crank_lang/backends/shared/resource_profile.py`, `runtime/c/c_runtime.h`)
 
 | Step | Work | Depends on | Reuse | Showcases |
 | --- | --- | --- | --- | --- |
@@ -78,7 +78,7 @@ review at a time. Showcase tags: **a** to **e**, see section 4.
 | B5 | Returnable and containable arenas; `Box` | B1, B3 | `feat/slab-niche` (layout evidence) | e |
 | B6 | Thread-safe allocator variant | B3 | none | |
 
-### Lane C: host, standard library, WASI (`core/*.crk`, `os_host.py`, `wasi_target.py`, `wasi_os.py`, `direct_wasm_io.py`, `c_files_runtime.h`)
+### Lane C: host, standard library, WASI (`core/*.crk`, `crank_lang/backends/c/os_host.py`, `crank_lang/backends/shared/wasi_target.py`, `crank_lang/backends/direct_wasm/wasi_os.py`, `crank_lang/backends/direct_wasm/direct_wasm_io.py`, `runtime/c/c_files_runtime.h`)
 
 | Step | Work | Depends on | Reuse | Showcases |
 | --- | --- | --- | --- | --- |
@@ -87,11 +87,11 @@ review at a time. Showcase tags: **a** to **e**, see section 4.
 | C3 | Append, atomic `rename`, `fsync` | C2, A1 | none | e |
 | C4 | WASI `path_open` and preopens mapped to `DirCap`; Direct Wasm float printing under `--wasi`; Wasmtime CI with file fixtures | C2 | `feat/direct-wasi-floats` | d (a on Wasm) |
 | C5 | `core:fmt` | none | `feat/format-f2` | b c |
-| C6 | Enforced capability effects in `function_effects.py` | C2 | none | a d |
+| C6 | Enforced capability effects in `crank_lang/semantics/function_effects.py` | C2 | none | a d |
 | C7 | Clock, random and environment tokens (G9); file variants (G7) | C1 | none | |
 | C8 | C records in `extern`; one component world | A8 | none | |
 
-### Lane D: performance, build and tests (`core/map.crk`, backend performance passes, `native_build.py`, benchmark scripts, `crank test`)
+### Lane D: performance, build and tests (`core/map.crk`, backend performance passes, `crank_lang/backends/c/native_build.py`, benchmark scripts, `crank test`)
 
 | Step | Work | Depends on | Reuse | Showcases |
 | --- | --- | --- | --- | --- |
@@ -118,10 +118,10 @@ in the C, Rust, Go, Zig, Odin and Swift columns is **(general knowledge)**.
 | I/O and filesystem | partial | `core/fs.crk`: whole-file read and write by byte path; no directories, append, seek or rename | libc | `std::fs` | `os`, `io` | `std.fs.Dir` | `core:os` | Foundation |
 | Networking | missing | LANGUAGE-GAPS 4.5 rule 5 | sockets | `std::net` | `net` | `std.net` | `core:net` | Network |
 | FFI and C interop | partial | scalar and `[]u8` imports, `base:c` pointers and callbacks, `.o`/`.a`/bitcode linking; no C records in signatures | native | `extern`, bindgen | cgo | C import | `foreign` | Clang importer |
-| WASI and components | partial | WASI preview 1 stdio and exit (`wasi_target.py`); no files, no Component Model | wasi-libc | WASI targets | `wasip1` | WASI target | WASI target | partial |
-| Packaging and build | partial | `crank.toml` collections (`modules.py`); no lockfile (TOOLING-DESIGN T2-T4) | none | cargo | modules | build.zig | collections | SwiftPM |
+| WASI and components | partial | WASI preview 1 stdio and exit (`crank_lang/backends/shared/wasi_target.py`); no files, no Component Model | wasi-libc | WASI targets | `wasip1` | WASI target | WASI target | partial |
+| Packaging and build | partial | `crank.toml` collections (`crank_lang/frontend/modules.py`); no lockfile (TOOLING-DESIGN T2-T4) | none | cargo | modules | build.zig | collections | SwiftPM |
 | Language server | have | `crank lsp` (#136): diagnostics, hover, rename, completion, formatting | clangd | rust-analyzer | gopls | zls | ols | sourcekit-lsp |
-| Formatter | have | `crank fmt`, `source_formatter.py`, format workflow | clang-format | rustfmt | gofmt | `zig fmt` | odinfmt | swift-format |
+| Formatter | have | `crank fmt`, `crank_lang/tooling/source_formatter.py`, format workflow | clang-format | rustfmt | gofmt | `zig fmt` | odinfmt | swift-format |
 | Test runner | partial | `test` blocks on four backends; no filter, trap tests or leak check | none | `cargo test` | `go test`, fuzzing | `zig test`, leak check | `core:testing` | XCTest |
 | Debugger | partial | emitted C built with `-g`; no mapping to `.crk` lines yet (`feat/debug-lines`); no DWARF from Direct Wasm | gdb | gdb, lldb | delve | lldb | debuggers via PDB/DWARF | lldb |
 | Profiler | have | `crank profile --alloc / --functions / --compiler` | perf | perf | pprof | perf | external | Instruments |
@@ -207,7 +207,7 @@ Other statements about those languages are **(general knowledge)**.
 ### 6.2 Tasks
 
 One branch, worktree and pull request each, into `dev`. Effort is an
-**estimate**. "Frontend" marks tasks that edit `frontend.py`; those are
+**estimate**. "Frontend" marks tasks that edit `crank_lang/frontend/frontend.py`; those are
 reviewed one at a time, in the order listed.
 
 | Task | Content | Exit | Frontend | Effort | Depends on |
@@ -217,7 +217,7 @@ reviewed one at a time, in the order listed.
 | W2 compose errors (T4 and the T6 bridge) | `include`; `try` of `E!U` in a `!T` function with W311 | same-type `try` count unchanged; failure path adds one add | yes | M | W1 |
 | W3 `Option(T)` | `core:option`; arms may omit type arguments when the scrutinee type is known; `map.find` for copyable values; `map.set` drops the old owning value | word-count and group-by counts do not rise | yes | M | none |
 | W4 named-field variants (G3) | declaration, construction, destructuring in arms; E752-E754 | layout JSON identical to the single-record form | yes | M | none |
-| W5 traps | debug builds print code and `.crk` line on native and Wasm; R011 on four backends; interpreter depth limit raised to agree with the compiled backends; redo `feat/debug-lines` (conflicts in `backend.py`) | every `tests/trap` fixture reports the same code on four backends; release builds unchanged in size and count | no | M | none |
+| W5 traps | debug builds print code and `.crk` line on native and Wasm; R011 on four backends; interpreter depth limit raised to agree with the compiled backends; redo `feat/debug-lines` (conflicts in `crank_lang/backends/c/backend.py`) | every `tests/trap` fixture reports the same code on four backends; release builds unchanged in size and count | no | M | none |
 | W6 paths and directories | `core:path`, `DirCap`, `FileCap`, `entries`, `open_read` beneath a directory; an unclosed `File` is an error | escape attempts (`..`, absolute, symlink, NUL) fail on every backend with file support | small: let `MustConsume` accept host tokens (E334 today) | L, two PRs | none |
 | W7 typed library | `fs.Error`, `io.Error`; new `core:parse` for integers and bool | program output byte-identical | no | M | W2, W6 |
 | W8 test runner | `--filter`; `test "x" traps R004` | a `traps R004` test passes on four backends | yes | S | W5 |
@@ -250,4 +250,4 @@ errors can be bound or bridged would break every `!T` caller with E311.
 
 - slice.chunks (`views.chunks(values, size)` in `core/views.crk`): read-only pieces of a slice, last one shorter, size 0 traps R010; on four backends; native +3.8% instructions against an index loop, Direct Wasm +2.5%, Clang Wasm -10%. Branch feat/slice-chunks.
 - Leak check (F13, D5): `crank test` fails a test that ends with more live allocations than it began with, on four backends (SPEC.md "Tests"); done in `feat/test-leaks`.
-- D4 compiler-throughput gate (`feat/compiler-throughput-gate`): `bench_changed.py --suites compiler-throughput` counts executed instructions of the Python compiler per source line for `check`, C emission and Direct Wasm emission, base against candidate; 2% limit, a rise is accepted by a line in `benchmarks/compiler-throughput/accepted.txt`; job `compiler throughput` (docs/CI.md).
+- D4 compiler-throughput gate (`feat/compiler-throughput-gate`): `tools/bench/bench_changed.py --suites compiler-throughput` counts executed instructions of the Python compiler per source line for `check`, C emission and Direct Wasm emission, base against candidate; 2% limit, a rise is accepted by a line in `benchmarks/compiler-throughput/accepted.txt`; job `compiler throughput` (docs/guides/ci.md).

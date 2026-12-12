@@ -1,7 +1,7 @@
 # Owned packet report
 
-[The program](../examples/owned-packet-report.crk) reads a binary capture to EOF
-and accepts the same wire format as [packet-report](../benchmarks/programs/packets/README.md).
+[The program](../../examples/owned-packet-report.crk) reads a binary capture to EOF
+and accepts the same wire format as [packet-report](../../benchmarks/programs/packets/README.md).
 A capture contains consecutive frames with no file header, padding or terminator.
 
 | Frame field | Width | Encoding |
@@ -45,7 +45,7 @@ For direct Wasm, build and run the same input:
 
 ```sh
 ./crank build examples/owned-packet-report.crk --target wasm --wasm-backend direct -o outputs/owned-packets
-node wasm-call.mjs outputs/owned-packets < /tmp/owned-packets.bin
+node runtime/js/wasm-call.mjs outputs/owned-packets < /tmp/owned-packets.bin
 ```
 
 ## Failure behavior

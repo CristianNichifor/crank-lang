@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from resource_profile import memory_limit_pages, parse_memory_limit, resolve_wasm_memory_pages, static_pages
+from crank_lang.backends.shared.resource_profile import memory_limit_pages, parse_memory_limit, resolve_wasm_memory_pages, static_pages
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"

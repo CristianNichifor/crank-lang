@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from check_wasi import STDIN, wasi_command  # noqa: E402
-from wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
+from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
 
 
 def build(source, out, *extra):

@@ -14,19 +14,19 @@ that do not depend on the machine, and reports wall time only as a direction.
 
 | Number | Produced by | Why it is stable |
 | --- | --- | --- |
-| Executed Wasm instructions and weighted cost | `bench_changed.py` (`benchmark changes` workflow), `wasm_instruction_profile.py` | Counted by instrumenting the module; the same module and input give the same count on any machine. |
+| Executed Wasm instructions and weighted cost | `tools/bench/bench_changed.py` (`benchmark changes` workflow), `tools/profiling/wasm_instruction_profile.py` | Counted by instrumenting the module; the same module and input give the same count on any machine. |
 | Native executed instructions (`Ir`) | `scripts/bench_cachegrind.py` (`benchmark cachegrind` workflow) | Valgrind executes the binary on a synthetic CPU and counts every instruction. |
 | Simulated D1 and LL cache misses | same | Cachegrind simulates a fixed cache (`--I1=32768,8,64 --D1=32768,8,64 --LL=8388608,16,64`), not the host's, so the result follows the program, not the runner. |
 | Simulated branch mispredicts | same | A fixed simple predictor model (`--branch-sim=yes`). |
 | Per-function totals | `cg_annotate` and `cg_annotate --diff` files in the artifact | Derived from the same counts. |
-| Artifact bytes and hashes | `bench_changed.py`, `benchmark_programs.py` | Pure functions of the compiler and source. |
+| Artifact bytes and hashes | `tools/bench/bench_changed.py`, `tools/bench/benchmark_programs.py` | Pure functions of the compiler and source. |
 
 These are model numbers. Fewer instructions and misses usually mean faster
 code, but the simulated cache and predictor are not the real ones, and
 Valgrind does not model out-of-order execution, SIMD width or memory
 latency. A change that moves work rather than removing it (division into
 multiplies, a table lookup into branches) needs the real machine to judge.
-`bench_changed.py` already weighs slow Wasm instructions for that reason
+`tools/bench/bench_changed.py` already weighs slow Wasm instructions for that reason
 (see its `--help`).
 
 The binaries are built by the same toolchain (clang 22 from
@@ -39,7 +39,7 @@ numbers within one run, not across runs on different images.
 | Number | Produced by | Why it is noisy |
 | --- | --- | --- |
 | Paired native timings | `bench_cachegrind.py timing` | Shared VM: other tenants, frequency scaling, turbo, migrations. |
-| Paired Wasm and compiler timings | `bench_changed.py --samples N` | same |
+| Paired Wasm and compiler timings | `tools/bench/bench_changed.py --samples N` | same |
 | Competitor wall times | `benchmark competitors` workflow | same, plus different language runtimes |
 
 `bench_cachegrind.py timing` alternates base and candidate binaries in ABBA

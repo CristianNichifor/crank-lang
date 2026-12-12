@@ -3,8 +3,8 @@ import random
 import unittest
 from array import array
 
-import compiler_data
-from compiler_data import (BitSet, HashIndex, IndexVec, Interner, NO_ID, NodeId, SymbolId,
+from crank_lang.frontend import compiler_data
+from crank_lang.frontend.compiler_data import (BitSet, HashIndex, IndexVec, Interner, NO_ID, NodeId, SymbolId,
                            U32Map, hash_bytes, hash_u32)
 
 

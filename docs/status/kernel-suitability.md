@@ -19,7 +19,7 @@ How to read the evidence:
   `docs/concurrency-design`, `docs/cleanup-design`,
   `docs/typed-errors-design`, `docs/generics-design`, `docs/tooling-design`,
   `docs/language-gaps`). `docs/numerics-design` was not on origin when this
-  was written, so numerics is cited only through LANGUAGE-GAPS.md.
+  was written, so numerics is cited only through docs/status/language-gaps.md.
 - Severity is for the stated first target (section 4): **blocker** = no
   kernel driver can be written without it; **major** = a driver can be
   written but would not be accepted or would not scale past a demo;
@@ -45,14 +45,14 @@ Close:
    with no shim (section 3.11).
 2. **Allocation is already explicit and fallible.** Allocators are explicit
    arguments, there is no implicit allocator context, and allocation
-   failure "never traps and never aborts" (MEMORY-DESIGN.md:19, :22). That
+   failure "never traps and never aborts" (docs/design/memory-design.md:19, :22). That
    is the rule Linus Torvalds asked of Rust in 2021 (section 3.2).
 3. **One failure rule.** Every fallible operation is `try` at the line where
-   it can fail (MEMORY-DESIGN.md:22). The kernel's convention is the same
+   it can fail (docs/design/memory-design.md:22). The kernel's convention is the same
    shape: check every return, unwind with `goto` to one exit
    (https://docs.kernel.org/process/coding-style.html, fetched).
 4. **No type-based aliasing, no undefined values, defined overflow**
-   (UNSAFE-MODEL-DESIGN.md:25, :28; SPEC.md:409). The kernel builds with
+   (docs/design/unsafe-model-design.md:25, :28; SPEC.md:409). The kernel builds with
    `-fno-strict-aliasing` and `-fno-strict-overflow` for the same reason
    (https://lwn.net/Articles/979747/, fetched, for the second flag;
    https://lwn.net/Articles/985721/, fetched, names both in
@@ -60,16 +60,16 @@ Close:
 
 Far:
 
-1. **A trap aborts the program** (SPEC.md:117, :403; LANGUAGE-GAPS.md:307).
+1. **A trap aborts the program** (SPEC.md:117, :403; docs/status/language-gaps.md:307).
    A kernel cannot abort. Crank traps on overflow, bounds, division by
    zero and invalid casts (SPEC.md:409, :209, :569, :573).
 2. **There is no native freestanding target.** The freestanding profile is
-   Wasm only; native rejects it (docs/FREESTANDING.md:9-11). The native
+   Wasm only; native rejects it (docs/reference/freestanding.md:9-11). The native
    runtime includes `stdio.h`, `stdlib.h`, `string.h`, `math.h` and calls
-   `malloc` (c_runtime.h:59-62, :158, :171).
+   `malloc` (runtime/c/c_runtime.h:59-62, :158, :171).
 3. **No shared-memory concurrency exists at all**: no atomics, no threads
-   (LANGUAGE-GAPS.md:155), and the design in flight is structured tasks
-   with atomics a stated non-goal (UNSAFE-MODEL-DESIGN.md:56-57). A kernel
+   (docs/status/language-gaps.md:155), and the design in flight is structured tasks
+   with atomics a stated non-goal (docs/design/unsafe-model-design.md:56-57). A kernel
    is interrupt handlers, per-CPU data, spinlocks and RCU.
 
 Blockers, in dependency order: native freestanding build (3.1), no-trap
@@ -121,17 +121,17 @@ decision.
 ### 3.1 Freestanding, no-runtime builds and no hidden allocation
 
 - **Today.** `--profile freestanding` is Wasm only; "Native and combined
-  targets reject the freestanding profile" (docs/FREESTANDING.md:9-11).
-  Native builds find `clang` on the path (backend.py:1612, :1700), compile
-  with `-std=c11` (backend.py:1740), and the runtime header includes libc
-  and calls `malloc` (c_runtime.h:59-62, :158, :171; c_arena_runtime.h:53).
+  targets reject the freestanding profile" (docs/reference/freestanding.md:9-11).
+  Native builds find `clang` on the path (crank_lang/backends/c/backend.py:1612, :1700), compile
+  with `-std=c11` (crank_lang/backends/c/backend.py:1740), and the runtime header includes libc
+  and calls `malloc` (runtime/c/c_runtime.h:59-62, :158, :171; runtime/c/c_arena_runtime.h:53).
   `buffer`, `buffer_fill`, `buffer_reserve` and `clone` allocate from an
   implicit process-lifetime allocator (SPEC.md:520-522).
 - **In flight.** `base:` is the freestanding runtime with no OS
-  (MEMORY-DESIGN.md:17); the system heap moves to `core:mem`
-  (MEMORY-DESIGN.md:18); allocators become explicit arguments
-  (MEMORY-DESIGN.md:19, :183-198). The Wasm freestanding check is by
-  artifact: zero imports, no `memory.grow` (docs/FREESTANDING.md).
+  (docs/design/memory-design.md:17); the system heap moves to `core:mem`
+  (docs/design/memory-design.md:18); allocators become explicit arguments
+  (docs/design/memory-design.md:19, :183-198). The Wasm freestanding check is by
+  artifact: zero imports, no `memory.grow` (docs/reference/freestanding.md).
 - **Gap.** No native freestanding target; no artifact check for native;
   the implicit allocator still exists until MEMORY-DESIGN D3 lands.
 - **Severity.** Blocker.
@@ -146,10 +146,10 @@ decision.
 ### 3.2 Fallible allocation with a GFP-like context
 
 - **Today.** Allocation failure is an ordinary error in fixed regions
-  (docs/FREESTANDING.md, "Allocation exhaustion is an ordinary error").
+  (docs/reference/freestanding.md, "Allocation exhaustion is an ordinary error").
 - **In flight.** `allocator: mut Allocator` as the first value parameter,
-  authority cannot be copied, returned or stored (MEMORY-DESIGN.md:190-198);
-  every allocation is `try` (MEMORY-DESIGN.md:22).
+  authority cannot be copied, returned or stored (docs/design/memory-design.md:190-198);
+  every allocation is `try` (docs/design/memory-design.md:22).
 - **Gap.** One `Allocator` authority has no notion of "may sleep". R2 needs
   the context to be part of the call, and R11 needs the compiler to refuse a
   sleeping allocation under a spinlock.
@@ -162,7 +162,7 @@ decision.
   `mut Allocator` is expected. Because the sleeping authority borrows the
   task token, it cannot be used while that token is lent to a spinlock
   guard; the existing lend rule rejects it (E172,
-  CONCURRENCY-DESIGN.md:236). Lowering: the provider passes `GFP_KERNEL` or
+  docs/design/concurrency-design.md:236). Lowering: the provider passes `GFP_KERNEL` or
   `GFP_ATOMIC`/`GFP_NOWAIT` as a constant; the token is zero-sized and
   erased. R5 is met by construction: `buffer(T, count)` computes the size
   with overflow as an error (SPEC.md:165).
@@ -175,12 +175,12 @@ decision.
   `wrapping_add` and `wrapping_mul` on `u64` do not (SPEC.md:122-124). Some
   checks are already proven away and emitted without a check
   (SPEC.md:436-487). The native trap is `__builtin_trap()`
-  (c_runtime.h:99-102).
+  (runtime/c/c_runtime.h:99-102).
 - **In flight.** Traps stay aborts; a freestanding build may name one
-  `trap_handler` called before the abort (LANGUAGE-GAPS.md:307-321).
+  `trap_handler` called before the abort (docs/status/language-gaps.md:307-321).
   Numerics is to add saturating and overflow-reporting forms
-  (LANGUAGE-GAPS.md:144-146). Cleanup keeps "traps bypass all cleanup"
-  because running `Drop` on a trap would need unwinding (CLEANUP-DESIGN.md:348-352).
+  (docs/status/language-gaps.md:144-146). Cleanup keeps "traps bypass all cleanup"
+  because running `Drop` on a trap would need unwinding (docs/design/cleanup-design.md:348-352).
 - **Gap.** R4. An abort in a driver is `BUG()`: with a lock held and
   cleanup skipped it takes the machine down. A handler called "before the
   abort" does not change that.
@@ -208,7 +208,7 @@ decision.
   requires that they exist for every integer width.
 
   What remains after E720: stack overflow (3.8), and checks enabled by
-  `--check-unsafe` (UNSAFE-MODEL-DESIGN.md:32). Those call the one
+  `--check-unsafe` (docs/design/unsafe-model-design.md:32). Those call the one
   `trap_handler`, which in the kernel binding is `BUG()`. Rust for Linux
   keeps panics for overflow and bounds (**unverified**); a no-trap profile
   would be stricter than Rust here, which is the property R3 and R4 ask
@@ -219,10 +219,10 @@ decision.
 - **Today.** Safe Crank has no undefined behaviour by rule: checked
   arithmetic, bounds, ownership (SPEC.md:132, :409). Emitted C is compiled
   with `-std=c11` and no `-fwrapv` or `-fno-strict-aliasing`
-  (backend.py:1740).
+  (crank_lang/backends/c/backend.py:1740).
 - **In flight.** U5: no type-based aliasing, memory is untyped bytes. U8:
   no undefined value. A violated unsafe precondition "is a trap where it is
-  checked and undefined where it is not" (UNSAFE-MODEL-DESIGN.md:25, :28,
+  checked and undefined where it is not" (docs/design/unsafe-model-design.md:25, :28,
   :50-52).
 - **Gap.** (a) The emitted C must stay defined under the kernel's flags
   *and* under plain C11, with both GCC and Clang; today only Clang is
@@ -241,12 +241,12 @@ decision.
 
 ### 3.5 The kernel memory model against C11 atomics
 
-- **Today.** Nothing: no atomics, no threads (LANGUAGE-GAPS.md:147, :155).
+- **Today.** Nothing: no atomics, no threads (docs/status/language-gaps.md:147, :155).
 - **In flight.** Data races are "rejected at compile time by the existing
   ownership rules plus one new argument classification"
-  (CONCURRENCY-DESIGN.md:53-54). Atomics are a non-goal of the unsafe model
-  and deferred by concurrency (UNSAFE-MODEL-DESIGN.md:56-57). Volatile "is
-  not atomic and gives no cross-task ordering" (UNSAFE-MODEL-DESIGN.md:427).
+  (docs/design/concurrency-design.md:53-54). Atomics are a non-goal of the unsafe model
+  and deferred by concurrency (docs/design/unsafe-model-design.md:56-57). Volatile "is
+  not atomic and gives no cross-task ordering" (docs/design/unsafe-model-design.md:427).
 - **Gap.** R8-R10, R12. The kernel defines its own model (LKMM,
   https://docs.kernel.org/dev-tools/lkmm/index.html, fetched: the documents
   under `tools/memory-model/`). Its primitives are macros with
@@ -266,7 +266,7 @@ decision.
      and KCSAN, lockdep and sparse see ordinary kernel code.
   2. **Safe Crank has no plain racy access.** R9 allows plain accesses only
      where nothing concurrent exists; Crank's exclusivity rule
-     (UNSAFE-MODEL-DESIGN.md:26) is that property, checked. Shared mutable
+     (docs/design/unsafe-model-design.md:26) is that property, checked. Shared mutable
      state is reachable only through a lock guard, an RCU read guard, an
      atomic cell or a per-CPU guard. The compiler must not introduce a
      second read of a value obtained from a marked access; today's rule
@@ -284,9 +284,9 @@ decision.
   marker (SPEC.md:517), contexts pass a hidden pointer (SPEC.md:514).
 - **In flight.** A task receives every capability "through its parameter
   list. Nothing is inherited, ambient or thread-local"
-  (CONCURRENCY-DESIGN.md:48-49). A `mut` argument lent to a task locks its
-  root (CONCURRENCY-DESIGN.md:236). Capability values are move-only and
-  cannot be stored in buffers (UNSAFE-MODEL-DESIGN.md:413-415).
+  (docs/design/concurrency-design.md:48-49). A `mut` argument lent to a task locks its
+  root (docs/design/concurrency-design.md:236). Capability values are move-only and
+  cannot be stored in buffers (docs/design/unsafe-model-design.md:413-415).
 - **Gap.** R11-R13: nothing tracks "may sleep here". Rust for Linux checks
   this at run time and with an external lint (**unverified**).
 - **Severity.** Major for the first driver, blocker for acceptance as
@@ -328,10 +328,10 @@ decision.
 
 - **Today.** None. Exports are scalar-only with one convention
   (SPEC.md:591-594).
-- **In flight.** Inline assembly is a non-goal (UNSAFE-MODEL-DESIGN.md:56).
+- **In flight.** Inline assembly is a non-goal (docs/design/unsafe-model-design.md:56).
   `extern "C" fn` with a body gives the C calling convention; `CFn` is a
-  separate type (GENERICS-DESIGN.md:308-313). Conditional compilation is by
-  file variant (LANGUAGE-GAPS.md:334-339).
+  separate type (docs/design/generics-design.md:308-313). Conditional compilation is by
+  file variant (docs/status/language-gaps.md:334-339).
 - **Gap.** A driver needs: C-convention callbacks (covered), a named
   section and exported symbols for `module_init`, `MODULE_LICENSE` and
   friends, and Kconfig-conditional code (R21). Core and arch code needs
@@ -368,8 +368,8 @@ decision.
   (SPEC.md:83-84). Direct Wasm frames are statically sized
   (SPEC.md:695-697). Native keeps the stack protector on (ROADMAP.md:33).
 - **In flight.** Stack overflow becomes a defined trap R011 with
-  `--stack-limit` (LANGUAGE-GAPS.md:313-318). "No total-memory or maximum
-  stack bound is inferred" (docs/FREESTANDING.md).
+  `--stack-limit` (docs/status/language-gaps.md:313-318). "No total-memory or maximum
+  stack bound is inferred" (docs/reference/freestanding.md).
 - **Gap.** R7: 16 KiB, no guard page guarantee on every architecture
   (**unverified**), and a trap is not acceptable (3.3). A run-time limit
   is the wrong tool; the kernel needs a bound known at build time.
@@ -391,12 +391,12 @@ decision.
 ### 3.9 Intrusive lists and pinned data
 
 - **Today.** Owners move freely; views cannot be stored in records
-  (LANGUAGE-GAPS.md:68). No address-of for locals
-  (UNSAFE-MODEL-DESIGN.md:23).
+  (docs/status/language-gaps.md:68). No address-of for locals
+  (docs/design/unsafe-model-design.md:23).
 - **In flight.** `Ptr(T)`/`MutPtr(T)` own nothing and have no origin
-  (UNSAFE-MODEL-DESIGN.md:22). Arenas cannot be returned or contained
-  (LANGUAGE-GAPS.md:95). `MustConsume` types reject implicit drop
-  (CLEANUP-DESIGN.md:25).
+  (docs/design/unsafe-model-design.md:22). Arenas cannot be returned or contained
+  (docs/status/language-gaps.md:95). `MustConsume` types reject implicit drop
+  (docs/design/cleanup-design.md:25).
 - **Gap.** `list_head`, wait queues, timers, work items and locks are
   embedded in a structure and hold its address. Moving the structure
   corrupts them. Rust needed `Pin` and an in-place initialisation library
@@ -425,8 +425,8 @@ decision.
   pointers (SPEC.md:562); `usize` is 64 bits (SPEC.md:599).
 - **In flight.** `extern "C" type` with declaration-order fields and
   `_Static_assert` on size, alignment and every offset
-  (INTEROP-DESIGN.md:110-118). "Unions and bitfields stay excluded" (D5-3,
-  INTEROP-DESIGN.md:118, :646).
+  (docs/design/interop-design.md:110-118). "Unions and bitfields stay excluded" (D5-3,
+  docs/design/interop-design.md:118, :646).
 - **Gap.** R16: kernel structure layout depends on configuration, compiler
   and options such as structure randomisation (R22 names the randstruct
   seed). Crank cannot own those layouts, and unions and bitfields are
@@ -448,7 +448,7 @@ decision.
   - Packed and aligned attributes need no Crank syntax for imported types.
     For Crank-defined wire formats, `packed` and `align(n)` on
     `extern "C" type` remain to be designed in interop (minor).
-  - 32-bit targets stay out of scope (LANGUAGE-GAPS.md:332-333); this
+  - 32-bit targets stay out of scope (docs/status/language-gaps.md:332-333); this
     excludes arm (ARMv7) from R15. Owner question Q6.
 
 ### 3.11 Bindings with C headers and macros at scale
@@ -458,8 +458,8 @@ decision.
 - **In flight.** `crank bindgen` runs Clang's AST dump "offline and by
   hand, never during a build", commits the output, and skips "variadic,
   union, bitfield, `long double`, function-like macro, inline function"
-  (INTEROP-DESIGN.md:256-269). Cross-language inlining needs pinned LLVM
-  bitcode (INTEROP-DESIGN.md:279-300).
+  (docs/design/interop-design.md:256-269). Cross-language inlining needs pinned LLVM
+  bitcode (docs/design/interop-design.md:279-300).
 - **Gap.** The kernel API is largely macros and static inline functions,
   and it changes every release (R16). Committed offline bindings go stale
   per configuration. Rust regenerates with bindgen and libclang on every
@@ -484,10 +484,10 @@ decision.
     underlying functions; this is the same wrapper work R18 requires.
   - Review rule from R19 adopted as is: every `unsafe` block in
     `vendor:linux` carries a justification comment, checked by the
-    formatter or a lint (TOOLING-DESIGN.md:30).
+    formatter or a lint (docs/design/tooling-design.md:30).
   - R20 adopted: wrapper names are the C names without the repeated
     prefix, qualified by module: `spin.lock`, `kmem.alloc`.
-  - `vendor:` content pinning (INTEROP-DESIGN.md:419-470) cannot pin the
+  - `vendor:` content pinning (docs/design/interop-design.md:419-470) cannot pin the
     kernel headers of whatever tree the module is built against. For the
     kernel target the pin is on the wrapper sources only, and the header
     check is the build itself.
@@ -495,18 +495,18 @@ decision.
 ### 3.12 Kbuild, GCC and Clang, reproducible builds
 
 - **Today.** The compiler is Python and drives `clang` itself
-  (backend.py:1612, :1740). `-g` is always on and no prefix map is passed
-  (TOOLING-DESIGN.md:265).
+  (crank_lang/backends/c/backend.py:1612, :1740). `-g` is always on and no prefix map is passed
+  (docs/design/tooling-design.md:265).
 - **In flight.** Deterministic emitted C is to be measured; binaries are
   "expected to fail today across checkout paths"
-  (TOOLING-DESIGN.md:263-265). `crank build --reproduce-check`
-  (TOOLING-DESIGN.md:270-272). Every build is offline
-  (TOOLING-DESIGN.md:26).
+  (docs/design/tooling-design.md:263-265). `crank build --reproduce-check`
+  (docs/design/tooling-design.md:270-272). Every build is offline
+  (docs/design/tooling-design.md:26).
 - **Gap.** Kbuild must drive the C compiler with its own flags, not Crank.
   GCC is "the usual compiler" (R14) and the only one for architectures
   outside the Clang list in R15. Crank's emitted C has never been compiled
   with GCC, and the runtime header uses Clang-only attributes for Wasm
-  imports (c_runtime.h:38-42, in the Wasm branch).
+  imports (runtime/c/c_runtime.h:38-42, in the Wasm branch).
 - **Is GCC needed?** Yes. Not for a demo on x86-64 or arm64, where
   `LLVM=1` works, but for acceptance: distributions build with GCC and R15
   lists architectures Clang does not cover. It is also the cheapest
@@ -531,13 +531,13 @@ decision.
 ### 3.13 Code size and compile time at Linux scale
 
 - **Today.** A build takes about 0.6 s, mostly in clang (ROADMAP.md:25).
-  One C file is emitted per program (backend.py:1740 compiles a single
+  One C file is emitted per program (crank_lang/backends/c/backend.py:1740 compiles a single
   `cfile`). Generics always specialise, with budgets of 256
-  (GENERICS-DESIGN.md:260-267).
+  (docs/design/generics-design.md:260-267).
 - **In flight.** Instance names become content hashes
-  (GENERICS-DESIGN.md:297-300); `--generic-report` gives bytes per instance
-  (GENERICS-DESIGN.md:279-284); merging identical bodies on native is left
-  to the toolchain (GENERICS-DESIGN.md:289).
+  (docs/design/generics-design.md:297-300); `--generic-report` gives bytes per instance
+  (docs/design/generics-design.md:279-284); merging identical bodies on native is left
+  to the toolchain (docs/design/generics-design.md:289).
 - **Gap.** A kernel is tens of thousands of translation units built in
   parallel and incrementally (**estimate**, not measured). Whole-program
   emission into one C file does not scale to that, and there is no
@@ -572,11 +572,11 @@ decision.
 - **Today.** `!T` carries a UTF-8 string error (SPEC.md:504).
 - **In flight.** Error enums are a `u32` code, 0 is success, "variants are
   numbered from 1 in declaration order"; `E!T` is `{ code, value }` and
-  returns in two registers on native (TYPED-ERRORS-DESIGN.md:226-239).
+  returns in two registers on native (docs/design/typed-errors-design.md:226-239).
   "Errors still do not cross the C boundary" (E317,
-  TYPED-ERRORS-DESIGN.md:263-264). Wrappers convert status codes by hand
-  (INTEROP-DESIGN.md:210-222). A host table generates one enum from errno
-  (TYPED-ERRORS-DESIGN.md:265-267).
+  docs/design/typed-errors-design.md:263-264). Wrappers convert status codes by hand
+  (docs/design/interop-design.md:210-222). A host table generates one enum from errno
+  (docs/design/typed-errors-design.md:265-267).
 - **Gap.** R24: every kernel entry point returns a negative errno or an
   error encoded in a pointer. Converting through a lookup at each boundary
   costs instructions on the failure path and, worse, invites a mapping
@@ -604,7 +604,7 @@ decision.
   `unsafe`, safe `read_uN`/`write_uN` with exactly one access of that
   width, bounds checked at compile time for constant offsets (E373),
   writes need `mut` so register write races are excluded; `E372` until a
-  native freestanding target exists (UNSAFE-MODEL-DESIGN.md:393-433).
+  native freestanding target exists (docs/design/unsafe-model-design.md:393-433).
 - **Gap.** (a) In Linux, device memory is reached through `ioremap` and
   accessor functions that vary by architecture, not through a volatile
   dereference (**unverified** in detail). (b) A non-constant offset is a
@@ -623,16 +623,16 @@ decision.
     `try dma.map(device, mut buffer, direction) -> dma.Mapping` lends the
     buffer to the mapping, so CPU access while mapped is the existing lend
     error; `dma.unmap` consumes the mapping (`MustConsume`,
-    CLEANUP-DESIGN.md:25). This is a property C cannot check and Rust
+    docs/design/cleanup-design.md:25). This is a property C cannot check and Rust
     expresses the same way (**unverified**).
 
 ### 3.17 Toolchain stability and versioning
 
 - **Today.** No numbered release; snapshots by commit; C ABI, artifacts and
-  layouts explicitly unstable (docs/VERSIONING.md).
+  layouts explicitly unstable (docs/guides/versioning.md).
 - **In flight.** No edition marker before 1.0; the manifest names the
-  language version at 1.0 (LANGUAGE-GAPS.md:375-377). Diagnostic registry
-  with a test (LANGUAGE-GAPS.md:368-369).
+  language version at 1.0 (docs/status/language-gaps.md:375-377). Diagnostic registry
+  with a test (docs/status/language-gaps.md:368-369).
 - **Gap.** R14, R25. Maintainers need: a minimum compiler version that
   distributions ship, a promise that a newer compiler builds older kernel
   sources (LTS kernels live for years), and no dependence on unstable
@@ -641,10 +641,10 @@ decision.
 - **Decision.**
   - Nothing a kernel target uses may be experimental: the kernel profile
     accepts only language features marked stable in the conformance index
-    (LANGUAGE-GAPS.md:372-374). There is no feature-flag escape for kernel
+    (docs/status/language-gaps.md:372-374). There is no feature-flag escape for kernel
     code; that is the lesson of R25.
   - Emitted C for a given source and compiler version is byte-identical
-    (TOOLING-DESIGN.md:265) and may be shipped. A kernel tree could then
+    (docs/design/tooling-design.md:265) and may be shipped. A kernel tree could then
     build a Crank driver with only a C compiler, which removes the
     toolchain question for consumers. Whether maintainers accept shipped
     generated C is a process question (Q3).
@@ -698,7 +698,7 @@ decision.
 
 ## 5. Proposed diagnostics (E720-E739)
 
-LANGUAGE-GAPS.md:533-534 takes E700-E719; this document takes E720-E739.
+docs/status/language-gaps.md:533-534 takes E700-E719; this document takes E720-E739.
 The registry is not edited here.
 
 | Code | Rule |
@@ -723,7 +723,7 @@ error on the context token (3.6).
 Each phase has exits that a command can check. None changes hosted
 programs: every exit includes "the count gate shows no change for the
 existing benchmark programs", checked with
-`python3 bench_changed.py --base origin/dev --candidate HEAD`.
+`python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD`.
 
 | Phase | Scope | Needs | Measurable exit |
 | --- | --- | --- | --- |

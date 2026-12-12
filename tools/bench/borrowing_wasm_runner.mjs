@@ -1,6 +1,6 @@
 // Every warmup and call is checked. Verification never consults a clock.
 import {readFileSync} from 'node:fs';
-import {instantiate} from './wasm-runtime.mjs';
+import {instantiate} from '../../runtime/js/wasm-runtime.mjs';
 const [filename,symbol,roundsText,warmupsText,callsText,timedText,expectedText] = process.argv.slice(2);
 const rounds=BigInt(roundsText), warmups=Number(warmupsText), calls=Number(callsText);
 const timed=timedText==='1', expected=BigInt(expectedText);

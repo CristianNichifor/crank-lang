@@ -15,7 +15,7 @@ MASK = (1 << 64) - 1
 
 
 def _load_tables():
-    path = Path(__file__).resolve().parent / "tools" / "gen_pow5_tables.py"
+    path = Path(__file__).resolve().parents[2] / "tools" / "gen_pow5_tables.py"
     spec = importlib.util.spec_from_file_location("gen_pow5_tables", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

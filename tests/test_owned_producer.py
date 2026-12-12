@@ -5,10 +5,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frontend import Fault
-from incremental_functions import _Transaction
-from ir import lower
-from semantic_dependencies import _RecordingLoader, capture_manifest
+from crank_lang.frontend.frontend import Fault
+from crank_lang.incremental.incremental_functions import _Transaction
+from crank_lang.ir.ir import lower
+from crank_lang.incremental.semantic_dependencies import _RecordingLoader, capture_manifest
 
 
 class OwnedProducerTests(unittest.TestCase):
@@ -93,7 +93,7 @@ class OwnedProducerTests(unittest.TestCase):
     def test_capture_manifest_keeps_the_cloned_lowering_path(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_source(directory, "fn main()->i32 { return 1 }")
-            with patch("semantic_dependencies._lower_owned_fresh",
+            with patch("crank_lang.incremental.semantic_dependencies._lower_owned_fresh",
                        side_effect=AssertionError("owned path used")):
                 manifest = capture_manifest(path)
             self.assertEqual(manifest.entry_path, str(path.absolute()))

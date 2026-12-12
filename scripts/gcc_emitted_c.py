@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile the emitted C of example and benchmark programs with GCC.
 
-Kernel phase K0 audit (docs/KERNEL-SUITABILITY.md): builds each program with
+Kernel phase K0 audit (docs/status/kernel-suitability.md): builds each program with
 `crank build --target native`, keeps its module.c, compiles that file with GCC
 at -O2 and -O3 under -std=c11 -Wall -Wextra and the kernel flags, runs the GCC
 binaries and compares stdout and exit status with the Clang-built program.

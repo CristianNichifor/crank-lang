@@ -5,7 +5,7 @@ Base: `origin/dev` at 0ed0b9b ("feat(traits): add generic impls, defaults and
 supertraits (#86)"). Branch `docs/parity-audit`.
 
 This is a feature-by-feature table. It complements
-[LANGUAGE-GAPS.md](LANGUAGE-GAPS.md) (branch `docs/language-gaps`), which is
+[docs/status/language-gaps.md](language-gaps.md) (branch `docs/language-gaps`), which is
 the inventory by area with decided rules for gaps no design covers; this
 document does not repeat those rules, it points at them as `GAPS 4.n`.
 
@@ -24,7 +24,7 @@ document does not repeat those rules, it points at them as `GAPS 4.n`.
   for this audit.
 - **Competitor columns**: from the languages' reference documentation as
   known to the author (C17/C23, Rust 1.8x stable, Go 1.2x, Zig 0.13/0.14).
-  **Not re-fetched for this audit.** LANGUAGE-GAPS.md section 5 lists the URLs
+  **Not re-fetched for this audit.** docs/status/language-gaps.md section 5 lists the URLs
   that were fetched on 2026-12-10; any competitor statement used to make a
   decision must be checked there first.
 - **Effort** is an **estimate**, not a measurement, in worker-days for one
@@ -83,14 +83,14 @@ These come from the owner and are not reopened:
 | L15 | defer / cleanup | no (`goto` cleanup) | `Drop` (RAII) | `defer` (function scope) | `defer`, `errdefer` | **dev**: last-use destruction of owners, `defer` of a void call | **br** `feat/cleanup-s1` (user `Drop` on every engine, W330); **des** `docs/cleanup-design` | G10 |
 | L16 | Ownership and borrow checking | no | yes | no (GC) | no | **dev**: affine owners, borrows, origins (SPEC.md "Ownership") | **br** `feat/owned-elements`, `feat/field-borrows` | none (Crank leads C, Go, Zig) |
 | L17 | Integer types and overflow | UB on signed overflow | trap in debug, wrap in release | wrap | trap in safe modes, `+%` wrap | **dev**: i32, i64, u8, u32, u64, usize, f32, f64; overflow traps; `u64` wrapping add/mul only | **br** `feat/numerics-n1` (`base:int`: checked, saturating, carry, wide multiply, byte swap, `float.sqrt`); **des** `docs/numerics-design` (i8/i16/u16) | G11 |
-| L18 | unsafe and raw pointers | everything | `unsafe`, raw pointers | `unsafe.Pointer` | pointers, `@ptrCast` | **dev**: `unsafe` authorises foreign calls only | **br** `feat/unsafe-u1` .. `feat/unsafe-u5` (raw pointers, `base:ptr`, pointer arrays, bookkeeping skipped without raw pointers); **des** `UNSAFE-MODEL-DESIGN.md` on `feat/unsafe-u5` | G12 |
+| L18 | unsafe and raw pointers | everything | `unsafe`, raw pointers | `unsafe.Pointer` | pointers, `@ptrCast` | **dev**: `unsafe` authorises foreign calls only | **br** `feat/unsafe-u1` .. `feat/unsafe-u5` (raw pointers, `base:ptr`, pointer arrays, bookkeeping skipped without raw pointers); **des** `docs/design/unsafe-model-design.md` on `feat/unsafe-u5` | G12 |
 | L19 | C FFI | native | `extern "C"`, bindgen | cgo | `@cImport`, `extern` | **dev**: native scalar C imports and `[]u8` (SPEC.md "Native scalar C imports") | **br** `feat/unsafe-extern`, `feat/unsafe-extern-2` (C structs by value, declared field names); **des** `docs/interop-design` | G13 |
-| L20 | Atomics | `<stdatomic.h>` | `std::sync::atomic` | `sync/atomic` | `@atomicLoad` etc., `std.atomic.Value` | **none** | **br** `feat/atomics-s1`, `feat/atomics-s2` (`base:atomic` cells, orderings to C11), `feat/kernel-k3` (compiler builtins on native); **des** `ATOMICS-DESIGN.md` | G14 |
+| L20 | Atomics | `<stdatomic.h>` | `std::sync::atomic` | `sync/atomic` | `@atomicLoad` etc., `std.atomic.Value` | **none** | **br** `feat/atomics-s1`, `feat/atomics-s2` (`base:atomic` cells, orderings to C11), `feat/kernel-k3` (compiler builtins on native); **des** `docs/design/atomics-design.md` | G14 |
 | L21 | Threads / tasks | pthreads, C11 threads | `std::thread`, scoped threads | goroutines | `std.Thread` | **none**; runtime single-threaded | **br** `feat/parallel-tasks`, `feat/parallel-tasks-2` (task scopes, cancellation tokens, native thread pool for effect-free spawns), `feat/tasks-c1-on-dev` (`time.Clock`, scope deadlines); **des** `docs/concurrency-design` | G15 |
 | L22 | Channels | no | `std::sync::mpsc` | built-in, `select` | no (library) | **none** | **des** `docs/concurrency-design` P7: SPSC deferred to a later `core:sync` slice | G16 |
 | L23 | SIMD | intrinsics headers, vector extensions | `std::arch`, `std::simd` (unstable) | none in the language (assembly) | `@Vector` | **none**; Direct Wasm rejects SIMD opcodes | **des** `docs/numerics-design` section 7 (`base:simd` `Vector(T, N)`) | G17 |
 | L24 | Inline assembly | compiler extension | `asm!` | Go assembler files | `asm volatile` | **none** | **des** `docs/kernel-suitability` 3.7 (analysis only) | G18 |
-| L25 | Freestanding / no runtime | yes | `#![no_std]` | no (runtime required) | yes | **dev**: `--profile freestanding` on Wasm (docs/FREESTANDING.md) | **br** `feat/kernel-k0` (native freestanding object), `feat/kernel-k2` (`arena_from_address`) | G19 |
+| L25 | Freestanding / no runtime | yes | `#![no_std]` | no (runtime required) | yes | **dev**: `--profile freestanding` on Wasm (docs/reference/freestanding.md) | **br** `feat/kernel-k0` (native freestanding object), `feat/kernel-k2` (`arena_from_address`) | G19 |
 | L26 | Allocators | `malloc` | global allocator, `allocator_api` unstable | GC | explicit `Allocator` arguments | **dev**: arenas, pools, slabs and ids, allocation domains, borrowed allocator authority | **br** `feat/explicit-host-alloc`, `feat/memory-limit` (`--memory-limit`) | none (parity with Zig) |
 | L27 | Conditional compilation | `#if` | `cfg` | build tags, `_GOOS` files | `if (builtin.os...)` at comptime | **none** | **des** GAPS 4.7 (per-file target variants) | G20 |
 | L28 | Constants and statics | `const`, globals | `const`, `static` | `const`, package vars | `const`, `var` | **dev**: no mutable globals; constants partial | **br** `feat/static-tables`; **des** GAPS 4.2 | G8 |
@@ -106,7 +106,7 @@ These come from the owner and are not reopened:
 | S1 | Formatted output, interpolation | `printf` (unchecked) | `format!`, checked at compile time | `fmt.Printf` (vet-checked) | `std.fmt.format`, checked at comptime | **dev**: `print` of one supported value | **br** `feat/format-f1-on-dev` (`core/format_digits.crk`), `feat/format-f2` (`core/format.crk`, fmt-mixed C twin), `feat/float-format`, `feat/print-floats`, `perf/float-ryu` (shortest round-trip floats); **des** `docs/text-format-design` 4.6 (checked format strings as sugar over the builder) | S1 |
 | S2 | Sorting | `qsort` | `sort`, `sort_unstable`, `sort_by` | `slices.Sort`, `sort` | `std.sort.pdq`, `block` (stable) | **none** (no sort function in any `.crk` file on any local branch, by `git grep` for `fn sort`, `fn insertion_sort` and `fn quicksort`) | none | S2 |
 | S3 | Searching | `bsearch` | `binary_search` | `slices.BinarySearch` | `std.sort.binarySearch` | **none** | none | S2 |
-| S4 | Hashing | none | `Hash` trait, SipHash default, `BuildHasher` | `hash/maphash` (seeded) | `std.hash`, `autoHash`, Wyhash | **dev**: `hash_bytes_unstable`, seeded multiply-mix with a fixed default seed (docs/KEYED-HASH.md); key policies | **br** `perf/open-map` (open addressing) | S3 |
+| S4 | Hashing | none | `Hash` trait, SipHash default, `BuildHasher` | `hash/maphash` (seeded) | `std.hash`, `autoHash`, Wyhash | **dev**: `hash_bytes_unstable`, seeded multiply-mix with a fixed default seed (docs/design/keyed-hash.md); key policies | **br** `perf/open-map` (open addressing) | S3 |
 | S5 | Hash map and set | none | `HashMap`, `HashSet` | `map` built-in | `std.HashMap`, `ArrayHashMap` | **dev**: `core/map.crk`, `core/set.crk`, `core/key_map.crk`, `core/key_set.crk` | **br** `perf/open-map`, `perf/map-arena-keys`; **des** `docs/borrowed-key-map` (`core/span_map.crk`) | none at parity level |
 | S6 | Growable list | none | `Vec` | slices + `append` | `ArrayList` | **dev**: owning buffers, `core/owned_list.crk`, `core/fixed_buffers.crk` | **br** `feat/buffer-append` | none |
 | S7 | Deque, heap, ordered map | none | `VecDeque`, `BinaryHeap`, `BTreeMap` | `container/heap`, `container/list` | `PriorityQueue`, `Treap` | **none** | none | S4 |
@@ -122,7 +122,7 @@ These come from the owner and are not reopened:
 | S17 | Synchronisation (mutex, condition, once) | pthreads | `Mutex`, `RwLock`, `Condvar`, `OnceLock` | `sync` | `std.Thread.Mutex` etc. | **none** | none | S10 |
 | S18 | Float maths | `math.h` | `f64::sin` etc. | `math` | `std.math` | **dev**: IEEE operators | **br** `feat/numerics-n1` (`float.sqrt`) | S11 |
 | S19 | Parsing numbers from text | `strtol`, `strtod` | `str::parse` | `strconv` | `std.fmt.parseInt`, `parseFloat` | **dev**: in `core/config*.crk` for its own format only | none | S12 |
-| S20 | Serialisation (JSON etc.) | none | crate `serde` | `encoding/json` | `std.json` | **dev**: `core/config.crk` (own format, docs/CONFIG-FORMAT.md) | none | S13 |
+| S20 | Serialisation (JSON etc.) | none | crate `serde` | `encoding/json` | `std.json` | **dev**: `core/config.crk` (own format, docs/reports/config-format.md) | none | S13 |
 | S21 | Wasm system interface | n/a | `wasm32-wasip1/2` targets | `GOOS=wasip1` | `wasm32-wasi` | **dev**: own host ABI (HOST-ABI.md) | **br** `feat/wasi-p1` (`--wasi` emits WASI preview 1 command modules) | none once merged |
 
 ## 3. Tooling
@@ -130,7 +130,7 @@ These come from the owner and are not reopened:
 | # | Feature | C | Rust | Go | Zig | Crank dev | Crank branches | Gap |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | T1 | Driver command | `cc` | `cargo` | `go` | `zig` | **dev**: `crank run/check/test/build/...` | **br** `feat/crank-cli` (`crank` with `dev` and `env`); **des** `docs/tooling-design` T1 | T1 |
-| T2 | Build system | make, CMake | Cargo + `build.rs` | `go build`, no scripts | `build.zig` | **dev**: whole-program `build`, native incremental units (docs/native-incremental.md), `--release`, `--native-lto` | **br** `perf/release-incremental`; **des** `docs/tooling-design` T2 (`crank.toml`, collection roots), T6 (profiles) | T2 |
+| T2 | Build system | make, CMake | Cargo + `build.rs` | `go build`, no scripts | `build.zig` | **dev**: whole-program `build`, native incremental units (docs/internals/native-incremental.md), `--release`, `--native-lto` | **br** `perf/release-incremental`; **des** `docs/tooling-design` T2 (`crank.toml`, collection roots), T6 (profiles) | T2 |
 | T3 | Package manager | none | Cargo + crates.io | modules + proxy, `go.sum` | `build.zig.zon`, content hashes, no registry | **none** | **des** `docs/tooling-design` T4-T5 (`crank.lock`, `vendor:` pinning, offline); `feat/collections` (named roots) | T3 |
 | T4 | Tests | none (frameworks) | `#[test]`, `cargo test`, doc tests | `_test.go`, `go test`, benchmarks, fuzzing | `test` blocks, leak-checking allocator | **dev**: `test "name" { }`, `crank test --backend all` | **br** `feat/crank-cli` (test blocks lowered only for `test`); **des** GAPS 4.8, `docs/tooling-design` T7-T8 | T4 |
 | T5 | Fuzzing and benchmarks of user code | libFuzzer | `cargo fuzz`, `criterion` | `go test -fuzz`, `-bench` | `std.testing.fuzz` (0.14) | **none** (the benchmark gate is for the compiler) | **br** `feat/uni-profile` (`crank profile`, native instruction counts) | T4 |
@@ -138,11 +138,11 @@ These come from the owner and are not reopened:
 | T7 | Language server | clangd | rust-analyzer | gopls | zls | **none** | **br** `feat/crank-lsp` (`crank lsp`: diagnostics, navigation, hover, rename, completion, formatting), `feat/crank-lsp-2` | none once merged |
 | T8 | Debugger support | DWARF | DWARF + pretty printers | DWARF + Delve | DWARF | **none** | **br** `feat/debug-lines` (`#line` directives: gdb/lldb, `addr2line`, sanitizers name `.crk` lines; Clang Wasm DWARF lines) | T5 |
 | T9 | Documentation generator | Doxygen | rustdoc | go doc | `zig build-lib -femit-docs` (autodoc) | **none**; `//` comments only | **des** `docs/design-tooling` section 5 (per LANGUAGE-GAPS 3.11) | T6 |
-| T10 | Profiling | perf, gprof | perf, `cargo flamegraph` | pprof | perf, Tracy | **dev**: compiler profiling (docs/PROFILING.md, docs/COMPILER-PROFILE.md) | **br** `feat/uni-profile` | T4 |
+| T10 | Profiling | perf, gprof | perf, `cargo flamegraph` | pprof | perf, Tracy | **dev**: compiler profiling (docs/guides/profiling.md, docs/guides/compiler-profile.md) | **br** `feat/uni-profile` | T4 |
 | T11 | Sanitizers | ASan, UBSan, TSan | Miri, sanitizers | race detector | safety checks in Debug/ReleaseSafe | **dev**: checked semantics (traps) | **br** `feat/kernel-k0` (UBSan, reproducible C), `feat/parallel-alloc` (TSan) | none |
 | T12 | Cross-compilation | per toolchain | `--target` + rustup | `GOOS`/`GOARCH` | `-target`, bundled libc | **dev**: native64 and wasm32 only | none; **des** GAPS 4.7 (tier 1 triples) | T7 |
 | T13 | Self-hosted compiler | yes | yes | yes | yes | **none** (Python) | **br** `feat/selfhost-lexer`, `feat/selfhost-parser`, `feat/selfhost-s0`, `feat/selfhost-s1` (checker, Wasm encoder), `feat/selfhost-s1-emit`; **des** `docs/fast-compiler` | T8 |
-| T14 | Deprecation and stability | none | editions, `#[deprecated]` | Go 1 promise | none before 1.0 | docs/VERSIONING.md policy only | **des** GAPS 4.9 (`deprecated(...)`, W700) | T9 |
+| T14 | Deprecation and stability | none | editions, `#[deprecated]` | Go 1 promise | none before 1.0 | docs/guides/versioning.md policy only | **des** GAPS 4.9 (`deprecated(...)`, W700) | T9 |
 
 ## 4. Gaps: what competitors offer, minimal Crank design, effort
 
@@ -150,19 +150,19 @@ Each entry gives the competitor baseline, the smallest design consistent with
 SPEC.md and the rules above, and an effort **estimate**. Where a design
 document already exists, the entry records only what is still missing after
 it and the branches already on it. Diagnostic codes are not allocated here;
-the ranges come from the owning design or from DESIGN-ORDER.md.
+the ranges come from the owning design or from docs/design/design-order.md.
 
 ### 4.1 Language
 
 **G1. Generic inference and integer parameters.** Rust, Go and Zig infer type
 arguments at call sites; Rust and Zig take integer parameters.
 *Design:* merge `feat/generics-g1` then `feat/generics-g2` as they stand
-(GENERICS-DESIGN.md G1-G2): inference from call arguments only, all-or-nothing,
+(docs/design/generics-design.md G1-G2): inference from call arguments only, all-or-nothing,
 exact match, so a call never changes meaning when an overload is added.
 *Effort:* S (review and merge; code exists).
 
 **G2. Trait objects.** Rust `dyn Trait`, Go interface values.
-*Design:* GENERICS-DESIGN.md G3 as written: `ref dyn Trait` / `mut dyn Trait`
+*Design:* docs/design/generics-design.md G3 as written: `ref dyn Trait` / `mut dyn Trait`
 are views (two words: data, table), created explicitly with
 `dyn(Trait, value)`, so a reader sees the indirect call. One trait per view,
 no upcast in the first slice, no owning `dyn` (an owning one would need a
@@ -174,7 +174,7 @@ when unused: no table is emitted for a type never converted.
 
 **G3. Function values and closures.** Rust closures, Go func literals; C and
 Zig have function pointers only.
-*Design:* the branches implement CLOSURES-DESIGN.md: `ref fn` (borrowed,
+*Design:* the branches implement docs/design/closures-design.md: `ref fn` (borrowed,
 specialised like a literal when the callee is known), `mut` captures, and
 `own fn` whose environment lives in an arena the caller names, so no hidden
 allocation. Remaining after the branches: closures crossing a `spawn`
@@ -234,7 +234,7 @@ self-hosted compiler shows a measured need.
 **G9. Typed errors and error context.** Rust `Result<T, E>` with `?` and
 `From`; Zig error sets with inferred unions and error return traces; Go
 wrapped errors.
-*Design:* `feat/typed-errors` implements TYPED-ERRORS-DESIGN.md (error enums,
+*Design:* `feat/typed-errors` implements docs/design/typed-errors-design.md (error enums,
 typed unions, `try` needs the same type, `catch` with a binding, `main`
 returns a union). Missing: an error return trace. Minimal form: in non-release builds each `try` that propagates appends its
 source location to a fixed-size per-thread ring owned by the runtime. It is a
@@ -264,7 +264,7 @@ per NUMERICS-DESIGN section 4 (needed for C layouts, G13), and
 **G12. Unsafe memory model.** Rust has a documented (still evolving) model
 and Miri; Zig and C define pointer rules by the standard or reference.
 *Design:* `feat/unsafe-u1`..`u5` implement `base:ptr` under
-UNSAFE-MODEL-DESIGN.md. Missing: a checking mode. Minimal: the interpreter
+docs/design/unsafe-model-design.md. Missing: a checking mode. Minimal: the interpreter
 already tracks allocations; extend it to validate raw-pointer provenance and
 bounds per access (trap codes R030-R035 already reserved on
 `docs/unsafe-model-design`), so `crank test --backend interp` is Crank's
@@ -288,7 +288,7 @@ G15) and the interpreter's ordering check.
 *Effort:* S to merge; M for Direct Wasm.
 
 **G15. Threads.** Go goroutines; Rust scoped threads; C and Zig OS threads.
-*Design:* no raw thread API: CONCURRENCY-DESIGN.md structured
+*Design:* no raw thread API: docs/design/concurrency-design.md structured
 `task_scope` only, which the `feat/parallel-tasks*` branches implement on
 native. Missing: a Wasm threads build profile (shared memory + `wasi-threads`
 or host workers) and arena lending to one task (lock 6 amendment). A Wasm
@@ -326,7 +326,7 @@ optimiser free of opaque blocks and keeps Wasm and the interpreter whole.
 *Design:* `feat/kernel-k0` (native freestanding object) and
 `feat/kernel-k2` (`arena_from_address`) cover the build. Missing: the trap
 handler and stack limit from GAPS 4.6 (`trap_handler`, R011,
-`--stack-limit`) and the remaining KERNEL-SUITABILITY.md section 3 items.
+`--stack-limit`) and the remaining docs/status/kernel-suitability.md section 3 items.
 *Effort:* S to merge; M for 4.6.
 
 **G20. Conditional compilation.** C `#if`, Rust `cfg`, Go build tags,
@@ -349,7 +349,7 @@ compiler writes the field-by-field impl as ordinary source that
 **S1. Interpolated formatting.** Rust `format!` and Zig `std.fmt` check
 format strings at compile time; Go checks with `vet`; C `printf` is
 unchecked.
-*Design:* TEXT-FORMAT-DESIGN.md: digit kernels in `base:format`
+*Design:* docs/design/text-format-design.md: digit kernels in `base:format`
 (implemented as `core/format_digits.crk`, `core/format_float.crk` on the
 format and float branches; they map onto `base:format` without moving
 files), a writer over an explicit sink in `core:format`, `Display`/`Debug`
@@ -447,7 +447,7 @@ writer (S1). No reflection: records serialise through a `= derive`d trait
 
 ### 4.3 Tooling
 
-**T1. Driver.** *Design:* `feat/crank-cli` plus TOOLING-DESIGN.md T1: one
+**T1. Driver.** *Design:* `feat/crank-cli` plus docs/design/tooling-design.md T1: one
 `crank` command, `crank` stays the prototype entry. *Effort:* S to merge.
 
 **T2. Build system.** Zig's `build.zig` is a program; Cargo has
@@ -484,7 +484,7 @@ declarations; doc examples are tests in Rust.
 *Design:* `///` comments attach to the next `export` declaration;
 `crank doc` renders Markdown per module from the checked AST (signatures as
 the checker resolved them); a fenced `crank` block in a doc comment is
-compiled and run as a test under `crank test`. TOOLING-DESIGN.md line 10
+compiled and run as a test under `crank test`. docs/design/tooling-design.md line 10
 keeps the documentation generator in the `docs/design-tooling` plan.
 *Effort:* M.
 
@@ -509,7 +509,7 @@ an interpreter and three compiled backends.
 
 ## 6. Recommended order
 
-By what unblocks most, consistent with LANGUAGE-GAPS.md section 8:
+By what unblocks most, consistent with docs/status/language-gaps.md section 8:
 
 1. Merge what is implemented (S effort each, mostly review): G1, G11
    (`feat/numerics-n1`), G9 (`feat/typed-errors`), G10

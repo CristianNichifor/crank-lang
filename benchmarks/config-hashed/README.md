@@ -41,14 +41,14 @@ probes are separate tests, not the benchmark memory configuration.
 From the repository root, after sources and tests freeze:
 
 ```sh
-python3 benchmark_config_hashed.py verify --output-dir /tmp/config-hashed-verify
+python3 tools/bench/benchmark_config_hashed.py verify --output-dir /tmp/config-hashed-verify
 ```
 
 Measurement requires a clean committed snapshot and explicit user clearance for
 a quiet machine. Do not start it as part of implementation or verification:
 
 ```sh
-python3 benchmark_config_hashed.py measure --output-dir /tmp/config-hashed-measure --samples 5
+python3 tools/bench/benchmark_config_hashed.py measure --output-dir /tmp/config-hashed-measure --samples 5
 ```
 
 Use a fresh measurement directory. The harness refuses to overwrite an existing

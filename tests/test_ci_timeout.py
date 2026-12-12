@@ -1,7 +1,7 @@
 import os
 import unittest
 from unittest.mock import patch
-from conformance import unit_test_timeout
+from tools.checks.conformance import unit_test_timeout
 
 class UnitTimeoutTests(unittest.TestCase):
     def test_default_and_ci_override(self):

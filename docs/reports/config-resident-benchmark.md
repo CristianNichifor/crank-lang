@@ -11,7 +11,7 @@ not the historical CLI process/pipe metric or a Wasm guest-time measurement.
 Prepare and verify, without performance clocks:
 
 ```sh
-python3 benchmark_config_resident.py verify --output-dir outputs/resident-none
+python3 tools/bench/benchmark_config_resident.py verify --output-dir outputs/resident-none
 ```
 
 Default native compilation uses `-O2`, conservative floating-point options and
@@ -52,7 +52,7 @@ After committing the harness and obtaining explicit owner clearance for a quiet
 machine, measure the existing verified artifacts without rebuilding:
 
 ```sh
-python3 benchmark_config_resident.py measure --output-dir outputs/resident-none \
+python3 tools/bench/benchmark_config_resident.py measure --output-dir outputs/resident-none \
   --quiet-clearance --rounds 5 --seed 731947 --warmups 3 --calls 5
 ```
 

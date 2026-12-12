@@ -39,7 +39,7 @@ arena. Field projections and helper calls must retain the original roots.
 Existing value-returning lookup APIs must retain their current semantics.
 
 Generic borrowed lookup results are now implemented as `ref T` / `!ref T`;
-see [BORROWED-LOOKUP.md](BORROWED-LOOKUP.md). They must not be implemented by copying an owning value and suppressing
+see [docs/reference/borrowed-lookup.md](borrowed-lookup.md). They must not be implemented by copying an owning value and suppressing
 its destructor, by leaking a private map entry, or by changing map storage merely
 to imitate a contiguous slice of strided value fields.
 
@@ -58,7 +58,7 @@ source diagnostics rather than internal errors.
 The implemented lookup API is `get_ref(...) -> !ref V`, using the existing
 `key not found` error rather than introducing optional syntax. `return ref place`
 explicitly borrows the value. Its nonowning representation, error-success origin
-tracking and ephemeral-storage restrictions were implemented and gated together. See [BORROWED-RESULTS-DESIGN.md](BORROWED-RESULTS-DESIGN.md).
+tracking and ephemeral-storage restrictions were implemented and gated together. See [docs/design/borrowed-results-design.md](../design/borrowed-results-design.md).
 
 Reusable slices of owning elements are another separate semantic slice. Every
 ownership/destruction classifier must treat the slice descriptor as nonowning,
@@ -68,7 +68,7 @@ ranging, helper returns and inner field views must retain the containing root
 and all backing domains. Writable slices of owning elements remain excluded;
 existing explicitly mutable Buffer iteration is a different operation. These
 requirements are not satisfied merely by removing the admission check. The
-implementation and its validation status are recorded in [OWNING-SLICES.md](OWNING-SLICES.md).
+implementation and its validation status are recorded in [docs/reference/owning-slices.md](owning-slices.md).
 
 ## Validation checkpoint
 

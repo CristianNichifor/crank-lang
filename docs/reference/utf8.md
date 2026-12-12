@@ -6,7 +6,7 @@ Empty input, ASCII NUL, the UTF-8 BOM, and Unicode noncharacters are accepted.
 Malformed sequences, including truncation, overlong encodings, surrogates, and
 values above U+10FFFF, produce `invalid UTF-8`.
 
-[The echo example](../examples/utf8-echo.crk) reads stdin into a single owned
+[The echo example](../../examples/utf8-echo.crk) reads stdin into a single owned
 byte buffer. It validates the whole buffer before writing any input bytes. On
 success it echoes exactly the bytes received, adds no newline, and exits 0.
 Empty input therefore emits nothing. On invalid input it prints only
@@ -39,5 +39,5 @@ For direct Wasm, run the same input through the byte I/O host:
 
 ```sh
 ./crank build examples/utf8-echo.crk --target wasm --wasm-backend direct -o outputs/utf8-echo
-node wasm-call.mjs outputs/utf8-echo < /tmp/utf8-example.bin | od -An -v -tx1
+node runtime/js/wasm-call.mjs outputs/utf8-echo < /tmp/utf8-example.bin | od -An -v -tx1
 ```

@@ -2,7 +2,7 @@
 
 `selfhost/lexer.crk` is the first bounded ASCII lexer implementation in Crank.
 It mirrors the lossless token categories and matching order in
-[`frontend.py`](../frontend.py)'s `lex` function: horizontal whitespace,
+[`crank_lang/frontend/frontend.py`](../../crank_lang/frontend/frontend.py)'s `lex` function: horizontal whitespace,
 comments, line feeds, decimal/exponent numbers, quoted strings, identifiers,
 operators, bad single bytes, and EOF. It retains byte offsets and one-based
 line/column numbers. CRLF is represented as horizontal whitespace followed by

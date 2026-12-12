@@ -5,7 +5,7 @@ alternates a type-breaking and a repairing full-text edit. Each sample is the
 wall time from writing didChange to reading its publishDiagnostics for the
 edited document, so it includes JSON-RPC framing and pipe transfer.
 
-    python3 benchmark_lsp.py --samples 20 --output outputs/lsp-latency.json
+    python3 tools/bench/benchmark_lsp.py --samples 20 --output outputs/lsp-latency.json
 """
 from __future__ import annotations
 
@@ -18,8 +18,9 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 WORKLOAD = ROOT / "examples" / "compiler-workload"
 CLEAN = "fn evaluated(nodes: []Node) -> !u64 { return (try evaluate(nodes)) + 4 }"
 BROKEN = "fn evaluated(nodes: []Node) -> !u64 { return (try evaluate(nodes)) + true }"
@@ -80,7 +81,7 @@ def copy_workload(directory):
 
 
 def measure(samples):
-    from lsp_server import uri_from_path
+    from crank_lang.tooling.lsp_server import uri_from_path
     with tempfile.TemporaryDirectory() as directory:
         workload = copy_workload(directory)
         main = (workload / "main.crk").resolve()

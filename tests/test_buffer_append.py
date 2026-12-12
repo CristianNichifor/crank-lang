@@ -7,9 +7,9 @@ import sys
 import tempfile
 import unittest
 
-from backend import build as clang_build
-from direct_wasm import build as direct_build
-from frontend import compile_source
+from crank_lang.backends.c.backend import build as clang_build
+from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
+from crank_lang.frontend.frontend import compile_source
 from test_bounded_memory import RUN
 
 

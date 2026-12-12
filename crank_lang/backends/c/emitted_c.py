@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
-from compiler_profile import collector_paused, phase
-from incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
+from crank_lang.tooling.compiler_profile import collector_paused, phase
+from crank_lang.incremental.incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,10 +78,10 @@ class _EmissionTransaction:
         self.eligible_bodies_emitted += 1
 
 
-# The C backend reads its runtime headers from beside its own source on every
+# The C backend reads its runtime headers from runtime/c on every
 # emission. They are not Python sources, so the compiler identity does not
 # cover them; a retained bundle records every header there instead.
-_BACKEND_DATA = Path(__file__).resolve().parent
+_BACKEND_DATA = Path(__file__).resolve().parents[3] / "runtime" / "c"
 
 
 def _backend_data():
@@ -196,7 +196,7 @@ class CEmissionSession:
 
     @contextmanager
     def _guard_runtime(self):
-        from semantic_session import CompilerDrift
+        from crank_lang.incremental.semantic_session import CompilerDrift
         try:
             yield
         except CompilerDrift:
@@ -204,7 +204,7 @@ class CEmissionSession:
             raise
 
     def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False):
-        from backend import CBackend
+        from crank_lang.backends.c.backend import CBackend
         with self._guard_runtime():
             functions = self._functions
             if type(functions) is not FunctionReuseSession:
@@ -244,7 +244,7 @@ class CEmissionSession:
         self._bundle = bundle
 
     def _reuse_bundle(self, entry, profile):
-        from compiler_profile import active, phase
+        from crank_lang.tooling.compiler_profile import active, phase
         bundle = self._bundle
         if (bundle is None or type(profile) is not str or bundle.profile != profile
                 or str(Path(entry).absolute()) != bundle.manifest.entry_path):
@@ -332,7 +332,7 @@ class CEmissionSession:
             raise ValueError("native_artifact must be exe, shared, or both")
         stage, backend, source, manifest, transaction = self._emit(
             entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT)
-        from backend import _build_emitted_native
+        from crank_lang.backends.c.backend import _build_emitted_native
         with self._guard_runtime():
             artifacts, native_objects_reused = _build_emitted_native(
                 backend, source, manifest, output,

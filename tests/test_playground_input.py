@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import unittest
 
-from playground import Handler
+from crank_lang.tooling.playground import Handler
 
 
 ECHO = '''

@@ -7,8 +7,9 @@ import subprocess
 import sys
 import time
 
-import benchmark_programs as programs
-from benchmark_scalar_locals import STAGES, run_wasm, sha, standard_sections_hash, system, utc
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_programs as programs
+from tools.bench.benchmark_scalar_locals import STAGES, run_wasm, sha, standard_sections_hash, system, utc
 
 ROOT = programs.ROOT
 BASELINE = 'a7bfcfa22b1af948b442bd822e2b45f26d4e724e'

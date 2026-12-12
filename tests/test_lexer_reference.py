@@ -3,7 +3,7 @@ import pathlib
 import unittest
 from array import array
 
-from frontend import _PATTERN, _unexpected, NO_SYMBOL, Token, lex, new_symbol_table
+from crank_lang.frontend.frontend import _PATTERN, _unexpected, NO_SYMBOL, Token, lex, new_symbol_table
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EDGE_CASES = [

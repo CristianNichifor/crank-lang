@@ -1,7 +1,7 @@
 # Language gaps: what Crank lacks to be a production systems language
 
 Status: inventory and design index, 2026-12-10; rows refreshed 2026-12-11
-against `origin/dev` at 6430d82b (merges #121, #122, #125-#141). Checklist and lanes: [COMPLETENESS.md](COMPLETENESS.md).
+against `origin/dev` at 6430d82b (merges #121, #122, #125-#141). Checklist and lanes: [docs/status/completeness.md](completeness.md).
 Design only; no code changes. Every statement about current behaviour cites
 `file:line` at the 2026-12-10 base 3db5a65 unless a PR number, a branch or
 "2026-12-11" is named; rows refreshed on 2026-12-11 cite the PR that changed
@@ -10,7 +10,7 @@ them and the SPEC.md section or code symbol that shows it.
 This document does three things:
 
 1. lists every gap by area, with its current state, the design that covers
-   it and its priority against the phases in [ROADMAP.md](../ROADMAP.md);
+   it and its priority against the phases in [ROADMAP.md](../../ROADMAP.md);
 2. flags the gaps **no design covers** (section 4) and decides rules for
    them, so each can be sliced without a further design round;
 3. gives one recommended order across all designs (section 8).
@@ -25,7 +25,7 @@ A gap is listed only if closing it serves one of Crank's goals:
 - **Performance beating C, Rust, Go and Zig**, measured by executed
   instruction counts under the count gate (ROADMAP.md:34-36).
 - **Safety**: checked semantics, no raw address in safe code
-  (DESIGN-ORDER.md lock 1, branch `docs/design-order`).
+  (docs/design/design-order.md lock 1, branch `docs/design-order`).
 - **Zero cost when unused**: a feature changes no count in a program that
   does not use it (ROADMAP.md:57-60).
 - **Explicit allocators and capabilities**: passed as arguments, no implicit
@@ -34,12 +34,12 @@ A gap is listed only if closing it serves one of Crank's goals:
   it can fail; nothing fails later or stickily (owner decision; evidence
   cited by the owner: `perf/slab-reserve-proof` d70cb4f).
 - **Qualified calls**: `module.function(value)`, never `value.method()`
-  (E295 is reserved for the rejected form, DESIGN-ORDER.md section 3).
+  (E295 is reserved for the rejected form, docs/design/design-order.md section 3).
 - **No hidden intent in naming**.
 
 Non-goals: features whose only argument is that another language has them
 (inheritance, exceptions, garbage collection, implicit conversions, operator
-overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
+overloading; the last is decision D1-1 in docs/design/design-order.md section 5).
 
 ## 2. How to read the tables
 
@@ -57,7 +57,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | --- | --- |
 | En | must land before phase n can **enter** |
 | Xn | required for phase n to **exit** |
-| R | required before the first numbered release (docs/VERSIONING.md:12) or the 1.0 compatibility policy (docs/VERSIONING.md:27) |
+| R | required before the first numbered release (docs/guides/versioning.md:12) or the 1.0 compatibility policy (docs/guides/versioning.md:27) |
 | L | later; not on any phase's path |
 
 ## 3. Inventory by area
@@ -66,27 +66,27 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| `Option(ref T)` is rejected | `core:option` gives one `Option(T)` for copyable and owning `T` and for read-only views (`Option([]u8)`, docs/STORED-VIEWS.md), and `map.find` returns it; a borrowed payload is E130 | **NONE** | E3 |
+| `Option(ref T)` is rejected | `core:option` gives one `Option(T)` for copyable and owning `T` and for read-only views (`Option([]u8)`, docs/reference/stored-views.md), and `map.find` returns it; a borrowed payload is E130 | **NONE** | E3 |
 | No recursive or linked data in safe code | "Value-recursive record and enum layouts are rejected" (SPEC.md:65) | `docs/design-handles` (`Slab`/`Id`, `Pool`/`Handle`, `Box`); `feat/slab-ids`, `feat/slab-language` | X3 (binary-trees, ROADMAP.md:51-52) |
-| Views are stored only in records that borrow from named bindings; not in mutable bindings, buffers, enum or error payloads | Addressed in part by #122 (stored views slices 1-2) and #129: view fields borrowed from named slice or array bindings and pinned while the record lives (SPEC.md:118-121, docs/STORED-VIEWS.md), disjoint subslices of one root in one call, mut view records tied to one `mut []T` parameter, view fields in generic records, and `![]T` results rooted at a parameter (SPEC.md:180-182). Still rejected: mutable bindings (E170), stored slices in buffers, enum payloads and error payloads (SPEC.md:178, 479) | `docs/STORED-VIEWS.md`; `docs/design-handles` section 4; `feat/stored-views` | X3 for the remainder |
+| Views are stored only in records that borrow from named bindings; not in mutable bindings, buffers, enum or error payloads | Addressed in part by #122 (stored views slices 1-2) and #129: view fields borrowed from named slice or array bindings and pinned while the record lives (SPEC.md:118-121, docs/reference/stored-views.md), disjoint subslices of one root in one call, mut view records tied to one `mut []T` parameter, view fields in generic records, and `![]T` results rooted at a parameter (SPEC.md:180-182). Still rejected: mutable bindings (E170), stored slices in buffers, enum payloads and error payloads (SPEC.md:178, 479) | `docs/reference/stored-views.md`; `docs/design-handles` section 4; `feat/stored-views` | X3 for the remainder |
 | Enum variants with named fields | met: `Rect { w: i32, h: i32 }`, field patterns in arms (SPEC.md "Named fields", `tests/pass/variant-fields.crk`) | 4.3 rules 2-3 | X3 |
 | No tuples, no multiple return values | `type` production has no tuple form (SPEC.md:32-33) | **NONE** (4.3) | X3 |
-| Type aliases exist; no distinct (newtype) types | `type Name = Existing` is a transparent alias (#141 and earlier; SPEC.md "Constants and type aliases", E709; `tests/pass/const-alias.crk`). Distinct types are still records with one private field; `keypolicy` is the one nominal wrapper | aliases: 4.4 (met). Distinct types: `docs/DISTINCT-TYPES-DESIGN.md` (proposal) | aliases met; distinct types E3 (3.15) |
-| No narrow integers | `NUMBERS = {i32, i64, u8, u32, u64, usize, f32, f64}` (frontend.py:233): no `i8`, `i16`, `u16` | *in flight* (numerics) | X5 (C layouts need them) |
+| Type aliases exist; no distinct (newtype) types | `type Name = Existing` is a transparent alias (#141 and earlier; SPEC.md "Constants and type aliases", E709; `tests/pass/const-alias.crk`). Distinct types are still records with one private field; `keypolicy` is the one nominal wrapper | aliases: 4.4 (met). Distinct types: `docs/design/distinct-types-design.md` (proposal) | aliases met; distinct types E3 (3.15) |
+| No narrow integers | `NUMBERS = {i32, i64, u8, u32, u64, usize, f32, f64}` (crank_lang/frontend/frontend.py:233): no `i8`, `i16`, `u16` | *in flight* (numerics) | X5 (C layouts need them) |
 | `usize` is 64 bits on every target | SPEC.md:599; native needs 8-byte pointers (SPEC.md:562) | **NONE** (4.7) | R |
 | Untagged unions, bit fields, packed and aligned layouts | not in grammar (SPEC.md:13-48) | `docs/design-interop` section 1 (`extern "C" type`), C layer only | X5 |
-| No alignment control for Crank-layout records (cache-line isolation between tasks) | C-layout records only, declaration order, never reordered (docs/INTEROP-DESIGN.md:108-121, E213); no packed form is planned, since a misaligned field is the hazard ATOMICS-DESIGN.md A2 rules out | **NONE**; with the parallel slices (docs/CONCURRENCY-DESIGN.md C4) | L |
-| One context per function | SPEC.md:516 | X1 in DESIGN-ORDER.md (reserved E270-E279), no document | L: the module-layout decision passes allocators and capabilities as arguments, so X1 is no longer on any path (question Q1) |
+| No alignment control for Crank-layout records (cache-line isolation between tasks) | C-layout records only, declaration order, never reordered (docs/design/interop-design.md:108-121, E213); no packed form is planned, since a misaligned field is the hazard docs/design/atomics-design.md A2 rules out | **NONE**; with the parallel slices (docs/design/concurrency-design.md C4) | L |
+| One context per function | SPEC.md:516 | X1 in docs/design/design-order.md (reserved E270-E279), no document | L: the module-layout decision passes allocators and capabilities as arguments, so X1 is no longer on any path (question Q1) |
 
 ### 3.2 Generics
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | Type parameters have no bounds; type-dependent operations are checked only after substitution | Addressed by #85 (SPEC.md:1478 Static traits: `trait`, `impl`, `where T: Ord`); `core.sort` (#128) is the first library written on a bound (`core/sort.crk`, `where T: Ord`), which meets the generic-sort entry condition | `docs/design-traits` section 2; `feat/traits-1`, `feat/traits-2` | E3 (met for sort) |
-| Function values and closures: dynamic dispatch and trait-object calls remain | Function values, non-escaping closures and escaping `own fn` closures built with `closure_in` landed in #121 (SPEC.md:1111-1230, docs/CLOSURES-DESIGN.md) | `docs/design-traits` section 3; `feat/closures-s1b`, `feat/closures-env-ptr` (merged by #121) | X3 (met for function values) |
+| Function values and closures: dynamic dispatch and trait-object calls remain | Function values, non-escaping closures and escaping `own fn` closures built with `closure_in` landed in #121 (SPEC.md:1111-1230, docs/design/closures-design.md) | `docs/design-traits` section 3; `feat/closures-s1b`, `feat/closures-env-ptr` (merged by #121) | X3 (met for function values) |
 | No dynamic dispatch | same | `docs/design-traits` (`dyn`, lock 3) | L |
 | Hard limit of 256 function specializations and 256 data instances per compilation | SPEC.md:97-98, SPEC.md:769 | D1-4: specialise always, revisit with counts | X6 (the self-hosted compiler is the first program that can hit it) |
-| No compile-time evaluation beyond affine integer forms and constants | Module constants landed: `const NAME: T = expression` over integers and `bool`, folded with checked semantics, usable as array lengths, plus constant integer arrays as static tables (SPEC.md "Constants and type aliases", E705-E708; `tests/pass/const-export`, `tests/pass/const-shadow`). "general compile-time execution are not accepted" (SPEC.md:86-87). Re-checked 2026-12-11 against a Jai `#run` proposal: FFI wrappers are covered by `bindgen` (docs/INTEROP-DESIGN.md section 1.7), serializers by trait `= derive` (SPEC.md:1632), policy checks by capability effects (docs/CAPABILITY-EFFECTS-DESIGN.md); docs/TOOLING-DESIGN.md:122 keeps "a build never runs project code" | 4.2 (constants met) | constants met; L for general evaluation |
+| No compile-time evaluation beyond affine integer forms and constants | Module constants landed: `const NAME: T = expression` over integers and `bool`, folded with checked semantics, usable as array lengths, plus constant integer arrays as static tables (SPEC.md "Constants and type aliases", E705-E708; `tests/pass/const-export`, `tests/pass/const-shadow`). "general compile-time execution are not accepted" (SPEC.md:86-87). Re-checked 2026-12-11 against a Jai `#run` proposal: FFI wrappers are covered by `bindgen` (docs/design/interop-design.md section 1.7), serializers by trait `= derive` (SPEC.md:1632), policy checks by capability effects (docs/design/capability-effects-design.md); docs/design/tooling-design.md:122 keeps "a build never runs project code" | 4.2 (constants met) | constants met; L for general evaluation |
 | No generic constraints over values except `where` intervals | SPEC.md:88-94 | none needed; recorded limit | L |
 
 ### 3.3 Memory
@@ -98,17 +98,17 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Fixed 64 MiB per-allocation ceiling | SPEC.md:522 | `docs/memory-design` (bound comes from the profile) | X2 |
 | Arena cannot be returned, transferred or contained | SPEC.md:817-818 | `docs/memory-design`; `docs/design-handles` section 4 | X3 |
 | No stack-depth bound or stack-overflow guarantee | array limit "not a total layout or stack-space guarantee" (SPEC.md:84) | **NONE** (4.6) | R |
-| No specified memory model for `unsafe` (aliasing, provenance, uninitialised memory) | Partly implemented by #122: `base:c` pointers, nullable pointers, C-layout records and callbacks (SPEC.md:1045-1110, E371-E377), raw-pointer lowering, `ptr.from_address` and volatile access for freestanding builds. SPEC.md has no written memory model for aliasing or provenance of those pointers | `docs/UNSAFE-MODEL-DESIGN.md`, `docs/KERNEL-SUITABILITY.md`; `feat/unsafe-u5`, `feat/unsafe-extern-2`, `feat/kernel-k4` (merged by #122); `docs/design-interop` section 2 | E5 (model text still open) |
+| No specified memory model for `unsafe` (aliasing, provenance, uninitialised memory) | Partly implemented by #122: `base:c` pointers, nullable pointers, C-layout records and callbacks (SPEC.md:1045-1110, E371-E377), raw-pointer lowering, `ptr.from_address` and volatile access for freestanding builds. SPEC.md has no written memory model for aliasing or provenance of those pointers | `docs/design/unsafe-model-design.md`, `docs/status/kernel-suitability.md`; `feat/unsafe-u5`, `feat/unsafe-extern-2`, `feat/kernel-k4` (merged by #122); `docs/design-interop` section 2 | E5 (model text still open) |
 | No reference counting, no shared ownership | lock 1 forbids counts | decided: none | not a gap |
 
 ### 3.4 Errors
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Errors are untyped strings; callers cannot tell them apart | "`!T` is either a T or an immutable UTF-8 string error" (SPEC.md:504) | `docs/typed-errors-design` (E310-E319) | E3 (before D3.2 fixes the error table, DESIGN-ORDER.md section 4 row 11) |
+| Errors are untyped strings; callers cannot tell them apart | "`!T` is either a T or an immutable UTF-8 string error" (SPEC.md:504) | `docs/typed-errors-design` (E310-E319) | E3 (before D3.2 fixes the error table, docs/design/design-order.md section 4 row 11) |
 | No error context or source location on propagation | `try` propagates the value unchanged (SPEC.md:505) | `docs/typed-errors-design` | X3 |
 | Traps abort and skip cleanup and defers; no hook | SPEC.md:403-405 | **NONE** (4.6) | R |
-| Sticky or deferred failure | withdrawn (E280-E289, DESIGN-ORDER.md section 3) | decided: one failure rule | not a gap |
+| Sticky or deferred failure | withdrawn (E280-E289, docs/design/design-order.md section 3) | decided: one failure rule | not a gap |
 
 ### 3.5 Control flow
 
@@ -117,16 +117,16 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | `match` is a statement; no guards or match expression (both refused, 4.1 rules 4-5) | Wildcard arm, integer and `bool` literal arms, inclusive ranges and one level of nested variant patterns landed (SPEC.md "Enums and exhaustive matching": `match-arm`, E700-E704; `tests/pass/match-wildcard-literals.crk`, `tests/pass/match-nested.crk`, `tests/pass/match-wildcard-owner.crk`); #141 qualifies patterns | 4.1 (G1, G2 met) | met |
 | `if` is a statement; no expression form | SPEC.md:39 | **NONE** (4.1) | L |
 | Labelled `break`/`continue` exist | `label: while`/`label: for`, `break label`, `continue label` (SPEC.md "Labelled loops"; E109, E113, E114; `tests/pass/labelled-loops.crk`) | SPEC.md "Labelled loops"; taken as a G-slice per Q2 | met |
-| `for` over built-in sequences, library iterators and integer ranges (`for i in a..b`); no ranges as values | #122 (`feat/generic-for-mut`) added generic and `mut` iteration, mut returns and place functions (`base/iter.crk`, `core/code_points.crk`; docs/ITERATION.md); #133 binds read-only buffer loops over plain records in place. "Owning-element iteration is limited" (SPEC.md:178) | `docs/ITERATION.md`; `feat/iteration`, `feat/generic-for-mut` (merged by #122) | X3 (library iterators met) |
-| `defer` takes only a void call, cannot `try`, cannot transfer an owner; no error-path-only form | SPEC.md:401-402 | `docs/CLEANUP-DESIGN.md`, `feat/cleanup-s1` (not merged) | X2 (capability tokens need a close that can fail) |
+| `for` over built-in sequences, library iterators and integer ranges (`for i in a..b`); no ranges as values | #122 (`feat/generic-for-mut`) added generic and `mut` iteration, mut returns and place functions (`base/iter.crk`, `core/code_points.crk`; docs/reference/iteration.md); #133 binds read-only buffer loops over plain records in place. "Owning-element iteration is limited" (SPEC.md:178) | `docs/reference/iteration.md`; `feat/iteration`, `feat/generic-for-mut` (merged by #122) | X3 (library iterators met) |
+| `defer` takes only a void call, cannot `try`, cannot transfer an owner; no error-path-only form | SPEC.md:401-402 | `docs/design/cleanup-design.md`, `feat/cleanup-s1` (not merged) | X2 (capability tokens need a close that can fail) |
 | Return analysis is syntactic and conservative over loops | SPEC.md:65-66 | none needed; recorded limit | L |
 
 ### 3.6 Modules
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Imports are selective only, with a bundled `core.*` fallback | SPEC.md:52-53, SPEC.md:528 | `feat/collections` (docs/COLLECTIONS.md: `base:`, `core:`, `vendor:`, qualified imports, E290-E295) | E3 |
-| Named collection roots from the CLI or a config file exist | `--collection name=dir` and the `[collections]` table of `crank.toml`, found at or above the source (`modules.py` `CONFIG_FILE`; SPEC.md "Modules and target contract", E296; `tests/test_collection_imports.py`) | `feat/collections` (merged) | met |
+| Imports are selective only, with a bundled `core.*` fallback | SPEC.md:52-53, SPEC.md:528 | `feat/collections` (docs/reference/collections.md: `base:`, `core:`, `vendor:`, qualified imports, E290-E295) | E3 |
+| Named collection roots from the CLI or a config file exist | `--collection name=dir` and the `[collections]` table of `crank.toml`, found at or above the source (`crank_lang/frontend/modules.py` `CONFIG_FILE`; SPEC.md "Modules and target contract", E296; `tests/test_collection_imports.py`) | `feat/collections` (merged) | met |
 | Record fields are public by default while declarations are private by default | SPEC.md:542 | **NONE**; kept as is (Q3) | R |
 | No directory modules or re-exports | one file is one module (SPEC.md:528-532) | `feat/collections` (optional directory re-exports) | X3 |
 | No conditional compilation by target or profile | only CLI `--profile` (crank.py:213) | **NONE** (4.7) | X5 |
@@ -135,32 +135,32 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No validated text type | `core.text.Text` exists (`core/text.crk`: `from_slice`, `from_bytes` validate); `bytes(s)` and `view(s)` give a read-only `[]u8` over a `str` (#130, SPEC.md:127-145) | `docs/design-stdlib` (`core.str`, D3.7); `docs/TEXT.md` | E3 (met in `core.text`) |
+| No validated text type | `core.text.Text` exists (`core/text.crk`: `from_slice`, `from_bytes` validate); `bytes(s)` and `view(s)` give a read-only `[]u8` over a `str` (#130, SPEC.md:127-145) | `docs/design-stdlib` (`core.str`, D3.7); `docs/reference/text.md` | E3 (met in `core.text`) |
 | `str` cannot be stored in buffers | "Strings, slices, errors ... are excluded" (SPEC.md:136-137) | `docs/design-stdlib`; `docs/design-handles` | E3 |
-| No general formatting; `print` takes one supported value | `print` unchanged. `core.format_float` prints shortest round-trip `f64` and `f32` (#121, Ryu tables in `c_float_ryu.h`); no format strings | `docs/TEXT-FORMAT-DESIGN.md`; `feat/format-f1`, `feat/format-f2`, `feat/float-format` | E3 |
-| No character or code-point type, no string escapes beyond JSON | Code points are walked by a library iterator, `core.code_points.CodePoints` over a `Text` (`core/code_points.crk`, merged by #122; #126 made its step cheaper); there is still no scalar `char` type | `docs/TEXT-FORMAT-DESIGN.md` should own the type | X3 (iteration met) |
+| No general formatting; `print` takes one supported value | `print` unchanged. `core.format_float` prints shortest round-trip `f64` and `f32` (#121, Ryu tables in `runtime/c/c_float_ryu.h`); no format strings | `docs/design/text-format-design.md`; `feat/format-f1`, `feat/format-f2`, `feat/float-format` | E3 |
+| No character or code-point type, no string escapes beyond JSON | Code points are walked by a library iterator, `core.code_points.CodePoints` over a `Text` (`core/code_points.crk`, merged by #122; #126 made its step cheaper); there is still no scalar `char` type | `docs/design/text-format-design.md` should own the type | X3 (iteration met) |
 | No interning | `core/text_intern.crk` merged by #116 | `docs/design-stdlib` (`core.intern`); `feat/text-intern` (merged by #116) | X3 (met) |
 
 ### 3.8 Numerics
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Wrapping arithmetic only for `u64` add and multiply | SPEC.md:150-152 still says so. Code on dev has more: `INT_BINARY_INTRINSICS` in `frontend.py` lists `int.wrapping_add/sub/mul`, `rotate_left/right`, `wrapping_shift_left`, `saturating_*`, `floor_div/rem` and `checked_*` (numeric intrinsics carried by #121 and #122 `feat/kernel-k4`); no SPEC text or `docs/NUMERICS-DESIGN.md` update yet | `docs/NUMERICS-DESIGN.md`; `feat/numerics-n1` | X3 (SPEC text open) |
-| No saturating or overflow-reporting forms | `int.saturating_*` and `int.checked_*` are in `INT_BINARY_INTRINSICS` (`frontend.py`, #121/#122); not yet in SPEC.md | `docs/NUMERICS-DESIGN.md` | X3 (SPEC text open) |
-| No bit intrinsics (count, byte swap); rotate exists | `int.rotate_left/right` in `frontend.py` (#121/#122); count and byte swap not found in `frontend.py`; two little-endian loads (SPEC.md:153-156) | `docs/NUMERICS-DESIGN.md` | X3 |
-| No 128-bit integers, no SIMD; atomics exist single-threaded | `base:atomic` (`base/atomic.crk`: `Cell(T)`, `Order` with acquire, release and acq_rel needing `unsafe`, E763-E764) merged by #122; native lowers to `__atomic` builtins. 128-bit and SIMD still absent from `NUMBERS` (`frontend.py:248`) | `docs/ATOMICS-DESIGN.md`; `feat/atomics-s1`, `feat/atomics-s2` (merged by #122); numerics for the rest | L (SIMD: Q4) |
-| Float maths library (beyond IEEE operators); float formatting exists | Float printing: `core.format_float` (#121). nbody uses a `sqrt` domain check and float facts (#128: `float_facts.py`). No wider maths library | `docs/NUMERICS-DESIGN.md`, `docs/TEXT-FORMAT-DESIGN.md` | X3 (formatting met) |
-| Shifts are checked multiplications | SPEC.md:567-568; `int.wrapping_shift_left` exists in `frontend.py` | `docs/NUMERICS-DESIGN.md` | L |
+| Wrapping arithmetic only for `u64` add and multiply | SPEC.md:150-152 still says so. Code on dev has more: `INT_BINARY_INTRINSICS` in `crank_lang/frontend/frontend.py` lists `int.wrapping_add/sub/mul`, `rotate_left/right`, `wrapping_shift_left`, `saturating_*`, `floor_div/rem` and `checked_*` (numeric intrinsics carried by #121 and #122 `feat/kernel-k4`); no SPEC text or `docs/design/numerics-design.md` update yet | `docs/design/numerics-design.md`; `feat/numerics-n1` | X3 (SPEC text open) |
+| No saturating or overflow-reporting forms | `int.saturating_*` and `int.checked_*` are in `INT_BINARY_INTRINSICS` (`crank_lang/frontend/frontend.py`, #121/#122); not yet in SPEC.md | `docs/design/numerics-design.md` | X3 (SPEC text open) |
+| No bit intrinsics (count, byte swap); rotate exists | `int.rotate_left/right` in `crank_lang/frontend/frontend.py` (#121/#122); count and byte swap not found in `crank_lang/frontend/frontend.py`; two little-endian loads (SPEC.md:153-156) | `docs/design/numerics-design.md` | X3 |
+| No 128-bit integers, no SIMD; atomics exist single-threaded | `base:atomic` (`base/atomic.crk`: `Cell(T)`, `Order` with acquire, release and acq_rel needing `unsafe`, E763-E764) merged by #122; native lowers to `__atomic` builtins. 128-bit and SIMD still absent from `NUMBERS` (`crank_lang/frontend/frontend.py:248`) | `docs/design/atomics-design.md`; `feat/atomics-s1`, `feat/atomics-s2` (merged by #122); numerics for the rest | L (SIMD: Q4) |
+| Float maths library (beyond IEEE operators); float formatting exists | Float printing: `core.format_float` (#121). nbody uses a `sqrt` domain check and float facts (#128: `crank_lang/ir/float_facts.py`). No wider maths library | `docs/design/numerics-design.md`, `docs/design/text-format-design.md` | X3 (formatting met) |
+| Shifts are checked multiplications | SPEC.md:567-568; `int.wrapping_shift_left` exists in `crank_lang/frontend/frontend.py` | `docs/design/numerics-design.md` | L |
 
 ### 3.9 Concurrency
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Structured tasks, cancellation and deadlines exist; threads and executors beyond them do not | SPEC.md:1394-1475: `task_scope` (C1), cancellation tokens (C2), `task.request_cancel`, `time.Clock` with `time.cancel_after` and live deadline reads in `task.check` (#126; E309). #121 scales the inline task cutoff with batch size and takes back unstarted pool tasks. Atomics: see 3.8 | `docs/CONCURRENCY-DESIGN.md` (slices C0-C8); `feat/tasks-c1`, `feat/parallel-tasks`, `feat/tasks-deadline-live-2` | X4 (slices beyond C2 open) |
+| Structured tasks, cancellation and deadlines exist; threads and executors beyond them do not | SPEC.md:1394-1475: `task_scope` (C1), cancellation tokens (C2), `task.request_cancel`, `time.Clock` with `time.cancel_after` and live deadline reads in `task.check` (#126; E309). #121 scales the inline task cutoff with batch size and takes back unstarted pool tasks. Atomics: see 3.8 | `docs/design/concurrency-design.md` (slices C0-C8); `feat/tasks-c1`, `feat/parallel-tasks`, `feat/tasks-deadline-live-2` | X4 (slices beyond C2 open) |
 | Runtime is single-threaded (allocator, free list) | SPEC.md:520-523, SPEC.md:640 | `docs/concurrency-design` section 5; `docs/memory-design` | E4 |
 | Arena lending to one task | lock 6 amendment not approved | `docs/concurrency-design` section 3 | E4 (owner answer) |
-| Async I/O and WASI 0.3 | not designed (DESIGN-ORDER.md section 1) | **NONE**, deliberately after phase 4 | L |
-| No concurrent append-only container (stable chunks, length published with a release store) | `core.pool` is dense with swap-remove (docs/POOL.md:3-5); slab growth reallocates (docs/HANDLES-DESIGN.md:155) | **NONE**; with the `core:sync` slice (docs/ATOMICS-DESIGN.md slice S6; docs/CONCURRENCY-DESIGN.md:752) | L |
+| Async I/O and WASI 0.3 | not designed (docs/design/design-order.md section 1) | **NONE**, deliberately after phase 4 | L |
+| No concurrent append-only container (stable chunks, length published with a release store) | `core.pool` is dense with swap-remove (docs/reference/pool.md:3-5); slab growth reallocates (docs/design/handles-design.md:155) | **NONE**; with the `core:sync` slice (docs/design/atomics-design.md slice S6; docs/design/concurrency-design.md:752) | L |
 
 ### 3.10 Interop
 
@@ -168,41 +168,41 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | --- | --- | --- | --- |
 | C imports take six scalar types and `[]u8` only | SPEC.md:27-30, SPEC.md:727-730 | `docs/design-interop` sections 1-4 (E213-E217) | X5 |
 | Exports are scalar-only and not a WIT ABI | SPEC.md:591-594 | `docs/design-interop` section 6 | X5 |
-| No WASI host beyond standard streams | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`wasi_os.py`). No `path_open` or preopens, so `core:fs` is unavailable under WASI; Direct Wasm cannot print floats with `--wasi` (E213; fix on `feat/direct-wasi-floats`); no Component Model | `docs/INTEROP-DESIGN.md` (WASI 0.1 / 0.2 choice) | X5 (stdio met; files and components open) |
+| No WASI host beyond standard streams | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`crank_lang/backends/shared/wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`crank_lang/backends/direct_wasm/wasi_os.py`). No `path_open` or preopens, so `core:fs` is unavailable under WASI; Direct Wasm cannot print floats with `--wasi` (E213; fix on `feat/direct-wasi-floats`); no Component Model | `docs/design/interop-design.md` (WASI 0.1 / 0.2 choice) | X5 (stdio met; files and components open) |
 | `main` takes `()` or `(host: Host)` | `Host` tokens landed in #109 and #116 (SPEC.md:741-790, E141-E144); #126 puts `Host` and `stdio` in the prelude and adapts every root export that takes a `Host`, including Direct Wasm | `docs/design-stdlib` section 3; `feat/host-capabilities`, `feat/host-io` (merged by #109, #116) | X2 (met) |
-| `IO` is bound from `Host`; its fields are still erased at run time | #126: `with IO = stdio(host)` is the only way to bind `IO`; the literal `IO {}` is E141 everywhere outside `core.host` (SPEC.md:780-785). `IO` is typed from the `Host` stream rights, but `read_stdin` and `write_stdout` still use the fixed host imports and no backend reads a handle (SPEC.md:778-782). SPEC.md:658 still calls `IO` an empty context | same; `docs/RESOURCE-PROFILES.md` | X2 (typed capability met; runtime handle open) |
-| No random, network or process capability; clock, arguments and environment exist | Monotonic clock: `time.monotonic(host)` and `time.Clock` (#126, SPEC.md:1450-1475; Wasm imports `env.monotonic_ns`). Arguments and environment: `os.args(host, mut alloc)` and `os.env(host, mut alloc, name)` (#134; `frontend.py` `os.args`, `os_host.py`, WASI `args_get`/`environ_get` in `wasi_os.py`; `tests/test_os_host.py`). Files: `Host.files` (SPEC.md:669). Random, network and `Exec` absent | files, process exit: `docs/design-stdlib`. Random, network, `Exec`: **NONE** (4.5) | X5 for random (WASI worlds), L for network |
+| `IO` is bound from `Host`; its fields are still erased at run time | #126: `with IO = stdio(host)` is the only way to bind `IO`; the literal `IO {}` is E141 everywhere outside `core.host` (SPEC.md:780-785). `IO` is typed from the `Host` stream rights, but `read_stdin` and `write_stdout` still use the fixed host imports and no backend reads a handle (SPEC.md:778-782). SPEC.md:658 still calls `IO` an empty context | same; `docs/reference/resource-profiles.md` | X2 (typed capability met; runtime handle open) |
+| No random, network or process capability; clock, arguments and environment exist | Monotonic clock: `time.monotonic(host)` and `time.Clock` (#126, SPEC.md:1450-1475; Wasm imports `env.monotonic_ns`). Arguments and environment: `os.args(host, mut alloc)` and `os.env(host, mut alloc, name)` (#134; `crank_lang/frontend/frontend.py` `os.args`, `crank_lang/backends/c/os_host.py`, WASI `args_get`/`environ_get` in `crank_lang/backends/direct_wasm/wasi_os.py`; `tests/test_os_host.py`). Files: `Host.files` (SPEC.md:669). Random, network and `Exec` absent | files, process exit: `docs/design-stdlib`. Random, network, `Exec`: **NONE** (4.5) | X5 for random (WASI worlds), L for network |
 
 ### 3.11 Tooling
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Formatter exists | `crank fmt FILES [--check]` rewrites files in the canonical layout (`source_formatter.py`; `.github/workflows/format.yml` checks the tree; `tests/test_formatter.py`) | `docs/design-tooling` section 2 (merged) | met |
-| Language server exists | `crank lsp` serves LSP on stdio: diagnostics, hover, references, rename, completion, signature help, inlay hints, semantic tokens and formatting (#136; `lsp_server.py`, `tests/test_lsp_server.py`) | `docs/design-tooling` section 1 (merged) | met |
+| Formatter exists | `crank fmt FILES [--check]` rewrites files in the canonical layout (`crank_lang/tooling/source_formatter.py`; `.github/workflows/format.yml` checks the tree; `tests/test_formatter.py`) | `docs/design-tooling` section 2 (merged) | met |
+| Language server exists | `crank lsp` serves LSP on stdio: diagnostics, hover, references, rename, completion, signature help, inlay hints, semantic tokens and formatting (#136; `crank_lang/tooling/lsp_server.py`, `tests/test_lsp_server.py`) | `docs/design-tooling` section 1 (merged) | met |
 | No debug information | "no ... custom native debug backend" (SPEC.md:589) | `docs/design-tooling` section 4 | R |
 | No documentation generator or doc comments | comments are `//` only (SPEC.md:51) | `docs/design-tooling` section 5 | R |
 | No optimisation pipeline of its own | "no SSA optimization pipeline" (SPEC.md:589) | none; clang and the Direct Wasm peepholes carry it | L |
 | No source-level trap location in release builds | not specified | **NONE** (4.6) | R |
-| No performance hints (loop-invariant calls, arena allocation on every loop iteration, large value copies in loops) | diagnostics are E and W codes only; no lint command | **NONE**; warnings only, never a change in behaviour; would use the effects analysis and the JSON diagnostics of docs/TOOLING-DESIGN.md | L |
-| No compiler-throughput gate | opt-in phase profiles (docs/COMPILER-PROFILE.md); the cachegrind gate covers runtime benchmarks only | **NONE**; instructions per source line for `crank check` on docs/COMPILER-WORKLOAD.md, count-gated like the benchmarks, no wall-time gate | R |
+| No performance hints (loop-invariant calls, arena allocation on every loop iteration, large value copies in loops) | diagnostics are E and W codes only; no lint command | **NONE**; warnings only, never a change in behaviour; would use the effects analysis and the JSON diagnostics of docs/design/tooling-design.md | L |
+| No compiler-throughput gate | opt-in phase profiles (docs/guides/compiler-profile.md); the cachegrind gate covers runtime benchmarks only | **NONE**; instructions per source line for `crank check` on docs/reports/compiler-workload.md, count-gated like the benchmarks, no wall-time gate | R |
 
 ### 3.12 Testing
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | `test "name" { }` blocks exist with `crank test --backend all` | SPEC.md:31; crank.py:203-209. #130 added test blocks to every `tests/pass` fixture and `crank` now reports `no tests: <file> declares no test blocks` instead of 0/0 (`crank.py:100-101`) | exists | not a gap |
-| Test selection and expected-trap tests exist | `crank test --filter TEXT` and `test "name" traps R004 { }` on four backends (SPEC.md "Tests"; E717; `run_tests.py`, `tests/test_test_runner.py`) | 4.8 rules 1-2 | met |
+| Test selection and expected-trap tests exist | `crank test --filter TEXT` and `test "name" traps R004 { }` on four backends (SPEC.md "Tests"; E717; `crank_lang/tooling/run_tests.py`, `tests/test_test_runner.py`) | 4.8 rules 1-2 | met |
 | No per-test allocator; the only capability a test receives is `(host: Host)`. The leak check exists: a test that ends with more live allocations than it began with fails on four backends (SPEC.md "Tests") | SPEC.md "Host capability tokens" | 4.8 rule 3 | X3 |
-| No fuzzing or benchmarks for user code | `fuzz_differential.py` fuzzes the compiler, not user programs (fuzz_differential.py:1-9) | **NONE** (4.8) | R |
+| No fuzzing or benchmarks for user code | `tools/checks/fuzz_differential.py` fuzzes the compiler, not user programs (tools/checks/fuzz_differential.py:1-9) | **NONE** (4.8) | R |
 | No coverage | none | **NONE** (4.8) | L |
-| Interpreter step budget is the only runaway guard | R001 (runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
+| Interpreter step budget is the only runaway guard | R001 (crank_lang/interpreter/runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
 
 ### 3.13 Build and packages
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | No package manifest, lockfile or dependency resolution | `build` compiles one complete program (crank.py:210) | `docs/design-tooling` section 3 (E801-E805); `docs/tooling-design` is the only artefact | X6 |
-| No separate compilation as a user-visible unit | whole-program typed IR (SPEC.md:557) | `docs/design-tooling`; `docs/COLLECTIONS.md` "Module identity and cache impact" | L |
+| No separate compilation as a user-visible unit | whole-program typed IR (SPEC.md:557) | `docs/design-tooling`; `docs/reference/collections.md` "Module identity and cache impact" | L |
 | No cross-compilation or target list | native64 and wasm32 layouts only (SPEC.md:559-562) | **NONE** (4.7) | R |
 | Release flags are CLI-only | `--release`, `--target-cpu`, `--native-lto` (`crank.py:261`; `auto` picks thin LTO, #121) | `docs/tooling-design` | R |
 | Compiler is Python | ROADMAP.md:68 | `docs/design-tooling` section 6 | X6 |
@@ -211,8 +211,8 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No numbered release, no compatibility promise | docs/VERSIONING.md:3-8 | policy exists (docs/VERSIONING.md:12-30); mechanism **NONE** (4.9) | R |
-| No deprecation mechanism in the language | W001 and the proposed W140 are ad hoc (DESIGN-ORDER.md section 3) | **NONE** (4.9) | R |
+| No numbered release, no compatibility promise | docs/guides/versioning.md:3-8 | policy exists (docs/guides/versioning.md:12-30); mechanism **NONE** (4.9) | R |
+| No deprecation mechanism in the language | W001 and the proposed W140 are ad hoc (docs/design/design-order.md section 3) | **NONE** (4.9) | R |
 | Specification is a development draft that follows the implementation | SPEC.md:1-8 | **NONE** (4.9) | R |
 | Diagnostic codes have a registry only on a branch | `docs/design-order` | merge it | E3 |
 | Reserved-name rule is a source-compatibility restriction | E207 (SPEC.md:538-540) | recorded | not a gap |
@@ -227,19 +227,19 @@ as of `origin/dev` 26269ac, 2026-12-11.
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Distinct newtypes | Only the one-private-field record convention (4.4, SPEC.md:542-546); no `distinct` form | `docs/DISTINCT-TYPES-DESIGN.md` (proposal; replaces the 4.4 convention) | E3 (raised from L) |
-| Enforced capability effects | `function_effects.py` is informational: its docstring says it certifies neither purity nor optimization safety, and `crank` only reports it | `docs/CAPABILITY-EFFECTS-DESIGN.md` (proposal) | E3, part of phase 2 |
-| `DirCap` / `openat` handles and a parsed `Path` type | No merged design; `Host.files` takes a path as `[]u8` (SPEC.md:669-671); an earlier openat sketch is on `docs/design-stdlib` (STDLIB-DESIGN.md) | `docs/CAPABILITY-EFFECTS-DESIGN.md` (proposal) | X3, with file I/O |
+| Distinct newtypes | Only the one-private-field record convention (4.4, SPEC.md:542-546); no `distinct` form | `docs/design/distinct-types-design.md` (proposal; replaces the 4.4 convention) | E3 (raised from L) |
+| Enforced capability effects | `crank_lang/semantics/function_effects.py` is informational: its docstring says it certifies neither purity nor optimization safety, and `crank` only reports it | `docs/design/capability-effects-design.md` (proposal) | E3, part of phase 2 |
+| `DirCap` / `openat` handles and a parsed `Path` type | No merged design; `Host.files` takes a path as `[]u8` (SPEC.md:669-671); an earlier openat sketch is on `docs/design-stdlib` (STDLIB-DESIGN.md) | `docs/design/capability-effects-design.md` (proposal) | X3, with file I/O |
 | Typed interpolation builders (`SqlQuery`, `ShellCmd`, `HtmlTemplate`) | none; strings are the only builder input | **NONE**; needs distinct newtypes and traits (#85) | L |
-| Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/UNSAFE-MODEL-DESIGN.md` | L |
+| Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/design/unsafe-model-design.md` | L |
 | Uninitialised read buffers for I/O | `read_stream` and `read_file` allocate and fill (SPEC.md:661-691); no uninitialised buffer type | **NONE**; with phase 2 I/O | X2 |
 | Separate `MonotonicInstant`, `WallInstant` and `Duration` | monotonic clock exists (#126): `time.Clock` and `time.now(clock)` return `i64` nanoseconds (SPEC.md:1450-1475); no distinct types | **NONE**; with newtypes | E3 |
-| `core:bench` with keep/clobber | no `core.bench` module; keep and clobber appear only in docs/KERNEL-SUITABILITY.md:355 | **NONE** | L |
+| `core:bench` with keep/clobber | no `core.bench` module; keep and clobber appear only in docs/status/kernel-suitability.md:355 | **NONE** | L |
 | Wasmtime with `--wasm-memory-guard-size=0` | `scripts/check_wasmtime.py` runs Wasmtime through its Python API with default settings; no workflow sets the flag | cheap CI addition | R |
-| CBMC on `c_runtime.h` and `c_arena_runtime.h` | no CBMC anywhere in the repository | research | L |
-| MSan / valgrind memcheck | only UBSan (`kernel_k0_checks.py ubsan`, correctness.yml); valgrind is installed for cachegrind only; MemorySanitizer is mentioned as an option in docs/UNSAFE-MODEL-DESIGN.md:439 | **NONE** | R |
-| p95 / p99 for timing rows | gates use instruction counts; no percentile columns in `bench_changed.py` | **NONE** | L |
-| Rename `crank` / `.crk` to `crank` / `.crk` | mechanical; `docs/TOOLING-DESIGN.md` already names the command `crank` | one PR, once no other branch is in flight (after `feat/qualified-patterns`) | L |
+| CBMC on `runtime/c/c_runtime.h` and `runtime/c/c_arena_runtime.h` | no CBMC anywhere in the repository | research | L |
+| MSan / valgrind memcheck | only UBSan (`tools/checks/kernel_k0_checks.py ubsan`, correctness.yml); valgrind is installed for cachegrind only; MemorySanitizer is mentioned as an option in docs/design/unsafe-model-design.md:439 | **NONE** | R |
+| p95 / p99 for timing rows | gates use instruction counts; no percentile columns in `tools/bench/bench_changed.py` | **NONE** | L |
+| Rename `crank` / `.crk` to `crank` / `.crk` | mechanical; `docs/design/tooling-design.md` already names the command `crank` | one PR, once no other branch is in flight (after `feat/qualified-patterns`) | L |
 
 Rejected: `__builtin_expect` cold hints on `try` failure paths. Measured in CI
 on 2026-12-11: expressions +2.06%, binary-trees +1.67%, nbody +0.30%
@@ -250,13 +250,13 @@ Already covered:
 
 - `tests/reject` (418 entries by `ls tests/reject | wc -l`) serves as
   compile_fail, each with its exact code.
-- `fuzz_differential.py` plus `.github/workflows/fuzz-nightly.yml`.
-- The UBSan K0 gate (`kernel_k0_checks.py ubsan`, correctness.yml).
+- `tools/checks/fuzz_differential.py` plus `.github/workflows/fuzz-nightly.yml`.
+- The UBSan K0 gate (`tools/checks/kernel_k0_checks.py ubsan`, correctness.yml).
 - The cachegrind gate (`benchmark-cachegrind.yml`).
-- Lean scope as decided in `docs/LEAN-ORACLE.md` (conditional go, small scope).
+- Lean scope as decided in `docs/design/lean-oracle.md` (conditional go, small scope).
 - The `base`/`core`/`vendor` layout.
 - No implicit numeric conversion (SPEC.md:69). Named lossy conversions are
-  designed in `docs/NUMERICS-DESIGN.md` C3 but not implemented.
+  designed in `docs/design/numerics-design.md` C3 but not implemented.
 - No runtime compilation (the ahead-of-time rule in SPEC.md, Modules and
   target contract).
 
@@ -409,7 +409,7 @@ free E range and needs a registry line.
    fixed signature (`fn fuzz_NAME(input: []u8) -> !void`), driven by
    tooling. No new syntax.
 7. Coverage is derived from the existing instruction profiles
-   (`wasm_instruction_profile.py`, `native_instruction_profile.py`); no
+   (`tools/profiling/wasm_instruction_profile.py`, `crank_lang/tooling/native_instruction_profile.py`); no
    instrumentation mode is added.
 
 Codes: E717 malformed test declaration or unknown trap code; E718 test
@@ -417,7 +417,7 @@ parameter type the runner cannot supply.
 
 ### 4.9 Stability mechanism (E719, W700)
 
-1. The registry in DESIGN-ORDER.md becomes `docs/DIAGNOSTICS.md` on `dev`,
+1. The registry in docs/design/design-order.md becomes `docs/DIAGNOSTICS.md` on `dev`,
    and a unit test fails if a code in the tree is missing from it.
 2. `deprecated("use core:fs.read_file") export fn ...` is the one
    deprecation form. A use is warning W700; it never changes behaviour.
@@ -428,7 +428,7 @@ parameter type the runner cannot supply.
    (packages design) names the language version; the compiler accepts
    exactly the versions it lists.
 5. The C ABI, module artifacts and layouts stay explicitly unstable
-   (docs/VERSIONING.md:27-30, SPEC.md:563-564) until stated otherwise.
+   (docs/guides/versioning.md:27-30, SPEC.md:563-564) until stated otherwise.
 
 Code: E719 malformed `deprecated` attribute.
 
@@ -473,18 +473,18 @@ target tiers defined by CI. What it refuses: Go's `recover`, Rust's guards
 and unwinding, Zig's general `comptime`, Odin's implicit `context` (owner
 decision), the C preprocessor; linear must-consume arenas, since owners
 are already destroyed at their last use and `MustConsume` is kept for
-cleanup that can fail (docs/CLEANUP-DESIGN.md:20-25); a direct
+cleanup that can fail (docs/design/cleanup-design.md:20-25); a direct
 machine-code backend without per-module objects, since clang carries
 optimisation (SPEC.md:936, section 3.11) and native reuse is keyed on
-per-module objects (docs/native-incremental.md:21-25).
+per-module objects (docs/internals/native-incremental.md:21-25).
 
 ## 6. Interaction with the other designs
 
 | Design | Interaction |
 | --- | --- |
-| docs/MEMORY-DESIGN.md (`docs/memory-design`) | 4.6's `--stack-limit` reuses the `--memory-limit` unit parser and profile table (D4-D5). 4.8's test allocator is an ordinary bounded allocator from D3; the leak check needs its live-allocation count. 4.2 constants never allocate, so they add no failure site under the one failure rule (D6-D7). |
-| docs/CONCURRENCY-DESIGN.md (`docs/concurrency-design`) | 4.6: a trap in any task aborts the process, as that design's cancellation section assumes no trap recovery. 4.2 constants are immutable and need no row in its type table. 4.8: each test runs on one task; a test that needs `task_scope` takes `host.threads` as a parameter. 4.5 network waits for it. |
-| docs/COLLECTIONS.md (`feat/collections`) | New modules land as `core:time`, `core:random`, `core:env`, `core:testing`; nothing new in `base:` except the trap-handler hook. 4.7 file variants extend its resolution order by one step (variant before plain file) and must enter its module identity hash. Calls stay qualified. |
+| docs/design/memory-design.md (`docs/memory-design`) | 4.6's `--stack-limit` reuses the `--memory-limit` unit parser and profile table (D4-D5). 4.8's test allocator is an ordinary bounded allocator from D3; the leak check needs its live-allocation count. 4.2 constants never allocate, so they add no failure site under the one failure rule (D6-D7). |
+| docs/design/concurrency-design.md (`docs/concurrency-design`) | 4.6: a trap in any task aborts the process, as that design's cancellation section assumes no trap recovery. 4.2 constants are immutable and need no row in its type table. 4.8: each test runs on one task; a test that needs `task_scope` takes `host.threads` as a parameter. 4.5 network waits for it. |
+| docs/reference/collections.md (`feat/collections`) | New modules land as `core:time`, `core:random`, `core:env`, `core:testing`; nothing new in `base:` except the trap-handler hook. 4.7 file variants extend its resolution order by one step (variant before plain file) and must enter its module identity hash. Calls stay qualified. |
 | Traits (`feat/traits-2`, `docs/design-traits`) | 4.1 arms never call `Eq` or `Ord` implementations (lock 3). 4.3 destructuring applies to trait-bounded `T` only as a whole-value move. Function values (in flight) decide whether 4.8's fuzz entry points can be passed rather than named. |
 | Typed errors (`docs/typed-errors-design`) | 4.1 and 4.3 are what make typed error enums pleasant to handle: wildcard arm for "any other error", named-field payloads for error detail. Typed errors should not ship before 4.1 rule 1. |
 | Handles (`docs/design-handles`) | 4.3 named-field variants are the natural AST node shape with `Id(T)` fields; H5 storage rules apply to each field. |
@@ -498,20 +498,20 @@ per-module objects (docs/native-incremental.md:21-25).
 | Patterns (4.1) | lowered before execution to scoped bindings and branches, as matches are today (SPEC.md:557) | same IR; dense literal arms become a C `switch` | same C | `br_table` for dense arms, compare chain otherwise |
 | Constants (4.2) | folded in typed IR; aggregates become immutable values | scalars inline; aggregates `static const` | same C, data segment | scalars as `i32.const`/`i64.const`; aggregates in a passive-free data segment, read-only by construction |
 | Named-field variants, destructuring (4.3) | desugared to the existing single-record payload | unchanged layouts (SPEC.md:559) | unchanged | unchanged |
-| Trap location and R011 (4.6) | frame counter raises R011; location already known (runtime.py:225) | guard page plus `SIGSEGV` on an alternate stack mapped to R011; location table in a non-allocated section | debug builds met: the `trap_report` export and the host's R011 mapping (HOST-ABI.md "Trap reports"); release location table open | same; texts in a passive data segment |
+| Trap location and R011 (4.6) | frame counter raises R011; location already known (crank_lang/interpreter/runtime.py:225) | guard page plus `SIGSEGV` on an alternate stack mapped to R011; location table in a non-allocated section | debug builds met: the `trap_report` export and the host's R011 mapping (HOST-ABI.md "Trap reports"); release location table open | same; texts in a passive data segment |
 | File variants (4.7) | resolver only; interpreter takes the host target or `--target` | resolver only | resolver only | resolver only |
 | Tests with parameters (4.8) | runner constructs tokens | generated `main` per test binary; trap tests in a child process | one instance per trap test | same |
 | `deprecated` (4.9) | checker only | none | none | none |
 
 None of these adds an instruction to a program that does not use the
 feature; each slice proves it with
-`python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`.
+`python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`.
 
 ## 8. Recommended order
 
 Across all designs, by what unblocks the next ROADMAP phase. Items on one
-line can run in parallel worktrees; each touches `frontend.py`, so they are
-released to review one at a time (DESIGN-ORDER.md section 1).
+line can run in parallel worktrees; each touches `crank_lang/frontend/frontend.py`, so they are
+released to review one at a time (docs/design/design-order.md section 1).
 
 | Step | Work | Unblocks |
 | --- | --- | --- |
@@ -544,7 +544,7 @@ Phase gates this inventory adds to ROADMAP.md (proposed, not applied):
 
 Each slice lands on all four backends with differential tests and a count
 gate run; "no count change" means
-`bench_changed.py --samples 1 --max-count-increase 1` passes on the
+`tools/bench/bench_changed.py --samples 1 --max-count-increase 1` passes on the
 existing benchmark set.
 
 | Slice | Content | Measurable exit |
@@ -562,7 +562,7 @@ existing benchmark set.
 
 ## 10. Diagnostic codes
 
-DESIGN-ORDER.md section 3 (branch `docs/design-order`) assigns E140-E149,
+docs/design/design-order.md section 3 (branch `docs/design-order`) assigns E140-E149,
 E210-E309, E800-E819 and E900-E909. On 2026-12-10 the coordinator assigned
 the blocks for the designs in flight centrally:
 
@@ -616,7 +616,7 @@ Each has a recommendation; the document above assumes it.
 | Q2 | Who owns labelled `break`/`continue` and the character type: this inventory or the iteration and text designs? | Iteration owns labels; text formatting owns the character type. If either design omits it, take it as a G-slice here. |
 | Q3 | Record fields are public by default while declarations are private by default (SPEC.md:542). Flip to private fields? | Keep. Flipping touches every record in six queued branches; revisit once, at the first numbered release, with a count of `private` uses. |
 | Q4 | SIMD: language vectors or rely on clang auto-vectorisation? | Rely on auto-vectorisation until a benchmark under the count gate loses to C because of it; Direct Wasm has no vectoriser, so adding vectors there is a backend project, not a language one. |
-| Q5 | A 32-bit native target (embedded) changes `usize` and every layout assertion. In scope before 1.0? | No. State it in VERSIONING.md as out of the 1.0 scope; wasm32 with 64-bit `usize` stays the only 32-bit address space. |
+| Q5 | A 32-bit native target (embedded) changes `usize` and every layout assertion. In scope before 1.0? | No. State it in docs/guides/versioning.md as out of the 1.0 scope; wasm32 with 64-bit `usize` stays the only 32-bit address space. |
 | Q6 | 4.1 rule 4 refuses guards and rule 5 keeps `match` a statement. Both differ from Rust and Zig. | Accept for now; reopen only if G1-G2 show the self-hosted parser growing by more than 10% in lines against a guard-based rewrite (estimate threshold). |
 | Q7 | 4.6 rule 5: a trap handler in freestanding builds is the one place user code runs after a trap. | Accept with E750's restrictions; without it an embedded host cannot log the trap code. |
 | Q8 | The sibling designs listed as in flight (iteration, cleanup / defer, text formatting, generics + function values, unsafe / memory model, numerics, packages / tooling) had no branch on `origin` at 19:53 CET. | Refreshed 2026-12-11: generics + function values (#121) and unsafe / memory model (#122) are merged; iteration partly (#122); numerics and text formatting partly (#121, #122); cleanup / defer and packages / tooling are not merged. Sections 3.2, 3.5, 3.7, 3.8 were re-checked; their remaining rows say what is left. |

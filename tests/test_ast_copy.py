@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import frontend
-from frontend import Node, Token, Ty, compile_source
+from crank_lang.frontend import frontend
+from crank_lang.frontend.frontend import Node, Token, Ty, compile_source
 
 
 def reference_token_copy(token, memo):
@@ -91,8 +91,8 @@ class AstCopyTests(unittest.TestCase):
                         self.assertEqual(list(vars(candidate).items()), list(vars(reference).items()))
 
     def test_conservative_atomic_memo_mode_preserves_compiled_ir(self):
-        from benchmark_semantic_session import canonical_ir_sha256
-        from ir import lower
+        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from crank_lang.ir.ir import lower
         source = '''type Box(comptime T:Type){value:T}
             fn unbox(comptime T:Type,b:Box(T))->T {return b.value}
             fn main()->i32 {return unbox(i32,Box(i32){value:17})}
@@ -179,10 +179,10 @@ class AstCopyTests(unittest.TestCase):
         self.assertEqual(candidate_observations, tuple(observations))
 
     def test_real_generic_and_owner_ir_and_c_match_original_token_copy(self):
-        from backend import CBackend
-        from benchmark_semantic_session import canonical_ir_sha256
-        from ir import lower
-        from modules import compile_path
+        from crank_lang.backends.c.backend import CBackend
+        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from crank_lang.ir.ir import lower
+        from crank_lang.frontend.modules import compile_path
         programs = (
             '''type Box(comptime U:Type){value:U}
                fn keep(comptime T:Type,x:T)->T{return x}

@@ -4,7 +4,7 @@ Status: design only, 2026-12-10, written against `origin/dev` at 3db5a65.
 No compiler change is part of this document. Every cost stated here is an
 **estimate** until the slice that implements it reports counts (section 12).
 
-Resolves D3-1 and cross-check item 11 of DESIGN-ORDER.md
+Resolves D3-1 and cross-check item 11 of docs/design/design-order.md
 (`docs/design-order`): one error design shared by the standard library
 (D3), component interop (D5) and the package resolver (D6).
 
@@ -19,21 +19,21 @@ failure other than by printing it.
 ## 2. Errors today
 
 - `!T` is "a T or an immutable UTF-8 string"
-  ([SPEC: Errors, capabilities, and allocation](../SPEC.md#errors-capabilities-and-allocation)).
+  ([SPEC: Errors, capabilities, and allocation](../../SPEC.md#errors-capabilities-and-allocation)).
   `fail("reason")` builds one, `try` propagates, `catch` takes a lazy
   fallback. An ignored error union is E151.
-- Layout (`backend_layouts.py`, `ty.name == 'error'`):
+- Layout (`crank_lang/backends/shared/backend_layouts.py`, `ty.name == 'error'`):
   `{ failed: int, error: str, value: T }`. The `str` is a pointer and a
   64-bit length, so the error half is larger than most payloads.
 - Internal return ABI for scalar payloads:
   - native: `uni_ires { value, failed }` in two registers; the message
     travels through the side slot `uni_ires_error`, written only on
-    failure (`c_runtime.h`).
+    failure (`runtime/c/c_runtime.h`).
   - Clang Wasm on `dev`: the result struct through memory. On
     `perf/error-result-return` (6862bc3): one i64; a payload of at most
     32 bits carries the failure flag in bit 32, a wider one raises
     `uni_ires_failed`, which the caller clears.
-  - Direct Wasm (`wasm_abi.py`): an i32 failed flag; the payload in a
+  - Direct Wasm (`crank_lang/backends/direct_wasm/wasm_abi.py`): an i32 failed flag; the payload in a
     result global, the message pointer and length in two failure globals.
 - The only way to tell errors apart is string equality (`uni_str_eq` on
   the two messages). `catch` cannot see which error it caught.
@@ -280,7 +280,7 @@ Boundaries:
 
 ## 7. Diagnostics
 
-Block **E310-E319** and **W310-W319**. In the registry of DESIGN-ORDER.md
+Block **E310-E319** and **W310-W319**. In the registry of docs/design/design-order.md
 E300-E309 is the last assigned block before E800, and no `origin/docs/*`,
 `origin/design/*` or `origin/feat/*` branch (64 checked) mentions E310-E399
 (`git grep -ohE "\bE3[1-9][0-9]\b" <branch> -- docs '*.md'`: no match).
@@ -362,14 +362,14 @@ status to their own enum inside the wrapper (D5 `!give`).
 ## 12. Slice plan
 
 Standing exits for every slice: differential tests on all four backends;
-`python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1
+`python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1
 --max-count-increase 0` shows no count change on existing benchmarks; reject
 tests for each new diagnostic.
 
 | Slice | Scope | Measurable exit |
 | --- | --- | --- |
 | T1 | `error` declarations, `E!T`, typed `fail`, same-type `try`, existing `catch`; stored layout `{code, value}` through the existing output-pointer path on all backends; E310-E313 | A `typed-errors` benchmark program (a parser failing on a fixed share of inputs) with a `!T` twin, both under the count gate. Typed executes no more instructions than the twin on any backend |
-| T2 | Register ABI of section 5 on native, Clang Wasm (needs 6862bc3 on `dev`) and Direct Wasm | Failure-path stores per `fail` and per propagating `try` drop to 0 for scalar T, counted with `profile_error_results.py` and `wasm_instruction_profile.py`; success-path counts equal the twin's |
+| T2 | Register ABI of section 5 on native, Clang Wasm (needs 6862bc3 on `dev`) and Direct Wasm | Failure-path stores per `fail` and per propagating `try` drop to 0 for scalar T, counted with `tools/profiling/profile_error_results.py` and `tools/profiling/wasm_instruction_profile.py`; success-path counts equal the twin's |
 | T3 | `catch |e|`, `match` on the code, `error_message`, `error_name`, typed `main`; E314 | Direct Wasm output of every existing example is byte-identical to the base (`cmp`); the message table appears only in programs that reference it |
 | T4 | `include` and the offset on propagation (if TE-2 is accepted) | Success-path count equals a same-type `try`; failure path adds exactly one add |
 | T5 | `try x via g`; E315 | Emitted Direct Wasm is byte-identical to the long form in 4.5 (c) for the test corpus |

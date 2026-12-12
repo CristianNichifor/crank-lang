@@ -8,20 +8,20 @@ threads, and spawn arguments may be moved, viewed or lent
 (`tests/pass/task-spawn-arguments.crk`). Everything else from C3 onward is
 still a proposal: syntax, names and diagnostic numbers below are frozen only
 when a slice lands with its SPEC.md text. This
-document covers the phase 4 row of [the roadmap](../ROADMAP.md): "Structured
+document covers the phase 4 row of [the roadmap](../../ROADMAP.md): "Structured
 tasks with cancellation on all four backends".
 
 It builds on these existing contracts and does not change them:
 
 - Errors are values: `!T`, `try`, `catch`, `fail` ([SPEC.md, Errors,
-  capabilities, and allocation](../SPEC.md#errors-capabilities-and-allocation)).
+  capabilities, and allocation](../../SPEC.md#errors-capabilities-and-allocation)).
 - Traps do not unwind and abandon the instance
-  ([allocation domains](ALLOCATION-DOMAINS-DESIGN.md)).
+  ([allocation domains](allocation-domains-design.md)).
 - There are no mutable globals; views and `mut` borrows are checked by
   origin and exclusivity (E120, E170, E171, E172).
-- Arenas are explicit, opaque and lexically rooted ([arenas](ARENAS.md)).
+- Arenas are explicit, opaque and lexically rooted ([arenas](../reference/arenas.md)).
 - Host callbacks are synchronous and same-instance reentry is rejected
-  ([host ABI](../HOST-ABI.md)).
+  ([host ABI](../../HOST-ABI.md)).
 - Module layout decision of 2026-12-10: `base:` is the freestanding runtime,
   `core:` is the standard library on top of it, imports are qualified, and
   **allocators and capabilities are explicit arguments; there is no implicit
@@ -36,11 +36,11 @@ It builds on these existing contracts and does not change them:
 
 This document supersedes the earlier concurrency design on branch
 `docs/design-concurrency` (65a0f03, registry id D4 in
-[DESIGN-ORDER.md](DESIGN-ORDER.md)). Points kept from it are cited inline as
+[docs/design/design-order.md](design-order.md)). Points kept from it are cited inline as
 "(from D4, ...)"; section 10 lists what was kept, changed and dropped, with
 the reason for each.
 
-The review in [CONCURRENCY-LESSONS.md](CONCURRENCY-LESSONS.md) (Erlang/OTP
+The review in [docs/design/concurrency-lessons.md](concurrency-lessons.md) (Erlang/OTP
 and Go) is applied here: its proposed edits P1 to P16 are all accepted and
 are marked "(P1)" to "(P16)" where they changed the text. Source tags such
 as [E2] and [G3] refer to section 6 of that document.
@@ -92,7 +92,7 @@ Also not goals, each for a stated reason:
 | `core:time` (phase 2/3) | core | yes | deadlines, through a Host clock capability |
 
 `base:task` has no host imports and allocates nothing, so it is legal in the
-[freestanding profile](FREESTANDING.md). Existing `core/*.crk` files do not
+[freestanding profile](../reference/freestanding.md). Existing `core/*.crk` files do not
 move; the new files are placed so that they map onto these collection names
 when collection roots land.
 
@@ -239,7 +239,7 @@ it reuses binding origins and root exclusivity.
 | Copyable scalar, record or enum of scalars | copied | none |
 | Owner passed with `move` | transferred to the task | binding is dead (existing move rule) |
 | Read-only view (`[]T`, `str`) | shared with any number of tasks | the root is read-only; writing it is E172 |
-| Read-only view whose type contains `atomic.Cell` | shared with any number of tasks; atomic operations through any of the views are allowed (`docs/atomics-design`, ATOMICS-DESIGN.md section 4) | the root is read-only for non-atomic writes (E172) |
+| Read-only view whose type contains `atomic.Cell` | shared with any number of tasks; atomic operations through any of the views are allowed (`docs/atomics-design`, docs/design/atomics-design.md section 4) | the root is read-only for non-atomic writes (E172) |
 | `mut` argument, including `mut Arena` | lent to exactly one task | the root is locked; any parent use or second lend is E172 |
 | Capability value marked shareable | copied | none |
 | Capability value not marked shareable | lent to exactly one task, like `mut` | locked |
@@ -273,7 +273,7 @@ Rejected, with proposed diagnostics:
 
 Parent bindings locked or frozen by a spawn stay so until the closing brace
 of the scope, not until the join. This is D4's "loans last to the end of the
-scope": `origins.py` records each spawn's roots on the scope instead of
+scope": `crank_lang/semantics/origins.py` records each spawn's roots on the scope instead of
 releasing them after the call, and every later statement, including other
 spawns, is checked with the existing `check_read`/`check_write`. This is deliberately coarse: it needs
 no flow-sensitive "joined yet" analysis and keeps incremental summaries small.
@@ -312,7 +312,7 @@ design depends on only three properties of that work:
 1. A capability is a **value** that can be passed as an ordinary argument.
 2. A program receives its capabilities at its entry point from the embedder
    and cannot construct one. (Constructing a lexical marker must never grant
-   a host right; see [resource profiles](RESOURCE-PROFILES.md).)
+   a host right; see [resource profiles](../reference/resource-profiles.md).)
 3. Each capability type states whether it is shareable between tasks.
 
 Consequences for tasks:
@@ -339,7 +339,7 @@ Consequences for tasks:
   `max_queued` is an explicit argument with no default (P15): it bounds the
   queue, and a `spawn` that finds the queue full runs the task on the caller
   (section 2.2).
-- **Interface lock 6 needs an amendment.** [DESIGN-ORDER.md](DESIGN-ORDER.md)
+- **Interface lock 6 needs an amendment.** [docs/design/design-order.md](design-order.md)
   lock 6 says an `Arena` stays on the task that created it. Lending
   `mut arena` to one task contradicts its wording, not its purpose: the arena
   is never bumped from two tasks, never moves (D4-3 holds), and outlives the
@@ -472,7 +472,7 @@ existing structured-exit cleanup plus the selection in section 2.3.
 
 | Backend | Work |
 | --- | --- |
-| Interpreter | a scope object and eager calls in `runtime.py`; tasks share the one `steps` budget (from D4); it is the oracle |
+| Interpreter | a scope object and eager calls in `crank_lang/interpreter/runtime.py`; tasks share the one `steps` budget (from D4); it is the oracle |
 | Native C | plain C locals and a direct call; no new runtime header |
 | Clang Wasm | same emitted C |
 | Direct Wasm | a frame slot and a direct `call`; no new imports, no new section |
@@ -480,9 +480,9 @@ existing structured-exit cleanup plus the selection in section 2.3.
 No stack switching, no threads, no allocation, and no host contract change.
 
 Compiler work shared by every strategy (from D4, "Lowering" and "Checking
-rules"): IR nodes `task_scope`, `spawn` and `join` in `ir.py`,
-`ir_verify.py` and `immutable_ir.py`; `liveness.py` treats the closing brace
-as a use of every lent root and every `Task`; `function_effects.py` adds the
+rules"): IR nodes `task_scope`, `spawn` and `join` in `crank_lang/ir/ir.py`,
+`crank_lang/ir/ir_verify.py` and `crank_lang/ir/immutable_ir.py`; `crank_lang/semantics/liveness.py` treats the closing brace
+as a use of every lent root and every `Task`; `crank_lang/semantics/function_effects.py` adds the
 three nodes to `_KNOWN_NODES` (it fails closed on unknown nodes) and gains a
 `may_spawn` flag. Strategy B also needs, per spawned callee signature, a
 synthesised frame record and thunk `fn thunk(frame: mut Frame)`, generated
@@ -497,7 +497,7 @@ task record from the pool arena. Scope exit helps run queued tasks of its own
 scope before blocking, so a pool of one worker cannot deadlock on nested
 scopes. Required runtime changes, compiled only into artifacts that reference
 `core:thread`: the `live_allocations()` counter and the
-[identity token](IDENTITY-TOKENS.md) counter become atomic; the arena slot
+[identity token](../reference/identity-tokens.md) counter become atomic; the arena slot
 table takes a lock on create and destroy (bumping stays lock-free because an
 arena is lent to one task). `malloc`/`free` are already thread-safe.
 
@@ -530,7 +530,7 @@ through a host import is a recorded departure, wasi-threads shape (decision
 D4-5).
 
 **Direct Wasm.** Needs atomic opcodes and the shared-memory flag in the
-encoder, a lock in `wasm_allocator.py`'s free list, and per-thread shadow
+encoder, a lock in `crank_lang/backends/direct_wasm/wasm_allocator.py`'s free list, and per-thread shadow
 stacks. This is the largest item in the phase and is scheduled last.
 
 **Wasm without threads.** A `thread.Pool` cannot be constructed because the
@@ -560,7 +560,7 @@ task needs its frames kept alive off the running stack. The options:
 
 Recommendation: the **IR state-machine transform** is the portable base, and
 it is driven by an inferred `suspends` effect in the same framework as
-[function effects](function-effects.md). A function is transformed only if it
+[function effects](../reference/function-effects.md). A function is transformed only if it
 transitively reaches a suspending library primitive, and those primitives
 require a suspending capability argument, so the effect is visible in
 signatures without an `async` keyword. Frames of suspended tasks live in the
@@ -587,7 +587,7 @@ Rules that follow from frames being records in an arena:
 
 Host contract: suspension needs a new export, `resume(task, status)`, and a
 relaxation of the rule that public entry wrappers reset the guest shadow
-stack ([host ABI](../HOST-ABI.md)). Both are specified when that slice
+stack ([host ABI](../../HOST-ABI.md)). Both are specified when that slice
 starts. Strategy C is **not** required for the phase 4 roadmap exit and can
 follow phase 5 planning.
 
@@ -624,12 +624,12 @@ Claims, each with the check that enforces it. None is measured yet.
 | Claim | Check |
 | --- | --- |
 | A program with no `task_scope` produces byte-identical emitted C and Wasm | SHA-256 of artifacts for the benchmark programs, base against candidate, same options |
-| No executed-instruction increase on existing programs | `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` |
+| No executed-instruction increase on existing programs | `python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` |
 | No thread runtime in artifacts that do not import `core:thread` | native: no `pthread_` symbol in `nm` output; Wasm: no shared-memory flag, no atomic opcodes, import section unchanged |
 | Allocator and counters are atomic or locked only when `core:thread` is linked | the two checks above plus an emitted-C diff of the runtime headers |
 | No state-machine transform of functions without the `suspends` effect | emitted function bodies byte-identical for a fixture that mixes both kinds |
 | No incremental-reuse regression | the existing edit-reuse benchmark shows no new re-check for an edit in a module without tasks |
-| Strategy A costs a flag test and a result store per spawn | `wasm_instruction_profile.py` on the fan-out benchmark against a hand-written loop of direct calls; target, not measured: at most 12 added Wasm instructions per spawn |
+| Strategy A costs a flag test and a result store per spawn | `tools/profiling/wasm_instruction_profile.py` on the fan-out benchmark against a hand-written loop of direct calls; target, not measured: at most 12 added Wasm instructions per spawn |
 
 There is no scheduler, no task-local storage, no hidden token parameter and
 no polling loop in a program that does not ask for them. A cancellation check
@@ -664,7 +664,7 @@ What is taken from each:
   rather than relying on this summary.)
 - **Odin:** the `base:`/`core:` split and the idea that threads are a library
   over the OS. Rejected: the implicit per-thread `context`.
-- **Erlang/OTP** (see [CONCURRENCY-LESSONS.md](CONCURRENCY-LESSONS.md)):
+- **Erlang/OTP** (see [docs/design/concurrency-lessons.md](concurrency-lessons.md)):
   `rest_for_one` [E2] is prior art for cancelling only higher spawn indexes,
   and behaviours show that patterns belong in the library. Rejected:
   per-process heaps with copied messages (static lending replaces them),
@@ -737,7 +737,7 @@ unchanged semantics.
 
 ## 10. Relation to the superseded design (D4, `docs/design-concurrency`)
 
-The owner decisions of 2026-12-10 on D4 (DESIGN-ORDER.md section 5) are
+The owner decisions of 2026-12-10 on D4 (docs/design/design-order.md section 5) are
 carried over where the newer model keeps their substance:
 
 | D4 point | Here | Reason |
@@ -750,8 +750,8 @@ carried over where the newer model keeps their substance:
 | D4-6 `Spawn` minted from `Host` | kept in substance: `thread.pool(host_threads, ...)` is the only parallel executor; `task.sequential()` grants nothing | lock 2 |
 | D4-7 atomic arithmetic wraps | deferred with atomics | atomics are not in phase 4 here |
 | `fail_fast` cancels only higher spawn indexes | kept (section 2.3) | makes the scope result schedule-independent |
-| Scope-long loans in `origins.py`, `chunks_mut` disjoint parts, D2 type rows, IR frame/thunk synthesis, `_KNOWN_NODES`, seq_cst on Wasm, per-instance Wasm globals, `par-checksum` gates | kept, cited inline | sound and independent of the surface syntax |
+| Scope-long loans in `crank_lang/semantics/origins.py`, `chunks_mut` disjoint parts, D2 type rows, IR frame/thunk synthesis, `_KNOWN_NODES`, seq_cst on Wasm, per-instance Wasm globals, `par-checksum` gates | kept, cited inline | sound and independent of the surface syntax |
 | `scope` requiring `using Spawn` (E251), hidden context copied into tasks | dropped | no implicit capability context (owner decision); the executor is an argument, so X1 is not a prerequisite |
 | `return` out of a scope after an implicit join | dropped; E307 | the selected error would have nowhere to go |
 | Arena provenance never crosses a task (E260) | dropped | a lent arena outlives the scope, so returned owners are sound |
-| SPSC channels, Wasm threads build profile (E259), deadlock trap (R020); `Atomic(T)` with orderings (E256-E258) is superseded by `atomic.Cell(T)` in `base:atomic`, merged by #122 (docs/ATOMICS-DESIGN.md, E760-E769) | channels, the profile and the trap are deferred to a later `core:sync` slice with its own evidence. Constraints recorded now (P7): channel ends are distinct owners (dropping the sender closes the channel; there is no send after close and no `nil` channel); capacity and arena are explicit arguments; there is no `select` and no random choice; a send or receive that cannot complete under the current executor is a checked error at its `try`, which replaces R020 (section 9, question 9) | phase 4 exit needs neither; `task.join` with helping cannot deadlock, and without channels no program needs a second runnable task. D4's Kahn-network argument (scopes, joins and SPSC channels are schedule-independent) is the starting point for that slice |
+| SPSC channels, Wasm threads build profile (E259), deadlock trap (R020); `Atomic(T)` with orderings (E256-E258) is superseded by `atomic.Cell(T)` in `base:atomic`, merged by #122 (docs/design/atomics-design.md, E760-E769) | channels, the profile and the trap are deferred to a later `core:sync` slice with its own evidence. Constraints recorded now (P7): channel ends are distinct owners (dropping the sender closes the channel; there is no send after close and no `nil` channel); capacity and arena are explicit arguments; there is no `select` and no random choice; a send or receive that cannot complete under the current executor is a checked error at its `try`, which replaces R020 (section 9, question 9) | phase 4 exit needs neither; `task.join` with helping cannot deadlock, and without channels no program needs a second runnable task. D4's Kahn-network argument (scopes, joins and SPSC channels are schedule-independent) is the starting point for that slice |

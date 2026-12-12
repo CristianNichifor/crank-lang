@@ -2,10 +2,10 @@
 import copy
 import re
 
-import affine
+from crank_lang.semantics import affine
 # Raw pointers and C function pointers (c_interop): one word, no declaration.
 _MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr", "CFn"))
-from frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, ViewTypes, mentions_ref
+from crank_lang.frontend.frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, ViewTypes, mentions_ref
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuf"}
@@ -155,7 +155,7 @@ class GenericData(ViewTypes):
                 what = "enum" if self.view_enum(held) else "record"
                 self.fail("E713", f"View-carrying {what} {held} cannot be stored in another value type", node or field)
         if enum and any(ty.name == "slice" or self.view_record(ty) for _, ty in fields):
-            from ownership import owns
+            from crank_lang.semantics.ownership import owns
             owned = next((field for field, ty in fields if owns(ty, self.declarations)), None)
             if owned is not None:
                 self.fail("E713", f"An enum with a view payload cannot also own storage in {owned.value}", node or owned)

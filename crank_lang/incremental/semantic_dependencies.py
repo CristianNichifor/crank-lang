@@ -13,12 +13,12 @@ import platform
 import sys
 from time import time_ns
 
-from frontend import Fault
-from ir import _lower_owned_fresh, lower
-from modules import ModuleLoader, PROJECT_COLLECTION, named_collections, resolve_import
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import _lower_owned_fresh, lower
+from crank_lang.frontend.modules import ModuleLoader, PROJECT_COLLECTION, named_collections, resolve_import
 
 FORMAT = "unified.semantic-dependencies.v2"
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _digest(value):
@@ -123,15 +123,15 @@ def _executable_sha256(executable, *, strict=False):
 
 
 def _compiler_identity(*, verify_executable_hash=False):
-    # Deliberately over-invalidates: adding/changing any root Python source is a
+    # Deliberately over-invalidates: adding/changing any compiler Python source is a
     # change, including the loader, generic/lifetime passes and this manifest code.
     executable = Path(sys.executable).resolve(strict=True)
     executable_sha256 = _executable_sha256(
         executable, strict=_strict_rehash(verify_executable_hash))
     with TextIOWrapper(BytesIO()) as stream:
         text_encoding = stream.encoding
-    return CompilerIdentity(str(ROOT), tuple((path.name, _digest(path.read_bytes()))
-                                            for path in sorted(ROOT.glob("*.py"))),
+    return CompilerIdentity(str(ROOT), tuple((path.relative_to(ROOT).as_posix(), _digest(path.read_bytes()))
+                                            for path in sorted((ROOT / "crank_lang").rglob("*.py"))),
                             str(executable), executable_sha256, sys.version,
                             sys.implementation.name, sys.implementation.cache_tag,
                             platform.machine(), sys.byteorder, tuple(sys.flags),

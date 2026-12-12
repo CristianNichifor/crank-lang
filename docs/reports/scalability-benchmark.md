@@ -1,6 +1,6 @@
 # Compile scalability experiment
 
-`benchmark_scalability.py` generates deterministic synthetic arithmetic spread
+`tools/bench/benchmark_scalability.py` generates deterministic synthetic arithmetic spread
 across modules at approximately 10k, 50k and 100k source lines. Workers call one
 shared generic identity function, keeping specialization count bounded even at
 400 modules. This workload probes compilation with growing source and import
@@ -20,8 +20,8 @@ recorded without assuming a particular compiler invalidation strategy.
 
 ```sh
 # Commit the compiler/harness and ensure the checkout is clean before this pair:
-python benchmark_scalability.py verify --output /tmp/scalability-full
-python benchmark_scalability.py measure --output /tmp/scalability-full --samples 3
+python tools/bench/benchmark_scalability.py verify --output /tmp/scalability-full
+python tools/bench/benchmark_scalability.py measure --output /tmp/scalability-full --samples 3
 ```
 
 Verification never requests a clock, including its Wasm runner. Disable
@@ -59,7 +59,7 @@ Do not treat an incomplete report as a successful experiment.
 For cheap correctness smoke checks, select sizes explicitly and override shape:
 
 ```sh
-python benchmark_scalability.py verify --sizes small --lines 120 --modules 3 \
+python tools/bench/benchmark_scalability.py verify --sizes small --lines 120 --modules 3 \
   --output /tmp/scalability-smoke
 python -m unittest tests.test_scalability_benchmark -v
 ```

@@ -1,11 +1,11 @@
-"""Deprecation warnings of docs/COLLECTIONS.md: E808 value.method() by default, E807 export on request."""
+"""Deprecation warnings of docs/reference/collections.md: E808 value.method() by default, E807 export on request."""
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-import modules
+from crank_lang.frontend import modules
 
 ROOT = Path(__file__).resolve().parents[1]
 

@@ -15,9 +15,10 @@ import tempfile
 import time
 from pathlib import Path
 
-import benchmark_freestanding as prior
-from resource_profile import _sections
-from wasm_binary import uleb
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_freestanding as prior
+from crank_lang.backends.shared.resource_profile import _sections
+from crank_lang.backends.direct_wasm.wasm_binary import uleb
 
 
 ROOT = prior.ROOT
@@ -200,8 +201,8 @@ def pipeline(output, candidate, *, measured=False):
     output.mkdir(parents=True)
     anchor = historical_anchor()
     harness_sources = (
-        Path(__file__).resolve(), ROOT / "benchmark_freestanding.py", prior.NODE_RUNNER,
-        ROOT / "resource_profile.py", ROOT / "wasm_binary.py",
+        Path(__file__).resolve(), ROOT / "tools/bench/benchmark_freestanding.py", prior.NODE_RUNNER,
+        ROOT / "crank_lang/backends/shared/resource_profile.py", ROOT / "crank_lang/backends/direct_wasm/wasm_binary.py",
     )
     raw = {
         "format": "unified.literal-shifts-benchmark.v1",

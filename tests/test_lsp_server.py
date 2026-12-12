@@ -6,8 +6,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from benchmark_lsp import BROKEN, CLEAN, Client, copy_workload
-from lsp_server import LineIndex, Server, uri_from_path
+from tools.bench.benchmark_lsp import BROKEN, CLEAN, Client, copy_workload
+from crank_lang.tooling.lsp_server import LineIndex, Server, uri_from_path
 
 
 class LanguageServerTests(unittest.TestCase):
@@ -126,7 +126,7 @@ class LanguageServerTests(unittest.TestCase):
         self.change(2, messy)
         edits = self.client.request("textDocument/formatting", {
             "textDocument": {"uri": self.uri}, "options": {"tabSize": 4, "insertSpaces": True}})["result"]
-        from source_formatter import format_source
+        from crank_lang.tooling.source_formatter import format_source
         self.assertEqual(edits[0]["newText"], format_source(messy))
 
     def test_utf16_positions_count_astral_characters_twice(self):
@@ -433,7 +433,7 @@ class InProcessTests(unittest.TestCase):
                          text.replace("let y", "let high").replace("        y }", "        y: high }"))
 
     def test_short_forms_together(self):
-        from source_formatter import format_source
+        from crank_lang.tooling.source_formatter import format_source
         text = (Path(__file__).parent / "pass/syntax-mix.crk").read_text()
         self.assertEqual(format_source(text), text)
         lines = text.split("\n")
@@ -450,7 +450,7 @@ class InProcessTests(unittest.TestCase):
             self.assertEqual(found[0]["range"]["start"], {"line": 1, "character": lines[1].index("Info")})
 
     def test_control_forms_beside_short_forms(self):
-        from source_formatter import format_source
+        from crank_lang.tooling.source_formatter import format_source
         for name in ("syntax-mix-control", "level-report"):
             text = (Path(__file__).parent / f"pass/{name}.crk").read_text()
             self.assertEqual(format_source(text), text)

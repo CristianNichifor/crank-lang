@@ -1,8 +1,8 @@
 """Atomic-type reuse must not skip substitutions or data resolution."""
 import unittest
-from frontend import Ty, compile_source
-from ir import Lowerer, lower
-import affine
+from crank_lang.frontend.frontend import Ty, compile_source
+from crank_lang.ir.ir import Lowerer, lower
+from crank_lang.semantics import affine
 
 
 class SpecializationTypeReuseTests(unittest.TestCase):

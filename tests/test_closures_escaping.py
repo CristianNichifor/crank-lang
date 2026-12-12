@@ -4,8 +4,8 @@ import subprocess
 import sys
 import unittest
 
-from frontend import compile_source
-from closures_escaping import nodes as _nodes
+from crank_lang.frontend.frontend import compile_source
+from crank_lang.frontend.closures_escaping import nodes as _nodes
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = {

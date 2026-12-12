@@ -61,7 +61,7 @@ provider. Slab, key and value lifetime dependencies remain separate, including
 mixed-provider containers. A local Arena cannot escape through a stored key,
 and every Arena dependency must outlive the receiving container's cleanup.
 
-[owning-key-policies.crk](../examples/owning-key-policies.crk) exercises Text
+[owning-key-policies.crk](../../examples/owning-key-policies.crk) exercises Text
 keys with deliberate collisions, growth, duplicate cleanup, owning values,
 update/take/removal and Set duplicates. Hash/equality helpers inspect Text's
 private bytes inside core.text; the table has no permission to mutate them.
@@ -73,4 +73,4 @@ private bytes inside core.text; the table has no permission to mutate them.
 and return `key_map.Error!ref` results with `key not found` on absence. Query keys can expire
 after the call because the result is rooted in the stored table. No key/value
 copy, allocation, or ownership transfer occurs. See
-[the borrowed lookup contract](BORROWED-LOOKUP.md) for status and restrictions.
+[the borrowed lookup contract](borrowed-lookup.md) for status and restrictions.

@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-import benchmark_programs as bench
+from tools.bench import benchmark_programs as bench
 
 TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 QUICK = ('medium', 'large')

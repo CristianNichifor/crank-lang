@@ -86,6 +86,6 @@ to 1,495,771,646 instructions, 13.3% below the tagged layout and 6.9% below
 the buffer program; it remains 18.1% above the C port.
 
 The Slab + niche program is now the official `binary-trees/main.uni`
-(`benchmark_programs.py` has no variants); the Buffer program it replaced is
+(`tools/bench/benchmark_programs.py` has no variants); the Buffer program it replaced is
 recorded in the table above (1,606,846,543 instructions, 1.269x C) and stays in
 git history.

@@ -7,7 +7,7 @@ and direct calls. See docs/TRAITS-DESIGN.md (branch docs/design-traits).
 import copy
 import re
 
-from frontend import Diagnostic, Fault, Node, Ty, VOID
+from crank_lang.frontend.frontend import Diagnostic, Fault, Node, Ty, VOID
 
 
 def trait_path(parser):
@@ -315,7 +315,7 @@ def index(checker):
     if "drop" in methods:
         # A Drop type owns even with no owning field, and every ownership question
         # the body checker asks (copy, replace, capture, element kind) needs to know.
-        from ownership import cleanup_trait
+        from crank_lang.semantics.ownership import cleanup_trait
         trait = cleanup_trait(checker, "Drop")
         for fn in methods["drop"]:
             record = checker.records.get(impl_self_type(fn).name)
@@ -646,7 +646,7 @@ def instance_call(checker, n, fn, args):
     Returns the copy's name, declaration and runtime arguments; the copy is
     appended to the program, so the check loop checks it after this caller.
     """
-    from frontend import type_operand
+    from crank_lang.frontend.frontend import type_operand
     params = fn.attrs["params"]
     if len(params) != len(args):
         if len(args) == sum(not p.attrs["comptime"] for p in params):

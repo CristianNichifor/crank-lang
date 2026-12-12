@@ -1,9 +1,9 @@
 """Private direct-Wasm helpers for synchronous host IO."""
-from frontend import HOST_FILE_INTRINSICS, Ty, VOID
-from wasm_abi import SCALARS
-from backend_layouts import niche_tag
-from wasm_allocator import CAP
-from wasm_binary import (BLOCK_VOID, OP, VALTYPE, call, const, local_get, local_set,
+from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, Ty, VOID
+from crank_lang.backends.direct_wasm.wasm_abi import SCALARS
+from crank_lang.backends.shared.backend_layouts import niche_tag
+from crank_lang.backends.direct_wasm.wasm_allocator import CAP
+from crank_lang.backends.direct_wasm.wasm_binary import (BLOCK_VOID, OP, VALTYPE, call, const, local_get, local_set,
                          local_tee, memory_copy, memory_fill, memory_op, uleb, global_get, global_set)
 
 
@@ -102,14 +102,14 @@ def install_io_imports(backend):
     compiled = backend.float_formatter is not None or backend.can_recompile or getattr(backend, "wasi", False)
     if floats and compiled:
         if backend.float_formatter is None:
-            from direct_wasm import FloatFormatterRequired
+            from crank_lang.backends.direct_wasm.direct_wasm import FloatFormatterRequired
             raise FloatFormatterRequired()
         # Floats print through the compiled core/format_float, not a host import.
         needed.discard("number")
 
     if getattr(backend, "wasi", False):
-        from wasi_os import import_wasi_os
-        from wasi_target import install_wasi_io
+        from crank_lang.backends.direct_wasm.wasi_os import import_wasi_os
+        from crank_lang.backends.shared.wasi_target import install_wasi_io
         backend.wasi_os_needed = needed & {"args", "env"}
         import_wasi_os(backend, backend.wasi_os_needed)
         backend.io_imports = install_wasi_io(backend, needed, main or backend.io_calls[0][1])
@@ -179,7 +179,7 @@ def text_write(backend, text, node):
 
 
 def printer(backend, ty, node):
-    from direct_wasm_memory import add_offset, load
+    from crank_lang.backends.direct_wasm.direct_wasm_memory import add_offset, load
 
     value = local_get(0)
     layout = backend.layouts.layout(ty, "wasm32")
@@ -275,7 +275,7 @@ def install_os_helpers(backend):
             return set_error(backend, local_get(out), ty, message) + OP["return"]
 
         if wasi:
-            from wasi_os import install_wasi_collect
+            from crank_lang.backends.direct_wasm.wasi_os import install_wasi_collect
             backend.os_collect[kind] = install_wasi_collect(backend, kind, fail, payload, layout, OS_MESSAGES, CAP)
             continue
         prefix = local_get(name) + local_get(count) if kind == "env" else b""
@@ -448,7 +448,7 @@ def read_all_helper(backend, with_handle, ty, codes):
 
 
 def allocator_token(emitter, target):
-    from direct_wasm_memory import load
+    from crank_lang.backends.direct_wasm.direct_wasm_memory import load
     return emitter.capture(emitter.place(target.children[0]) + load(Ty("u64")), Ty("u64"))
 
 

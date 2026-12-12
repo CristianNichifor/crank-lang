@@ -12,9 +12,9 @@ if __name__ == "__main__" and sys.argv[1:2] == ["build"]:
     # collection only re-traverses them; start before the compiler imports.
     import gc
     gc.disable()
-from frontend import compile_source, Fault, error_messages
-from ir import lower_with_native_evidence
-from modules import compile_path
+from crank_lang.frontend.frontend import compile_source, Fault, error_messages
+from crank_lang.ir.ir import lower_with_native_evidence
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parent
 
@@ -25,12 +25,12 @@ def load(path):
     return source, ast, None, checker, diagnostics
 
 def format_value(value):
-    from runtime import Result
+    from crank_lang.interpreter.runtime import Result
     if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
     return str(value)
 
 def memory_limit_argument(text):
-    from resource_profile import parse_memory_limit
+    from crank_lang.backends.shared.resource_profile import parse_memory_limit
     try: return parse_memory_limit(text)
     except ValueError as error: raise argparse.ArgumentTypeError(str(error))
 
@@ -42,7 +42,7 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
              memory_limit=None, test_filter=None):
     # The interpreter is only needed to run code; builds skip its import.
-    from runtime import Interpreter, Result
+    from crank_lang.interpreter.runtime import Interpreter, Result
     start = time.perf_counter()
     if compiled is None: ast, parser, checker, diagnostics = compile_source(source)
     else:
@@ -78,7 +78,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
     if not diagnostics:
         try:
             if action == "effects":
-                from function_effects import compute_function_effects
+                from crank_lang.semantics.function_effects import compute_function_effects
                 report = {
                     "schema": "uni.function_effects",
                     "version": 1,
@@ -100,7 +100,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     result["ok"]=value==0
             elif action == "test":
                 from dataclasses import replace
-                from run_tests import Outcome, cases, failure, failure_line, select, settle, summary
+                from crank_lang.tooling.run_tests import Outcome, cases, failure, failure_line, select, settle, summary
                 selected, selection = select(cases(typed.tests, name), test_filter, name)
                 if selection: output.append(selection)
                 failed = result["failed"] = []
@@ -192,14 +192,14 @@ def demo():
         print(f"{'PASS' if found else 'FAIL'} {p.name}: expected {expected}")
         if not found: failures += 1; display(result)
     print("\n--- Native and WebAssembly numeric exports ---", flush=True)
-    from backend import build
+    from crank_lang.backends.c.backend import build
     try:
         _, _, _, checker, ds = load(ROOT / "examples" / "numeric.crk")
         artifacts, manifest = build(checker, ROOT / "outputs")
         for p in artifacts: print(p.relative_to(ROOT))
         for name, args, expected in [("sum_to", ["100"], "5050"), ("square", ["12"], "144"), ("clamp", ["20", "0", "10"], "10")]:
             native = subprocess.run([sys.executable, str(ROOT / "crank"), "call", str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
-            wasm = subprocess.run(["node", str(ROOT / "wasm-call.mjs"), str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
+            wasm = subprocess.run(["node", str(ROOT / "runtime/js/wasm-call.mjs"), str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
             valid = native.returncode == wasm.returncode == 0 and float(native.stdout) == float(wasm.stdout) == float(expected)
             print(f"{'PASS' if valid else 'FAIL'} {name}: native={native.stdout.strip()}, wasm={wasm.stdout.strip()}")
             if not valid: failures += 1
@@ -230,13 +230,13 @@ def profile(args):
         raise ValueError("profile needs exactly one of --alloc, --functions or --compiler")
     reports = []
     if args.functions:
-        import function_profile
+        from crank_lang.tooling import function_profile
         data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
         folder = ROOT / "outputs" / "profile" / (Path(args.file).stem + "-functions")
         reports.append(function_profile.profile_native(args.file, folder, data))
         render = function_profile.render
     elif args.alloc:
-        import alloc_profile
+        from crank_lang.tooling import alloc_profile
         data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
         if args.backend in {"interpreter", "both"}:
             reports.append(alloc_profile.profile_interpreter(args.file, args.steps, lambda *size: data)[0])
@@ -245,7 +245,7 @@ def profile(args):
             reports.append(alloc_profile.profile_native(args.file, folder, data))
         render = alloc_profile.render
     else:
-        import compiler_phase_report
+        from crank_lang.tooling import compiler_phase_report
         reports.append(compiler_phase_report.profile_compiler(args.file, memory=args.memory))
         render = compiler_phase_report.render
     if args.json: print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
@@ -254,7 +254,7 @@ def profile(args):
 
 def print_deprecations(sink, entry):
     """Print the warnings the command's own compile collected; they never fail it."""
-    import modules
+    from crank_lang.frontend import modules
     modules.DEPRECATION_SINK = None
     source = None
     for diagnostic in sink.warnings():
@@ -389,7 +389,7 @@ def main():
     sink = None
     try:
         if args.command == "fmt":
-            from source_formatter import format_file
+            from crank_lang.tooling.source_formatter import format_file
             return max(format_file(f, check=args.check, skip_invalid=args.skip_invalid) for f in args.files)
         if args.command == "verify":
             if args.parallel:
@@ -399,31 +399,31 @@ def main():
                 return run_parallel(args.phase, jobs=args.jobs)
             if args.jobs is not None:
                 raise ValueError("--jobs requires --parallel")
-            from conformance import verify
+            from tools.checks.conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "profile": return profile(args)
         if args.command == "fix-imports":
-            from fix_imports import fix_imports
+            from crank_lang.tooling.fix_imports import fix_imports
             return fix_imports(args.paths, check=args.check, calls=args.calls)
         if args.command == "fix":
-            from source_fixes import fix, list_rules
+            from crank_lang.tooling.source_fixes import fix, list_rules
             if args.list: return list_rules()
             if args.rule is None: p.error("fix needs a rule; crank fix --list shows them")
             if args.rule in {"imports", "method-calls"}:
                 if args.diff: p.error(f"the {args.rule} rule has no --diff; use --check")
-                from fix_imports import fix_imports
+                from crank_lang.tooling.fix_imports import fix_imports
                 return fix_imports(args.paths, check=args.check, calls=args.rule == "method-calls")
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":
-            from lsp_server import serve
+            from crank_lang.tooling.lsp_server import serve
             return serve()
         if args.command == "playground":
-            from playground import serve
+            from crank_lang.tooling.playground import serve
             serve(args.port); return 0
         if args.command == "call":
-            from backend import native_call
+            from crank_lang.backends.c.backend import native_call
             value=native_call(args.directory, args.name, args.args)
             if value is not None: print(format_value(value))
             return 0
@@ -431,7 +431,7 @@ def main():
             # One-shot process: its trees live until exit, so collections only re-traverse them.
             import gc
             gc.disable()
-            from resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
+            from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
             validate_memory_bound(args.profile, args.memory_limit, args.wasm_memory_pages)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
@@ -443,18 +443,18 @@ def main():
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
         if args.collection:
-            from modules import set_cli_collections
+            from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
         source = Path(args.file).read_text()
         if not args.no_deprecations:
-            import modules
+            from crank_lang.frontend import modules
             sink = modules.DEPRECATION_SINK = modules.DeprecationSink(exports=args.deprecations)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
         if args.command == "build":
             # The build never reads the AST and lowers the checker once.
-            from modules import _compile_path_owned
+            from crank_lang.frontend.modules import _compile_path_owned
             checker, diagnostics, source_inputs = _compile_path_owned(args.file)
             checker.include_tests = False
             report_warnings(checker, source, args.file)
@@ -476,7 +476,7 @@ def main():
                     raise ValueError("--native-lto requires --target native or both")
                 if args.target_cpu is not None:
                     raise ValueError("--target-cpu requires --release and --target native or both")
-                from direct_wasm import build
+                from crank_lang.backends.direct_wasm.direct_wasm import build
 
                 def recompile(implicit_modules):
                     checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules)
@@ -486,7 +486,7 @@ def main():
                     return checker
                 if checker.printed_float_widths:
                     # Known from checking: lower and emit once, with the formatter in.
-                    from direct_wasm import FLOAT_FORMATTER_MODULE
+                    from crank_lang.backends.direct_wasm.direct_wasm import FLOAT_FORMATTER_MODULE
                     checker = recompile((FLOAT_FORMATTER_MODULE,))
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
@@ -494,8 +494,8 @@ def main():
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
                                      trap_reports=not args.release)
             else:
-                import backend
-                from backend import build
+                from crank_lang.backends.c import backend
+                from crank_lang.backends.c.backend import build
                 if args.threads < 0: raise ValueError("--threads takes a count of at least 0")
                 backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
@@ -516,23 +516,23 @@ def main():
                 for d in diagnostics: print(d.render(source,args.file),file=sys.stderr)
                 return 1
             if args.command=="test":
-                from run_tests import cases, run_compiled, select
+                from crank_lang.tooling.run_tests import cases, run_compiled, select
                 chosen, selection = select(cases([n for n in checker.program.children if n.kind=="test"], args.file),
                                            args.filter, args.file)
-            from backend import build
-            from conformance import no_core_dump
+            from crank_lang.backends.c.backend import build
+            from tools.checks.conformance import no_core_dump
             checker.program_only = True
             checker.include_tests = args.command == "test"
             folder=ROOT/"outputs"/"local"/Path(args.file).stem
             if selected == "direct-wasm":
-                from direct_wasm import build as build_direct
+                from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                 folder = folder / "direct-wasm"
                 _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit,trap_reports=True)
             else:
                 _,manifest=build(checker,folder,target="both" if selected=="all" else selected,
                                  memory_limit=getattr(args, "memory_limit", None))
             if args.command=="run":
-                cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"wasm-call.mjs"),str(folder),"__run"]
+                cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"runtime/js/wasm-call.mjs"),str(folder),"__run"]
                 return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
             def show(text, end="\n"): print(text, end=end, flush=True)
             def show_error(text, end="\n"): print(text, end=end, file=sys.stderr, flush=True)
@@ -547,7 +547,7 @@ def main():
             for backend in (["native","wasm"] if selected=="all" else [selected]):
                 failed+=run_compiled(backend,folder,manifest,chosen,show,show_error)
             if selected=="all":
-                from direct_wasm import build as build_direct
+                from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                 try: _,manifest=build_direct(checker,folder/"direct-wasm",memory_limit=args.memory_limit,trap_reports=True)
                 except Fault as e:
                     if e.diagnostic.code != "W001": raise
@@ -575,7 +575,7 @@ def main():
 
 def run():
     """Run the command line and exit with its status (the crank entry script calls this)."""
-    from compiler_profile import install_from_environment, phase
+    from crank_lang.tooling.compiler_profile import install_from_environment, phase
     # The outer CLI consumes the opt-in setting; subprocesses cannot overwrite it.
     try:
         profiler = install_from_environment()

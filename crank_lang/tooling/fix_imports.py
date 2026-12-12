@@ -9,8 +9,8 @@ from pathlib import Path
 import hashlib
 import json
 
-from frontend import Parser, Fault
-from modules import _SELECTIVE_IMPORT, _COLLECTION_IMPORT, bundled_core, resolve_import, compile_path
+from crank_lang.frontend.frontend import Parser, Fault
+from crank_lang.frontend.modules import _SELECTIVE_IMPORT, _COLLECTION_IMPORT, bundled_core, resolve_import, compile_path
 
 _TRIVIA = frozenset({"ws", "space", "whitespace", "comment", "newline", "nl", "eof"})
 _OPENERS = {")": "(", "]": "["}
@@ -175,7 +175,7 @@ def rewrite_source(source, path):
 
 def method_call_tokens(path):
     """(start, method) of every value.method(...) call the resolver records in path itself."""
-    from modules import ModuleLoader
+    from crank_lang.frontend.modules import ModuleLoader
     loader = ModuleLoader()
     loader.record_method_calls = True
     try:
@@ -229,7 +229,7 @@ def ir_sha256(path):
     """Hash of the lowered IR of the program at path, source offsets excluded.
 
     Raises Refusal when the program does not compile."""
-    from ir import lower
+    from crank_lang.ir.ir import lower
     try:
         _, checker, diagnostics, _ = compile_path(path)
         if diagnostics:

@@ -2,13 +2,13 @@
 from pathlib import Path
 import unittest
 
-from backend import CBackend
-from benchmark_semantic_session import canonical_ir_sha256
-from direct_wasm import DirectWasmBackend
-from frontend import compile_source
-from ir import _lower_owned_fresh, lower
-from modules import compile_path
-from runtime import Interpreter
+from crank_lang.backends.c.backend import CBackend
+from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.frontend.frontend import compile_source
+from crank_lang.ir.ir import _lower_owned_fresh, lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.interpreter.runtime import Interpreter
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,7 +89,7 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
     def test_declarations_share_no_mutable_state_except_the_root_token(self):
         # Transfer hands a declaration graph to the IR without copying it, so
         # nothing mutable in it may be reachable from another declaration.
-        from frontend import Node, Token, Ty
+        from crank_lang.frontend.frontend import Node, Token, Ty
 
         def reachable(root):
             seen, pending = {}, [root]

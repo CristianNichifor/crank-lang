@@ -33,8 +33,8 @@ Nested expression recipes must not overwrite an outer recipe's checkpoint.
 from dataclasses import dataclass
 from enum import Enum
 
-from frontend import Ty, BOOL
-from ownership import owns
+from crank_lang.frontend.frontend import Ty, BOOL
+from crank_lang.semantics.ownership import owns
 
 
 class StepKind(Enum):

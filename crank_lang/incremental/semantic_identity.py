@@ -11,7 +11,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from frontend import Ty, lex
+from crank_lang.frontend.frontend import Ty, lex
 
 FORMAT = 'unified.syntax-identities.v1'
 _DECLARATIONS = frozenset({'fn', 'foreign_allocator', 'type', 'context', 'enum', 'test'})
@@ -138,7 +138,7 @@ def canonical_substitution(value, data=None, *, _depth=0):
             if type(size) is int:
                 size = ('int', size)
             else:
-                from affine import Affine
+                from crank_lang.semantics.affine import Affine
                 if type(size) is not Affine:
                     return None
                 size = ('affine', size.constant, tuple(size.terms))
@@ -161,7 +161,7 @@ def canonical_substitution(value, data=None, *, _depth=0):
                 return None
             return ('nominal-type', source_id, arguments)
         return ('type', value.name, element, size, arguments)
-    from affine import Affine
+    from crank_lang.semantics.affine import Affine
     if type(value) is Affine:
         return ('affine', value.constant, tuple(value.terms))
     return None

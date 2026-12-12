@@ -2,9 +2,9 @@
 from types import SimpleNamespace
 import unittest
 
-from frontend import Ty, VOID
-from backend_layouts import BackendLayouts
-from wasm_abi import (SCALARS, is_aggregate, signature, align, STACK_BOTTOM,
+from crank_lang.frontend.frontend import Ty, VOID
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.backends.direct_wasm.wasm_abi import (SCALARS, is_aggregate, signature, align, STACK_BOTTOM,
                       STACK_TOP, MEMORY_PAGES, ALIGNMENT)
 
 

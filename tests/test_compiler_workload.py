@@ -7,10 +7,10 @@ import subprocess
 import tempfile
 import unittest
 
-from backend import CBackend, build, native_call
-from conformance import checked
-from direct_wasm import build as build_direct
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import CBackend, build, native_call
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]

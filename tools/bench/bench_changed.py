@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Run only the benchmarks that cover files changed between two trees.
 
-    python3 bench_changed.py --base origin/dev                 # working tree
-    python3 bench_changed.py --base origin/dev --candidate HEAD
-    python3 bench_changed.py --base origin/dev --candidate-dir ../other --samples 5
-    python3 bench_changed.py --base origin/dev --list           # selection only
+    python3 tools/bench/bench_changed.py --base origin/dev                 # working tree
+    python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD
+    python3 tools/bench/bench_changed.py --base origin/dev --candidate-dir ../other --samples 5
+    python3 tools/bench/bench_changed.py --base origin/dev --list           # selection only
 
 Changed paths select suites (see SUITES). Every suite first runs one untimed
 probe in each tree: it records deterministic evidence (artifact hashes,
@@ -54,7 +54,7 @@ The compiler-throughput suite (only with --suites) counts user-space instruction
 Python compiler per source line for check and for emitting C and Direct Wasm, base and
 candidate on this machine; --max-compiler-increase gates it, a line added to
 benchmarks/compiler-throughput/accepted.txt accepts a justified rise, --spread N shows the
-repeatability. See docs/CI.md.
+repeatability. See docs/guides/ci.md.
 
 Base trees are exported once per commit and base deterministic results are
 cached per commit under outputs/bench-changed/. --cached-base reuses the last
@@ -80,29 +80,29 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench.tree_layout import for_tree, in_tree
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / 'outputs' / 'bench-changed'
 FORMAT = 'unified.bench-changed.v1'
 
 # Compiler stages shared by every backend. A change here can move any compile
 # phase, so it selects the compile suite and the IR-identity checks.
-FRONTEND = ('frontend.py', 'modules.py', 'ir.py', 'ir_verify.py', 'ownership.py', 'liveness*.py',
-            'origins.py', 'affine.py', 'arena_provenance.py', 'enum_lowering.py', 'error_handlers.py', 'range_loops.py', 'generic_*.py',
-            'function_effects.py', 'allocator_effects.py', 'native_callback_effects.py',
-            'key_policies.py', 'checked_dependencies.py', 'compiler_data.py', 'immutable_ir.py',
-            'compiler_profile.py', 'crank.py', 'crank')
-SESSION = ('semantic_*.py', 'incremental_functions.py', 'resolver_freshness.py',
-           'generic_compact_replay.py', 'liveness_sidecar.py', 'benchmark_semantic_session.py',
-           'benchmark_scalability.py')
-C_BACKEND = ('backend*.py', 'emitted_c.py', 'native_build.py', 'c_*.h', 'uni_allocator_provider.h')
-DIRECT = ('direct_wasm*.py', 'wasm_*.py', 'wasm-*.mjs', 'wasm_instruction_profile.mjs')
+FRONTEND = ('crank_lang/frontend/*', 'crank_lang/semantics/*', 'crank_lang/ir/*',
+            'crank_lang/incremental/checked_dependencies.py', 'crank_lang/incremental/generic_compact_replay.py',
+            'crank_lang/incremental/liveness_sidecar.py', 'crank_lang/tooling/compiler_profile.py', 'crank.py', 'crank')
+SESSION = ('crank_lang/incremental/*', 'tools/bench/benchmark_semantic_session.py',
+           'tools/bench/benchmark_scalability.py')
+C_BACKEND = ('crank_lang/backends/c/*', 'crank_lang/backends/shared/backend_*.py', 'runtime/c/*')
+DIRECT = ('crank_lang/backends/direct_wasm/*', 'runtime/js/*', 'tools/profiling/wasm_instruction_profile.*')
 CORE = ('core/*.crk',)
-CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py', 'benchmarks/config-arena/*',
+CONFIG = ('tools/bench/benchmark_config_arena*.py', 'tools/bench/config_arena_counters.py', 'benchmarks/config-arena/*',
           'examples/config-arena*')
-PROGRAMS = ('direct_wasm*.py', 'backend*.py', 'core/*', 'examples/*', 'benchmarks/programs/*', 'applications/log_summary/*.crk',
-            'benchmark_programs*.py', 'benchmark_programs_wasm.mjs', 'wasm_instruction_profile.py',
-            'native_instruction_profile.py', 'tools/icount.c', 'tools/isample.c')
+PROGRAMS = ('crank_lang/backends/direct_wasm/direct_wasm*.py', 'crank_lang/backends/c/backend.py',
+            'crank_lang/backends/shared/backend_*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
+            'applications/log_summary/*.crk', 'tools/bench/benchmark_programs*', 'tools/profiling/wasm_instruction_profile.py',
+            'crank_lang/tooling/native_instruction_profile.py', 'tools/icount.c', 'tools/isample.c')
 
 
 def _git(*args, cwd=ROOT):
@@ -192,7 +192,8 @@ def probe_edit_reuse(tree, work):
         'mode': 'measure', 'arm': 'session', 'work_dir': str(work.parent / 'shared-workload'),
         'workload': {'name': 'small', 'requested_lines': EDIT_LINES, 'modules': EDIT_MODULES},
         'scenarios': list(EDIT_SCENARIOS), 'fingerprint_ir': True}))
-    _run([sys.executable, '-I', '-S', tree / 'semantic_session.py', tree / 'benchmark_semantic_session.py',
+    _run([sys.executable, '-I', '-S', in_tree(tree, 'crank_lang/incremental/semantic_session.py'),
+          in_tree(tree, 'tools/bench/benchmark_semantic_session.py'),
           '_worker', request, response], tree)
     record = json.loads(response.read_text())
     timed, static = {}, {}
@@ -216,7 +217,7 @@ BYTES_PER_INSTRUCTION = 8
 # of the dear instructions (wasm_instruction_profile.OP_WEIGHTS), so the gate
 # does not read "two shifts replaced by one division" as a win. Both arms are
 # counted by this checkout's profiler, so one weight table prices both.
-PROFILER = ROOT / 'wasm_instruction_profile.py'
+PROFILER = ROOT / 'tools/profiling/wasm_instruction_profile.py'
 
 
 def executed_cost(total, op_weight, copy_bytes, fill_bytes):
@@ -233,7 +234,7 @@ import importlib.util, json, sys
 from pathlib import Path
 tree, gate_path, source, engine = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 sys.path.insert(0, str(tree))
-import wasm_instruction_profile as profile
+from tools.profiling import wasm_instruction_profile as profile
 spec = importlib.util.spec_from_file_location('gate_profile', gate_path)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
@@ -265,7 +266,7 @@ console.log(JSON.stringify({value, guest_ms: times[times.length >> 1]}));
 
 def _instructions(tree, work, engine):
     helper = work / 'instructions_helper.py'
-    helper.write_text(INSN_HELPER)
+    helper.write_text(for_tree(INSN_HELPER, tree))
     totals = json.loads(_run([sys.executable, helper, tree, PROFILER, _source(tree, BORROWING), engine], tree).stdout)
     found = {f'{engine} executed {key}': round(totals[key], 3) for key in INSN_KEYS if key in totals}
     cost = executed_cost(*(totals.get(key) for key in ('total', 'op_weight', 'copy_bytes', 'fill_bytes')))
@@ -284,7 +285,7 @@ def _guest_time(tree, work, engine, flags, export='uni_benchmark', arg=10_000):
     runner.write_text(NODE_RUNNER)
     # The candidate's checked runtime glue runs both trees' modules, so only
     # the module bytes differ between the two arms.
-    result = _run(['node', runner, ROOT / 'wasm-runtime.mjs', out / 'module.wasm', export, arg, 3, 7], tree)
+    result = _run(['node', runner, ROOT / 'runtime/js/wasm-runtime.mjs', out / 'module.wasm', export, arg, 3, 7], tree)
     record = json.loads(result.stdout)
     return record['guest_ms'], record['value'], _sha(identity)
 
@@ -326,6 +327,11 @@ def program_engines(tree):
 
 # Shared by the helpers below: counts of one run_main() profile under KEY.
 MAIN_COUNTS = r'''
+def tree_runtime(tree):
+    """The measured tree's own JavaScript host; old trees keep it in the root."""
+    return next(path for path in (tree / 'runtime/js/wasm-runtime.mjs', tree / 'wasm-runtime.mjs') if path.exists())
+
+
 def main_counts(profile, key, run):
     rows = profile.whole_run(run)
     summary = {name: int(value) for name, value in profile.totals(rows).items()}
@@ -343,7 +349,7 @@ import importlib.util, json, subprocess, sys
 from pathlib import Path
 tree, work, sizes, engines = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].split(','), json.loads(sys.argv[4])
 sys.path.insert(0, str(tree))
-import benchmark_programs as programs
+from tools.bench import benchmark_programs as programs
 spec = importlib.util.spec_from_file_location('gate_profile', sys.argv[6])
 profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
@@ -370,7 +376,7 @@ for workload in sys.argv[5].split(','):
         for size in sizes:
             case = cases[size]
             try:
-                run = profile.run_main(binary, case.data, runtime=tree / 'wasm-runtime.mjs')
+                run = profile.run_main(binary, case.data, runtime=tree_runtime(tree))
             except RuntimeError as error:
                 raise SystemExit(f'{workload}/{size}/{engine}: {str(error)[-2000:]}')
             if (run['status'], run['stdout']) != (case.status, case.stdout) or run['consumed'] != len(case.data):
@@ -408,7 +414,7 @@ for label, source, stdin in workloads:
                         '--target', 'wasm', *flags, '-o', str(out)],
                        cwd=tree, check=True, capture_output=True, timeout=600)
     run = profile.run_main((out / 'module.wasm').read_bytes(), base64.b64decode(stdin),
-                           runtime=tree / 'wasm-runtime.mjs')
+                           runtime=tree_runtime(tree))
     result.update(main_counts(profile, f'{label} {engine}', run))
 print(json.dumps(result))
 '''
@@ -423,7 +429,7 @@ def _helper(text):
 def _main_instructions(tree, work, engine, workloads=MAIN_WORKLOADS):
     """Executed instructions of one whole run of each MAIN_WORKLOADS program (no verify export)."""
     helper = work / f'main_helper_{engine}.py'
-    helper.write_text(_helper(MAIN_HELPER))
+    helper.write_text(for_tree(_helper(MAIN_HELPER), tree))
     encoded = [(label, source, base64.b64encode(stdin).decode()) for label, source, stdin in workloads]
     result = _run([sys.executable, helper, tree, work, engine, json.dumps(program_engines(tree)[engine]),
                    json.dumps(encoded), PROFILER], tree, timeout=1800)
@@ -433,13 +439,13 @@ def _main_instructions(tree, work, engine, workloads=MAIN_WORKLOADS):
 NATIVE_PROGRAM_SIZES = ('medium',)
 # Native release builds and the -O3 C ports, counted with this checkout's
 # native_instruction_profile (perf_event_open), run inside the measured tree.
-NATIVE_PROFILER = ROOT / 'native_instruction_profile.py'
+NATIVE_PROFILER = ROOT / 'crank_lang/tooling/native_instruction_profile.py'
 NATIVE_HELPER = r'''
 import importlib.util, json, shutil, subprocess, sys
 from pathlib import Path
 tree, work, sizes = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].split(',')
 sys.path.insert(0, str(tree))
-import benchmark_programs as programs
+from tools.bench import benchmark_programs as programs
 spec = importlib.util.spec_from_file_location('gate_native_profile', sys.argv[5])
 profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
@@ -514,7 +520,7 @@ def native_availability():
     """(True, '') when native instruction counts work on this machine, else (False, reason)."""
     sys.path.insert(0, str(ROOT))
     try:
-        import native_instruction_profile
+        from crank_lang.tooling import native_instruction_profile
     finally:
         sys.path.pop(0)
     return native_instruction_profile.available()
@@ -527,7 +533,7 @@ def probe_native_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=NATIVE_
         print(f'native counts unavailable: {reason}', flush=True)
         return {'native counts': f'unavailable: {reason}'}
     helper = work / 'native_helper.py'
-    helper.write_text(NATIVE_HELPER)
+    helper.write_text(for_tree(NATIVE_HELPER, tree))
     result = _run([sys.executable, helper, tree, work, ','.join(sizes), ','.join(workloads), NATIVE_PROFILER],
                   tree, timeout=3600)
     return json.loads(result.stdout)
@@ -536,7 +542,7 @@ def probe_native_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=NATIVE_
 def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES):
     """Executed Wasm instructions for one whole run of each program on fixed inputs (no timing)."""
     helper = work / 'programs_helper.py'
-    helper.write_text(_helper(PROGRAM_HELPER))
+    helper.write_text(for_tree(_helper(PROGRAM_HELPER), tree))
     result = _run([sys.executable, helper, tree, work, ','.join(sizes), json.dumps(program_engines(tree)),
                    ','.join(workloads), PROFILER], tree, timeout=3600)
     static = json.loads(result.stdout)
@@ -564,21 +570,21 @@ import inspect, sys
 from pathlib import Path
 tree, mode, source, scratch = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
 sys.path.insert(0, str(tree))
-from modules import _compile_path_owned
+from crank_lang.frontend.modules import _compile_path_owned
 checker, diagnostics, sources = _compile_path_owned(source)
 assert not diagnostics, diagnostics[0].render(Path(source).read_text(), source)
 checker.include_tests = False
 if mode == 'lines':
     print(sum(1 for text in sources.values() for line in text.splitlines() if line.strip()))
 elif mode == 'emit-c':
-    from backend import CBackend, emitted_profile
+    from crank_lang.backends.c.backend import CBackend, emitted_profile
     emitter = CBackend(checker, profile=emitted_profile('hosted'), _owned_lowering=True)
     if hasattr(emitter, 'report_traps'):   # trees from before debug trap reports have none
         emitter.report_traps()
     text, manifest = emitter.generate()
     print(len(text))
 elif mode == 'emit-wasm':
-    from direct_wasm import build
+    from crank_lang.backends.direct_wasm.direct_wasm import build
     def recompile(implicit):
         return _compile_path_owned(source, implicit)[0]
     reports = {'trap_reports': True} if 'trap_reports' in inspect.signature(build).parameters else {}
@@ -612,7 +618,7 @@ def _count_valgrind(argv, cwd):
 def _count_perf(argv, cwd):
     sys.path.insert(0, str(ROOT))
     try:
-        import native_instruction_profile as profile
+        from crank_lang.tooling import native_instruction_profile as profile
     finally:
         sys.path.pop(0)
     found = profile.count(argv[0], args=argv[1:], cwd=cwd)
@@ -704,7 +710,7 @@ def probe_compiler_throughput(tree, work, sources=None, modes=THROUGHPUT_MODES, 
     shutil.copytree(tree, probe / 'tree', symlinks=True, ignore=shutil.ignore_patterns(
         '.git', '.worktrees', 'outputs', '__pycache__', 'node_modules', '.pytest_cache', 'docs', 'selfhost'))
     tree, work = probe / 'tree', probe
-    (work / 'throughput_helper.py').write_text(THROUGHPUT_HELPER)
+    (work / 'throughput_helper.py').write_text(for_tree(THROUGHPUT_HELPER, tree))
     found = {'compiler counter': name}
     for label, source in sources:
         if not (Path(tree) / _source(tree, source)).exists():
@@ -850,7 +856,7 @@ def run_suite(name, base_tree, cand_tree, base_commit, samples, cached_base, wor
 def run_config_arena(base_tree, cand_tree, samples, work):
     dest = work / 'config-arena'
     shutil.rmtree(dest, ignore_errors=True)
-    _run([sys.executable, 'benchmark_config_arena_ab.py', 'run', '--baseline', base_tree, '--candidate', cand_tree,
+    _run([sys.executable, in_tree(cand_tree, 'tools/bench/benchmark_config_arena_ab.py'), 'run', '--baseline', base_tree, '--candidate', cand_tree,
           '--output-dir', dest, '--samples', samples, '--counts-input', CONFIG_COUNTS_INPUT, '--rss-samples', 1, '--trace-samples', 1],
          cand_tree, timeout=3600)
     record = json.loads((dest / 'raw.json').read_text())

@@ -3,10 +3,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from backend import build
-from direct_wasm import build as build_direct
-from resource_profile import verify_freestanding_wasm
-from runtime import Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm
+from crank_lang.interpreter.runtime import Interpreter
 import test_arena_domains as helpers
 
 

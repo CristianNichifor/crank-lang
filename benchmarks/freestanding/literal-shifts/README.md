@@ -10,7 +10,7 @@ production settings.
 Validate a frozen candidate without collecting timings:
 
 ```sh
-python benchmark_literal_shifts.py verify --candidate CANDIDATE_COMMIT \
+python tools/bench/benchmark_literal_shifts.py verify --candidate CANDIDATE_COMMIT \
   --output-dir outputs/literal-shifts-verify
 ```
 
@@ -26,7 +26,7 @@ artifact's full SHA-256 to the archived metadata.
 In the approved project quiet window after the full gate:
 
 ```sh
-python benchmark_literal_shifts.py measure --candidate CANDIDATE_COMMIT \
+python tools/bench/benchmark_literal_shifts.py measure --candidate CANDIDATE_COMMIT \
   --output-dir outputs/literal-shifts-local
 ```
 

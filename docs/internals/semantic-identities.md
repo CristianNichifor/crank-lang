@@ -79,7 +79,7 @@ fallback. Syntax hashes alone never authorize semantic reuse.
 client. Run a client script with:
 
 ```sh
-python3 -I -S semantic_session.py /absolute/path/client.py
+python3 -I -S crank_lang/incremental/semantic_session.py /absolute/path/client.py
 ```
 
 The client may construct a session, call `compile(entry_path)`, and consume the

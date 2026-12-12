@@ -1,5 +1,5 @@
 """Transitive lifetime retention (liveness.effective_live) and the drop schedule
-it drives. Prerequisite for allocation domains (docs/ALLOCATION-DOMAINS-DESIGN.md);
+it drives. Prerequisite for allocation domains (docs/design/allocation-domains-design.md);
 no arena runtime is involved or claimed.
 
 Today's origins metadata is already flattened to storage roots for views, so the
@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from conformance import checked
-from liveness import effective_live
-from origins import TEMPORARY, CONTEXT, EXPIRED
+from tools.checks.conformance import checked
+from crank_lang.semantics.liveness import effective_live
+from crank_lang.semantics.origins import TEMPORARY, CONTEXT, EXPIRED
 
 
 def metadata(**origins):

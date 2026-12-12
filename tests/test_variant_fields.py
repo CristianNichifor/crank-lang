@@ -1,4 +1,4 @@
-"""Enum variants with named fields (docs/LANGUAGE-GAPS.md 4.3): lowering, modules and editor support."""
+"""Enum variants with named fields (docs/status/language-gaps.md 4.3): lowering, modules and editor support."""
 from pathlib import Path
 import json
 import shutil
@@ -7,11 +7,11 @@ import sys
 import tempfile
 import unittest
 
-from conformance import checked
-from frontend import Fault
-from modules import compile_path
-from runtime import Interpreter
-from source_formatter import format_source, significant
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import compile_path
+from crank_lang.interpreter.runtime import Interpreter
+from crank_lang.tooling.source_formatter import format_source, significant
 
 ROOT = Path(__file__).resolve().parent.parent
 BODY = """fn area(s: ref Shape) -> i32 {
@@ -204,7 +204,7 @@ fn main() {}
             out = self.root / label
             built = run(sys.executable, "crank", "build", *flags, "-o", out, path)
             self.assertEqual(built.returncode, 0, label + built.stdout + built.stderr)
-            ran = run(out / "program") if label == "native" else run("node", "wasm-call.mjs", out, "__run")
+            ran = run(out / "program") if label == "native" else run("node", "runtime/js/wasm-call.mjs", out, "__run")
             self.assertEqual((ran.returncode, ran.stdout.strip()), (0, expected), label + ran.stderr)
 
 

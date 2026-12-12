@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from conformance import checked
-from frontend import Fault
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests' / 'pass' / 'field-borrows.crk'

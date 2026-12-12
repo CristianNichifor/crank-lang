@@ -1,6 +1,6 @@
 # core.map
 
-A bounded string-keyed table. Keys are valid UTF-8 stored as [`Text`](TEXT.md).
+A bounded string-keyed table. Keys are valid UTF-8 stored as [`Text`](text.md).
 Lookups compare bytes and buckets are chained. There is no iteration or
 ordering guarantee.
 
@@ -35,7 +35,7 @@ its integer limit, insertion returns `map too large`. Every error leaves the
 
 ## Cost and hashing
 
-The hash is [`hash_bytes_unstable`](TEXT.md): unstable, non-cryptographic, no
+The hash is [`hash_bytes_unstable`](text.md): unstable, non-cryptographic, no
 collision resistance, and a fixed default seed. A bucket is `hash & (buckets - 1)`. Each operation costs O(chain length). The table
 doubles when `count >= 4 * buckets` (`2 * buckets` for the `_in` inserts) (up to 1048576 buckets), which bounds the
 *average* chain only; keys that share a bucket make every operation O(n) and n
@@ -62,10 +62,10 @@ when the larger request fails.
 Lookups take the map as `mut`, an exclusive borrow, so they cannot overlap
 another use of the same map. `Entry` and `Bucket` are module-private.
 
-[Indexed collection changes](INDEXED-COLLECTIONS.md) shows how `update`, `take`
+[Indexed collection changes](indexed-collections.md) shows how `update`, `take`
 and `remove` handle owning values.
 
-[Example](../examples/map-words.crk) output, identical on all four engines:
+[Example](../../examples/map-words.crk) output, identical on all four engines:
 
 ```text
 grow sum 1226 live 0
@@ -100,7 +100,7 @@ arena budget. Releasing a key, scratch buffer or old slab does not reclaim bump
 space; only reset after all dependent owners and views have finished does so.
 Even an empty bucket consumes a 16-byte arena header.
 
-See [Arena collections](ARENA-COLLECTIONS.md) for lifetime and budget details.
+See [Arena collections](arena-collections.md) for lifetime and budget details.
 
 ## Shared borrowed lookup
 
@@ -109,5 +109,5 @@ the stored Text key. Both take `ref Map(V)`, return `!ref` results, and report
 `key not found` on absence. They allocate nothing and do not consume query bytes.
 Existing mutable/copy-returning APIs remain unchanged. The entire result pins
 the map and its backing domains; mutation and relocation are excluded while
-a dependent reference is live. See [the borrowed lookup contract](BORROWED-LOOKUP.md)
+a dependent reference is live. See [the borrowed lookup contract](borrowed-lookup.md)
 for implementation/validation status and restrictions.

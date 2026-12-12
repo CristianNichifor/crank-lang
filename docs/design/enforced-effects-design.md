@@ -1,6 +1,6 @@
 # Enforced permissions (design)
 
-Status: design only, 2026-12-12, for checklist item F9 (docs/COMPLETENESS.md:38).
+Status: design only, 2026-12-12, for checklist item F9 (docs/status/completeness.md:38).
 Nothing here is built. Line numbers are for commit 99758001. "Probe" means a
 small program run on that commit.
 
@@ -11,7 +11,7 @@ library: today a "codec" can print or call C and nothing objects. Add one table,
 touch. The compiler refuses a program that goes beyond it. The language gets no
 new syntax, and a project without the table compiles as before.
 
-This replaces sections 4.2 to 4.5 of CAPABILITY-EFFECTS-DESIGN.md (the
+This replaces sections 4.2 to 4.5 of docs/design/capability-effects-design.md (the
 `effects(...)` clause). Its token, `Path` and `DirCap` parts stand.
 
 ## 1. What exists today
@@ -27,7 +27,7 @@ This replaces sections 4.2 to 4.5 of CAPABILITY-EFFECTS-DESIGN.md (the
 | function taking a token used as a plain `fn` value | E710 | probe; SPEC.md:2012 |
 
 So files, streams, arguments, environment and clock are enforced at function
-level. Processes, network and random do not exist (docs/LANGUAGE-GAPS.md:174).
+level. Processes, network and random do not exist (docs/status/language-gaps.md:174).
 
 **Not refused.** Each row compiles today.
 
@@ -35,7 +35,7 @@ level. Processes, network and random do not exist (docs/LANGUAGE-GAPS.md:174).
 | --- | --- |
 | `print` anywhere | by decision, SPEC.md:1419 |
 | C through a wrapper: the caller of a safe wrapper sees nothing | SPEC.md:1907-1912; probe: `caller` reports `may_foreign` |
-| system memory through `buffer` | probe: `allocation:buffer`; COMPLETENESS.md:35 |
+| system memory through `buffer` | probe: `allocation:buffer`; docs/status/completeness.md:35 |
 | a token inside a record field: `type Config { files: Files }` | probe: compiles; the parameter reads only `ref Config` |
 | a helper that reads the arguments or environment must take the whole `Host`, files included | probe with `os.args`; a clock has its own token, `time.Clock` |
 
@@ -43,18 +43,18 @@ level. Processes, network and random do not exist (docs/LANGUAGE-GAPS.md:174).
 and says it is informational (crank.py:85). It cannot carry enforcement yet:
 
 1. One flag, `may_io`, covers files, streams, arguments and `print`
-   (function_effects.py:19).
+   (crank_lang/semantics/function_effects.py:19).
 2. A clock read sets every flag, as "unknown" (probe). Its name is in the
    observation list (line 21) but not in the known list (lines 37-46).
 3. **Cleanup code is missed.** A function that drops a value whose `Drop`
    prints is reported without `may_io` (probe). The same gap is a bug in two
    working features: `--threads 4` ran tasks whose `Drop` prints on the pool, so
    the output was `3 2 1` and not `1 2 3` (probe, 3 of 3 runs; the pass promises
-   "no output", task_forms.py:751-753), and `--profile freestanding` crashes with
+   "no output", crank_lang/frontend/task_forms.py:751-753), and `--profile freestanding` crashes with
    a Python `KeyError` instead of refusing (probe).
-4. An indirect call sets every flag (function_effects.py:118-120).
+4. An indirect call sets every flag (crank_lang/semantics/function_effects.py:118-120).
 
-**The owner's docs/function-effects.md** (uncommitted, main checkout) is the
+**The owner's docs/reference/function-effects.md** (uncommitted, main checkout) is the
 tracked file without its last paragraph. This design agrees with it: the flags
 stay cautious, prove no purity and refuse nothing. It differs on one point: a
 second set of names is added, and that set may refuse a program.
@@ -109,7 +109,7 @@ sqlite = ["extern", "unsafe"]
 ```
 
 `project` is the name the compiler already gives the program's own directory
-(modules.py:165). Its list also covers what it reaches by calling `sqlite`.
+(crank_lang/frontend/modules.py:165). Its list also covers what it reaches by calling `sqlite`.
 
 | Name | Covers |
 | --- | --- |
@@ -156,7 +156,7 @@ So each function is charged to its own library and to everyone who names it.
 | `own fn` returned by a library | the library, and whoever names the function that made it |
 | trait call | concrete type: a direct call (SPEC.md:2494). Type parameter: charged to the code that chose the type |
 | generic code | checked per use, after the types are known; unused generics are not checked |
-| `Drop` | counts where a value of that type is cleaned up; for a type parameter, the code that chose the type. It takes no token (CLEANUP-DESIGN.md:223-224) |
+| `Drop` | counts where a value of that type is cleaned up; for a type parameter, the code that chose the type. It takes no token (docs/design/cleanup-design.md:223-224) |
 | tasks | a spawn is a call; the same with and without `--threads` |
 | C callback | code passed to C counts where it is named |
 | token in a record | the file call still counts, whatever the signature looks like |
@@ -174,20 +174,20 @@ codec/codec.crk:3:45: error[E410]: codec uses extern, which its permissions do n
   help: codec = [] is set in crank.toml. Add "extern" there, or remove the call
 ```
 
-The chain is built as for P001 (resource_profile.py:122-130). E414 is a bad
+The chain is built as for P001 (crank_lang/backends/shared/resource_profile.py:122-130). E414 is a bad
 table: an unknown permission or library, a duplicate or a wrong type.
 
 ## 4. What stays refused
 
 - Everything in the first table of section 1, with the same codes.
 - A library that grants itself permissions: only the nearest `crank.toml` above
-  the entry file is read, as for collections (modules.py:204-230).
+  the entry file is read, as for collections (crank_lang/frontend/modules.py:204-230).
 - A list for `base:` or `core:`; claims such as "this C only reads files".
 
 ## 5. What cannot be promised
 
 - **`extern`**: C can do anything, even at load time without a call
-  (docs/C-INTEROP.md:172-175). The list says C is used, never what it does.
+  (docs/reference/c-interop.md:172-175). The list says C is used, never what it does.
 - **`unsafe`**: a wrong pointer can break any rule, this one included. The
   strong promise holds only when no list contains `extern` or `unsafe`.
 - **Which file**: `files` is yes or no; the `DirCap` a library gets limits where.
@@ -204,7 +204,7 @@ check. On both Wasm backends file imports appear only when reached
 `extern` exists only on native (E212, probe).
 
 One cost in the tool: today `crank.toml` is read only when an import names a
-library (docs/COLLECTIONS.md:114-116). Because `project` can be limited too,
+library (docs/reference/collections.md:114-116). Because `project` can be limited too,
 `build`, `run`, `check` and `test` must look for it every time.
 
 ## 7. Other languages
@@ -246,5 +246,5 @@ Slice 1 fixes bugs, so it is worth doing whatever is decided. F9 is met after 3.
    can mean "calls `system_allocator()`".
 5. **A limit on one function, for example "never prints"?** Recommended: no,
    until a real program needs it; moving the code into its own library works.
-6. **Drop the planned `allow-unsafe` key (TOOLING-DESIGN.md:134, not built)?**
+6. **Drop the planned `allow-unsafe` key (docs/design/tooling-design.md:134, not built)?**
    Recommended: yes, the table says the same in one place.

@@ -1,7 +1,7 @@
 """Strict source bootstrap for opt-in, process-local whole-program IR reuse.
 
-Run: python -I -S semantic_session.py client.py [arguments ...]
-The client imports SemanticSession from semantic_session in this same interpreter.
+Run: python -I -S crank_lang/incremental/semantic_session.py client.py [arguments ...]
+The client imports SemanticSession from crank_lang.incremental.semantic_session in this same interpreter.
 Ordinary imported construction is deliberately unsupported.
 """
 import collections
@@ -17,7 +17,8 @@ import runpy
 import sys
 import threading
 
-_ROOT = Path(__file__).resolve().parent
+_ROOT = Path(__file__).resolve().parents[2]
+_NAME = 'crank_lang.incremental.semantic_session'
 _BOOTSTRAPPED = False
 _CREATED = False
 _RUNTIME = None
@@ -25,6 +26,11 @@ _RUNTIME = None
 
 class CompilerDrift(RuntimeError):
     """The pinned compiler runtime can no longer authorize reuse."""
+
+
+def _module_name(path):
+    parts = path.relative_to(_ROOT).with_suffix('').parts
+    return '.'.join(parts[:-1] if parts[-1] == '__init__' else parts)
 
 
 class _PinnedLoader(importlib.abc.Loader):
@@ -45,18 +51,18 @@ class _PinnedLoader(importlib.abc.Loader):
 
 class _PinnedRuntime(importlib.abc.MetaPathFinder):
     def __init__(self):
-        self.sources = {p.stem: (p, p.read_bytes()) for p in sorted(_ROOT.glob('*.py'))}
+        self.sources = {_module_name(p): (p, p.read_bytes()) for p in sorted((_ROOT / 'crank_lang').rglob('*.py'))}
         self.modules = {}
-        self.bootstrap = sys.modules['semantic_session']
-        existing = set(self.sources).intersection(sys.modules) - {'semantic_session'}
+        self.bootstrap = sys.modules[_NAME]
+        existing = set(self.sources).intersection(sys.modules) - {_NAME}
         if existing:
             raise CompilerDrift('Compiler modules already imported: ' + ', '.join(sorted(existing)))
         sys.meta_path.insert(0, self)
         try:
-            import semantic_dependencies
+            from crank_lang.incremental import semantic_dependencies
             self.dependencies = semantic_dependencies
             self.identity = semantic_dependencies._compiler_identity()
-            expected = tuple((path.name, hashlib.sha256(source).hexdigest())
+            expected = tuple((path.relative_to(_ROOT).as_posix(), hashlib.sha256(source).hexdigest())
                              for path, source in self.sources.values())
             if self.identity.sources != expected:
                 raise CompilerDrift('Compiler changed during bootstrap')
@@ -66,17 +72,20 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
             raise
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname in self.sources and fullname != 'semantic_session':
+        if fullname in self.sources and fullname != _NAME:
             loader = _PinnedLoader(self, fullname)
-            return importlib.util.spec_from_file_location(fullname, self.sources[fullname][0], loader=loader)
+            source = self.sources[fullname][0]
+            return importlib.util.spec_from_file_location(
+                fullname, source, loader=loader,
+                submodule_search_locations=[str(source.parent)] if source.name == '__init__.py' else None)
         return None
 
     def validate(self, *, _check_compiler=True, verify_executable_hash=False):
-        from compiler_profile import phase
+        from crank_lang.tooling.compiler_profile import phase
         with phase('semantic session runtime identity'):
             try:
                 valid = (sys.meta_path[0] is self
-                         and sys.modules.get('semantic_session') is self.bootstrap
+                         and sys.modules.get(_NAME) is self.bootstrap
                          and (not _check_compiler or
                               self.dependencies._compiler_identity(
                                   verify_executable_hash=verify_executable_hash) == self.identity)
@@ -247,7 +256,7 @@ class SemanticSession:
     def compile(self, entry):
         """Successful complete IR only, exactly as fresh discovery would produce it."""
         self._validate()
-        from compiler_profile import phase
+        from crank_lang.tooling.compiler_profile import phase
         dep = self._runtime.dependencies
         invocation = str(Path(entry).absolute())
         resolved = str(Path(invocation).resolve())
@@ -289,8 +298,8 @@ class SemanticSession:
             # Keep one private snapshot; the original fresh IR belongs to this
             # caller. Only immutable Ty/Affine compiler records share identity.
             with phase('semantic session snapshot copy'):
-                from affine import Affine
-                from frontend import Ty
+                from crank_lang.semantics.affine import Affine
+                from crank_lang.frontend.frontend import Ty
                 located = before.located_sources() if before.collections else ()
                 if not located:
                     snapshot = _Snapshot(result, (Ty, Affine))
@@ -339,7 +348,7 @@ class SemanticSession:
 
     def _verified_reuse(self, invocation, resolved):
         """Return the stored IR when the recorded manifest still holds, else None."""
-        from compiler_profile import phase
+        from crank_lang.tooling.compiler_profile import phase
         manifest = self._manifests.get(invocation)
         if manifest is None:
             return None
@@ -367,7 +376,9 @@ def _main():
     if not sys.flags.isolated or not sys.flags.no_site or len(sys.argv) < 2:
         raise SystemExit('Usage: python -I -S semantic_session.py client.py [arguments ...]')
     _BOOTSTRAPPED = True
-    sys.modules['semantic_session'] = sys.modules[__name__]
+    sys.modules[_NAME] = sys.modules[__name__]
+    # Clients may use programs under tools/; crank_lang itself is always pinned.
+    sys.path.append(str(_ROOT))
     _RUNTIME = _PinnedRuntime()
     client = str(Path(sys.argv[1]).resolve())
     sys.argv = [client, *sys.argv[2:]]

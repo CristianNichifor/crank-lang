@@ -9,9 +9,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend import CBackend
-from ir import lower
-from modules import compile_path
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -97,7 +97,7 @@ def aarch64_disassembly(source, march):
         c_path.write_text(source)
         # glibc's x86-64 headers name __float128; on AArch64 long double is that type.
         subprocess.run(["clang", "--target=aarch64-linux-gnu", f"-march={march}", "-O2", "-fno-inline", "-std=c11",
-                        "-D__float128=long double", "-I", str(ROOT), "-c", str(c_path), "-o", str(object_path)],
+                        "-D__float128=long double", "-I", str(ROOT / 'runtime/c'), "-c", str(c_path), "-o", str(object_path)],
                        check=True, capture_output=True)
         return subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(object_path)],
                               check=True, capture_output=True, text=True).stdout

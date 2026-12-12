@@ -17,15 +17,15 @@ class IncrementalPassSkipTests(unittest.TestCase):
             script.write_text('from pathlib import Path\n'
                               'root = Path(__file__).parent\n' + textwrap.dedent(body))
             result = subprocess.run([sys.executable, '-I', '-S',
-                                     str(ROOT / 'semantic_session.py'), str(script)],
+                                     str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
                                     capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_analysis_skip_hooks_reject_nontransaction_objects(self):
         self.client('''
-            from frontend import Checker, Node, Token
-            from ir import ProgramIR, lower
-            from ownership import check_ownership
+            from crank_lang.frontend.frontend import Checker, Node, Token
+            from crank_lang.ir.ir import ProgramIR, lower
+            from crank_lang.semantics.ownership import check_ownership
             token = Token('eof', '', 0, 0, 1, 1)
             try: Checker(Node('program', token), _analysis_reuse=object())
             except TypeError: pass
@@ -40,13 +40,13 @@ class IncrementalPassSkipTests(unittest.TestCase):
 
     def test_only_unchanged_bodies_skip_and_global_analyses_stay_fresh(self):
         self.client('''
-            from incremental_functions import FunctionReuseSession
-            from modules import ModuleLoader
-            from ir import lower
-            from backend import CBackend
-            from benchmark_semantic_session import canonical_ir_sha256
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.backends.c.backend import CBackend
+            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
             from unittest.mock import patch
-            import frontend, ownership, liveness, origins, arena_provenance, ir_verify
+            from crank_lang.frontend import frontend; from crank_lang.semantics import ownership, liveness, origins, arena_provenance; from crank_lang.ir import ir_verify
 
             path = root / 'main.crk'
             source = ('fn keep(x:i32)->i32 { let n=x+1 return n }\\n'
@@ -78,7 +78,7 @@ class IncrementalPassSkipTests(unittest.TestCase):
             concrete_stmt_calls = []
             global_calls = {name: [] for name in (
                 'liveness', 'origins', 'arena', 'drops', 'cleanup', 'verify')}
-            from incremental_functions import _Transaction
+            from crank_lang.incremental.incremental_functions import _Transaction
             original_checker_stmt = frontend.Checker.stmt
             original_liveness = liveness.analyze_liveness
             original_origins = origins.analyze_origins

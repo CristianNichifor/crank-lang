@@ -1,4 +1,4 @@
-"""Escaping closures (docs/CLOSURES-DESIGN.md section 3.4, 3.5).
+"""Escaping closures (docs/design/closures-design.md section 3.4, 3.5).
 
 `try closure_in(arena, fn [copy k, move buf](x: i32) -> i32 { ... })` gives an
 `own fn(i32) -> i32`: an owning callable whose environment is charged to the
@@ -39,9 +39,9 @@ types recorded), then the rewritten program is checked with the full
 ownership rules. Programs without `closure_in` take the single-pass path and
 compile to byte-identical output.
 """
-from affine import Affine
-from closures import bound_names, capture_hint, complete
-from frontend import Node, Parser, Ty, VOID, clone_ast
+from crank_lang.semantics.affine import Affine
+from crank_lang.frontend.closures import bound_names, capture_hint, complete
+from crank_lang.frontend.frontend import Node, Parser, Ty, VOID, clone_ast
 
 INTRINSIC = "closure_in"
 # A site reached by at most this many literals gets a dispatcher that calls
@@ -186,7 +186,7 @@ def complete_creations(program):
 
 def check_two_pass(checker):
     """Probe-check the program, rewrite own fn away, and check the result."""
-    from frontend import Checker
+    from crank_lang.frontend.frontend import Checker
     complete_creations(checker.program)
     tag(checker.program)
     pristine = clone_ast(checker.program)
@@ -316,7 +316,7 @@ def _refuse_type_parameters(checker, literal, captures, declared):
 def _check_body(checker, literal, captures):
     """Type the body as the lifted function will see it, so calls through own
     fn values and nested creations inside it are recorded for the rewrite."""
-    from frontend import Binding, Fault
+    from crank_lang.frontend.frontend import Binding, Fault
     saved = (checker.scopes, checker.ret, checker.loop, getattr(checker, "active_iteration", None))
     scope = {}
     for name, mode, ty in captures:
@@ -372,7 +372,7 @@ def implicit_copies(probe):
     owner for the final check too; reporting here keeps the diagnostic on
     the source name rather than on the synthesised enum.
     """
-    from frontend import Fault
+    from crank_lang.frontend.frontend import Fault
     diagnostics = []
     for fn in probe.program.children:
         if fn.kind not in {"fn", "test"}:

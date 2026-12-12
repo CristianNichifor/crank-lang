@@ -105,7 +105,7 @@ class ParseTests(unittest.TestCase):
     def test_only_float_programs_carry_the_tables(self):
         # Clang drops unused functions by itself; Direct Wasm is told to.
         sys.path.insert(0, str(ROOT))
-        from float_text import POW5_INVERSE
+        from crank_lang.interpreter.float_text import POW5_INVERSE
         entry = struct.pack("<Q", POW5_INVERSE[1] & (1 << 64) - 1)
         for ty, present in (("i64", False), ("bool", False), ("f32", True)):
             with self.subTest(type=ty):

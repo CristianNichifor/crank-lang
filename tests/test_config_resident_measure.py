@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import benchmark_config_resident as resident
+from tools.bench import benchmark_config_resident as resident
 
 
 class ResidentMeasurementTests(unittest.TestCase):

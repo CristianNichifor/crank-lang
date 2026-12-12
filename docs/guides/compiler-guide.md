@@ -9,17 +9,17 @@ modules, move-only buffers, inferred read-only views, last-use cleanup, enums wi
 exhaustive matching, and a small core library. It is still experimental: no
 Rust-equivalent safety proof or compile-speed claim is made.
 
-The [experimental snapshot quickstart](../docs/MVP-QUICKSTART.md) provides a
+The [experimental snapshot quickstart](mvp-quickstart.md) provides a
 commit-pinned source package and native/direct/Clang Wasm smoke checks.
-[Configuration application benchmarks](../benchmarks/config/RESULTS.md) compare
+[Configuration application benchmarks](../../benchmarks/config/RESULTS.md) compare
 equivalent C, Rust, Go and Zig ports with the Unified backends.
 
 ## Project status
 
-Original code and documentation are licensed under [Apache-2.0 OR MIT](../LICENSE),
+Original code and documentation are licensed under [Apache-2.0 OR MIT](../../LICENSE),
 at your option. Copyright (c) 2026 Cristian Nichifor / CN Webify.
 
-Unified is a work in progress. See [the implementation roadmap](../docs/FOUNDATION-EXECUTION.md)
+Unified is a work in progress. See [the implementation roadmap](../history/foundation-execution.md)
 for completed, validated and pending foundations. Published benchmark archives
 record specific local experiments, not universal performance guarantees.
 
@@ -42,21 +42,21 @@ Build persistent artifacts and run the executable independently of Python:
 ```sh
 ./crank build examples/telemetry.crk -o outputs/telemetry
 ./outputs/telemetry/program
-node wasm-call.mjs outputs/telemetry __run
+node runtime/js/wasm-call.mjs outputs/telemetry __run
 ```
 
 Python 3.10+ runs the compiler/interpreter. Native compilation needs Clang; Wasm
 also needs wasm-ld. Node runs the supplied Wasm host. The compiler/interpreter have no third-party
 Python dependencies. Install the target toolchains separately; optional Wasmtime
-validation uses its pinned Python dependency. See [CI setup](../docs/CI.md) for
-reproducible runner commands and [contributing](../CONTRIBUTING.md) for the full gate.
+validation uses its pinned Python dependency. See [CI setup](ci.md) for
+reproducible runner commands and [contributing](../../CONTRIBUTING.md) for the full gate.
 
 ## Try the real multi-file CLI
 
 ```sh
 ./crank build examples/cli/main.crk -o outputs/byte-report
 ./outputs/byte-report/program < examples/cli/sample.txt
-node wasm-call.mjs outputs/byte-report __run < examples/cli/sample.txt
+node runtime/js/wasm-call.mjs outputs/byte-report __run < examples/cli/sample.txt
 ```
 
 The app imports `core.bytes` and `core.io`, reads stdin into an owning byte buffer,
@@ -86,7 +86,7 @@ This checksum is a simple byte sum, not a cryptographic checksum.
 ```
 
 `fmt` rewrites files in the one canonical layout and `fmt --check` only
-reports files that differ (exit 1); see [FORMATTER.md](FORMATTER.md).
+reports files that differ (exit 1); see [docs/guides/formatter.md](formatter.md).
 
 `./crank lsp` serves the Language Server Protocol on stdio:
 diagnostics, definition, references, highlights, hover, rename, signature
@@ -111,13 +111,13 @@ directly executing a generated binary has no language-level instruction budget.
 
 Two stdin-driven programs exercise the current language without external dependencies:
 
-- [Expression evaluator](../examples/expression-evaluator.crk): checked integer arithmetic,
+- [Expression evaluator](../../examples/expression-evaluator.crk): checked integer arithmetic,
   precedence, parentheses, unary minus and a summary across input lines.
-- [Packet report](../examples/packet-report.crk): validates binary frames, checks their
+- [Packet report](../../examples/packet-report.crk): validates binary frames, checks their
   checksums and reports counts, payload sizes and a rolling digest.
 
 Each has equivalent C, Rust, Go and Zig sources and documented protocols under
-[benchmarks/programs](../benchmarks/programs/README.md). Run the evaluator directly:
+[benchmarks/programs](../../benchmarks/programs/README.md). Run the evaluator directly:
 
 ```sh
 ./crank run examples/expression-evaluator.crk --backend direct-wasm < benchmarks/programs/expressions/sample.txt
@@ -125,19 +125,19 @@ Each has equivalent C, Rust, Go and Zig sources and documented protocols under
 
 It prints `4 20`. The playground also accepts expression input in its Wasm input
 field. For packet input, follow the binary sample in the
-[packet protocol](../benchmarks/programs/packets/README.md).
+[packet protocol](../../benchmarks/programs/packets/README.md).
 
 Validate identical results before collecting measurements:
 
 ```sh
-python3 benchmark_programs.py validate
-python3 benchmark_programs.py measure --samples 5
+python3 tools/bench/benchmark_programs.py validate
+python3 tools/bench/benchmark_programs.py measure --samples 5
 ```
 
 Reports include exact inputs/results, versions, flags, source/artifact hashes and
 raw timings. Native process latency, Wasm guest execution and compilation stages
 are separate measurements; build cache and buffering differences are documented.
-The [recorded local baseline](../benchmarks/programs/RESULTS.md) includes all raw samples.
+The [recorded local baseline](../../benchmarks/programs/RESULTS.md) includes all raw samples.
 
 ## Experimental direct Wasm
 
@@ -149,7 +149,7 @@ current language.
 ./crank test examples/direct-scalar.crk --backend direct-wasm
 ./crank run examples/direct-scalar.crk --backend direct-wasm
 ./crank build examples/direct-scalar.crk --target wasm --wasm-backend direct -o outputs/direct-scalar
-node wasm-call.mjs outputs/direct-scalar factorial 5
+node runtime/js/wasm-call.mjs outputs/direct-scalar factorial 5
 ./crank test examples/direct-aggregates.crk --backend direct-wasm
 ./crank test examples/direct-errors.crk --backend direct-wasm
 ./crank test examples/direct-ownership.crk --backend direct-wasm
@@ -178,7 +178,7 @@ remain outside concrete IR. Direct builds do not accept `--release`.
 
 Direct builds write `module.wasm`, `module.json`, and `module.ir.json`; they emit no
 C. I/O imports use the existing JavaScript `env` host contract; error-returning main
-also imports `env.write` for its failure diagnostic. See [HOST-ABI.md](../HOST-ABI.md).
+also imports `env.write` for its failure diagnostic. See [HOST-ABI.md](../../HOST-ABI.md).
 Aggregate/addressable programs use a bounded shadow stack in
 linear memory; scalar-only programs retain the memory-free representation.
 Static string bytes occupy additional memory above the stack, sized at compilation.
@@ -237,7 +237,7 @@ Records can declare `private field: T` to enforce module-owned invariants.
 Only the defining module can construct a record with private fields or access
 those fields; callers use exported functions while retaining normal whole-value
 ownership. Generic specialization preserves the defining module's access rights.
-See the [private-field example](../tests/pass/private-fields.crk).
+See the [private-field example](../../tests/pass/private-fields.crk).
 
 Types include `bool`, `i32`, `i64`, `u8`, `u32`, `u64`, `usize`, `f32`, `f64`,
 `str`, fixed arrays `[N]T`, read-only views `[]T`, buffers `Buffer(T)`, records,
@@ -288,7 +288,7 @@ Count and value evaluate once, in that order, even for empty or oversized reques
 an error from either operand propagates before allocation. Strings, slices, owning enums,
 errors, contexts, generic element types and owning elements remain excluded.
 `clone` creates independent backing storage, including nested record/array values.
-Try the [record-buffer byte histogram](../examples/record-buffer.crk).
+Try the [record-buffer byte histogram](../../examples/record-buffer.crk).
 
 For admitted copyable elements and finite nested owning records, enums, arrays and buffers,
 `buffer_reserve(Item, capacity)` creates a valid
@@ -302,9 +302,9 @@ tied to the original owner.
 `buffer_pop(mut items)` returns the last element or returns `buffer empty`, retaining
 reserved backing. `buffer_grow(mut items, minimum)` explicitly increases capacity;
 allocation failure leaves all existing elements intact. Growth temporarily needs
-both old and new backing. Try the [pop and growth example](../examples/owning-buffer-growth.crk).
-Try the [owning chunk collection](../examples/owning-buffer.crk), and see the
-[precise admission and transfer contract](../docs/OWNING-BUFFER-TEST-CONTRACT.md).
+both old and new backing. Try the [pop and growth example](../../examples/owning-buffer-growth.crk).
+Try the [owning chunk collection](../../examples/owning-buffer.crk), and see the
+[precise admission and transfer contract](../reference/owning-buffer-test-contract.md).
 
 The allocator has
 process/instance lifetime: native storage uses malloc/free; Wasm uses linear-memory
@@ -362,7 +362,7 @@ Call it as `prefix(i32, 3, data)`. Array signatures can use `[N]T` and affine
 lengths such as `[2 * N + 1]T`. Requirements are checked at compile time, with
 explicit limits on expression size and specialization count. Runtime slice bounds
 are still checked. This is a bounded expression language, not arbitrary compile-time
-execution; [SPEC.md](../SPEC.md) defines the limits and proof rules.
+execution; [SPEC.md](../../SPEC.md) defines the limits and proof rules.
 
 ```sh
 ./crank run examples/comptime.crk --backend wasm
@@ -374,48 +374,48 @@ consuming it, and `for row in rows` to visit owning-buffer elements without copy
 them. Aliases are immutable and keep their original root alive and frozen until
 scope cleanup completes. Inner copyable buffers can feed read-only slice helpers;
 returned views require a read-only slice or `ref` parameter origin. Try the
-[length-prefixed row visitor](../examples/borrowed-visitor.crk), which visits an owning
-enum twice before consuming it. See the [borrow contract](../docs/BORROWED-ACCESS-CONTRACT.md).
+[length-prefixed row visitor](../../examples/borrowed-visitor.crk), which visits an owning
+enum twice before consuming it. See the [borrow contract](../reference/borrowed-access-contract.md).
 
 Concrete generic records and enums use explicit type arguments, for example
 `type Box(comptime T: Type) { value: T }` and `Box(i32) {value: 7}`.
 Each instance retains ordinary value, ownership and borrow rules. Try the
-[generic data example](../examples/generic-data.crk), which uses numeric and owning
-instances of the same templates. See the [supported subset and limits](../docs/GENERIC-DATA-CONTRACT.md).
+[generic data example](../../examples/generic-data.crk), which uses numeric and owning
+instances of the same templates. See the [supported subset and limits](../reference/generic-data-contract.md).
 
 Generic functions can accept and return these data shapes using explicit
-`comptime T: Type` arguments. [core.fixed_buffers](../core/fixed_buffers.crk) implements
+`comptime T: Type` arguments. [core.fixed_buffers](../../core/fixed_buffers.crk) implements
 filled fixed buffers and checked copying access in Unified itself. Run the
-[importing example](../examples/generic-functions.crk); see the
-[definition and specialization rules](../docs/GENERIC-FUNCTIONS.md).
+[importing example](../../examples/generic-functions.crk); see the
+[definition and specialization rules](../reference/generic-functions.md).
 
-[core.owned_list](../core/owned_list.crk) adds library-defined construction, append and
+[core.owned_list](../../core/owned_list.crk) adds library-defined construction, append and
 LIFO extraction for admitted copyable and nested owning elements. Append normally doubles full capacity
 with checked arithmetic, retrying the exact minimum once if the larger allocation
 fails. Repeated fallback can still cause quadratic relocation; reserve known counts.
 `buffer_capacity` reads logical buffer capacity without consuming the owner.
 Every buffer now carries capacity; legacy constructors expose capacity equal to
 length. `move` of a complete copyable local copies and preserves its source.
-The [storage example](../examples/storage-collections.crk) prints `123` and checks
-that all allocations are released; see the [operational contract](../docs/OPERATIONAL-CONTRACT.md).
-The [owning rows example](../examples/owning-rows.crk) combines owning enum variants,
+The [storage example](../../examples/storage-collections.crk) prints `123` and checks
+that all allocations are released; see the [operational contract](../reference/operational-contract.md).
+The [owning rows example](../../examples/owning-rows.crk) combines owning enum variants,
 nested buffers, relocation, borrowed traversal and popped-owner cleanup. Storage
 elements have a 64-edge type-height bound; recursive nominal types remain excluded.
-The [owned packet reporter](../docs/OWNED-PACKET-REPORT.md) parses real binary frames,
+The [owned packet reporter](../reports/owned-packet-report.md) parses real binary frames,
 visits their owned payloads and consumes them in reverse frame order. Failed append
 preserves existing entries and destroys the offered owner once. This library uses
 the existing compiler primitives without new syntax or code-generation changes.
 
-[ByteBuf](../docs/BYTEBUF.md) builds owned bytes with reserve, append and clear/reuse.
+[ByteBuf](../reference/bytebuf.md) builds owned bytes with reserve, append and clear/reuse.
 Finishing transfers the initialized bytes into `Buffer(u8)` without copying;
-reserved-empty finish releases its backing. The [binary chunk joiner](../examples/bytebuf-join.crk)
+reserved-empty finish releases its backing. The [binary chunk joiner](../../examples/bytebuf-join.crk)
 exercises embedded NUL/non-UTF-8 bytes and failure cleanup.
-[core.utf8.validate](../docs/UTF8.md) checks an existing read-only byte slice without
-allocation. The [UTF-8 echo example](../examples/utf8-echo.crk) preserves valid bytes
+[core.utf8.validate](../reference/utf8.md) checks an existing read-only byte slice without
+allocation. The [UTF-8 echo example](../../examples/utf8-echo.crk) preserves valid bytes
 exactly and rejects malformed input before echoing it. Validation does not create
 an immutable Text type or protect bytes from later mutation.
 
-The [configuration parser](../docs/CONFIG-FORMAT.md) combines UTF-8 validation,
+The [configuration parser](../reports/config-format.md) combines UTF-8 validation,
 ByteBuf decoding and an owned List into a source-library application. It supports
 sections and quoted values, reports typed original-byte spans, and rejects duplicate
 section/key pairs. Run `./crank run examples/config-report.crk < examples/config/sample.cfg`.
@@ -454,10 +454,10 @@ Map/Set shared lookups can return `!ref T`: a nonowning reference on success or
 `key not found`. The result pins its collection and backing domains, including
 before an error wrapper is inspected. Several shared results may coexist;
 mutation, removal and relocation remain excluded while they are live. No owning
-value is copied. See the [borrowed lookup contract](../docs/BORROWED-LOOKUP.md) and
-[example](../examples/borrowed-lookup.crk). Read-only collection traversal is covered
-by the [owning-slice contract](../docs/OWNING-SLICES.md) and
-[example](../examples/owning-slices.crk).
+value is copied. See the [borrowed lookup contract](../reference/borrowed-lookup.md) and
+[example](../../examples/borrowed-lookup.crk). Read-only collection traversal is covered
+by the [owning-slice contract](../reference/owning-slices.md) and
+[example](../../examples/owning-slices.crk).
 
 `core.views` supplies generic `take` and byte-oriented `trim_ascii`. Try:
 
@@ -541,21 +541,21 @@ Build a heap-free kernel without host imports:
 ```bash
 ./crank build examples/freestanding-kernel.crk --target wasm --profile freestanding --wasm-backend direct -o outputs/freestanding-direct
 ./crank build examples/freestanding-kernel.crk --target wasm --profile freestanding --release -o outputs/freestanding-clang
-node wasm-call.mjs outputs/freestanding-direct checksum 12345 100000
+node runtime/js/wasm-call.mjs outputs/freestanding-direct checksum 12345 100000
 ```
 
 The profile checks reachable functions and emitted Wasm. `module.profile.json`
 records the retained functions and artifact evidence. The default remains hosted;
 freestanding native targets and bounded allocator substitution are not implemented.
-See the [profile contract](../docs/FREESTANDING.md) and
-[kernel benchmark](../benchmarks/freestanding/README.md).
+See the [profile contract](../reference/freestanding.md) and
+[kernel benchmark](../../benchmarks/freestanding/README.md).
 
 To fix a Wasm instance's linear memory at two pages (128 KiB), add
 `--wasm-memory-pages 2`. The budget includes static data, the reserved stack and
 allocator overhead; it is not a total host-memory bound. Budgeted artifacts include
-`module.memory.json`. See [fixed-memory behavior](../docs/BOUNDED-MEMORY.md).
+`module.memory.json`. See [fixed-memory behavior](../reference/bounded-memory.md).
 
-The [archived checksum measurements](../benchmarks/freestanding/results/ad7a5b1/report.md)
+The [archived checksum measurements](../../benchmarks/freestanding/results/ad7a5b1/report.md)
 include exact raw results. For this kernel, direct Wasm has a smaller artifact and
 faster build, but a much slower first call than Clang Wasm; warm performance is
 closer. These are workload-specific measurements with warm caches and uncontrolled
@@ -563,14 +563,14 @@ activity outside this project.
 
 Valid literal-count shifts now emit inline Wasm while preserving left-shift
 overflow traps, including the narrower `u8` bound. Dynamic and invalid counts
-retain the generic checked path. The [paired literal-shift comparison](../benchmarks/freestanding/literal-shifts/results/ce92248/report.md)
+retain the generic checked path. The [paired literal-shift comparison](../../benchmarks/freestanding/literal-shifts/results/ce92248/report.md)
 measured 590→536 bytes and a 39.922→29.403 ms first-call median for the checksum;
 warm median was slightly slower, 2.600→2.710 ms. These measurements establish
 neither a general runtime speedup nor a V8 tiering explanation.
 
 ## Generated artifacts and ABI
 
-Native builds use [per-module object caching](../docs/native-incremental.md).
+Native builds use [per-module object caching](../internals/native-incremental.md).
 Repeated builds in the same output directory reuse matching objects; frontend
 checking and linking still run. Runtime benchmarks and incremental build timings
 measure different costs.
@@ -618,7 +618,7 @@ There is no formal safety proof or production stability guarantee. Parser tokens
 preserve trivia and spans, but this is not a persistent green/red syntax tree.
 Diagnostics have structured codes and locations, not automatically proven fix-its.
 
-See [SPEC.md](../SPEC.md) for the current contract. [ROADMAP.md](../ROADMAP.md)
+See [SPEC.md](../../SPEC.md) for the current contract. [ROADMAP.md](../../ROADMAP.md)
 records the remaining foundation milestones. The project has a local-only Git
 repository on `dev`, with signed checkpoint commits. It remains standalone: no existing product repository, deployment, or system configuration
 was changed, and no remote repository was created.

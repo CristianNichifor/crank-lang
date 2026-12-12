@@ -1,6 +1,6 @@
 """Dense-index data-layout primitives for the compiler.
 
-Step 1 of docs/COMPILER-DATA-LAYOUT.md.  Every structure here is a handful of
+Step 1 of docs/internals/compiler-data-layout.md.  Every structure here is a handful of
 flat u32/u64 arrays plus scalars, so the self-hosted compiler can transcribe
 it onto arena slices.  The intended Crank layout is stated next to each class.
 

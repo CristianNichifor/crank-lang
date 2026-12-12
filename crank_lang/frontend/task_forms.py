@@ -1,4 +1,4 @@
-"""Structured tasks, slice C1 of docs/CONCURRENCY-DESIGN.md (strategy A).
+"""Structured tasks, slice C1 of docs/design/concurrency-design.md (strategy A).
 
 The sequential executor runs a task to completion at its spawn, so a scope
 needs no node of its own below the checker: this pass rewrites the three
@@ -7,8 +7,8 @@ forms into statements every backend already compiles. A Task(T) handle is an
 unjoined handles in spawn order. A program that uses none of the forms never
 reaches this module.
 """
-from closures import is_ref_fn_param
-from frontend import BOOL, NUMBERS, TASK_CANCEL, TIME_CLOCK, Fault, Node, Ty
+from crank_lang.frontend.closures import is_ref_fn_param
+from crank_lang.frontend.frontend import BOOL, NUMBERS, TASK_CANCEL, TIME_CLOCK, Fault, Node, Ty
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"

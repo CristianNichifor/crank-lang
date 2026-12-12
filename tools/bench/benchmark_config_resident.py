@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "benchmarks/config-arena/resident.crk"
 FIELDS = ("status", "diagnostic", "start", "end", "entries", "section_bytes", "key_bytes", "value_bytes", "digest")
 BUDGET = 67108864
@@ -23,9 +23,9 @@ BASELINE = "638735c697dded21749cacbb80c22fe10c332760"
 
 
 def adapter_source(emitter):
-    from backend_layouts import Struct, Pointer, Scalar
-    from frontend import Ty
-    from ownership import owns
+    from crank_lang.backends.shared.backend_layouts import Struct, Pointer, Scalar
+    from crank_lang.frontend.frontend import Ty
+    from crank_lang.semantics.ownership import owns
     fn = emitter.ir.functions["resident_evaluate"]
     outcome_type = fn.attrs["return"]
     assert outcome_type.name == "error"
@@ -126,9 +126,9 @@ int main(int argc,char **argv) {{
 
 def build_variant(snapshot, wrapper, output, lto):
     sys.path.insert(0, str(snapshot))
-    from backend import CBackend
-    from modules import compile_path
-    from native_build import build_objects, lto_link_options
+    from crank_lang.backends.c.backend import CBackend
+    from crank_lang.frontend.modules import compile_path
+    from crank_lang.backends.c.native_build import build_objects, lto_link_options
     _, checker, errors, _ = compile_path(wrapper)
     if errors: raise RuntimeError([error.message for error in errors])
     emitter = CBackend(checker)
@@ -166,9 +166,10 @@ if __name__ == "__main__" and len(sys.argv)>1 and sys.argv[1] == "_build":
         raise SystemExit(error.returncode)
     raise SystemExit(0)
 
-import benchmark_config_arena as arena
-import benchmark_optimizations as controlled
-from benchmark_borrowing import host_snapshot
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_config_arena as arena
+from tools.bench import benchmark_optimizations as controlled
+from tools.bench.benchmark_borrowing import host_snapshot
 
 
 def build_command(snapshot, wrapper, output, lto="none"):
@@ -243,7 +244,7 @@ def checked_runner(command, *, timed=False):
 
 
 def collect_rss(command):
-    from benchmark_rss import run_with_peak_rss
+    from crank_lang.tooling.benchmark_rss import run_with_peak_rss
     if command[5] != "0": raise ValueError("RSS observation must be untimed")
     result = run_with_peak_rss(command,cwd=ROOT,timeout=300)
     if result.returncode or type(result.peak_rss_kib) is not int or result.peak_rss_kib<0:

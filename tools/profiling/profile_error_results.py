@@ -13,9 +13,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[2]
 MODES = {'liftoff': '--liftoff-only', 'turbofan': '--no-liftoff'}
 
 
@@ -119,9 +120,9 @@ def inspect_module(backend, directory, recorded, wasm):
 
 
 def run_guest(directory, root, module, case, flags=(), profile=None):
-    cmd = ['node', *flags, HERE / 'profile_error_results.mjs', directory / module,
+    cmd = ['node', *flags, HERE / 'tools/profiling/profile_error_results.mjs', directory / module,
            directory / (case.name + '.bin'), directory / (case.name + '.json'),
-           (root / 'wasm-runtime.mjs').as_uri()]
+           (root / 'runtime/js/wasm-runtime.mjs').as_uri()]
     if profile:
         cmd.append(profile)
     result = command(cmd)
@@ -192,9 +193,9 @@ def main():
     args = parser.parse_args()
     root = args.source_root.resolve()
     sys.path.insert(0, str(root))
-    import benchmark_programs as programs
-    import wasm_binary as wasm
-    from direct_wasm import DirectWasmBackend
+    from tools.bench import benchmark_programs as programs
+    from crank_lang.backends.direct_wasm import wasm_binary as wasm
+    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 
     class RecordingModule(wasm.Module):
         def define_function(self, index, locals_, code):
@@ -213,8 +214,8 @@ def main():
         'modes': MODES, 'common_flags': ['--no-wasm-lazy-compilation', '--trace-wasm-compilation-times'],
         'sample_interval_us': 200, 'sample_runs': 8,
         'sources': {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in
-                    ('direct_wasm.py', 'direct_wasm_memory.py', 'direct_wasm_io.py', 'wasm_binary.py',
-                     'benchmark_programs.py', 'examples/expression-evaluator.crk', 'examples/packet-report.crk')},
+                    ('crank_lang/backends/direct_wasm/direct_wasm.py', 'crank_lang/backends/direct_wasm/direct_wasm_memory.py', 'crank_lang/backends/direct_wasm/direct_wasm_io.py', 'crank_lang/backends/direct_wasm/wasm_binary.py',
+                     'tools/bench/benchmark_programs.py', 'examples/expression-evaluator.crk', 'examples/packet-report.crk')},
     })
     for name, cases in [('expressions', programs.expressions()), ('packets', programs.packets())]:
         directory = out / name

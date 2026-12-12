@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from modules import ModuleLoader, resolve_import
+from crank_lang.frontend.modules import ModuleLoader, resolve_import
 
 LIB = "export fn value() -> i32 { return 1 }\n"
 MAIN = "import lib.{value}\nfn main() -> i32 { return value() - 1 }\n"

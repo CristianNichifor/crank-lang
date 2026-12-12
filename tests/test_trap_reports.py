@@ -10,13 +10,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend import build
-from conformance import checked, command
-from direct_wasm import build as build_direct
-from frontend import Fault
-from runtime import CALL_DEPTH, Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked, command
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import CALL_DEPTH, Interpreter
 
-WASM_CALL = ["node", ROOT / "wasm-call.mjs"]
+WASM_CALL = ["node", ROOT / "runtime/js/wasm-call.mjs"]
 REPORT = re.compile(r"^(.*:\d+:\d+): error\[(R\d+)\]: (.*)$", re.M)
 
 RECURSION = """fn down(n: i32) -> i32 {
@@ -111,7 +111,7 @@ class TrapReportTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_stack_exhaustion_is_r011(self):
         # No frame in linear memory: only the engine's own stack can run out.
-        from wasm_binary import Module, call
+        from crank_lang.backends.direct_wasm.wasm_binary import Module, call
         module = Module()
         index = module.declare_function((), None, export="uni_run")
         module.define_function(index, (), call(index))
@@ -142,7 +142,7 @@ console.log(JSON.stringify([lines, exports.uni_trap_report(), exports.uni_at(1),
         for backend, directory in self.wasm_modules(source):
             with self.subTest(backend=backend):
                 run = command(["node", "--input-type=module", "-e", script,
-                               (ROOT / "wasm-runtime.mjs").as_uri(), directory / "module.wasm"])
+                               (ROOT / "runtime/js/wasm-runtime.mjs").as_uri(), directory / "module.wasm"])
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(json.loads(run.stdout), [
                     [f"{source}:4:18: error[R004]: Index is outside its bounds", True,

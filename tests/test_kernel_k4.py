@@ -57,7 +57,7 @@ class KernelProviderRejectTests(unittest.TestCase):
 @unittest.skipUnless(CLANG, "clang is required")
 class ProviderHeaderGuardTests(unittest.TestCase):
     def preprocess(self, *defines):
-        return subprocess.run([CLANG, "-E", *defines, "-x", "c", str(ROOT / "c_provider_domains.h"), "-o", "-"],
+        return subprocess.run([CLANG, "-E", *defines, "-x", "c", str(ROOT / "runtime/c/c_provider_domains.h"), "-o", "-"],
                               capture_output=True, text=True, timeout=60)
 
     def test_freestanding_definition_stops_the_provider_domains(self):

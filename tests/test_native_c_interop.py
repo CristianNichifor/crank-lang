@@ -16,11 +16,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import CBackend, build
-from frontend import Fault
-from ir import lower
-from ir_verify import IRInvariantError, verify_ir
-from modules import compile_path
+from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.ir.ir_verify import IRInvariantError, verify_ir
+from crank_lang.frontend.modules import compile_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +62,7 @@ class ScalarCTestCase(unittest.TestCase):
 
 class ScalarCContractTests(ScalarCTestCase):
     def test_unsafe_remains_contextual_for_ordinary_identifiers(self):
-        from runtime import Interpreter
+        from crank_lang.interpreter.runtime import Interpreter
         ir = self.compile('fn unsafe(x:i32)->i32 {return x+1}'
                           'fn main()->i32 {return unsafe(2)}')
         self.assertEqual(Interpreter(ir).run('main'), 3)
@@ -172,8 +172,8 @@ class ScalarCContractTests(ScalarCTestCase):
         self.assertIn('mutable.crk', diagnostic.token.file)
 
     def test_foreign_unknown_effect_propagates_through_safe_generic_and_recursive_helpers(self):
-        from benchmark_borrowing import audit_read_kernel
-        from resource_profile import prepare_freestanding
+        from tools.bench.benchmark_borrowing import audit_read_kernel
+        from crank_lang.backends.shared.resource_profile import prepare_freestanding
         ir = self.compile(DECL + '''
             fn wrap(comptime T:Type,x:T)->i32 {unsafe {return foreign_value(1)}}
             fn recur(n:i32)->i32 {if n==0 {return wrap(i32,1)} return recur(n-1)}
@@ -200,8 +200,8 @@ class ScalarCContractTests(ScalarCTestCase):
         }''')
 
     def test_unsupported_engines_reject_before_output_or_toolchain_lookup(self):
-        from direct_wasm import build as direct_build
-        from runtime import Interpreter
+        from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
+        from crank_lang.interpreter.runtime import Interpreter
         # An unused declaration is native-only; a plain unsafe block is not.
         for source in (DECL + 'fn main() {}',):
             ir = self.compile(source)
@@ -215,7 +215,7 @@ class ScalarCContractTests(ScalarCTestCase):
                                lambda: build(ir, self.output, target='wasm'),
                                lambda: build(ir, self.output, target='both')):
                     with self.subTest(source=source, existing=existing, action=action):
-                        with patch('backend.shutil.which', return_value=None):
+                        with patch('crank_lang.backends.c.backend.shutil.which', return_value=None):
                             with self.assertRaisesRegex((Fault, ValueError), '[Nn]ative|[Ff]oreign|[Uu]nsafe'):
                                 action()
                         self.assertEqual(self.snapshot(), before)
@@ -253,7 +253,7 @@ class NativeScalarCTests(ScalarCTestCase):
 
     def native(self, source, objects=(), **options):
         ir = self.compile(source)
-        with patch('native_build.run', wraps=subprocess.run) as compiler:
+        with patch('crank_lang.backends.c.native_build.run', wraps=subprocess.run) as compiler:
             build(ir, self.output, target='native', foreign_objects=objects, **options)
         self.commands = [c.args[0] for c in compiler.call_args_list]
         return ir
@@ -308,7 +308,7 @@ class NativeScalarCTests(ScalarCTestCase):
                 self.native(source, [obj], optimize=optimize)
                 self.execute()
                 result = subprocess.run([sys.executable, '-c',
-                    'from backend import native_call; import sys; assert native_call(sys.argv[1],"probe",[])==0',
+                    'from crank_lang.backends.c.backend import native_call; import sys; assert native_call(sys.argv[1],"probe",[])==0',
                     str(self.output)], capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -480,7 +480,7 @@ class NativeScalarCTests(ScalarCTestCase):
                     self.assertIn(hashlib.sha256(copy_path.read_bytes()).hexdigest(), copy_path.name)
                 seen.append(command)
             return real_run(command, **kwargs)
-        with patch('backend.subprocess.run', side_effect=inspect_link):
+        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=inspect_link):
             self.native(DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}', [obj, other])
         self.assertEqual(len(seen), 2)
         receipt = json.loads((self.output / 'module.native.json').read_text())
@@ -504,7 +504,7 @@ class NativeScalarCTests(ScalarCTestCase):
             if '-shared' in command:
                 obj.write_bytes(obj.read_bytes() + b'changed during link')
             return real_run(command, **kwargs)
-        with patch('backend.subprocess.run', side_effect=mutate_original):
+        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=mutate_original):
             with self.assertRaisesRegex(ValueError, '[Cc]hanged'):
                 self.native(source, [obj])
         self.assertEqual(self.snapshot(), before)
@@ -527,7 +527,7 @@ class NativeScalarCTests(ScalarCTestCase):
             if '-shared' in command:
                 path.write_text(source + '\n// changed during linking\n')
             return real_run(command, **kwargs)
-        with patch('backend.subprocess.run', side_effect=mutate_source):
+        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=mutate_source):
             with self.assertRaisesRegex(ValueError, 'Source changed'):
                 build(ir, self.output, target='native', foreign_objects=[obj])
         self.assertEqual(self.snapshot(), before)
@@ -607,7 +607,7 @@ class NativeScalarCTests(ScalarCTestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ''))
 
     def test_permanent_gate_builds_fixture_and_requires_leak_detection(self):
-        import conformance
+        from tools.checks import conformance
         real_command = conformance.command
         executions = []
         def capture_execution(args, **kwargs):
@@ -617,7 +617,7 @@ class NativeScalarCTests(ScalarCTestCase):
                 executions.append(kwargs['env'])
                 return subprocess.CompletedProcess(args, 0, b'', b'')
             return real_command(args, **kwargs)
-        with patch('conformance.command', side_effect=capture_execution):
+        with patch('tools.checks.conformance.command', side_effect=capture_execution):
             results = conformance.verify_native_c_import_sanitizers(self.output)
         self.assertTrue(all(result['passed'] for result in results), results)
         self.assertEqual(len(executions), 1)

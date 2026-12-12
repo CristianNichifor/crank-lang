@@ -1,7 +1,7 @@
 # core.set
 
-A set of valid UTF-8 keys over a private `Map(bool)` ([MAP.md](MAP.md)). Keys are
-stored as owned [`Text`](TEXT.md) copies. Import with
+A set of valid UTF-8 keys over a private `Map(bool)` ([docs/reference/map.md](map.md)). Keys are
+stored as owned [`Text`](text.md) copies. Import with
 `import core.set.{Set,create,insert,has,remove,size}`. There is no iteration,
 union or clear.
 
@@ -25,9 +25,9 @@ Hash, growth and cost are those of the map: an unstable, non-cryptographic hash,
 growth at `count >= 2 * buckets`, and O(chain) per call with no worst-case or
 adversarial guarantee. A duplicate is found before any allocation.
 
-[Indexed collection changes](INDEXED-COLLECTIONS.md) includes a removal example.
+[Indexed collection changes](indexed-collections.md) includes a removal example.
 
-[Example](../examples/set-words.crk) output, identical on all four engines:
+[Example](../../examples/set-words.crk) output, identical on all four engines:
 
 ```text
 fresh 12 again 0 size 12 no allocation true
@@ -49,7 +49,7 @@ allocation policy. Duplicates are detected before allocation in both variants.
 Logical rollback does not restore bump space consumed by successful preparation.
 Removal releases the key owner but does not reclaim its arena budget. Reset must
 wait for all dependent owners and views, including the set's remaining slabs.
-See [Arena collections](ARENA-COLLECTIONS.md).
+See [Arena collections](arena-collections.md).
 
 The current lowering retains nongeneric imported functions. Because `create_in`
 and `insert_in` are nongeneric, importing `core.set` selects the arena-capable
@@ -62,4 +62,4 @@ allocation headers differ from a program without Arena support.
 `get_ref(set: ref Set,key: []u8) -> !ref Text` borrows the stored Text key without
 allocation or ownership transfer. Missing and invalid queries return
 `key not found`. The result retains the Set; the query slice does not back it.
-See [the borrowed lookup contract](BORROWED-LOOKUP.md) for status and restrictions.
+See [the borrowed lookup contract](borrowed-lookup.md) for status and restrictions.

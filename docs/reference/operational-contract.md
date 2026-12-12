@@ -8,15 +8,15 @@ Sections 1–7 record the first storage slice; section 8 supersedes its earlier
 owning-enum and nested-container admission exclusions. Replacement and indexed
 extraction remain deferred. This does not claim support for arbitrary `T`.
 
-Engines: typed-IR interpreter (`runtime.py`), native C through Clang (`backend.py`), Clang Wasm, and direct Wasm (`direct_wasm*.py`). Where this contract is silent, [SPEC.md](../SPEC.md) applies.
+Engines: typed-IR interpreter (`crank_lang/interpreter/runtime.py`), native C through Clang (`crank_lang/backends/c/backend.py`), Clang Wasm, and direct Wasm (`direct_wasm*.py`). Where this contract is silent, [SPEC.md](../../SPEC.md) applies.
 
 ## 1. Aliases, origins and reborrows
 
 ### Existing guarantees
 
 - **Binding granularity.** Loans, origins and liveness are tracked per lexical binding identity (`liveness.Bindings`), not per field or index. Disjoint fields and indices are never proven independent. [existing]
-- **Shared and exclusive access.** `let` forbids mutation through the binding. A `mut` parameter borrows exclusively. Overlapping argument roots are rejected when one is exclusive. Buffer and ByteBuf mutation intrinsics capture the destination place first, then protect its roots while their remaining operands evaluate (`ownership.py` `protected`). [existing]
-- **Transitive origins.** A view carries the set of backing bindings it may originate from. That set propagates through projections, local view bindings, helper calls that forward a slice, branches and recursion (`origins.py`). `effective_live` keeps every possible backing root alive while the view is live. A view escapes through a return only when every possible root is a read-only slice parameter. [existing]
+- **Shared and exclusive access.** `let` forbids mutation through the binding. A `mut` parameter borrows exclusively. Overlapping argument roots are rejected when one is exclusive. Buffer and ByteBuf mutation intrinsics capture the destination place first, then protect its roots while their remaining operands evaluate (`crank_lang/semantics/ownership.py` `protected`). [existing]
+- **Transitive origins.** A view carries the set of backing bindings it may originate from. That set propagates through projections, local view bindings, helper calls that forward a slice, branches and recursion (`crank_lang/semantics/origins.py`). `effective_live` keeps every possible backing root alive while the view is live. A view escapes through a return only when every possible root is a read-only slice parameter. [existing]
 - **Scoped read-only aliases.** `match borrow PLACE` and `for item in PLACE` over owning-record buffers evaluate the place and its indices once. They bind a non-owning alias that is never a drop candidate (`borrow_alias`) and freeze the whole original root against mutation, moves, push, pop and grow until the arm or iteration scope and its defers finish. A later change to an index does not redirect the alias. [existing]
 - **Mutable slice descriptors.** Rebinding a `mut []T` parameter redirects its local descriptor. Writes require writable backing on every possible path. Redirect sets are joined at branches, loop heads and breaks. A redirected descriptor therefore can alias another parameter's backing, so blanket `restrict` or `noalias` lowering is unsound. [existing]
 
@@ -57,7 +57,7 @@ Each owning slot is in exactly one state: **Uninit** (no value, no obligation), 
 
 ### Partial initialization and rollback
 
-A fallible builder keeps `0 <= k <= capacity`. When a language error unwinds the builder, the in-progress element's temporaries unwind first. Each committed element is then destroyed exactly once in ascending order, and the backing is released through its original domain ([BUFFER-FOUNDATION.md](BUFFER-FOUNDATION.md)). Pending owning call arguments are released if a later argument propagates (`tests/pass/argument-cleanup.crk`). [existing] The same rule for partially built record and array literal fields is specified in SPEC but is not directly covered by a named test. Matrix row 8 must cover it. [verify]
+A fallible builder keeps `0 <= k <= capacity`. When a language error unwinds the builder, the in-progress element's temporaries unwind first. Each committed element is then destroyed exactly once in ascending order, and the backing is released through its original domain ([docs/reference/buffer-foundation.md](buffer-foundation.md)). Pending owning call arguments are released if a later argument propagates (`tests/pass/argument-cleanup.crk`). [existing] The same rule for partially built record and array literal fields is specified in SPEC but is not directly covered by a named test. Matrix row 8 must cover it. [verify]
 
 ### Ownership transfer
 
@@ -98,7 +98,7 @@ Destruction order is only indirectly observable from source. Tests can watch `li
 ## 5. Slice 1 test matrix
 
 Row kinds:
-- `+`: an accepted program. Every `.crk` fixture runs under `conformance.py`, which requires identical stdout on the interpreter, native, Clang Wasm and direct Wasm, and clean native ASan, UBSan and LSan. Each fixture asserts its live-allocation count.
+- `+`: an accepted program. Every `.crk` fixture runs under `tools/checks/conformance.py`, which requires identical stdout on the interpreter, native, Clang Wasm and direct Wasm, and clean native ASan, UBSan and LSan. Each fixture asserts its live-allocation count.
 - `−`: a reject test with the expected code on its first line.
 - `E`: error recovery.
 - `T`: a trap.
@@ -183,7 +183,7 @@ A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of 
 **Two limits.** The pre-existing generic-data guard independently limits a whole instantiated layout to 64 levels, and the two are counted differently. `core.owned_list.List(T)` adds its own record and `Buffer` levels to that guard. So `buffer_reserve(L31, n)` is accepted, but `new(L31)` from `core.owned_list` is rejected with E183. Not every maximally deep element fits inside `List`. Evidence: `tests/test_nested_storage.py`.
 
 
-The [owning rows example](../examples/owning-rows.crk) retains a popped Group and
+The [owning rows example](../../examples/owning-rows.crk) retains a popped Group and
 the remaining collection across a live-allocation checkpoint, then uses both.
 Independent tests cover nested buffers, active owning enum variants, grow failure,
 pending-argument cleanup, alias rejection and depth/cycle boundaries. Existing
@@ -276,11 +276,11 @@ There is no layout, ABI or allocator change.
 - `tests/exit/record-destructure-order.crk` and `tests/exit/record-destructure-once.crk`, which cover literal, `catch` and fallible sources.
 - 22 `tests/reject/destructure-*.crk` fixtures.
 
-All of these are in the direct-Wasm required list in `conformance.py`.
+All of these are in the direct-Wasm required list in `tools/checks/conformance.py`.
 
 ## 12. Owned validated Text (independent checks)
 
-The library contract is `docs/TEXT.md`, owned by pA. This section lists the independent evidence.
+The library contract is `docs/reference/text.md`, owned by pA. This section lists the independent evidence.
 
 - **Strict oracle.** `tests/test_text.py` runs every `test_utf8.scalar_vectors()` vector through both constructors on the interpreter and optimized native, and a one-in-seven sample on Clang and direct Wasm. Python's strict decoder is the oracle. Sentinel bytes surround each slice. Both constructors must agree. Each valid text must report its length, `eq_slice` and every `byte_at`, and return out of range just past the end. `into_bytes` must give back the same length. Live allocations must be zero after each constructor.
 - **Fixed budget.** A 90000-byte input on a three-page instance fits once but cannot be copied.
@@ -347,7 +347,7 @@ No `restrict`/`noalias`, no layout change.
 
 ## 14. Staged Map and unstable Text hash (independent checks)
 
-The library contracts are `docs/MAP.md` and `docs/TEXT.md`, owned by pA. This slice covers `new`, `len`, `contains`, `get` (copyable V), `add` (any V), `set` (copyable V) and rehash. The initial evidence is in `tests/test_map.py`; indexed transfer and removal additions are described in section 17.
+The library contracts are `docs/reference/map.md` and `docs/reference/text.md`, owned by pA. This slice covers `new`, `len`, `contains`, `get` (copyable V), `add` (any V), `set` (copyable V) and rehash. The initial evidence is in `tests/test_map.py`; indexed transfer and removal additions are described in section 17.
 
 - **Hash.** `hash_unstable(Text)` and `hash_bytes_unstable(slice)` equal an independent Python port of the seeded multiply-mix on every `test_utf8` vector of four bytes or fewer.
   - Valid texts hash exactly like their bytes, and the probe leaks nothing.
@@ -381,7 +381,7 @@ The library contracts are `docs/MAP.md` and `docs/TEXT.md`, owned by pA. This sl
 
 ## 15. Hashed configuration parser (independent checks)
 
-pA owns the parser contract (`docs/CONFIG-HASHED.md`). The linear parser, its ports and the earlier benchmark archives are unchanged. Evidence is in `tests/test_config_hashed.py`.
+pA owns the parser contract (`docs/reports/config-hashed.md`). The linear parser, its ports and the earlier benchmark archives are unchanged. Evidence is in `tests/test_config_hashed.py`.
 
 - **Equivalence.** The hashed program matches the linear oracle on all 217 linear vectors, the three `benchmark_config_hashed.collision_cases()` documents and twelve independent documents. Native hashed and linear programs run every case at full depth (300 and 240 keys). The interpreter (exact live count 0) runs the 217 vectors and the same twelve document shapes at depth 40. Before that reduction, the interpreter passed every case at full depth, including the three harness 240-key documents (`test_config_hashed` 7/7). That run is earlier evidence; the gated suite runs depth 40. The same grammar, UTF-8 rule, diagnostic order and digest apply.
 - **Collisions and precedence.**
@@ -404,7 +404,7 @@ pA owns the parser contract (`docs/CONFIG-HASHED.md`). The linear parser, its po
 
 ## 16. Insert-only Set (independent checks)
 
-pA owns the library contract (`docs/SET.md`). `core.set` wraps a private `Map(bool)` and provides `create`, `insert`, `has` and `size`. Removal, iteration and union are not in this slice. Evidence is in `tests/test_set.py`.
+pA owns the library contract (`docs/reference/set.md`). `core.set` wraps a private `Map(bool)` and provides `create`, `insert`, `has` and `size`. Removal, iteration and union are not in this slice. Evidence is in `tests/test_set.py`.
 
 - **Duplicates.** `insert` of a present key returns `false`, with `live_allocations` and `size` unchanged. This holds for 40 keys, the empty key, 240 colliding keys and an instance with no memory left.
 - **Invalid UTF-8.** Malformed, overlong, surrogate and out-of-range keys give `invalid UTF-8`, never `false`, with no allocation and no change. `has` of an invalid slice is `false`. Valid multibyte keys work.
@@ -465,18 +465,18 @@ changing the trap/error boundary. Fixed backing is loaned until actual Arena
 destruction; reset retains the loan and scrubs only the used prefix. Actual
 cleanup checks include failure paths and defers before owners. Interpreter host
 allocation preparation is staged before backing mutation. The exact contract is
-in FIXED-REGIONS.md; regressions are in tests/test_fixed_region.py.
+in docs/reference/fixed-regions.md; regressions are in tests/test_fixed_region.py.
 
 Borrowed Allocator formals select among System and hosted/fixed Arena providers.
 Typed returned/stored-owner provenance and provider resource effects are separate;
 a System allocation has no scoped root but is not freestanding. Core `_in`
-APIs share this explicit authority. See ALLOCATOR-AUTHORITY.md.
+APIs share this explicit authority. See docs/reference/allocator-authority.md.
 
 Nominal key policies preserve semantic type identity through generic Map/Set
 specialization. Only copyable keys are admitted; all runtime key arguments are
 evaluated once in source order. Policies resolve to concrete direct functions,
 with transitive effect restrictions checked after specialization. Rehash uses the
-same policy for distribution and lookup. KEY-POLICIES.md states the required
+same policy for distribution and lookup. docs/reference/key-policies.md states the required
 hash/equality laws and unbounded collision cost. tests/test_key_policies.py
 covers dispatch, collision growth, owning values, OOM, policy identity, module
 privacy and specialized composite keys. Combined gate: 1,129/1,129 checks, 115 sanitizer fixtures, 598 differential entry comparisons across 150 supported fixtures; all 47 frozen paths matched.

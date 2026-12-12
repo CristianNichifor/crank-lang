@@ -1,11 +1,11 @@
 # Borrowed lookup results: proposed contract
 
 This records the design that preceded implementation. The implemented API
-and validation evidence are in [BORROWED-LOOKUP.md](BORROWED-LOOKUP.md). The first
+and validation evidence are in [docs/reference/borrowed-lookup.md](../reference/borrowed-lookup.md). The first
 read-only library slice returns copyable-element slices from shared `ref`
 parameters. This subsequent proposal adds a reference to one existing value;
 it does not enable slices of owning elements, stored views or new optional
-types. See [READONLY-LIBRARY-ACCESS.md](READONLY-LIBRARY-ACCESS.md).
+types. See [docs/reference/readonly-library-access.md](../reference/readonly-library-access.md).
 
 ## Representation and absence
 

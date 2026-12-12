@@ -8,9 +8,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import alloc_profile
-import backend
-from modules import compile_path
+from crank_lang.tooling import alloc_profile
+from crank_lang.backends.c import backend
+from crank_lang.frontend.modules import compile_path
 
 PROGRAM = ROOT / "tests" / "fixtures" / "alloc-profile.crk"
 ARENA = ROOT / "examples" / "arena-buffers.crk"

@@ -17,7 +17,7 @@ from the URL on that day.
 
 ## 0. Starting point and goal
 
-Today ([C-INTEROP.md](C-INTEROP.md), [SPEC.md](../SPEC.md) "Native scalar C
+Today ([docs/reference/c-interop.md](../reference/c-interop.md), [SPEC.md](../../SPEC.md) "Native scalar C
 imports"): native-only `extern "C"` functions with `i32 u32 i64 u64 f32 f64`
 and `[]u8` / `mut []u8` parameters, scalar results, lexical `unsafe`, trusted
 ELF `.o` / `.a` inputs with LLVM bitcode rejected. No records, pointers,
@@ -338,13 +338,13 @@ export fn handle(request: []u8, response: mut []u8) -> i32  // existing export f
 - Imports obey the reentry rule as C does. A host function that calls back
   into an export while the import is active traps. Both Wasm backends already
   need the marker for this; cost is two `global.set` per import call
-  (**estimate**, slice W1 measures it with `wasm_instruction_profile.py`).
+  (**estimate**, slice W1 measures it with `tools/profiling/wasm_instruction_profile.py`).
 - Parity: an import has no meaning on the interpreter or native. A program
   with user imports builds for Wasm only; other engines reject it with
   **E321**. Malformed or duplicate declarations are **E320**. The one import
   set that all four engines implement is WASI (next section), through D3's
   host adapter (decision D5-2).
-- Exports keep [HOST-ABI.md](../HOST-ABI.md). This slice adds no export form.
+- Exports keep [HOST-ABI.md](../../HOST-ABI.md). This slice adds no export form.
 
 ### 2.3 WASI 0.1 (preview 1) or 0.2 (preview 2)
 
@@ -551,7 +551,7 @@ rejection path: the other three engines must reject with E212 before output.
 
 Each slice is one PR to `dev`. "Row" means a new variant in
 `tools/interop_call_overhead.py`, reported as instructions per iteration by
-the same slope method. Every slice also keeps `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`
+the same slope method. Every slice also keeps `python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`
 green: programs that do not use the feature change no count.
 
 | # | Slice | Exit (measured) | Codes |
@@ -565,7 +565,7 @@ green: programs that do not use the feature change no count.
 | C6 | `crank bindgen` with provenance and `--check` (D5 slice 6) | golden output for three headers; `--check` fails on a one-byte header change; no build invokes it | E324 |
 | V1 | Vendor manifest, `crank vendor verify`, source builds into the native cache | two builds in different directories: byte-identical `program`; build with network disabled succeeds; tampered source rejected | E323 |
 | V2 | First package: `vendor:zlib` inflate with arena allocator | inflate of a fixed corpus within 1% instructions of a C driver linked to the same objects under LTO; zero `malloc` calls (checked by linking a `malloc` that traps) | - |
-| W1 | `extern "wasm"` user imports on both Wasm backends | `wasm_instruction_profile.py` row: import call adds at most 2 instructions (marker) over a raw `call`; Clang Wasm and Direct Wasm outputs agree | E320, E321 |
+| W1 | `extern "wasm"` user imports on both Wasm backends | `tools/profiling/wasm_instruction_profile.py` row: import call adds at most 2 instructions (marker) over a raw `call`; Clang Wasm and Direct Wasm outputs agree | E320, E321 |
 | W2 | WASI 0.1 host adapter for `core:io` / `core:fs`, all four engines | word-count on Wasmtime: zero guest-side byte copies between read buffer and tokenizer (copy-byte counter of the count gate unchanged from the in-memory variant) | - |
 | W3 | C packages on Clang Wasm through `wasm-ld`; 0.2 component by adapter | `vendor:zlib` differential native vs Clang Wasm; component validates with `wasm-tools validate` | E212 narrowed |
 | W4 | Native canonical ABI (D5 slices 7-9) | copies per crossing equal the table in section 2.4: one per string or list, none for scalars and handles | E217 |
@@ -577,7 +577,7 @@ measurements.
 
 ## 5. Diagnostic codes
 
-The registry (`docs/DESIGN-ORDER.md` section 3 on `docs/design-order`) gives
+The registry (`docs/design/design-order.md` section 3 on `docs/design-order`) gives
 D5 the range E210-E219 with E210-E212 in the tree and E213-E217 assigned.
 E218 and E219 are the last two free codes of that range. This design needs
 five more, and takes the block **E320-E329 "interop: Wasm imports, foreign
@@ -635,7 +635,7 @@ D6's E801-E805 are used as assigned and not redefined.
 
 ## 8. Decisions (accepted 2026-12-10)
 
-D5-1 to D5-3 were decided on D5 (DESIGN-ORDER.md section 5) and are kept.
+D5-1 to D5-3 were decided on D5 (docs/design/design-order.md section 5) and are kept.
 D5-4 to D5-8 are this design's open questions; the coordinator accepted every
 recommendation.
 
@@ -664,9 +664,9 @@ mapping and resource handles as affine owners (A.6), the per-backend lowering
 table, the test plan and codes E213-E217.
 
 Status: design only, 2026-12-10. Nothing here is implemented. It extends the
-closed scalar/byte-slice C boundary in [C-INTEROP.md](C-INTEROP.md), the
-provider descriptors in [NATIVE-PROVIDER-RUNTIME.md](NATIVE-PROVIDER-RUNTIME.md)
-and the private `env` contract in [HOST-ABI.md](../HOST-ABI.md), and it is
+closed scalar/byte-slice C boundary in [docs/reference/c-interop.md](../reference/c-interop.md), the
+provider descriptors in [docs/reference/native-provider-runtime.md](../reference/native-provider-runtime.md)
+and the private `env` contract in [HOST-ABI.md](../../HOST-ABI.md), and it is
 ROADMAP phase 5 ("Interop: WASI, Component Model").
 
 ### Summary
@@ -686,24 +686,24 @@ Two layers with different trust models:
 ### Where it attaches today
 
 - Parsing: `extern "C" fn ...;` and `extern "C" allocator` in the declaration
-  parser of `frontend.py`; `unsafe { }` is parsed as an `unsafe` node (`frontend.py` ~674).
+  parser of `crank_lang/frontend/frontend.py`; `unsafe { }` is parsed as an `unsafe` node (`crank_lang/frontend/frontend.py` ~674).
 - Checking: `validate_foreign_declaration` (closed scalar set `FOREIGN_SCALARS` plus
   `[]u8`/`mut []u8`, E210); the checker's `unsafe_depth` counter and the E211 check
-  in the checker's `call` method (`frontend.py` ~1832); `native_only_feature_token` / `reject_foreign_features` (E212),
-  called by `direct_wasm.py` and the Clang Wasm path; `lower_with_native_evidence`
-  in `ir.py` caches that walk.
-- Native lowering: `backend.py` call lowering captures every foreign operand
+  in the checker's `call` method (`crank_lang/frontend/frontend.py` ~1832); `native_only_feature_token` / `reject_foreign_features` (E212),
+  called by `crank_lang/backends/direct_wasm/direct_wasm.py` and the Clang Wasm path; `lower_with_native_evidence`
+  in `crank_lang/ir/ir.py` caches that walk.
+- Native lowering: `crank_lang/backends/c/backend.py` call lowering captures every foreign operand
   (`plan_call` steps, `StepKind.CAPTURE_VALUE`), expands slices to pointer + length,
   brackets the call with `uni_foreign_active`, and public entries trap while it is
   set; `foreign_header` / `foreign_parameter_types` write `module.imports.h`.
-- Linking: `native_build.py` `foreign_object_inputs`, `stage_foreign_objects`,
+- Linking: `crank_lang/backends/c/native_build.py` `foreign_object_inputs`, `stage_foreign_objects`,
   `verify_foreign_inputs` (hashed, staged ELF objects and archives).
-- Layout: `backend_layouts.py` already has `Struct`, `Array`, symbolic `Pointer`,
+- Layout: `crank_lang/backends/shared/backend_layouts.py` already has `Struct`, `Array`, symbolic `Pointer`,
   `calculate_layout` and the `WASM32` / `NATIVE64` targets, but documents itself as
   internal storage layout, not a public ABI.
-- Wasm imports: `wasm_binary.py` `import_function`, `direct_wasm_io.py`
-  `install_io_imports`, `wasm_abi.py` `signature` (hidden context pointer last).
-- Effects: `native_callback_effects.py` is a may-effect analysis for provider
+- Wasm imports: `crank_lang/backends/direct_wasm/wasm_binary.py` `import_function`, `crank_lang/backends/direct_wasm/direct_wasm_io.py`
+  `install_io_imports`, `crank_lang/backends/direct_wasm/wasm_abi.py` `signature` (hidden context pointer last).
+- Effects: `crank_lang/semantics/native_callback_effects.py` is a may-effect analysis for provider
   callbacks; foreign calls are "unknown effects" and block the freestanding profile.
 
 ### A.1 C structs: `extern "C" type`
@@ -770,7 +770,7 @@ fn checksum(data: []u8) -> !u32 {
   (exported or plain) cannot mention `Ptr` (E214). This keeps raw pointers out of
   safe APIs; a wrapper author exposes slices, owners or `extern "C" type` values.
 - `slice_from_raw` produces a borrow whose origin is the enclosing `unsafe` block
-  (a new origin kind in `origins.py`), so it cannot escape the block, be stored in
+  (a new origin kind in `crank_lang/semantics/origins.py`), so it cannot escape the block, be stored in
   an owner, or outlive it. That is conservative: valid longer lifetimes need a
   copy (`clone`), which is explicit.
 - Bounds of a raw-derived slice are the given length; ordinary indexing checks
@@ -816,9 +816,9 @@ fn sort_pairs(items: mut []Pair) {
   depth > 0 on the calling thread (so it is reached only from inside a foreign
   call made by this runtime) and saves/restores it; public entries still trap
   while depth > 0. A callback invoked later from another thread traps.
-- Effects: callbacks are roots in `native_callback_effects.py` (unknown caller), and a
+- Effects: callbacks are roots in `crank_lang/semantics/native_callback_effects.py` (unknown caller), and a
   foreign call that receives a `CFn` inherits the callback's effects in
-  `function_effects.py`, so allocation evidence stays sound.
+  `crank_lang/semantics/function_effects.py`, so allocation evidence stays sound.
 
 Diagnostics: **E215** invalid callback (body with `using`/`!T`/generic parameters,
 `c_fn` of a non-callback function, `CFn` signature mismatch).
@@ -837,7 +837,7 @@ extern "C" fn read_blob(path: []u8) -> !give Buffer(u8) in zlib_heap;
 
 - `take T in A` (Crank -> C): the argument must be an owner allocated by `A`
   (checked through the allocation-domain machinery of
-  [ALLOCATION-DOMAINS-DESIGN.md](ALLOCATION-DOMAINS-DESIGN.md)); it is moved, like any
+  [docs/design/allocation-domains-design.md](allocation-domains-design.md)); it is moved, like any
   ownership transfer, and C receives `(T *data, size_t len, size_t cap)`.
 - `give T in A` (C -> Crank result): C returns the triple; the guest checks
   `len <= cap`, non-null when `cap > 0` and alignment, then adopts it as an owner
@@ -868,7 +868,7 @@ Standard: the Component Model canonical ABI and WIT, WASI 0.2.x worlds. The
 first world is `wasi:cli/command` (stdin, stdout, stderr, exit, environment),
 then `wasi:filesystem` and `wasi:clocks`. WASI 0.3 async waits for phase 4.
 E210-E219 is the interop range in the diagnostic registry of
-docs/DESIGN-ORDER.md (branch `docs/design-order`).
+docs/design/design-order.md (branch `docs/design-order`).
 
 Type mapping (WIT <-> Crank):
 
@@ -920,9 +920,9 @@ by the checker when a hand-written interface uses it.
 | C structs, pointers, callbacks, `take`/`give` | E212 | C struct + asserts; pointer = C pointer; callback = C function with depth check | E212 | E212 |
 | Header ingestion | tool output only | probe compile | n/a | n/a |
 | WIT records/variants/lists | Python values | existing layouts | canonical ABI lift/lower in emitted C | canonical ABI lift/lower in `wasm_code` |
-| WASI p2 imports | Python host implementing the world (`runtime.py`) | C shim to POSIX in `c_runtime.h` | `import_module("wasi:cli/stdout@0.2.x")` attributes | `import_function("wasi:...")` |
+| WASI p2 imports | Python host implementing the world (`crank_lang/interpreter/runtime.py`) | C shim to POSIX in `runtime/c/c_runtime.h` | `import_module("wasi:cli/stdout@0.2.x")` attributes | `import_function("wasi:...")` |
 | Component packaging | n/a | n/a | `wasm-tools component new` on the core module plus WIT custom section | same |
-| `cabi_realloc` export | n/a | n/a | wraps the module allocator | wraps `wasm_allocator.py` |
+| `cabi_realloc` export | n/a | n/a | wraps the module allocator | wraps `crank_lang/backends/direct_wasm/wasm_allocator.py` |
 
 The canonical ABI copy is the only cost on Wasm: strings and lists are copied
 into guest memory by the host (as today's `read` import), owned resources are
@@ -987,7 +987,7 @@ exactly today's module (no `cabi_realloc`, no extra imports).
 6. **Zero cost when unused.** No new runtime state unless a foreign function,
    callback or WIT import exists (the counter is emitted only with foreign
    functions, as `uni_foreign_active` is today); the existing benchmark set must show
-   identical instruction counts via `bench_changed.py`.
+   identical instruction counts via `tools/bench/bench_changed.py`.
 7. **Standards.** C11 layout and `_Static_assert` on the target ABI (SysV x86-64,
    AAPCS64); Clang's JSON AST for ingestion; WIT, the canonical ABI and WASI 0.2;
    `wasm-tools` for packaging. Departure: `result<T, E>` with non-string E maps to an
@@ -1003,7 +1003,7 @@ exactly today's module (no `cabi_realloc`, no extra imports).
   <= C + 1%, and the existing suite unchanged.
 - `benchmarks/wasi-word-count` (both Wasm backends under Wasmtime, interpreter and
   native via shims): word-count over stdin through `wasi:cli`. Gate: guest
-  instructions (`wasm_instruction_profile.py`) <= env-contract build + copy bytes,
+  instructions (`tools/profiling/wasm_instruction_profile.py`) <= env-contract build + copy bytes,
   counted by the existing copy-byte-weighted gate.
 
 ### Test plan
@@ -1018,11 +1018,11 @@ exactly today's module (no `cabi_realloc`, no extra imports).
   under the ownership sanitizer and ASan.
 - E212: every C-layer form rejected on interpreter, Clang Wasm and Direct Wasm,
   including unused declarations.
-- Components: differential tests (`wasm-differential.mjs`, `conformance.py`) for
+- Components: differential tests (`runtime/js/wasm-differential.mjs`, `tools/checks/conformance.py`) for
   each mapped WIT type round-trip on all four backends; Wasmtime run via
   `scripts/check_wasmtime.py` with a `wasi-p2` group; `wasm-tools validate` on the
   component; resource drop order and double-drop rejection.
-- Fuzz: extend `fuzz_differential.py` with generated records crossing WIT.
+- Fuzz: extend `tools/checks/fuzz_differential.py` with generated records crossing WIT.
 
 ### Implementation plan (PR-sized slices)
 

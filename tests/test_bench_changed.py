@@ -7,29 +7,29 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import bench_changed
+from tools.bench import bench_changed
 
 
 class SelectionTests(unittest.TestCase):
     def test_paths_select_covering_suites(self):
         cases = {
-            ('semantic_session.py',): {'compile', 'edit-reuse'},
-            ('direct_wasm_memory.py',): {'compile', 'direct-wasm', 'config-arena', 'programs'},
+            ('crank_lang/incremental/semantic_session.py',): {'compile', 'edit-reuse'},
+            ('crank_lang/backends/direct_wasm/direct_wasm_memory.py',): {'compile', 'direct-wasm', 'config-arena', 'programs'},
             ('core/map.crk',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena', 'programs'},
-            ('backend_ops.py',): {'compile', 'clang-wasm', 'config-arena', 'programs'},
+            ('crank_lang/backends/shared/backend_ops.py',): {'compile', 'clang-wasm', 'config-arena', 'programs'},
             ('examples/word-count.crk',): {'programs'},
             ('examples/utf8-echo.crk',): {'direct-wasm', 'clang-wasm', 'programs'},
             ('benchmarks/programs/nbody/main.crk',): {'programs'},
             ('applications/log_summary/entry.crk',): {'programs'},
-            ('frontend.py',): {'compile', 'edit-reuse', 'direct-wasm', 'clang-wasm'},
-            ('docs/CI.md', 'tests/test_map.py'): set(),
+            ('crank_lang/frontend/frontend.py',): {'compile', 'edit-reuse', 'direct-wasm', 'clang-wasm'},
+            ('docs/guides/ci.md', 'tests/test_map.py'): set(),
         }
         for changed, expected in cases.items():
             with self.subTest(changed=changed):
                 self.assertEqual(set(bench_changed.select(list(changed))), expected)
 
     def test_explicit_suites_override_selection_and_are_checked(self):
-        self.assertEqual(bench_changed.select(['docs/CI.md'], ['edit-reuse']), ['edit-reuse'])
+        self.assertEqual(bench_changed.select(['docs/guides/ci.md'], ['edit-reuse']), ['edit-reuse'])
         with self.assertRaises(ValueError):
             bench_changed.select([], ['nope'])
 
@@ -46,8 +46,6 @@ class MainWorkloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tree, work = Path(directory) / 'tree', Path(directory) / 'work'
             tree.mkdir(), work.mkdir()
-            # The profiler imports the measured tree's wasm_binary.
-            (tree / 'wasm_binary.py').symlink_to(bench_changed.ROOT / 'wasm_binary.py')
             found = bench_changed._main_instructions(tree, work, 'direct',
                                                      (('missing', 'examples/missing.crk', b'input'),))
         self.assertEqual(found, {})
@@ -170,8 +168,8 @@ class CountGateTests(unittest.TestCase):
 
 class CompilerThroughputTests(unittest.TestCase):
     def test_suite_is_selected_only_on_request(self):
-        self.assertNotIn('compiler-throughput', bench_changed.select(['frontend.py', 'backend.py', 'core/map.crk']))
-        self.assertEqual(bench_changed.select(['docs/CI.md'], ['compiler-throughput']), ['compiler-throughput'])
+        self.assertNotIn('compiler-throughput', bench_changed.select(['crank_lang/frontend/frontend.py', 'crank_lang/backends/c/backend.py', 'core/map.crk']))
+        self.assertEqual(bench_changed.select(['docs/guides/ci.md'], ['compiler-throughput']), ['compiler-throughput'])
 
     def test_rise_past_the_limit_fails_unless_the_change_accepts_it(self):
         key = 'application emit-c compiler instructions/line'

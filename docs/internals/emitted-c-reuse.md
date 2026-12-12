@@ -10,7 +10,7 @@ compiler's strict bootstrap so the repository is placed on the isolated
 interpreter's import path:
 
 ```sh
-python3 -I -S semantic_session.py emit_client.py
+python3 -I -S crank_lang/incremental/semantic_session.py emit_client.py
 ```
 
 ```python
@@ -41,7 +41,7 @@ difference, including a comment, a new file that shadows a builtin module or an
 unreadable source, runs the ordinary request. `compile()`, `build()` and a
 successful `emit()` of other inputs replace the retained bundle; a failed
 request keeps it. Pass `CEmissionSession(reuse_unchanged_bundle=False)` to
-measure per-function reuse on unchanged sources. `benchmark_edit_reuse.py`
+measure per-function reuse on unchanged sources. `tools/bench/benchmark_edit_reuse.py`
 measures both arms on the aggregate workload in `benchmarks/edit-reuse/workload`.
 
 For repeated hosted native builds in one strict-bootstrap client, use the

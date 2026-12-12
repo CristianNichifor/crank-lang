@@ -17,13 +17,14 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from applications.log_summary import oracle as log_oracle
-from direct_wasm import DirectWasmBackend, build as build_direct
-from ir import lower
-from modules import compile_path
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build as build_direct
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SOURCES = {'expressions': 'expression-evaluator', 'packets': 'packet-report'}
 # Standard competitor workloads; kept apart from SOURCES, which frozen-baseline
 # experiments (scalar locals, error results) iterate.
@@ -676,7 +677,7 @@ def check_outcome(case, status, stdout, key):
 def execute(dest, key, case, tools):
     path = artifact(dest, key)
     is_wasm = key in WASM
-    args = ([tools['node'], *NODE_FLAGS, ROOT / 'benchmark_programs_wasm.mjs', path]
+    args = ([tools['node'], *NODE_FLAGS, ROOT / 'tools/bench/benchmark_programs_wasm.mjs', path]
             if is_wasm else [path])
     start = time.perf_counter_ns()
     run = command(args, data=case.data, check=False, timeout=30)
@@ -781,13 +782,9 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
                 for k in workloads for ext in ('c', 'rs', 'go')]
     if tools['zig']:
         sources += [ROOT / 'benchmarks/programs' / k / 'main.zig' for k in workloads]
-    sources += [ROOT / (m + '.py') for m in (
-        'affine', 'backend', 'backend_access', 'backend_cleanup', 'backend_layouts', 'backend_ops',
-        'backend_sequence', 'benchmark_programs', 'compiler_data', 'direct_wasm', 'direct_wasm_io', 'direct_wasm_memory',
-        'enum_lowering', 'frontend', 'ir', 'liveness', 'modules', 'origins', 'ownership', 'runtime',
-        'uni', 'wasm_abi', 'wasm_allocator', 'wasm_binary', 'wasm_numeric')]
+    sources += [ROOT / 'crank.py', Path(__file__).resolve(), *(ROOT / 'crank_lang').rglob('*.py')]
     sources += list((ROOT / 'core').rglob('*.crk'))
-    sources += [ROOT / f for f in ('benchmark_programs_wasm.mjs', 'wasm-runtime.mjs', 'c_runtime.h')]
+    sources += [ROOT / f for f in ('tools/bench/benchmark_programs_wasm.mjs', 'runtime/js/wasm-runtime.mjs', 'runtime/c/c_runtime.h')]
     hashes = file_hashes(sources)
     datasets = {k: {c.name: c.metadata() for c in cases} for k, cases in inputs.items()}
     manifest = dest / 'validation.json'

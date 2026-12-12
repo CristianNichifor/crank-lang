@@ -1,7 +1,7 @@
 # Generics design: inference, integer parameters, dyn, closures, code size
 
 Status: design, 2026-12-10. Docs only. It completes the generics story that
-[GENERIC-FUNCTIONS.md](GENERIC-FUNCTIONS.md) and SPEC.md "Concrete generic
+[docs/reference/generic-functions.md](../reference/generic-functions.md) and SPEC.md "Concrete generic
 data" start, and it sits on top of the traits and closures design
 (`docs/TRAITS-DESIGN.md` on `docs/design-traits`, "D1" below). Where D1 already
 decided a rule this document cites it and does not restate it; where this
@@ -17,23 +17,23 @@ carry no hidden intent.
 | Fact | Evidence |
 | --- | --- |
 | Functions take explicit `comptime T: Type` and bounded `comptime N: usize`; they are checked symbolically, specialised in typed IR and checked again | SPEC.md:69-71 |
-| Comptime parameters precede runtime ones, are immutable, cannot be shadowed, and are erased from the call ABI | SPEC.md:74-76; frontend.py:1198-1199 |
+| Comptime parameters precede runtime ones, are immutable, cannot be shadowed, and are erased from the call ABI | SPEC.md:74-76; crank_lang/frontend/frontend.py:1198-1199 |
 | Integer arguments and array lengths are affine only (literals, parameters, `+`, `-`, multiply by constant); canonical forms decide shape equality | SPEC.md:78-84 |
-| `where` holds integer comparisons only; unknown proofs are rejected (E181/E182) | SPEC.md:86-93; frontend.py:1859-1860, 1914 |
-| Integer values are 0..2147483647; one array dimension is 0..1048576 | SPEC.md:95; affine.py:4-5 |
+| `where` holds integer comparisons only; unknown proofs are rejected (E181/E182) | SPEC.md:86-93; crank_lang/frontend/frontend.py:1859-1860, 1914 |
+| Integer values are 0..2147483647; one array dimension is 0..1048576 | SPEC.md:95; crank_lang/semantics/affine.py:4-5 |
 | Records and enums take `comptime T: Type` only; "inference, defaults and integer data parameters are deferred" | SPEC.md:760-762 |
-| 256 function specialisations and, separately, 256 data instances per compilation; both E183 | SPEC.md:97-98, 769; affine.py:8; ir.py:166-167; generic_data.py:258-259 |
-| Other E183 bounds: 64 storage levels, 4096-character display names | generic_data.py:10-11, 174-175, 207-208 |
-| A specialisation is keyed by (name, comptime argument tuple) and reused, recursion included; it is created on demand at a call | ir.py:157-165, 337; SPEC.md:99-100 |
-| No argument inference | GENERIC-FUNCTIONS.md:14; a missing argument is an arity error, frontend.py:1852 (E108) |
-| `Type` values exist only as comptime call arguments | frontend.py:1495 (E130) |
-| No function type, no function value, no indirect call: `rg "call_indirect|funcref" direct_wasm.py wasm_binary.py wasm_code.py` finds nothing | command run 2026-12-10 on origin/dev 3db5a65 |
-| C imports reject callbacks, generics and function values | SPEC.md:728-729, 752; docs/C-INTEROP.md:85-88 |
+| 256 function specialisations and, separately, 256 data instances per compilation; both E183 | SPEC.md:97-98, 769; crank_lang/semantics/affine.py:8; crank_lang/ir/ir.py:166-167; crank_lang/frontend/generic_data.py:258-259 |
+| Other E183 bounds: 64 storage levels, 4096-character display names | crank_lang/frontend/generic_data.py:10-11, 174-175, 207-208 |
+| A specialisation is keyed by (name, comptime argument tuple) and reused, recursion included; it is created on demand at a call | crank_lang/ir/ir.py:157-165, 337; SPEC.md:99-100 |
+| No argument inference | docs/reference/generic-functions.md:14; a missing argument is an arity error, crank_lang/frontend/frontend.py:1852 (E108) |
+| `Type` values exist only as comptime call arguments | crank_lang/frontend/frontend.py:1495 (E130) |
+| No function type, no function value, no indirect call: `rg "call_indirect|funcref" crank_lang/backends/direct_wasm/direct_wasm.py crank_lang/backends/direct_wasm/wasm_binary.py crank_lang/backends/direct_wasm/wasm_code.py` finds nothing | command run 2026-12-10 on origin/dev 3db5a65 |
+| C imports reject callbacks, generics and function values | SPEC.md:728-729, 752; docs/reference/c-interop.md:85-88 |
 | The count gate already prices an indirect call: `call_indirect` weighs 4 | ROADMAP.md:35 |
 
 Not on `origin/dev` yet, designed elsewhere: traits, `ref dyn`, capture-list
 closures and `fn` values (D1 sections 2.5, 3, 3.1; codes E220-E231);
-C callbacks `CFn`/`c_fn` (`docs/INTEROP-DESIGN.md` on `docs/design-interop`,
+C callbacks `CFn`/`c_fn` (`docs/design/interop-design.md` on `docs/design-interop`,
 section 3; E215).
 
 ## 2. Goals
@@ -92,7 +92,7 @@ one coherent impl is looked up (D1 2.3). D1's `impl Trait` parameter (D1-5)
 becomes an instance of G1.1 instead of a separate departure.
 
 **Rule G1.7 (rewrite).** A successful inference rewrites the call to the
-explicit form before `Lowerer.specialize` (ir.py:157). The specialisation
+explicit form before `Lowerer.specialize` (crank_lang/ir/ir.py:157). The specialisation
 key, the 256 budget, incremental identities and every backend see the same
 program as if the arguments had been typed. `crank check --explain-generics`
 prints each rewritten call with file:line.
@@ -131,7 +131,7 @@ that the affine canonical form already gives `usize` for free.
 canonical form of every argument. Inside a generic function `Ring(T, N + N)`
 and `Ring(T, 2 * N)` are the same type; at specialisation the key holds
 concrete integers. Symbolic applications consume no instance slot, as today
-(GENERIC-FUNCTIONS.md:16).
+(docs/reference/generic-functions.md:16).
 
 **Rule G2.4 (requirements).** A template's `where` is proven at every
 application with the existing prover (SPEC.md:86-93): symbolically inside a
@@ -264,7 +264,7 @@ is compiled for its concrete arguments. No dictionary passing, no shared
 
 **Rule G5.2 (budgets).** Two budgets per compilation, imports included:
 function specialisations and data instances. Defaults stay 256 each
-(affine.py:8). `--generic-function-limit <n>` and `--generic-data-limit <n>`
+(crank_lang/semantics/affine.py:8). `--generic-function-limit <n>` and `--generic-data-limit <n>`
 raise or lower them, 1..65536. Trait impl methods and closure-specialised
 callees count as function specialisations (D1 4). E183 keeps its code and
 gains the three templates with the most instances in its message. The
@@ -291,11 +291,11 @@ no flag is promised. Merged or not, the specialisation budget counts
 instances before merging.
 
 **Rule G5.6 (demand).** Only instances reached from a root are created
-(ir.py:337 specialises at the call). Unused templates are still checked
+(crank_lang/ir/ir.py:337 specialises at the call). Unused templates are still checked
 symbolically (SPEC.md:72) and cost no code.
 
 **Rule G5.7 (incremental).** Instance names stop depending on creation
-order (`name__ct_<index>`, ir.py:168-170) and become a hash of the
+order (`name__ct_<index>`, crank_lang/ir/ir.py:168-170) and become a hash of the
 canonical argument tuple, so adding one instance does not rename the rest
 or invalidate their emitted C.
 
@@ -406,7 +406,7 @@ body-wide inference (non-local).
 | --- | --- |
 | Traits, `feat/traits-2` and D1 | **Amendments this document asks of D1:** (a) its examples call `item.eq(wanted)` and `s.area()`; under the owner's qualified-call decision they are `Eq.eq(item, wanted)` and `Shape.area(s)` (G3.1). (b) `Fn`/`FnMut`/`FnOnce` become one `Fn` with the receiver mode (G4.6). (c) D1-5's `impl Trait` exception is absorbed by G1.1. (d) `ref dyn Fn` has no vtable (G4.4). Bounds (`where T: Eq`) are checked after G1 fixes `T`; inference never searches impls |
 | Memory, `docs/memory-design` | D3 (explicit allocator arguments) is why G3.6 takes `mut allocator` and why a closure cannot own authority (G4.7). D6/D7 (one failure rule) is why owning erasure is `try` at its line and nothing else in G3-G4 can fail. `--memory-limit` bounds data; vtables and the function table are static and outside it |
-| Concurrency, `docs/concurrency-design` | `spawn` keeps taking a direct call to a named function (E301; CONCURRENCY-DESIGN.md:139-142). A generic function is spawnable once G1/G5 resolve it to an instance (its decision 10). Closures, `fn` values and `dyn` views are not spawnable and not channel payloads until a later slice applies E230 and E304 to every capture |
+| Concurrency, `docs/concurrency-design` | `spawn` keeps taking a direct call to a named function (E301; docs/design/concurrency-design.md:139-142). A generic function is spawnable once G1/G5 resolve it to an instance (its decision 10). Closures, `fn` values and `dyn` views are not spawnable and not channel payloads until a later slice applies E230 and E304 to every capture |
 | Collections, `feat/collections` | Calls stay `namespace.function(...)`; G1 removes the repeated type arguments (`map.get(mut m, key)` for `map.get(K, V, mut m, key)`). G4.2 keeps E295's reserved syntax unambiguous. G2 gives `base:` fixed-capacity containers (`Ring(T, N)`, inline small buffers) with no allocator. New library code puts comptime parameters first, then `allocator` (MEMORY-DESIGN D3 naming), then values |
 | Handles, D2 | A `ref dyn` view or borrowing closure stored in a record makes it a view-carrying record (E245 rules). Ids and handles are ordinary type arguments |
 | Interop, `docs/design-interop` | G6. No new code; E215 gains the cases in G6.1 and G6.3 |
@@ -417,7 +417,7 @@ body-wide inference (non-local).
 | Feature | Interpreter | Native C | Clang Wasm | Direct Wasm |
 | --- | --- | --- | --- | --- |
 | G1 inference | none: rewritten in the checker | none | none | none |
-| G2 integer data parameters | none: instances are concrete before `runtime.py` sees them | concrete structs, as generic data today | same C | concrete layouts, as today |
+| G2 integer data parameters | none: instances are concrete before `crank_lang/interpreter/runtime.py` sees them | concrete structs, as generic data today | same C | concrete layouts, as today |
 | `fn` value | reference to the function object | C function pointer of the exact lowered signature (context and error out-parameters included) | same C; clang emits the table | new: one funcref table, one element segment, `call_indirect` with the signature's type index; value is an `i32` index. Index 0 is a trapping stub so zeroed memory is not a valid function |
 | `ref dyn Trait` | (borrowed value, impl dictionary) | `struct { const void *data; const Trait_vt *vt; }`, `static const` vtable, receiver thunks | same C | two `i32`: data address, address of a data-segment vtable of table indices |
 | `ref dyn Fn` | (environment, function) | `struct { const void *env; R (*call)(const void*, A); }` | same C | two `i32`: environment address, table index |
@@ -434,17 +434,17 @@ backends on every fixture, as the standing rule requires (ROADMAP.md:57-60).
 
 Each slice lands on four backends with differential fixtures and leaves
 every existing benchmark's instruction count unchanged, checked with
-`python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`.
+`python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`.
 
 | # | Slice | Depends on | Measurable exit |
 | --- | --- | --- | --- |
-| S1 | G1 inference for `Type` parameters; E360, E361; `--explain-generics` | nothing | For every generic call in `core/` and `examples/`, the omitted form yields IR byte-identical to the explicit form (new test compares the lowered IR of both forms); checker time on the largest `applications/` program within 2% by `compiler_profile.py` |
+| S1 | G1 inference for `Type` parameters; E360, E361; `--explain-generics` | nothing | For every generic call in `core/` and `examples/`, the omitted form yields IR byte-identical to the explicit form (new test compares the lowered IR of both forms); checker time on the largest `applications/` program within 2% by `crank_lang/tooling/compiler_profile.py` |
 | S2 | G5.2 flags, G5.3 chain diagnostic, G5.4 report, G5.7 stable names | nothing | Report totals equal the `__ct_` function count in emitted C for the fixture set; adding one instance to a fixture changes exactly one emitted C function (diff test) |
 | S3 | G2 integer parameters on data, G1.5, W360 | S1 | `Ring(T, N)` benchmark: instruction count within 1% of a hand-written `RingU8_256` twin on native and Direct Wasm; zero allocations (`live_allocations`) |
 | S4 | `fn` values, G4.1-G4.2; Direct Wasm table and `call_indirect` (D1 slice 5) | nothing | Programs without `fn` values: Wasm binaries byte-identical to base (no table section). Dispatch benchmark: native count within 1% of the C function-pointer twin |
 | S5 | G5.5 Direct Wasm body merging | S2 | Code-section bytes do not grow on any benchmark; on a fixture with 16 layout-identical instances the section shrinks by at least 14 bodies; counts unchanged |
-| S6 | `ref dyn Trait`, G3.1-G3.5 (D1 slice 6) | traits slices 1-2, S4 | Per-call cost = static call + one load + one indirect call, shown by `wasm_instruction_profile.py` on a 1M-call loop; no vtable symbol in programs without `dyn(` |
-| S7 | Closures, G4.3-G4.8, E362 (D1 slice 7) | traits slices 1-2, S1 | `each(items, ref fn [mut sum] ...)` executes the same instruction count as the hand-written loop on native and Direct Wasm; `alloc_profile.py` reports zero allocations for every closure fixture |
+| S6 | `ref dyn Trait`, G3.1-G3.5 (D1 slice 6) | traits slices 1-2, S4 | Per-call cost = static call + one load + one indirect call, shown by `tools/profiling/wasm_instruction_profile.py` on a 1M-call loop; no vtable symbol in programs without `dyn(` |
+| S7 | Closures, G4.3-G4.8, E362 (D1 slice 7) | traits slices 1-2, S1 | `each(items, ref fn [mut sum] ...)` executes the same instruction count as the hand-written loop on native and Direct Wasm; `crank_lang/tooling/alloc_profile.py` reports zero allocations for every closure fixture |
 | S8 | G6 callback rules in E215; `qsort` fixture with user data | interop callbacks slice | Fixture passes on native; the other three backends report E212; the E215 negative fixtures cover each case of G6.1 and G6.3 |
 | S9 | Owning erasure G3.6 | S6, S7, MEMORY-DESIGN D3 | Only if a library slice needs it; allocation count equals the number of `dyn_in` calls |
 
@@ -454,7 +454,7 @@ has been measured; every exit names the tool that will measure it.
 ## 12. Diagnostic codes
 
 Block: **E360-E369, W360-W369, "generics"**, assigned by the coordinator on
-2026-12-10. The registry in `docs/DESIGN-ORDER.md` (branch
+2026-12-10. The registry in `docs/design/design-order.md` (branch
 `docs/design-order`, section 3) predates that assignment and does not list
 the block yet; this document does not edit the registry.
 
@@ -493,5 +493,5 @@ parameters), E183 (budgets, G5.2-G5.3), E215 (G6), E228-E231 (D1), E295
    `bool` or enum parameter is a second function or a runtime argument;
    neither needs a new identity rule.
 6. **Registry.** Record E360-E369/W360-W369 for this design in
-   DESIGN-ORDER.md section 3, and add it to the conflict table as the
+   docs/design/design-order.md section 3, and add it to the conflict table as the
    source of the D1 amendments in section 9.

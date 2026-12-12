@@ -10,9 +10,10 @@ import sys
 import tarfile
 import time
 
-import benchmark_config_arena as arena
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.bench import benchmark_config_arena as arena
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 BASELINE = "fddf64a"
 SEED = arena.SEED
 MODES = ("none", "thin", "full")

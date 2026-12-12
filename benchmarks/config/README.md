@@ -1,6 +1,6 @@
 # Equivalent configuration parser benchmark
 
-This measures the [configuration application](../../docs/CONFIG-FORMAT.md), not
+This measures the [configuration application](../../docs/reports/config-format.md), not
 a subset of its syntax or a checksum-only kernel. The seven compiled variants
 are Unified native release, Unified direct Wasm, Unified Clang Wasm, C, Rust,
 Go and Zig. The compiler is unchanged by this benchmark.
@@ -20,8 +20,8 @@ From the repository root, with Python, Clang/wasm-ld, Node, Rust, Go and Zig on
 PATH (versions actually tested are recorded in the results):
 
 ```sh
-python3 benchmark_config.py verify --output-dir outputs/config-benchmark
-python3 benchmark_config.py measure --output-dir outputs/config-benchmark --samples 5
+python3 tools/bench/benchmark_config.py verify --output-dir outputs/config-benchmark
+python3 tools/bench/benchmark_config.py measure --output-dir outputs/config-benchmark --samples 5
 ```
 
 `verify` builds all seven variants and checks all 217 unique parser oracle
@@ -73,7 +73,7 @@ Wasm tiering. Duplicate lookup is quadratic for every implementation, so these
 results do not generalize to hash-based configuration parsers. There is no
 machine-wide isolation or claimed explanation of V8 internals.
 
-The release package remains a small [experimental source snapshot](../../docs/MVP-QUICKSTART.md).
+The release package remains a small [experimental source snapshot](../../docs/guides/mvp-quickstart.md).
 
 The RSS collector is a small native C supervisor that starts before the target
 and forks/executes it after the supervisor's own exec. This avoids inheriting a

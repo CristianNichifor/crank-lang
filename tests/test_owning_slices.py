@@ -18,16 +18,16 @@ class OwningSliceTests(unittest.TestCase):
     def compare(self,source,expected):
         return helpers.ArenaDomainTests.compare(self,PRELUDE+source,expected)
     def reject(self,source,codes=('E103','E110','E120','E122','E160','E170','E171','E172')):
-        from frontend import Fault
+        from crank_lang.frontend.frontend import Fault
         with self.assertRaises(Fault) as caught:self.compile(PRELUDE+source)
         self.assertIn(caught.exception.diagnostic.code,codes)
         self.assertFalse(caught.exception.diagnostic.code.startswith('I'))
 
     def test_slice_descriptor_layout_and_destruction_ignore_owning_pointees(self):
-        from frontend import Ty
-        from ownership import owns
-        from backend_cleanup import DestructionPlans
-        from backend_layouts import BackendLayouts
+        from crank_lang.frontend.frontend import Ty
+        from crank_lang.semantics.ownership import owns
+        from crank_lang.backends.shared.backend_cleanup import DestructionPlans
+        from crank_lang.backends.shared.backend_layouts import BackendLayouts
         owner=Ty('buffer',Ty('u8'));view=Ty('slice',owner)
         plans=DestructionPlans({});layouts=BackendLayouts({})
         self.assertTrue(owns(owner,{}));self.assertTrue(plans.plan(owner).owns)

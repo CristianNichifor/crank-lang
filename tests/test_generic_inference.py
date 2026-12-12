@@ -6,10 +6,10 @@ import sys
 import tempfile
 import unittest
 
-import frontend
-from frontend import Fault, compile_source
-from ir import lower
-from modules import compile_path
+from crank_lang.frontend import frontend
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 OMITTED = ROOT / 'tests/pass/generic-inference.crk'

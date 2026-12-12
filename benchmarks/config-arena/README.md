@@ -18,7 +18,7 @@ are released and the parser falls back to eight buckets. The index doubles at
 two entries per active bucket, uses
 `h = (31*h + byte) % 1000000007` from seven, and resolves full-byte collisions.
 The shared independent oracle/collision/workload corpus is imported from
-`benchmark_config_hashed.py`; it is not regenerated with a changed seed.
+`tools/bench/benchmark_config_hashed.py`; it is not regenerated with a changed seed.
 
 Parser-owned storage uses one explicit 64 MiB bump arena created after input is
 read. Carves charge a 16-byte header plus 16-byte-rounded payload, including
@@ -64,8 +64,8 @@ reference ports do not implement general Arena token/generation APIs.
 After the clean source checkpoint and final preflight, the commands are:
 
 ```sh
-python3 benchmark_config_arena.py verify --output-dir /tmp/config-arena-verify
-python3 benchmark_config_arena.py measure --output-dir /tmp/config-arena-measure --samples 5
+python3 tools/bench/benchmark_config_arena.py verify --output-dir /tmp/config-arena-verify
+python3 tools/bench/benchmark_config_arena.py measure --output-dir /tmp/config-arena-measure --samples 5
 ```
 
 Measurement requires the owner's clean frozen snapshot and quiet-window
@@ -112,15 +112,15 @@ remain inside the build command timer. Runtime protocols are unchanged.
 Cold compilation needs a separate fresh-output experiment; it is not inferred
 from these repeated-build samples. Go/Zig compiler caches also remain unmanaged.
 Historical reports retain their original format/method labels and are not
-rewritten. Source pins include `native_build.py`, all root runtime headers and
+rewritten. Source pins include `crank_lang/backends/c/native_build.py`, all root runtime headers and
 the readonly/owning-key tests, documentation and example.
 
 ## Paired index A/B and structural counts
 
-`benchmark_config_arena_ab.py` compares two Unified source trees (git refs or
+`tools/bench/benchmark_config_arena_ab.py` compares two Unified source trees (git refs or
 directories) on the native and Direct Wasm report builds:
 
-    python3 benchmark_config_arena_ab.py run --baseline origin/dev \
+    python3 tools/bench/benchmark_config_arena_ab.py run --baseline origin/dev \
         --candidate HEAD --output-dir OUT --samples 5
 
 Each tree is snapshotted and built with its own compiler. Before any clock is

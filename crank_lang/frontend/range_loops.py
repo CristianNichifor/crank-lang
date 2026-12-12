@@ -15,8 +15,8 @@ There a continue of this loop leaves that inner scope (attribute "latched"), so
 every round reaches the one step. i < end holds whenever the step runs, so it
 cannot overflow, even when b is the largest value of the type.
 """
-from error_handlers import nodes_of
-from frontend import BOOL, Node, Ty, constant_integer
+from crank_lang.frontend.error_handlers import nodes_of
+from crank_lang.frontend.frontend import BOOL, Node, Ty, constant_integer
 
 USIZE, BYTE = Ty("usize"), Ty("u8")
 INTEGERS = frozenset({"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize"})

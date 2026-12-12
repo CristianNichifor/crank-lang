@@ -28,7 +28,7 @@ the stack pointer to STACK_TOP before entering internal functions, allowing inst
 reuse after a trap. Internal calls/recursion bypass that wrapper and never reset it.
 The emitter owns frame construction and instructions; this module emits no code.
 """
-from frontend import VOID
+from crank_lang.frontend.frontend import VOID
 
 SCALARS = {'bool': 'i32', 'u8': 'i32', 'i32': 'i32', 'u32': 'i32',
            'i64': 'i64', 'u64': 'i64', 'usize': 'i64', 'f32': 'f32', 'f64': 'f64',

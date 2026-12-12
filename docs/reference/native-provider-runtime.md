@@ -29,7 +29,7 @@ owner. There is no guest reset or explicit-close operation.
 
 Declarations and NativeAllocator types require native, including unused forms.
 Interpreter, Wasm, `both` and freestanding builds reject them before publishing
-output. Compile C implementations against `uni_allocator_provider.h`, supplying
+output. Compile C implementations against `runtime/c/uni_allocator_provider.h`, supplying
 an externally visible `const uni_allocator_provider_v1 custom_storage` definition.
 For example, build and run with explicit trusted objects:
 
@@ -70,7 +70,7 @@ An internal Native authority sets bit 63 and stores a low 31-bit slot/generation
 token; intervening bits are zero. System remains zero and Arena uses an untagged
 token. Native blocks use a 16-byte header with `next=1`, rounded payload size and
 `state=token<<1`, reserving bit zero for release. System/Arena retain `next=0`.
-`c_provider_domains.h` routes fresh allocation, original-owner growth and release
+`runtime/c/c_provider_domains.h` routes fresh allocation, original-owner growth and release
 using complete kind/token identity. Equal Arena/provider tokens cannot alias.
 Provider-free emission keeps the original domain runtime unchanged.
 Providers are hosted-only: freestanding builds reject them (E212; the kernel
@@ -132,7 +132,7 @@ share one runtime instance. Scalar foreign activity uses that instance's
 `foreign_active` field. These markers detect synchronous public-entry reentry;
 they are not locks or protection against malicious C/internal generated calls.
 
-The standalone `c_provider_runtime.h` remains independently usable by trusted C
+The standalone `runtime/c/c_provider_runtime.h` remains independently usable by trusted C
 with an explicitly zero-initialized, stable, noncopied instance. Its allocate API
 accepts an initialized-byte prefix to zero; its raw grow API accepts a valid
 initialized-byte prefix to move. Standalone callers supply typed ownership,

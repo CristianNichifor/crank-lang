@@ -6,7 +6,7 @@ Status: design, 2026-12-10. Docs only; nothing here is implemented. Branch
 This document fixes what `unsafe` means for memory: which operations it
 unlocks, what the author must guarantee, what the compiler keeps assuming, and
 how the four backends lower and check it. It is the model under D5
-(`docs/INTEROP-DESIGN.md` on `docs/design-interop`), which introduces
+(`docs/design/interop-design.md` on `docs/design-interop`), which introduces
 `Ptr(T)`, `MutPtr(T)`, `Opaque` and callbacks but leaves provenance,
 aliasing, alignment and initialisation to "the unsafe author's contract".
 
@@ -54,7 +54,7 @@ other languages cite a URL; "fetched" means the page was read on 2026-12-10,
   Names state the precondition they drop (`read_unaligned`).
 
 Non-goals: inline assembly, unions and bitfields (D5-3 excludes them),
-atomics (deferred by `docs/CONCURRENCY-DESIGN.md` section 10), pointer
+atomics (deferred by `docs/design/concurrency-design.md` section 10), pointer
 arithmetic operators, user-visible `restrict`/`noalias` annotations.
 
 ## 3. What exists today
@@ -62,20 +62,20 @@ arithmetic operators, user-visible `restrict`/`noalias` annotations.
 ### 3.1 The unsafe scope
 
 - Grammar: `"unsafe" block` (`SPEC.md:43`); parsed as a statement node
-  holding a body (`frontend.py:675-677`).
-- The checker only counts depth (`frontend.py:1434-1437`). Two operations
-  consult it: `native_allocator` (E210, `frontend.py:1657`) and a call to
-  an `extern "C"` function (E211, `frontend.py:1845-1846`). The IR
-  verifier repeats both (`ir_verify.py:211-218`).
+  holding a body (`crank_lang/frontend/frontend.py:675-677`).
+- The checker only counts depth (`crank_lang/frontend/frontend.py:1434-1437`). Two operations
+  consult it: `native_allocator` (E210, `crank_lang/frontend/frontend.py:1657`) and a call to
+  an `extern "C"` function (E211, `crank_lang/frontend/frontend.py:1845-1846`). The IR
+  verifier repeats both (`crank_lang/ir/ir_verify.py:211-218`).
 - Every analysis walks the body as an ordinary block: ownership
-  (`ownership.py:160`), origins (`origins.py:406`), liveness
-  (`liveness.py:157`), arena provenance (`arena_provenance.py:978`). The
-  C backend emits the body with no marker (`backend.py:1266-1267`).
+  (`crank_lang/semantics/ownership.py:160`), origins (`crank_lang/semantics/origins.py:406`), liveness
+  (`crank_lang/semantics/liveness.py:157`), arena provenance (`crank_lang/semantics/arena_provenance.py:978`). The
+  C backend emits the body with no marker (`crank_lang/backends/c/backend.py:1266-1267`).
   `SPEC.md:732-736` states it: "an unconditional local scope with ordinary
   ownership, origin, liveness, defer and cleanup checks".
 - `unsafe` and `extern` are native-only: other targets fail with E212
-  (`frontend.py:2085`, `backend.py:1599`), and the interpreter rejects
-  them at construction (`runtime.py:200-202`).
+  (`crank_lang/frontend/frontend.py:2085`, `crank_lang/backends/c/backend.py:1599`), and the interpreter rejects
+  them at construction (`crank_lang/interpreter/runtime.py:200-202`).
 - There are no raw pointer types. C imports take scalars and byte slices
   only; a slice expands to pointer plus length, and C "must not retain or
   use the pointer after returning" (`SPEC.md:719-730`). "Pointer/callback
@@ -86,34 +86,34 @@ arithmetic operators, user-visible `restrict`/`noalias` annotations.
 - **Mutable parameter exclusivity** (`SPEC.md:109-118`): during a call the
   storage of a `mut` argument is reachable only through that parameter;
   there are no mutable globals. Emitted C marks scalar `mut` parameters
-  `restrict` (`backend.py:204-209`; aggregates are excluded because it
+  `restrict` (`crank_lang/backends/c/backend.py:204-209`; aggregates are excluded because it
   cost binary-trees 1.8% instructions, same comment). Direct Wasm keeps a
   scalar `mut` parameter in a local and writes it back only around lending
   calls and returns (`SPEC.md:114-118`).
 - **Bound reuse**: after `buffer[index].field = scalar` the next statement
   may reuse the proven bound, because the store "holds neither the buffer
-  header nor a plain local index" (`backend.py:1119-1123`). Cast range
-  checks proven by source bounds are omitted (`backend_ops.py:148`).
+  header nor a plain local index" (`crank_lang/backends/c/backend.py:1119-1123`). Cast range
+  checks proven by source bounds are omitted (`crank_lang/backends/shared/backend_ops.py:148`).
 - **Strict aliasing is on.** The clang command line has no
-  `-fno-strict-aliasing` (`backend.py:1740`; release raises `-O2` to
-  `-O3` at `backend.py:1757`), so emitted C is compiled under C's
+  `-fno-strict-aliasing` (`crank_lang/backends/c/backend.py:1740`; release raises `-O2` to
+  `-O3` at `crank_lang/backends/c/backend.py:1757`), so emitted C is compiled under C's
   effective-type rule and must never type-pun through an lvalue.
 - **Arena safety is static**: "Runtime tags route live blocks but do not
   detect all stale pointers after address reuse. Static provenance
   establishes safety" (`SPEC.md:826-827`).
 - **Layouts** are modelled per target and asserted in emitted C, including
-  8-byte native pointers (`SPEC.md:559-563`, `backend.py:162-166`).
+  8-byte native pointers (`SPEC.md:559-563`, `crank_lang/backends/c/backend.py:162-166`).
 - **Unaligned reads** already exist for bytes: `load_u64_le` reads "at any
   alignment" and traps unless in bounds (`SPEC.md:125-126`).
 - **Uninitialised storage is unreachable**: indexing spare buffer capacity
   traps (`SPEC.md:210`, `tests/trap/owning-buffer-uninitialized-index.crk`
-  listed at `conformance.py:68`).
+  listed at `tools/checks/conformance.py:68`).
 - **Sanitiser coverage**: conformance builds the module and its foreign
   object with `-fsanitize=address,undefined` and fails on live allocations
-  (`conformance.py:166-172`).
+  (`tools/checks/conformance.py:166-172`).
 - **Volatile, MMIO, alignment intrinsics**: none. `rg -i "volatile"` over
   `*.py *.h SPEC.md` has no hit. The freestanding profile is Wasm only
-  (`docs/FREESTANDING.md:1`).
+  (`docs/reference/freestanding.md:1`).
 
 Every assumption above is discharged today by the checker alone. Raw pointers
 are the first feature that can break them from inside the language, which is
@@ -170,7 +170,7 @@ records are not admitted (**E370**): their layout is not a public ABI
 (`SPEC.md:562-563`) and their validity cannot be checked on read.
 
 A pointer is one machine word: 8 bytes native, 4 bytes wasm32, matching the
-asserted layouts (`backend.py:162`). `MutPtr(T)` converts to `Ptr(T)`
+asserted layouts (`crank_lang/backends/c/backend.py:162`). `MutPtr(T)` converts to `Ptr(T)`
 implicitly at a call; nothing converts back.
 
 `ptr.size_of` and `ptr.align_of` of a pointer, or of a fixed array of
@@ -185,7 +185,7 @@ the layout the size operations report, not yet the storage width.
 Pointers are values with no origin, so the checker cannot reason about them.
 D5 E214 therefore keeps them out of safe signatures, owner fields, contexts
 and buffer elements. This design adds: a pointer is not in the spawn type
-table of `docs/CONCURRENCY-DESIGN.md` section 2.4, so it cannot cross a
+table of `docs/design/concurrency-design.md` section 2.4, so it cannot cross a
 `spawn` (that document's code applies).
 
 ### 5.2 Operations: `import "base:ptr"`
@@ -261,7 +261,7 @@ Rules the author must uphold:
 - **P3 Metadata.** Buffer headers, slice descriptors, arena and allocator
   headers, enum tags, error slots and locals belong to no allocation a
   pointer can have. `ptr.of` covers elements only. This is what keeps the
-  bound-reuse proof (`backend.py:1119-1123`) valid across a raw store.
+  bound-reuse proof (`crank_lang/backends/c/backend.py:1119-1123`) valid across a raw store.
 - **P4 Zero size.** An access of zero bytes (`n == 0` in `copy` or
   `slice_from_raw`) is valid for any pointer, including null, matching the
   existing C-import rule that an empty slice may be null (`SPEC.md:725`).
@@ -274,7 +274,7 @@ bytes. This is free because typed access lowers to a fixed-size
 `__builtin_memcpy`, which clang folds to a single load or store at `-O1`
 and above (estimate from compiler behaviour, not measured here; slice S2
 measures it). It also keeps emitted C correct under the strict-aliasing
-default (`backend.py:1740`) without a flag change that would touch safe code.
+default (`crank_lang/backends/c/backend.py:1740`) without a flag change that would touch safe code.
 
 **Exclusivity extends to raw accesses.** The compiler assumes nothing about
 two raw pointers relative to each other. It assumes the following about raw
@@ -283,7 +283,7 @@ accesses relative to *checked* storage, and the author must make it true:
 - **A1.** While storage is lent `mut` (a `mut` argument for the call, a
   `mut` slice for its scope, a `mut_slice_from_raw` view), it is read and
   written only through that loan. This is what `restrict` on scalar `mut`
-  parameters (`backend.py:208`) and Direct Wasm local caching assume.
+  parameters (`crank_lang/backends/c/backend.py:208`) and Direct Wasm local caching assume.
 - **A2.** While storage is lent read-only (a `[]T` view, a `ref`
   parameter, a `slice_from_raw` view), nothing writes it.
 - **A3.** A pointer from `ptr.of_mut(s)` is the loan `s` for A1: using both
@@ -387,10 +387,10 @@ value. Each operation checks, and raises a runtime fault on failure:
 | R034 | read of an unwritten byte (I1) or invalid `bool` (I2) |
 | R035 | raw access that conflicts with a live checked loan (A1, A2) |
 
-R035 reuses the dynamic lend check that `docs/CONCURRENCY-DESIGN.md`
+R035 reuses the dynamic lend check that `docs/design/concurrency-design.md`
 section 5.4 specifies as a test oracle. Trap codes in the tree are R001-R006,
-R010 and R099 (`runtime.py:225-579`); R030-R035 are proposed here and take
-the R030-R039 block in the registry (`docs/DESIGN-ORDER.md` section 3).
+R010 and R099 (`crank_lang/interpreter/runtime.py:225-579`); R030-R035 are proposed here and take
+the R030-R039 block in the registry (`docs/design/design-order.md` section 3).
 R020-R029 stays unassigned because the superseded concurrency design used
 it for its deadlock trap.
 
@@ -437,7 +437,7 @@ R033 alignment before each access, and I2 `bool` validation (always on,
 D5-1). Bounds, liveness and initialisation need shadow memory and come from:
 
 - **Native**: the existing ASan+UBSan conformance build
-  (`conformance.py:170-171`) with `--check-unsafe`. ASan sees the
+  (`tools/checks/conformance.py:170-171`) with `--check-unsafe`. ASan sees the
   `memcpy` lowering as ordinary accesses. MemorySanitizer for I1 is an
   optional CI job, not a gate (it needs an instrumented libc).
 - **Wasm**: linear memory has no sanitiser. Coverage is the interpreter run
@@ -485,7 +485,7 @@ fn main_device() {
 - Volatile is not atomic and gives no cross-task ordering.
 - Target gating: `base:mmio` needs a freestanding profile that grants raw
   addresses. Today the only freestanding profile is Wasm
-  (`docs/FREESTANDING.md:1`), where linear memory holds no devices, so
+  (`docs/reference/freestanding.md:1`), where linear memory holds no devices, so
   `mmio.region` is **E372** on both Wasm backends and in hosted native
   builds until a native freestanding target exists. Wasm programs reach
   devices through host imports (`HOST-ABI.md`).
@@ -508,7 +508,7 @@ independent of this document.
 
 | Construct | Interpreter | Native C | Clang Wasm | Direct Wasm |
 | --- | --- | --- | --- | --- |
-| `unsafe { }` | plain block | plain block (today, `backend.py:1266`) | plain block | plain block |
+| `unsafe { }` | plain block | plain block (today, `crank_lang/backends/c/backend.py:1266`) | plain block | plain block |
 | `Ptr(T)` value | `(allocation, offset, mutable)` | `const T *` / `T *`; `Opaque` is `void` | same C, 4-byte pointer | `i32` |
 | `ptr.read` / `write` | checked byte copy plus decode | `__builtin_memcpy(&tmp, p, sizeof tmp)`; aligned form adds `__builtin_assume_aligned` | same | `T.load`/`T.store` with natural alignment hint |
 | `_unaligned` | same without R033 | plain `__builtin_memcpy` | same | load/store with alignment hint 0 |
@@ -524,8 +524,8 @@ independent of this document.
 Notes:
 
 - Lifting E212 for `unsafe` blocks that contain only `base:ptr` calls means
-  splitting `reject_foreign_features` (`frontend.py:2085`) and the
-  `_RAW_NATIVE_ONLY_SPELLINGS` fast path (`incremental_functions.py:40`),
+  splitting `reject_foreign_features` (`crank_lang/frontend/frontend.py:2085`) and the
+  `_RAW_NATIVE_ONLY_SPELLINGS` fast path (`crank_lang/incremental/incremental_functions.py:40`),
   which today treat the word `unsafe` itself as native-only.
 - The memory bound is unaffected: raw access allocates nothing, so
   `--memory-limit` (owner decision; today the flag in the tree is
@@ -537,18 +537,18 @@ Notes:
 
 ## 11. Interaction with other designs
 
-- **Memory (`docs/MEMORY-DESIGN.md`, branch `docs/memory-design`).**
+- **Memory (`docs/design/memory-design.md`, branch `docs/memory-design`).**
   `native_allocator` stays behind `unsafe` and moves to `vendor:` wrappers
   (its line 134). Arena, pool and slab internals in `base:` are the main
   in-tree user of `base:ptr` once they are written in Crank; until then
   they stay compiler runtime. Allocation failure remains `try` at the
   allocating call; no pointer operation allocates.
-- **Concurrency (`docs/CONCURRENCY-DESIGN.md`).** Pointers and `mmio.Region`
+- **Concurrency (`docs/design/concurrency-design.md`).** Pointers and `mmio.Region`
   do not cross `spawn` (not in its type table, section 2.4). A1 and A2 are
   the single-task form of its lend rule; R035 shares its oracle. Atomics stay
   deferred there, so this model defines no atomic or racy access: a data race
   through raw pointers is a violation of A1.
-- **Collections (`docs/COLLECTIONS.md`, branch `feat/collections`).** The
+- **Collections (`docs/reference/collections.md`, branch `feat/collections`).** The
   roots `base:`, `core:`, `vendor:` carry rule U13. `base:ptr` and
   `base:mmio` are new `base:` modules; no existing `core/*.crk` file
   moves or changes.
@@ -641,9 +641,9 @@ count-gated benchmark, and changes no count in programs that do not use it
 
 | Slice | Scope | Depends on | Measurable exit |
 | --- | --- | --- | --- |
-| S0 | SPEC text for U1, the may/may-not list, W370; no behaviour change except the warning | none | W370 fixture; `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` reports zero changed counts |
+| S0 | SPEC text for U1, the may/may-not list, W370; no behaviour change except the warning | none | W370 fixture; `python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` reports zero changed counts |
 | S1 | `Ptr`/`MutPtr`/`Opaque` types, E370, safe `base:ptr` functions, interpreter allocation model with R030-R032; E212 narrowed to `extern` | S0, collections roots | one rejection fixture per code; emitted C and Wasm byte-identical for every existing example (hash comparison in the fixture) |
-| S2 | `ptr.of`, `of_mut`, `read`, `write`, `offset`, `cast`, `copy`, the `_unaligned` pair on four backends; loan taken by `of_mut`; R033-R035 | S1 | benchmark `ptr-sum` (sum a `[]u32` through `ptr.read` + `ptr.offset`) executes no more instructions than the indexed C loop on native and no more than Clang Wasm on Direct Wasm, by `bench_changed.py` and `wasm_instruction_profile.py`; emitted native loop contains one load and no `memcpy` call (`objdump` check in the fixture) |
+| S2 | `ptr.of`, `of_mut`, `read`, `write`, `offset`, `cast`, `copy`, the `_unaligned` pair on four backends; loan taken by `of_mut`; R033-R035 | S1 | benchmark `ptr-sum` (sum a `[]u32` through `ptr.read` + `ptr.offset`) executes no more instructions than the indexed C loop on native and no more than Clang Wasm on Direct Wasm, by `tools/bench/bench_changed.py` and `tools/profiling/wasm_instruction_profile.py`; emitted native loop contains one load and no `memcpy` call (`objdump` check in the fixture) |
 | S3 | `slice_from_raw`, `mut_slice_from_raw`, block origin, E371; unblocks D5 slice 3 | S2 | escape fixtures rejected; D5 `checksum` example passes native and the sanitised build |
 | S4 | `--check-unsafe` on the three compiled backends; conformance runs unsafe fixtures under it with ASan/UBSan | S2 | each of R030 and R033 has a fixture that traps identically on four backends; default-build counts unchanged by the flag's existence |
 | S5 | E374 (`core:` has no `unsafe`), E377, Safety-comment listing in tooling | S1, D6 | `rg -n "unsafe" core/` is empty and enforced by a test |
@@ -654,7 +654,7 @@ should not be scheduled before it.
 
 ## 14. Diagnostic codes
 
-The registry in `docs/DESIGN-ORDER.md` section 3 (branch
+The registry in `docs/design/design-order.md` section 3 (branch
 `docs/design-order`) is stale: several designs written in parallel collided
 on the ranges after E309. The coordinator assigned this design
 **E370-E379 and W370-W379** on 2026-12-10 (interop keeps E320-E329). The
@@ -680,7 +680,7 @@ R030-R035 are in section 7.
 ## 15. Open questions for the owner
 
 1. **Is `--check-unsafe` on in non-release builds by default?**
-   Recommendation: yes. Debug builds are `-O0` already (`backend.py:1740`),
+   Recommendation: yes. Debug builds are `-O0` already (`crank_lang/backends/c/backend.py:1740`),
    two compares per raw access are invisible there, and release stays
    unchecked. This matches Zig's safe modes without adding a build mode.
 2. **Should `ptr.address` require `unsafe`?** Recommendation: no. It reads
@@ -705,4 +705,4 @@ R030-R035 are in section 7.
    root for no added safety.
 7. **`restrict` on raw-derived `mut` slices.** Recommendation: not now.
    A1 makes it sound, but aggregate `restrict` already measured as a loss
-   (`backend.py:206-207`); revisit with ROADMAP next action 2 and counts.
+   (`crank_lang/backends/c/backend.py:206-207`); revisit with ROADMAP next action 2 and counts.

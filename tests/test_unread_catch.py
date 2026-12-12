@@ -6,9 +6,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from frontend import Fault  # noqa: E402
-from modules import compile_path  # noqa: E402
-import source_fixes  # noqa: E402
+from crank_lang.frontend.frontend import Fault  # noqa: E402
+from crank_lang.frontend.modules import compile_path  # noqa: E402
+from crank_lang.tooling import source_fixes  # noqa: E402
 
 PROGRAM = """fn half(n: i32) -> !i32 {{
     if n % 2 == 1 {{ fail "odd" }}

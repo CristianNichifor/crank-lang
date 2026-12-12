@@ -9,10 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend import build
-from frontend import Fault, compile_source
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 
 INTEGERS = ('i32', 'i64', 'u32', 'u64')

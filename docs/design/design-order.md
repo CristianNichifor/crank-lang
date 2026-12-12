@@ -1,17 +1,17 @@
 # Design order, interface locks and diagnostic registry
 
 Status: cross-check of the six phase designs against
-[PRINCIPLES.md](PRINCIPLES.md) and [ROADMAP.md](../ROADMAP.md), 2026-12-10.
+[PRINCIPLES.md](PRINCIPLES.md) and [ROADMAP.md](../../ROADMAP.md), 2026-12-10.
 Design only. The designs live on their own branches until merged:
 
 | Id | Design | Branch | ROADMAP phase |
 | --- | --- | --- | --- |
 | D1 | TRAITS-DESIGN.md (traits, closures) | `docs/design-traits` | 3 |
-| D2 | HANDLES-DESIGN.md (slabs, pools, boxes, stored views) | `docs/design-handles` | next actions 5, 3 |
+| D2 | docs/design/handles-design.md (slabs, pools, boxes, stored views) | `docs/design-handles` | next actions 5, 3 |
 | D3 | STDLIB-DESIGN.md (host capabilities, library) | `docs/design-stdlib` | 2, 3 |
-| D4 | CONCURRENCY-DESIGN.md (structured tasks, `task_scope`) | `docs/concurrency-design` | 4 |
-| D5 | INTEROP-DESIGN.md (C layer, WASI, components, `vendor:` packages) | `docs/interop-design` | 5 |
-| TE | TYPED-ERRORS-DESIGN.md (error enums, `E!T`) | `docs/typed-errors-design` (implementation `feat/typed-errors`) | - |
+| D4 | docs/design/concurrency-design.md (structured tasks, `task_scope`) | `docs/concurrency-design` | 4 |
+| D5 | docs/design/interop-design.md (C layer, WASI, components, `vendor:` packages) | `docs/interop-design` | 5 |
+| TE | docs/design/typed-errors-design.md (error enums, `E!T`) | `docs/typed-errors-design` (implementation `feat/typed-errors`) | - |
 | D6 | TOOLING-SELFHOST-PLAN.md | `docs/design-tooling` | 6 |
 
 `Dn.m` below means slice `m` of the implementation plan in design `n`.
@@ -25,7 +25,7 @@ and the executor are explicit arguments.
 
 D5 was first written on `docs/design-interop` (1b1ae1e). That branch is
 **superseded** by `docs/interop-design`, which merges it, keeps it as
-appendix A of INTEROP-DESIGN.md and lists every change in its section 7.
+appendix A of docs/design/interop-design.md and lists every change in its section 7.
 Slice numbers `D5.n` below refer to the D5 plan (appendix A); the new
 plan's slices are C1-C6, V1-V2 and W1-W4.
 
@@ -77,15 +77,15 @@ Blocking facts behind the arrows:
 | Slice | Touches | Note |
 | --- | --- | --- |
 | D6.0 timing receipt, D6.1 `crank fmt` | script, new module | D6.2 (format the tree) waits for a quiet point: it conflicts with every open branch |
-| D6.3 IR `loc`, D6.5 Wasm `name` section | `ir.py`, `wasm_binary.py` | debug-info groundwork |
-| D6.7 checker index sink + LSP | `frontend.py` (sink), new module | records the latency that decides per-module reuse |
+| D6.3 IR `loc`, D6.5 Wasm `name` section | `crank_lang/ir/ir.py`, `crank_lang/backends/direct_wasm/wasm_binary.py` | debug-info groundwork |
+| D6.7 checker index sink + LSP | `crank_lang/frontend/frontend.py` (sink), new module | records the latency that decides per-module reuse |
 | D6.11 self-host lexer parity | `selfhost/` | |
-| D2.1 `Slab`/`Id`, checked | `frontend.py`, backends | no proof yet; counts unchanged |
-| D1.1 traits, static | `frontend.py`, new `traits.py`, `ir.py` | no backend change |
-| D5.1 `extern "C" type` | `frontend.py`, `backend.py` | native only |
+| D2.1 `Slab`/`Id`, checked | `crank_lang/frontend/frontend.py`, backends | no proof yet; counts unchanged |
+| D1.1 traits, static | `crank_lang/frontend/frontend.py`, new `crank_lang/frontend/traits.py`, `crank_lang/ir/ir.py` | no backend change |
+| D5.1 `extern "C" type` | `crank_lang/frontend/frontend.py`, `crank_lang/backends/c/backend.py` | native only |
 | D3.7 `core.str`, `core.intern`; D3.6 `slice_writer`/`buf_writer` part | `core/*.crk` | pure library; stream `Writer` waits for D3.1. X1 needs a design note first |
 
-D2.1, D1.1, D5.1 and D6.7 all edit `frontend.py`. Release them to review
+D2.1, D1.1, D5.1 and D6.7 all edit `crank_lang/frontend/frontend.py`. Release them to review
 one at a time in that order; the others stay draft and rebase.
 
 ## 2. Interface locks
@@ -279,13 +279,13 @@ Python source has no row here and falls in no "Assigned" cell above.
 | W001 | unsupported lowering on Direct Wasm; never a silent fallback |
 
 Codes found with two unrelated meanings, not renumbered: E130 (generic
-type misuse in `frontend.py` and `generic_data.py`; a `ptr` raw cast with no
-Direct Wasm lowering in `direct_wasm.py`), E214 (raw pointer in an export, per
+type misuse in `crank_lang/frontend/frontend.py` and `crank_lang/frontend/generic_data.py`; a `ptr` raw cast with no
+Direct Wasm lowering in `crank_lang/backends/direct_wasm/direct_wasm.py`), E214 (raw pointer in an export, per
 D5; `--wasi` needs `--target wasm` and the hosted profile in
-`wasi_target.py`), E216 (`take`/`give` contract, per D5; `--wasi` needs a
-`main` function in `direct_wasm.py` and `wasi_target.py`) and E320 (`extern
+`crank_lang/backends/shared/wasi_target.py`), E216 (`take`/`give` contract, per D5; `--wasi` needs a
+`main` function in `crank_lang/backends/direct_wasm/direct_wasm.py` and `crank_lang/backends/shared/wasi_target.py`) and E320 (`extern
 "wasm"` import, per D5; `--foreign-bitcode` needs a native target in
-`crank.py`, `backend.py` and `native_build.py`).
+`crank.py`, `crank_lang/backends/c/backend.py` and `crank_lang/backends/c/native_build.py`).
 
 E120 (narrowed) and E121 (relaxed) keep their numbers in D2. D4's
 "unreadable after a failed scope" rule (D4-4) takes E308 when slice C2

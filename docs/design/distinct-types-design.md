@@ -1,6 +1,6 @@
 # Distinct types: zero-cost nominal wrappers (design)
 
-Status: slice 1 implemented in distinct_types.py (SPEC.md, "Distinct
+Status: slice 1 implemented in crank_lang/frontend/distinct_types.py (SPEC.md, "Distinct
 types"), with the operation list and privacy rule W1-W2 of slice 2 and
 E405 for every print of a distinct value. Slices 2 (W4-W5, exports L3),
 3, 4 and 5 are design only. Elsewhere nothing here is implemented unless a
@@ -12,9 +12,9 @@ is this design's decision and is not in the tree; **estimate** is a target,
 not a measurement; **unverified** is from memory. No benchmark was run for
 this document.
 
-This design reopens one decision. docs/LANGUAGE-GAPS.md:326-332 (section
+This design reopens one decision. docs/status/language-gaps.md:326-332 (section
 4.4) settled distinct types as "records with one private field, no new
-mechanism". Section 3.15 of the same file (docs/LANGUAGE-GAPS.md:224) since
+mechanism". Section 3.15 of the same file (docs/status/language-gaps.md:224) since
 raised distinct newtypes to E3 after the NemesIIS analysis, with no design.
 Section 2 below shows why the record convention is neither zero-cost nor
 explicit enough about who may construct a value.
@@ -136,7 +136,7 @@ this value": its declaration. `export distinct type SafePath = Buffer(u8)
 { base }` means only its own module creates a `SafePath`, so a reviewer reads
 that module and nothing else, and every `SafePath.wrap` call in the tree is
 in that file. Slice 4 adds a listing to `crank dev effects` (the `effects`
-command, docs/TOOLING-DESIGN.md:103) that prints, per distinct type, its
+command, docs/design/tooling-design.md:103) that prints, per distinct type, its
 exported operations and the functions of its module that call `wrap`.
 
 ## 5. Checking rules (proposal)
@@ -222,7 +222,7 @@ operand: a move, a copy or a borrow of the same storage.
   keeps it for messages only.
 
 Zero cost when unused: no keyword use, no type-table entry, no change to
-emitted code (verifiable with `bench_changed.py`'s count gate, as the host
+emitted code (verifiable with `tools/bench/bench_changed.py`'s count gate, as the host
 token slice did, SPEC.md:792-796).
 
 ## 8. What it serves
@@ -241,7 +241,7 @@ export fn escape_html(space: mut Allocator, t: ref UntrustedText) -> !text.Text
 
 - `SafePath` exports `base` only: callers read the validated bytes but never
   build one. The capability design uses it as the storage behind its
-  segment-typed `Path` (docs/CAPABILITY-EFFECTS-DESIGN.md section 5).
+  segment-typed `Path` (docs/design/capability-effects-design.md section 5).
 - `UntrustedText` exports nothing. By C4 it cannot be pushed into a
   `TextBuilder`, printed or compared; the only ways out are its module's
   sanitizers, each returning ordinary `Text`. Readers of attacker-controlled
@@ -282,7 +282,7 @@ comptime string fragment, so code text is always a literal in the source;
 runtime values enter only through `bind_*`, which emit placeholders and keep
 values apart from code. `ShellCmd` has the same shape with an argument vector
 and no shell. Both need comptime `str` parameters and wait for the generics
-and text-formatting designs; docs/LANGUAGE-GAPS.md:227 lists them at
+and text-formatting designs; docs/status/language-gaps.md:227 lists them at
 priority L.
 
 ## 9. Relation to `keypolicy`
@@ -296,7 +296,7 @@ priority L.
 
 They compose: `Map(UserId, V, ByUserId)` with
 `keypolicy ByUserId(UserId) { ... }`. `keypolicy` stays the only policy
-wrapper, as docs/LANGUAGE-GAPS.md:329-330 states; `distinct` is not a policy
+wrapper, as docs/status/language-gaps.md:329-330 states; `distinct` is not a policy
 mechanism and does not replace it.
 
 `time.Clock` (SPEC.md:1464) does not become a distinct type: tokens must stay
@@ -330,8 +330,8 @@ transparent ABI, and refuses construction anywhere as in Go and Nim.
 Checked against SPEC.md at 9b601f41: it uses E001-E004, codes in E101-E399
 (with gaps), E700-E769, E800-E819 and E900-E909. No E4xx code appears in
 SPEC.md, in any file under docs/, or in the registry on `docs/design-order`
-(docs/DESIGN-ORDER.md section 3 there, whose table ends at E389). This design
-takes **E400-E409 and W400-W409**; docs/CAPABILITY-EFFECTS-DESIGN.md takes
+(docs/design/design-order.md section 3 there, whose table ends at E389). This design
+takes **E400-E409 and W400-W409**; docs/design/capability-effects-design.md takes
 E410-E419. The registry owner adds both rows.
 
 | Code | Meaning |
@@ -353,7 +353,7 @@ E709 (cycle) and E223 (trait not implemented) are reused unchanged.
 1. **Keyword placement.** `distinct type N = B` or `type N = distinct B`?
    *Recommendation:* the former; the modifier sits where `export` does and the
    alias form stays recognisable.
-2. **Reverse docs/LANGUAGE-GAPS.md 4.4?** It decided "no new mechanism".
+2. **Reverse docs/status/language-gaps.md 4.4?** It decided "no new mechanism".
    *Recommendation:* reverse it. The record convention costs an addressed
    snapshot on Direct Wasm (SPEC.md:974-977) and leaves the audit point
    implicit. The record form stays legal for values with several fields.
@@ -362,7 +362,7 @@ E709 (cycle) and E223 (trait not implemented) are reused unchanged.
    than ten forwarding lines in `core/`.
 4. **Arithmetic for unit-like types such as `Meters`.** *Recommendation:*
    none in the language; the module writes named functions. Operator
-   overloading is a non-goal (docs/NUMERICS-DESIGN.md section 1).
+   overloading is a non-goal (docs/design/numerics-design.md section 1).
 5. **Share specializations across distinct instances (L2)?**
    *Recommendation:* not in slice 1; measure binary size on a program with
    many `RowId(T)` instances first.

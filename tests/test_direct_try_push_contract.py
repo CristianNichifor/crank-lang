@@ -2,7 +2,7 @@
 import unittest
 from functools import partial
 from unittest.mock import patch
-from direct_wasm import build as build_direct
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 import test_arena_domains as helpers
 
 

@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import os_dirs
-from conformance import checked
-from frontend import Fault
+from crank_lang.interpreter import os_dirs
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
@@ -96,7 +96,7 @@ class DirCapabilityTests(unittest.TestCase):
                       "const root = nodeFiles.openBeneath(-1, new Uint8Array(), true);"
                       "console.log(['..', 'sub/../plain.txt', '/etc/passwd', '', './plain.txt', 'plain.txt\\0', 'plain.txt']"
                       ".map(p => Math.sign(nodeFiles.openBeneath(root, Buffer.from(p), false))).join(' '));")
-            run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-node-files.mjs').as_uri()],
+            run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-node-files.mjs').as_uri()],
                                  cwd=Path(folder) / 'root', capture_output=True, timeout=60)
             self.assertEqual(run.stdout, b'-1 -1 -1 -1 -1 -1 1\n', run.stderr.decode())
 
@@ -135,7 +135,7 @@ fn main(host: core_host.Host) -> !void {
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
                 built = crank('build', '--target', 'wasm', '--wasm-backend', backend, '-o', folder, FIXTURE)
                 self.assertEqual(built.returncode, 0, built.stderr.decode())
-                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-runtime.mjs').as_uri(),
+                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'files are not available\n')

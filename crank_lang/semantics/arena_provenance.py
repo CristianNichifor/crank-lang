@@ -6,9 +6,9 @@ only actual arena dependencies become lifetime edges in binding metadata.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from frontend import borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
-from liveness import effective_live
-from ownership import owns
+from crank_lang.frontend.frontend import borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
+from crank_lang.semantics.liveness import effective_live
+from crank_lang.semantics.ownership import owns
 
 SLAB = ('slab',)
 ELEMENT = ('element',)
@@ -1047,7 +1047,7 @@ class SharedAllocatorBatches:
         for name in sorted(self.ir.task_functions): self.block(self.ir.functions[name].children)
 
     def block(self, body):
-        from task_forms import end_batch
+        from crank_lang.frontend.task_forms import end_batch
         pending = None
         for node in body:
             if pending is not None or 'task_parallel' in node.attrs:

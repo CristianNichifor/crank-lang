@@ -233,7 +233,7 @@ release runtimes.
 
 `benchmark-cachegrind.yml` builds the five benchmark programs at base and
 candidate and runs both under Cachegrind (see
-[BENCH-MEASUREMENT.md](BENCH-MEASUREMENT.md)). The job fails when any Crank
+[docs/guides/bench-measurement.md](bench-measurement.md)). The job fails when any Crank
 release build executes more than 0.1% more instructions (`Ir`) than base; the
 failure message and the summary list every offending program. C ports are
 controls and are never gated; simulated D1/LL misses, branch mispredicts and
@@ -269,10 +269,10 @@ binary-hash metadata checks. Timing savings have not yet been measured.
 ### Changed-path benchmark gate
 
 `benchmark changes` (`.github/workflows/benchmark-changes.yml`) runs
-`bench_changed.py --max-count-increase 1` on pull requests to `dev`. Executed
+`tools/bench/bench_changed.py --max-count-increase 1` on pull requests to `dev`. Executed
 Wasm instruction cost and, for the programs suite, native user-space
 instruction counts gate the check; timings are informational. Native counts
-come from `native_instruction_profile.py`, which compiles `tools/icount.c` on
+come from `crank_lang/tooling/native_instruction_profile.py`, which compiles `tools/icount.c` on
 demand and uses `perf_event_open` on the medium input of each program; the C
 ports (-O3) are counted beside them as a native/C ratio, not gated.
 
@@ -285,14 +285,14 @@ there: the report then says `native counts unavailable: <reason>` and those
 rows are skipped. Run the gate locally for native evidence:
 
 ```sh
-python3 bench_changed.py --base origin/dev --candidate HEAD --suites programs --samples 1 --max-count-increase 1
-python3 native_instruction_profile.py path/to/program --input input.bin --functions
+python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --suites programs --samples 1 --max-count-increase 1
+python3 crank_lang/tooling/native_instruction_profile.py path/to/program --input input.bin --functions
 ```
 
 Each programs run also prints a per-function comparison of the native build
 against its C port, report only (never gated): `<workload> medium gap <label>
 native estimate`, `c-port estimate`, `native/c-port` and `native share`.
-`GAP_FUNCTIONS` in `native_instruction_profile.py` maps C port functions to
+`GAP_FUNCTIONS` in `crank_lang/tooling/native_instruction_profile.py` maps C port functions to
 Crank functions (binary-trees: `build` to `build`/`bottom_up`/`make`,
 `check` to `check`/`tree_check`); programs the -O3 port inlines into
 `main` compare the whole program. Samples outside the program go to
@@ -311,7 +311,7 @@ runs, so treat groups under a few percent as noise.
 
 The `compiler throughput` job (same workflow, `benchmark-changes.yml`; not a
 required check, the owner's setting) runs
-`bench_changed.py --suites compiler-throughput --max-compiler-increase 2
+`tools/bench/bench_changed.py --suites compiler-throughput --max-compiler-increase 2
 --max-compiler-total-increase 5`. It
 counts user-space instructions of the Python compiler for `crank check`, emitting C (no Clang) and emitting Direct
 Wasm, on `examples/numeric.crk` (small),
@@ -349,8 +349,8 @@ percent of the lines the pull request adds (lines already on `dev` do not
 count), and the report lists them, so the rise is argued in the diff. Local run, about 45 s:
 
 ```sh
-python3 bench_changed.py --base origin/dev --suites compiler-throughput --max-compiler-increase 2
-python3 bench_changed.py --suites compiler-throughput --spread 10   # repeatability
+python3 tools/bench/bench_changed.py --base origin/dev --suites compiler-throughput --max-compiler-increase 2
+python3 tools/bench/bench_changed.py --suites compiler-throughput --spread 10   # repeatability
 ```
 
 Evidence behind 2%: 10 repeated runs of one tree differ by at most 0.0003%.

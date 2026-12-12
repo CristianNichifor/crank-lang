@@ -5,13 +5,14 @@ import os
 import subprocess
 import sys
 import time
-from frontend import Fault
-from modules import compile_path
-from ir import lower
-from runtime import Interpreter, Result
-from backend import build
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import compile_path
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Interpreter, Result
+from crank_lang.backends.c.backend import build
 
-ROOT=Path(__file__).resolve().parent
+ROOT=Path(__file__).resolve().parents[2]
 
 # Proven direct-backend coverage must not silently regress into unsupported skips.
 DIRECT_REQUIRED = {
@@ -200,8 +201,8 @@ def unit_test_timeout():
 
 def verify_native_c_import_sanitizers(output):
     """Strict leak-enabled gate; foreign .o bytes remain uninstrumented."""
-    from backend import CBackend
-    from native_build import digest_file
+    from crank_lang.backends.c.backend import CBackend
+    from crank_lang.backends.c.native_build import digest_file
     destination = Path(output)
     destination.mkdir(parents=True, exist_ok=True)
     fixture = ROOT / "tests/native-c-interop/cleanup.crk"
@@ -404,7 +405,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
         results.append({"case":label,"passed":bool(okay),"detail":detail})
         print(f"{'PASS' if okay else 'FAIL'} {label}"+(f": {detail}" if detail else ""),flush=True)
     def direct_artifact(ir, folder, label):
-        from direct_wasm import build as build_direct
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
         dest = folder / "direct-wasm"
         try:
             build_direct(ir, dest)
@@ -418,7 +419,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
         return dest
     def compare_direct(reference, direct, label, sample=b""):
         if direct is None: return
-        run = command(["node", ROOT / "wasm-differential.mjs", reference, direct], sample)
+        run = command(["node", ROOT / "runtime/js/wasm-differential.mjs", reference, direct], sample)
         compared = json.loads(run.stdout)["compared"] if run.returncode == 0 else 0
         okay = run.returncode == 0 and compared > 0
         detail = run.stderr.decode() if run.returncode else "no executable entries" if not compared else ""
@@ -556,14 +557,14 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
                     test_key=f"corpus:positive:{label}:embedded:{ordinal}:{manifest[name]['test_name']}:{mode}"
                     begin_operation(test_key)
                     native=command([sys.executable,ROOT/"crank","call",dest,name])
-                    wasm=command(["node",ROOT/"wasm-call.mjs",dest,name])
+                    wasm=command(["node",ROOT/"runtime/js/wasm-call.mjs",dest,name])
                     okay=native.returncode==wasm.returncode==0 and native.stdout==wasm.stdout==reference
                     record(f"{label} {mode} {manifest[name]['test_name']}",okay,"" if okay else repr({"reference":reference,"native":native.stdout.decode()+native.stderr.decode(),"wasm":wasm.stdout.decode()+wasm.stderr.decode()}))
                     complete_operation(test_key)
                 main_key=f"corpus:positive:{label}:main:{mode}"; begin_operation(main_key)
                 sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
                 native=command([dest/"program"],sample)
-                wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"],sample)
+                wasm=command(["node",ROOT/"runtime/js/wasm-call.mjs",dest,"__run"],sample)
                 interpreted=command([sys.executable,ROOT/"crank","run",path],sample)
                 okay=(native.returncode==wasm.returncode==interpreted.returncode==expected_exit
                       and native.stdout==wasm.stdout==interpreted.stdout
@@ -607,7 +608,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
                 direct_key=f"corpus:trap:{path.relative_to(ROOT)}:direct:{mode}"; begin_operation(direct_key)
                 compare_direct(dest, direct, f"runtime trap {path.name} {mode}")
                 complete_operation(direct_key)
-                native=command([dest/"program"]); wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"])
+                native=command([dest/"program"]); wasm=command(["node",ROOT/"runtime/js/wasm-call.mjs",dest,"__run"])
                 runtime_key=f"corpus:trap:{path.relative_to(ROOT)}:runtime:{mode}"; begin_operation(runtime_key)
                 record(f"runtime trap {path.name} {mode}",code==expected and native.returncode!=0 and wasm.returncode!=0,f"interpreter={code}, native={native.returncode}, wasm={wasm.returncode}")
                 complete_operation(runtime_key)

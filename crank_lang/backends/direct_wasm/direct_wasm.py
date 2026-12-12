@@ -9,35 +9,35 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
-from ir import lower, _lower_owned_fresh
-from backend_cleanup import join_owners
-from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
-from backend_arena import uses_arena, uses_fixed_regions
-from float_facts import never_negative, record_binding
-from backend_layouts import BackendLayouts
-from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_TOP, MEMORY_PAGES
-from backend_cleanup import DestructionPlans
-from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
+from crank_lang.frontend.frontend import expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.ir.ir import lower, _lower_owned_fresh
+from crank_lang.backends.shared.backend_cleanup import join_owners
+from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
+from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
+from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions
+from crank_lang.ir.float_facts import never_negative, record_binding
+from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_TOP, MEMORY_PAGES
+from crank_lang.backends.shared.backend_cleanup import DestructionPlans
+from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
                               validate_memory_bound, validate_profile, validate_wasm_memory_pages,
                               write_bounded_evidence, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
-import wasm_numeric
-from wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
+from crank_lang.backends.direct_wasm import wasm_numeric
+from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        reuse_checked_byte_loads, tee_pairs, thread_width_chains)
-import wasm_inline
-from native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
-from call_count_sums import module_call_count_additions
-from loop_accumulators import module_bounded_accumulator_operations
+from crank_lang.backends.direct_wasm import wasm_inline
+from crank_lang.backends.c.native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
+from crank_lang.ir.call_count_sums import module_call_count_additions
+from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_file",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
-PARSE_MODULE = Path(__file__).resolve().parent / "core" / "parse.crk"
+PARSE_MODULE = Path(__file__).resolve().parents[3] / "core" / "parse.crk"
 
 
 def drop_unused_parsers(ir):
@@ -85,7 +85,7 @@ class DirectWasmBackend:
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
                  wasi=False):
         self.wasi = wasi
-        from frontend import reject_foreign_features
+        from crank_lang.frontend.frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
             raise ValueError("fuse_try_push must be a bool")
@@ -121,7 +121,7 @@ class DirectWasmBackend:
             # Owned lowering consumes the checker's function ASTs.
             self.ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
         if hasattr(checker, "exports"):
-            from ir_verify import verify_ir
+            from crank_lang.ir.ir_verify import verify_ir
             verify_ir(self.ir)
         self.profile = profile
         self.wasm_memory_pages = wasm_memory_pages
@@ -320,7 +320,7 @@ class DirectWasmBackend:
 
     def install_allocator(self):
         """Install the shared allocator after static data has fixed its heap base."""
-        from wasm_allocator import install_allocator, install_region_allocator
+        from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator, install_region_allocator
         arena_table = self.arena_table if self.arena_enabled else None
         heap_base = align(self.pool_end)
         self.allocator = (install_region_allocator(self.module, arena_table) if self.region_only
@@ -452,7 +452,7 @@ class DirectWasmBackend:
     def generate(self):
         self.validate()
         if self.wasi:
-            from wasi_target import install_wasi_imports
+            from crank_lang.backends.shared.wasi_target import install_wasi_imports
             if "main" not in self.ir.functions:
                 raise ValueError("E216 --wasi requires a main function")
             install_wasi_imports(self)
@@ -465,7 +465,7 @@ class DirectWasmBackend:
             raise ValueError("Freestanding profile selected a hosted runtime dependency")
         needs_host = hosted and (bool(self.io_calls) or (main is not None and main.attrs["return"].name == "error"))
         if needs_host:
-            from direct_wasm_io import install_io_imports, install_io_helpers
+            from crank_lang.backends.direct_wasm.direct_wasm_io import install_io_imports, install_io_helpers
             # Intern formatting data and declare imports before fixing the heap base
             # and reserving indices for allocator, I/O and language functions.
             install_io_imports(self)
@@ -488,7 +488,7 @@ class DirectWasmBackend:
             self.declare_trap_report()
         if self.memory:
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
-            from wasm_abi import internal_result
+            from crank_lang.backends.direct_wasm.wasm_abi import internal_result
             reserved = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests} | {"main"}
             self.internal_results = frozenset(name for name, fn in self.ir.functions.items()
                                               if name not in reserved and internal_result(fn.attrs["return"]))
@@ -511,15 +511,15 @@ class DirectWasmBackend:
             params, result = self.signature(fn)
             self.functions[name] = self.module.declare_function(params, result)
         if self.float_writers:
-            from direct_wasm_io import define_float_writers
+            from crank_lang.backends.direct_wasm.direct_wasm_io import define_float_writers
             define_float_writers(self)
         if self.memory and self.elide_frames:
-            from direct_wasm_memory import call_cycle_functions
+            from crank_lang.backends.direct_wasm.direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir)
         emitted = {}
         for name, fn in self.ir.functions.items():
             if self.memory:
-                from direct_wasm_memory import MemoryEmitter
+                from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
                 emitter = MemoryEmitter(self, fn)
                 # A function that requests no frame slot holds no address into
                 # its frame and passes none to a callee, so the frame is dead.
@@ -561,7 +561,7 @@ class DirectWasmBackend:
                         test_name=fn.attrs["test_name"])
         if self.ir.tests and self.allocator is not None:
             # crank test reads these around a test that returns. Without an allocator nothing can leak.
-            from wasm_binary import global_get
+            from crank_lang.backends.direct_wasm.wasm_binary import global_get
             for reader, counter in (("crank_live_allocations", self.allocator.live),
                                     ("crank_live_bytes", self.allocator.live_bytes)):
                 if counter is not None:
@@ -570,19 +570,19 @@ class DirectWasmBackend:
             main = self.ir.functions["main"]
             index = self.module.declare_function((), "i32", export="uni_run")
             if main.attrs["return"].name == "error":
-                from direct_wasm_memory import error_main_wrapper
+                from crank_lang.backends.direct_wasm.direct_wasm_memory import error_main_wrapper
                 locals_, code = error_main_wrapper(self, main, report_errors=hosted)
             else:
                 locals_ = ()
                 code = call(self.functions["main"])
                 if self.memory:
-                    from wasm_binary import global_set
+                    from crank_lang.backends.direct_wasm.wasm_binary import global_set
                     code = const(STACK_TOP, "i32") + global_set(self.stack_global) + code
                 if main.attrs["return"] == VOID: code += const(0, "i32")
             self.module.define_function(index, locals_, code)
             self.manifest["__run"] = {"symbol": "uni_run", "params": [], "return": "i32"}
             if self.wasi:
-                from wasi_target import define_wasi_start
+                from crank_lang.backends.shared.wasi_target import define_wasi_start
                 define_wasi_start(self, index)
         if self.trap_reports:
             self.define_trap_report()
@@ -616,7 +616,7 @@ class DirectWasmBackend:
 
     def export(self, public, symbol, index, fn, **extra):
         if self.memory:
-            from wasm_binary import global_set
+            from crank_lang.backends.direct_wasm.wasm_binary import global_set
             params, result = signature(fn)
             wrapper = self.module.declare_function(params, result)
             code = const(STACK_TOP, "i32") + global_set(self.stack_global)
@@ -631,7 +631,7 @@ class DirectWasmBackend:
     def equality(self, left, right, node):
         key = (left, right)
         if key not in self.equalities:
-            from direct_wasm_memory import equality_helper
+            from crank_lang.backends.direct_wasm.direct_wasm_memory import equality_helper
             index = self.module.declare_function(("i32", "i32"), "i32")
             self.equalities[key] = index
             locals_, code = equality_helper(self, left, right, node)
@@ -645,7 +645,7 @@ class DirectWasmBackend:
         then single bytes. Loads are byte-aligned, which Wasm permits."""
         key = ("bytes_equal",)
         if key not in self.helpers:
-            from direct_wasm_memory import bytes_equality_code
+            from crank_lang.backends.direct_wasm.direct_wasm_memory import bytes_equality_code
             index = self.module.declare_function(("i32", "i32", "i64"), "i32")
             self.helpers[key] = index
             self.module.define_function(index, (), bytes_equality_code())
@@ -865,7 +865,7 @@ class FunctionEmitter:
 
         wasm32 has no 128-bit multiply, so a 64-bit product is four i64.mul on
         32-bit halves; a 32-bit product is exact in one i64.mul."""
-        from direct_wasm_memory import add_offset
+        from crank_lang.backends.direct_wasm.direct_wasm_memory import add_offset
         fields = self.backend.ir.records[ty.name].children
         element = fields[0].attrs["type"]
         carrier = "i64" if element.name == "u64" else "i32"
@@ -1334,7 +1334,7 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
                       can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports)
     except FloatFormatterRequired:
         if recompile is None:
-            from wasi_target import float_output_error
+            from crank_lang.backends.shared.wasi_target import float_output_error
             raise float_output_error() from None
         return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
@@ -1347,26 +1347,26 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     validate_memory_bound(profile, memory_limit, wasm_memory_pages)
     bounded = profile == "bounded"
     profile = emitted_profile(profile)
-    from wasi_target import validate_wasi
+    from crank_lang.backends.shared.wasi_target import validate_wasi
     validate_wasi(wasi, "wasm", profile)
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     validate_memory_limit(memory_limit)
     wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, "wasm")
     if no_trap:
         # One no-trap rule for every backend: the C emitter decides what is proven.
-        from backend import reject_trapping_operations
+        from crank_lang.backends.c.backend import reject_trapping_operations
         reject_trapping_operations(checker, profile)
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     emitter.no_trap = no_trap
     emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile
-    from compiler_profile import phase
+    from crank_lang.tooling.compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
     wasm_memory_pages = emitter.wasm_memory_pages
     if wasi:
-        from wasi_target import verify_wasi_imports
+        from crank_lang.backends.shared.wasi_target import verify_wasi_imports
         verify_wasi_imports(binary)
     if profile == "freestanding":
         profile_verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)

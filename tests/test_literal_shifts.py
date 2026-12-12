@@ -5,11 +5,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from backend import build as build_clang
-from direct_wasm import DirectWasmBackend, build as build_direct
-from frontend import Fault, compile_source
-from ir import lower
-from runtime import Cell, Interpreter
+from crank_lang.backends.c.backend import build as build_clang
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build as build_direct
+from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 
 

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from benchmark_rss import METHOD, prepare_collector, run_with_peak_rss
+from crank_lang.tooling.benchmark_rss import METHOD, prepare_collector, run_with_peak_rss
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux wait4 required")

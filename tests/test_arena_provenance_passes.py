@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import arena_provenance
-from arena_provenance import ArenaProvenance, needs_arena_provenance
-from conformance import checked
-from frontend import Fault
+from crank_lang.semantics import arena_provenance
+from crank_lang.semantics.arena_provenance import ArenaProvenance, needs_arena_provenance
+from tools.checks.conformance import checked
+from crank_lang.frontend.frontend import Fault
 
 ROOT = Path(__file__).resolve().parent.parent
 

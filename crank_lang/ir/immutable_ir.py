@@ -22,10 +22,10 @@ unknown Python representations fail explicitly. Public APIs accept no serialized
 from dataclasses import dataclass
 import marshal
 
-from affine import Affine
-from frontend import Node, Token, Ty
-from ir import ProgramIR
-from ir_verify import verify_ir
+from crank_lang.semantics.affine import Affine
+from crank_lang.frontend.frontend import Node, Token, Ty
+from crank_lang.ir.ir import ProgramIR
+from crank_lang.ir.ir_verify import verify_ir
 
 
 class SnapshotError(ValueError):

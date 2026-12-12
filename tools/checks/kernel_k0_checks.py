@@ -18,7 +18,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def corpus(root=ROOT):
@@ -30,8 +30,8 @@ def corpus(root=ROOT):
 EMIT_C = """import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from modules import _compile_path_owned
-from backend import CBackend
+from crank_lang.frontend.modules import _compile_path_owned
+from crank_lang.backends.c.backend import CBackend
 checker, diagnostics, _ = _compile_path_owned(sys.argv[2])
 if diagnostics: raise SystemExit("diagnostics")
 Path(sys.argv[3]).write_text(CBackend(checker).generate()[0])

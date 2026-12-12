@@ -2,8 +2,8 @@
 from pathlib import Path
 import unittest
 
-from ir import lower
-from runtime import Interpreter
+from crank_lang.ir.ir import lower
+from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
 
 

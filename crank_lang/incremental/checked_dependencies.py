@@ -5,8 +5,8 @@ identity is producer-stamped; missing or ambiguous identity data fails closed.
 """
 from dataclasses import dataclass
 
-from affine import Affine
-from frontend import Node, NUMBERS, NUMERIC_INTRINSICS, RESERVED_DECLARATIONS, TYPES, Ty, VOID
+from crank_lang.semantics.affine import Affine
+from crank_lang.frontend.frontend import Node, NUMBERS, NUMERIC_INTRINSICS, RESERVED_DECLARATIONS, TYPES, Ty, VOID
 
 
 @dataclass(frozen=True, slots=True)

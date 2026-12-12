@@ -5,13 +5,13 @@ from pathlib import Path
 
 import ctypes
 
-from backend import build
-from conformance import checked
-from direct_wasm import build as build_direct
-from frontend import Fault
-from ir import lower
-from modules import compile_path
-from runtime import Interpreter
+from crank_lang.backends.c.backend import build
+from tools.checks.conformance import checked
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import Fault
+from crank_lang.ir.ir import lower
+from crank_lang.frontend.modules import compile_path
+from crank_lang.interpreter.runtime import Interpreter
 
 
 class IdentityTokenTests(unittest.TestCase):

@@ -8,15 +8,15 @@ Evidence labels: **cited** means a file and line in this tree; **proposal**
 is this design's decision; **estimate** is a target, not a measurement;
 **unverified** is from memory. No benchmark was run for this document.
 
-This design turns `function_effects.py` from an informational report into
+This design turns `crank_lang/semantics/function_effects.py` from an informational report into
 an enforced rule: code reaches the file system, processes, the network or a
 clock only through a capability value that its signature shows. It builds
 on the host tokens of #126 (SPEC.md:747-800) and on the distinct types of
-docs/DISTINCT-TYPES-DESIGN.md.
+docs/design/distinct-types-design.md.
 
 ## 1. Motivating example: NemesIIS (CVE-2026-142748)
 
-docs/LANGUAGE-GAPS.md:216-218 records what matters here: NemesIIS involved
+docs/status/language-gaps.md:216-218 records what matters here: NemesIIS involved
 no memory corruption; it chained a path-parse differential, string-built
 code and runtime compilation. The exploit details beyond those three links
 were not checked for this document, so the chain below is stated in general
@@ -25,7 +25,7 @@ terms and each link is mapped to the Crank mechanism that breaks it.
 | Link | What goes wrong | Crank answer | Where |
 | --- | --- | --- | --- |
 | 1. Path differential | a checker and the OS parse one path string differently (separators, `..`, encodings), so a path that passed the check opens a file outside the intended tree | a parsed `Path` with no parent or root segment, opened only beneath a `DirCap`; the host receives segments, never a string to re-parse | section 5 |
-| 2. String-built code | attacker bytes are concatenated into source text | `UntrustedText` cannot be concatenated; code builders accept only comptime fragments | docs/DISTINCT-TYPES-DESIGN.md sections 5 (C4) and 8.3 |
+| 2. String-built code | attacker bytes are concatenated into source text | `UntrustedText` cannot be concatenated; code builders accept only comptime fragments | docs/design/distinct-types-design.md sections 5 (C4) and 8.3 |
 | 3. Runtime compilation | the built text is compiled and run in process | Crank has no runtime `eval` and no API that compiles or loads code (SPEC.md:804-805, cited); spawning an external compiler needs `ProcessCap`, visible in every signature on the path | sections 4, 6 |
 
 The design goal is that each link is either a compile error or a capability
@@ -49,22 +49,22 @@ effect polymorphism beyond what section 6 needs, async effects.
 
 **The effect analysis is informational.**
 
-- `function_effects.py` computes "conservative, observational may-effect
-  summaries" and "does not certify purity" (function_effects.py:1-5;
-  docs/function-effects.md:3-8). It neither annotates IR nor rejects
-  programs (docs/function-effects.md:4-5); its report "does not authorize
-  optimization or rejection decisions" (docs/function-effects.md:27-28).
+- `crank_lang/semantics/function_effects.py` computes "conservative, observational may-effect
+  summaries" and "does not certify purity" (crank_lang/semantics/function_effects.py:1-5;
+  docs/reference/function-effects.md:3-8). It neither annotates IR nor rejects
+  programs (docs/reference/function-effects.md:4-5); its report "does not authorize
+  optimization or rejection decisions" (docs/reference/function-effects.md:27-28).
   `crank effects` prints it under a scope line saying so (crank.py:69-75).
 - It has one I/O flag, `may_io`, set by the intrinsics in `_IO`: `print`,
   `write_stdout`, `write_stderr`, `read_host_file`, `write_host_file`,
   `allocator_read_stdin`, `allocator_read_host_file`, `IO`
-  (function_effects.py:19-20, :136). The clock read `__time_monotonic_ns`
-  counts as state observation, not I/O (function_effects.py:21). There is no
+  (crank_lang/semantics/function_effects.py:19-20, :136). The clock read `__time_monotonic_ns`
+  counts as state observation, not I/O (crank_lang/semantics/function_effects.py:21). There is no
   split by fs, process, net or clock.
 - Indirect calls, foreign calls and unknown intrinsics set every flag
-  (function_effects.py:61-64, :116-129). Propagation is a monotone fixed
-  point over the call graph with recursive SCCs (function_effects.py:148-178;
-  docs/function-effects.md:10-12).
+  (crank_lang/semantics/function_effects.py:61-64, :116-129). Propagation is a monotone fixed
+  point over the call graph with recursive SCCs (crank_lang/semantics/function_effects.py:148-178;
+  docs/reference/function-effects.md:10-12).
 
 **Authority is already a value at the intrinsic layer.**
 
@@ -90,14 +90,14 @@ effect polymorphism beyond what section 6 needs, async effects.
 | # | Hole | Evidence |
 | --- | --- | --- |
 | H1 | `Files` has rights but no directory: "Paths are host paths" (core/host.crk:13). A path is `[]u8` passed straight to the host (core/fs.crk:9-17), so `..` and absolute paths reach the OS. `file_open` takes raw bytes (HOST-ABI.md:33). | cited |
-| H2 | `extern "C"` calls do anything; their effects are only "unknown" and propagate through wrappers (SPEC.md:1028-1033; function_effects.py:125-127). A function with no token can call a wrapper that opens a socket. | cited |
+| H2 | `extern "C"` calls do anything; their effects are only "unknown" and propagate through wrappers (SPEC.md:1028-1033; crank_lang/semantics/function_effects.py:125-127). A function with no token can call a wrapper that opens a socket. | cited |
 | H3 | `print` is capability-free (SPEC.md:791; HOST-ABI.md:43-44). | cited; kept as a diagnostic channel, see Q2 |
 | H4 | A token can sit in an ordinary record field; the record's type in a signature does not say it carries authority. Only element storage is forbidden (E144, SPEC.md:771-772). | cited |
 | H5 | `time.monotonic(host)` needs the whole `Host`, so a function that only reads a clock holds every authority (SPEC.md:1465). | cited |
-| H6 | Indirect calls are "unknown" (function_effects.py:116-118), so a function value hides what it reaches. | cited |
+| H6 | Indirect calls are "unknown" (crank_lang/semantics/function_effects.py:116-118), so a function value hides what it reaches. | cited |
 | H7 | No process or network capability exists; `Host` has `stdin`, `stdout`, `stderr`, `files` (core/host.crk:18-23). SPEC.md:752 still lists only the three streams. | cited; SPEC line is stale |
 
-docs/LANGUAGE-GAPS.md:226 says only docs/TOOLING-DESIGN.md mentions
+docs/status/language-gaps.md:226 says only docs/design/tooling-design.md mentions
 `DirCap` or `openat`; neither word appears there at 9b601f41. The existing
 openat design is docs/STDLIB-DESIGN.md on branch `docs/design-stdlib`
 (section 3, "Path rules", and section 6, native `openat` with `O_NOFOLLOW`
@@ -123,13 +123,13 @@ downwards, minted only by `mint`, exactly as tokens are today
 ### 4.2 Reach and authority
 
 For each function F the checker computes two sets after lowering, reusing
-the fixed point of function_effects.py:148-178:
+the fixed point of crank_lang/semantics/function_effects.py:148-178:
 
 - **reach(F)**: the kinds of the host intrinsics F can execute, transitively
   through direct calls, function values (4.5) and foreign imports (4.4).
   Each reserved intrinsic gets one kind: `read_host_file` is `fs`,
   `__time_monotonic_ns` is `clock`, and so on. This splits today's
-  `may_io` (function_effects.py:136) by kind.
+  `may_io` (crank_lang/semantics/function_effects.py:136) by kind.
 - **authority(F)**: the kinds of every capability type reachable through the
   type graph of F's parameters, its `using` context and, for a closure, its
   captured environment. A record with a `DirCap` field contributes `fs`;
@@ -154,7 +154,7 @@ A function whose authority set is empty cannot reach fs, process, net or
 clock. Proposal: two named classes, computed, not declared:
 
 - **pure**: empty authority, and reach contains no allocation flag
-  (`may_allocate`, function_effects.py:138).
+  (`may_allocate`, crank_lang/semantics/function_effects.py:138).
 - **arena-only**: empty authority, and every allocation goes through an
   `Arena` or `Allocator` parameter.
 
@@ -169,14 +169,14 @@ codec modules are the intended users.
 
 `extern "C" fn f(...) effects(net);` declares the kinds a foreign function
 may exercise. Without a clause it is `effects(fs, process, net, clock)`, the
-conservative reading today's analysis already takes (function_effects.py:125-127).
+conservative reading today's analysis already takes (crank_lang/semantics/function_effects.py:125-127).
 A pure C library declares `effects()`. Calling `f` adds its kinds to the
 caller's reach, so E410 then requires the caller to hold matching tokens,
 even though C does not receive them. The declaration is the audit point and
 already sits behind `unsafe` and the `allow-unsafe` gate (E805,
-docs/TOOLING-DESIGN.md section "Diagnostic codes"). A false `effects()` is
+docs/design/tooling-design.md section "Diagnostic codes"). A false `effects()` is
 an unsafe author's error, like any `unsafe` contract
-(docs/UNSAFE-MODEL-DESIGN.md:342-363).
+(docs/design/unsafe-model-design.md:342-363).
 
 ### 4.5 Function values and closures
 
@@ -225,7 +225,7 @@ export fn segments(p: ref Path) -> PathSegments   // iterator of Segment
   with no rewrite and one parser there is nothing to disagree about.
 - P4. **Literals are checked at compile time.** `path.parse` applied to a
   string literal is folded by the checker, and an invalid literal is E415.
-- P5. `SafePath` is the distinct type of docs/DISTINCT-TYPES-DESIGN.md 8.1,
+- P5. `SafePath` is the distinct type of docs/design/distinct-types-design.md 8.1,
   exporting `base` only. The bytes are the segments joined by `/`; because
   no segment contains `/`, NUL, `\` or `:`, the joined form has exactly one
   reading on POSIX, Windows and WASI.
@@ -261,13 +261,13 @@ export fn read_only(d: DirCap) -> DirCap
 
 ### 5.3 ProcessCap and NetCap
 
-- `ProcessCap` (`core:process`, docs/LANGUAGE-GAPS.md:341-342 placement):
+- `ProcessCap` (`core:process`, docs/status/language-gaps.md:341-342 placement):
   `spawn(ref ProcessCap, program: ref Path, dir: ref DirCap, args: ref
   ArgVector)`. The program is a `Path` resolved beneath a `DirCap`, never
   `$PATH`; arguments are a vector, never a shell line. Attenuation:
   `process.only(cap, ref allowed)` narrows to a fixed program list.
 - `NetCap` (`core:net`) is named and reserved; its operations wait for
-  concurrency (docs/LANGUAGE-GAPS.md:345-346). E410 applies to it from the
+  concurrency (docs/status/language-gaps.md:345-346). E410 applies to it from the
   first slice that adds an intrinsic.
 
 ## 6. NemesIIS chain in Crank (illustrative)
@@ -310,7 +310,7 @@ start. Existing tests in `tests/reject/host-*.crk` keep their codes
   output, checked by the count gate as the host-token slice was
   (SPEC.md:792-796).
 - **Compile time.** One more fixed point of the size the existing analysis
-  already has (function_effects.py:148-178, linear in the call graph);
+  already has (crank_lang/semantics/function_effects.py:148-178, linear in the call graph);
   estimate below 2% of check time on the compiler workload, to be measured
   in slice 1.
 - **Run time.** Tokens stay 8-byte records or are erased like `IO`
@@ -335,7 +335,7 @@ gains a path-escape fixture per backend.
 
 | Slice | Content | Gate |
 | --- | --- | --- |
-| 1 | per-kind reach in function_effects.py, authority from types, report version 2 (M1) | unchanged outputs for version 1 fields; new golden reports |
+| 1 | per-kind reach in crank_lang/semantics/function_effects.py, authority from types, report version 2 (M1) | unchanged outputs for version 1 fields; new golden reports |
 | 2 | E410, E412, `extern ... effects(...)`, W410-W412 (M2) | tests/reject fixture per code; `core/` and `examples/` clean |
 | 3 | `core:path` with E415; `DirCap`, `FileCap`, `host.fs` on all four backends (M3) | four-backend differential with escape attempts (`..`, absolute, symlink out, `\`, NUL) |
 | 4 | `effects()` assertions E413; `host.clock` leaf (M4) | count gate flat |
@@ -347,7 +347,7 @@ Checked against SPEC.md at 9b601f41 (codes in E001-E004, E101-E399 with
 gaps, E700-E769, E800-E819, E900-E909) and the registry on
 `docs/design-order`, which assigns E140-E149 to capabilities with E141-E144
 used and ends at E389. No E4xx code exists in SPEC.md or under docs/.
-E145-E149 stay with the host-token design (docs/LANGUAGE-GAPS.md:348-349).
+E145-E149 stay with the host-token design (docs/status/language-gaps.md:348-349).
 This design takes **E410-E419 and W410-W419**; the distinct-types design
 takes E400-E409.
 
@@ -371,7 +371,7 @@ E141, E143, E144, E204 and E206 keep their meanings (SPEC.md:757-772).
 ## 12. Open questions for the owner
 
 1. **Names: `DirCap` or `Dir`?** docs/STDLIB-DESIGN.md (branch) uses `Dir` and
-   `File`; docs/LANGUAGE-GAPS.md:338 names the process root `host.exec`. *Recommendation:* `DirCap`, `FileCap`, `ProcessCap`, `NetCap`: the
+   `File`; docs/status/language-gaps.md:338 names the process root `host.exec`. *Recommendation:* `DirCap`, `FileCap`, `ProcessCap`, `NetCap`: the
    suffix says it is authority, which is the point of the type, and keeps
    `Dir` free for a directory listing value.
 2. **Does `print` count as an effect?** It writes to stdout with no token
@@ -381,17 +381,17 @@ E141, E143, E144, E204 and E206 keep their meanings (SPEC.md:757-772).
    process, network or clock.
 3. **Effect rows on function types (4.5) or forbid capturing tokens?**
    *Recommendation:* rows, default empty. Without them every callback is
-   "unknown" (function_effects.py:116-118) and E410 cannot be sound.
+   "unknown" (crank_lang/semantics/function_effects.py:116-118) and E410 cannot be sound.
 4. **Default effects of an `extern` without a clause.** *Recommendation:* all
    four kinds, so the safe reading is the default and a pure library writes
    `effects()` once; this matches the conservative analysis today
-   (function_effects.py:125-127).
+   (crank_lang/semantics/function_effects.py:125-127).
 5. **Absolute paths.** *Recommendation:* never parseable; the embedder grants
    extra preopens as additional `DirCap` roots, as WASI does.
 6. **Windows reserved names (`CON`, `NUL`, trailing dots).** *Recommendation:*
    reject them in `parse` on every target, so the accepted set does not
    depend on the host (parity over permissiveness); measure nothing, it is a
    rule.
-7. **Fix docs/LANGUAGE-GAPS.md:226.** It points to TOOLING-DESIGN for
+7. **Fix docs/status/language-gaps.md:226.** It points to TOOLING-DESIGN for
    `DirCap`/`openat`, which has neither. *Recommendation:* point the row at
    this document and docs/STDLIB-DESIGN.md (branch `docs/design-stdlib`).

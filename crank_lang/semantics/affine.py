@@ -9,7 +9,7 @@ MAX_SPECIALIZATIONS = 256
 
 
 def fail(message, token, code="E180"):
-    from frontend import Fault
+    from crank_lang.frontend.frontend import Fault
     raise Fault(code, message, token)
 
 

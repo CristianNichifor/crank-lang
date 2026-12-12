@@ -6,8 +6,8 @@ An arm with named fields reads them from the payload record: as aliases when
 borrowed, as plain copies when nothing is owned, and otherwise through one
 destructure operation, which transfers every owner at once.
 """
-from frontend import Node, Ty, BOOL, NUMBERS, mentions_ref
-from ownership import affine
+from crank_lang.frontend.frontend import Node, Ty, BOOL, NUMBERS, mentions_ref
+from crank_lang.semantics.ownership import affine
 
 
 def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
@@ -50,10 +50,10 @@ def lower_matches(ir, checker=None):
     def block(body):
         nonlocal counter, drops_marked
         if any("catch_follow" in node.attrs for node in body):
-            from error_handlers import lower_catches
+            from crank_lang.frontend.error_handlers import lower_catches
             if not drops_marked:
                 # A record that owns only through its Drop impl is moved too.
-                from ownership import drop_predicate
+                from crank_lang.semantics.ownership import drop_predicate
                 drop_predicate(checker, ir.records)
                 drops_marked = True
             body = lower_catches(body, ir.records)

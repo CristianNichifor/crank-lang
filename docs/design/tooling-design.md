@@ -48,21 +48,21 @@ check it.
 | Area | State | Evidence |
 | --- | --- | --- |
 | Command | `./crank <command> FILE`; commands `run check test ast tokens ir effects build call verify profile demo play playground` | `crank.py:203-255` |
-| Imports | selective only, `import module.path.{a,b}`; resolved beside the importer, then bundled `core.*` | `SPEC.md:52-53`, `SPEC.md:528`, `modules.py:117-129`, `modules.py:241-242` (E203) |
+| Imports | selective only, `import module.path.{a,b}`; resolved beside the importer, then bundled `core.*` | `SPEC.md:52-53`, `SPEC.md:528`, `crank_lang/frontend/modules.py:117-129`, `crank_lang/frontend/modules.py:241-242` (E203) |
 | Collections | `import "core:text"`, `--collection NAME=DIR`, `[collections]` in `crank.toml`, implicit `project:` | queued: `feat/collections:docs/COLLECTIONS.md:93-116`, `feat/collections:crank.py:200-202` |
 | Manifest | only the `[collections]` table, on `feat/collections`; nothing on `dev` | as above |
-| Lockfile | none. Native foreign objects are hashed and re-checked after staging | `native_build.py:295-322`, `native_build.py:477-489` |
-| Source snapshots | a build records SHA-256 of each source text it read | `backend.py:1607` |
-| Profiles | `hosted` and `freestanding`; freestanding requires `--target wasm` | `resource_profile.py:12`, `resource_profile.py:24-28`, `crank.py:213` |
+| Lockfile | none. Native foreign objects are hashed and re-checked after staging | `crank_lang/backends/c/native_build.py:295-322`, `crank_lang/backends/c/native_build.py:477-489` |
+| Source snapshots | a build records SHA-256 of each source text it read | `crank_lang/backends/c/backend.py:1607` |
+| Profiles | `hosted` and `freestanding`; freestanding requires `--target wasm` | `crank_lang/backends/shared/resource_profile.py:12`, `crank_lang/backends/shared/resource_profile.py:24-28`, `crank.py:213` |
 | Memory bound | `--wasm-memory-pages` on `dev`; `--memory-limit` queued | `crank.py:215`, `feat/memory-limit:crank.py:216-227` |
-| Tests | `test "name" { block }` parses to a `test` node; lowering turns each into a parameterless `void` function `__test_<i>` with no context; both Wasm and native manifests export them | `frontend.py:586-589`, `ir.py:383-390`, `backend.py:1470`, `direct_wasm.py:352-353` |
+| Tests | `test "name" { block }` parses to a `test` node; lowering turns each into a parameterless `void` function `__test_<i>` with no context; both Wasm and native manifests export them | `crank_lang/frontend/frontend.py:586-589`, `crank_lang/ir/ir.py:383-390`, `crank_lang/backends/c/backend.py:1470`, `crank_lang/backends/direct_wasm/direct_wasm.py:352-353` |
 | Test runner | `crank test --backend interpreter|native|wasm|direct-wasm|all`. `all` runs interpreter, native and Clang Wasm; **Direct Wasm is not in `all`**. Each native test is one `./crank call` process | `crank.py:209`, `crank.py:343-347` |
-| Compile-fail fixtures | files with a first line `// expect: E172`, collected by the conformance gate | `tests/reject/*.crk`, `conformance.py:194-196` |
-| Fuzzing | seeded generator of whole programs, run on all four backends, output and outcome compared, with a minimiser | `fuzz_differential.py:1-10`, `:361`, `:411`, `:438`, `:473` |
-| Formatter | none. The lexer keeps a lossless token stream | `frontend.py:370`, `frontend.py:425`, `crank.py:290-292` (`tokens` command) |
+| Compile-fail fixtures | files with a first line `// expect: E172`, collected by the conformance gate | `tests/reject/*.crk`, `tools/checks/conformance.py:194-196` |
+| Fuzzing | seeded generator of whole programs, run on all four backends, output and outcome compared, with a minimiser | `tools/checks/fuzz_differential.py:1-10`, `:361`, `:411`, `:438`, `:473` |
+| Formatter | none. The lexer keeps a lossless token stream | `crank_lang/frontend/frontend.py:370`, `crank_lang/frontend/frontend.py:425`, `crank.py:290-292` (`tokens` command) |
 | fix-imports | `crank fix-imports [paths] --check` | queued: `feat/collections:crank.py:261-263`, `feat/collections:fix_imports.py` |
-| Compiler as library | Python only: `compile_path`, `SemanticSession`. Crank-side: `selfhost/lexer.crk`, `selfhost/parser.crk` | `modules.py:403`, `semantic_session.py:132`, `selfhost/` |
-| Debug flags | native C is always compiled with `-g`; no `-ffile-prefix-map` appears in `backend.py` or `native_build.py` | `backend.py:1740`; `grep -n file-prefix-map backend.py native_build.py` returns nothing |
+| Compiler as library | Python only: `compile_path`, `SemanticSession`. Crank-side: `selfhost/lexer.crk`, `selfhost/parser.crk` | `crank_lang/frontend/modules.py:403`, `crank_lang/incremental/semantic_session.py:132`, `selfhost/` |
+| Debug flags | native C is always compiled with `-g`; no `-ffile-prefix-map` appears in `crank_lang/backends/c/backend.py` or `crank_lang/backends/c/native_build.py` | `crank_lang/backends/c/backend.py:1740`; `grep -n file-prefix-map crank_lang/backends/c/backend.py crank_lang/backends/c/native_build.py` returns nothing |
 
 Not checked for this design: whether a `--release` build drops unreferenced
 `__test_` functions from the artifact, and whether two native builds of one
@@ -101,7 +101,7 @@ Rules:
 | `crank lsp` | language server on stdio, section 7 | new |
 | `crank profile FILE` | allocation, function and compiler-phase profiles | `profile` (`crank.py:242-251`) |
 | `crank dev tokens|ast|ir|effects FILE` | dumps | `crank.py:203` |
-| `crank dev verify|demo|play|playground|call|fuzz` | conformance gate, demos, export call, program fuzzer | `crank.py:230-255`, `fuzz_differential.py` |
+| `crank dev verify|demo|play|playground|call|fuzz` | conformance gate, demos, export call, program fuzzer | `crank.py:230-255`, `tools/checks/fuzz_differential.py` |
 
 Flags shared by every command that compiles: `--collection NAME=DIR`,
 `--profile`, `--memory-limit` (alias `--wasm-memory-pages`), `--release`,
@@ -230,7 +230,7 @@ Rules:
 2. A build that reads a file from a named root or a vendor binding checks
    that file's digest against the lock **when it reads it**, using the bytes
    it then parses. Cost is one SHA-256 per file read, which the build already
-   pays for its source snapshot (`backend.py:1607`). Files never imported are
+   pays for its source snapshot (`crank_lang/backends/c/backend.py:1607`). Files never imported are
    never hashed by a build.
 3. No lock, a root or file missing from it, or a digest that differs: E802,
    naming the path and both digests. An unlisted file read from a vendor
@@ -252,7 +252,7 @@ Rules:
 ### Offline and reproducible
 
 A build opens no socket. That is not a mode: no code path in the compiler
-fetches (`grep -n "urllib|http|socket" crank modules.py backend.py` is the
+fetches (`grep -n "urllib|http|socket" crank crank_lang/frontend/modules.py crank_lang/backends/c/backend.py` is the
 slice-1 check, to be recorded in CI).
 
 "Reproducible" is defined as: same compiler commit, same `crank.toml`, same
@@ -262,10 +262,10 @@ slice-1 check, to be recorded in CI).
 | --- | --- | --- |
 | Interpreter | same output and same step count | holds by construction; no artifact |
 | Direct Wasm | byte-identical `.wasm`, on any machine and checkout path | the emitter is pure Python over sorted inputs; to be measured in slice 1 |
-| Native C, Clang Wasm | byte-identical emitted C; byte-identical binary given the same Clang version and target | emitted C: to be measured. Binary: **expected to fail today across checkout paths**, because `-g` is always on (`backend.py:1740`) and no prefix map is passed. Fix: `-ffile-prefix-map=<build dir>=.` |
+| Native C, Clang Wasm | byte-identical emitted C; byte-identical binary given the same Clang version and target | emitted C: to be measured. Binary: **expected to fail today across checkout paths**, because `-g` is always on (`crank_lang/backends/c/backend.py:1740`) and no prefix map is passed. Fix: `-ffile-prefix-map=<build dir>=.` |
 
 The evidence file `build.json`, next to `module.profile.json` and
-`module.memory.json` (`resource_profile.py:19-20`), records compiler
+`module.memory.json` (`crank_lang/backends/shared/resource_profile.py:19-20`), records compiler
 identity, Clang version, flags, lock digest, `locked`, and the digest of every
 input and output. `crank build --reproduce-check` builds twice into separate
 directories and compares; a difference is E817 naming the first differing
@@ -298,7 +298,7 @@ how one is chosen.
    given and disagree. The limit is written with units (`64MiB`); a bare
    number is rejected so nobody guesses bytes or pages.
 3. An invalid combination is E809 before any compilation: `freestanding`
-   with a non-Wasm backend (today a `ValueError`, `resource_profile.py:27-28`),
+   with a non-Wasm backend (today a `ValueError`, `crank_lang/backends/shared/resource_profile.py:27-28`),
    an unknown profile or an unknown target name.
 4. Source never tests the profile. There is no `when PROFILE == ...`. A
    library works under a profile because of what it reaches, not what it
@@ -340,24 +340,24 @@ test "reads its input" using IO {
 
 (Sketches show intent; `scratch` and `text.wrap_line` are illustrative.)
 
-1. Syntax is today's (`frontend.py:586-589`). A test lives in the module it
+1. Syntax is today's (`crank_lang/frontend/frontend.py:586-589`). A test lives in the module it
    tests and sees its private declarations, since file = module.
 2. A test body is a `!void` function body. Today it is lowered as `void`
-   (`ir.py:388`), so `try` cannot be used at test top level; that changes.
+   (`crank_lang/ir/ir.py:388`), so `try` cannot be used at test top level; that changes.
    A failed `try` fails the test at that line with the error text. A failed
    `assert`/`assert_eq` (`SPEC.md:612`) or any checked trap fails it too.
 3. No ambient authority. A test that needs `IO` writes `using IO` after the
    name and the runner supplies it (stdin is empty, stdout is captured).
-   Today tests get `"using": None` (`ir.py:388`). A context the runner
+   Today tests get `"using": None` (`crank_lang/ir/ir.py:388`). A context the runner
    cannot grant under the selected profile is E814. Allocators are obtained
    in the body exactly as in any function; `--memory-limit` applies.
 4. Test names are unique within a module: E813. The stable identity of a
    test is `<module path>::<name>`, not its index `__test_<i>`
-   (`ir.py:389`), so adding a test does not rename the others in reports.
+   (`crank_lang/ir/ir.py:389`), so adding a test does not rename the others in reports.
 5. **Zero cost when unused.** `crank build` and `crank run` do not lower test
    blocks at all: no `__test_` function, no export, no manifest entry. Today
-   they are lowered in every build (`ir.py:383-390`) and exported
-   (`backend.py:1470`, `direct_wasm.py:352`). `core:testing` reachable from a
+   they are lowered in every build (`crank_lang/ir/ir.py:383-390`) and exported
+   (`crank_lang/backends/c/backend.py:1470`, `crank_lang/backends/direct_wasm/direct_wasm.py:352`). `core:testing` reachable from a
    non-test entry point is E815.
 6. `crank test` with no path runs every test under `project:`; with a file
    or directory, those. Tests in named roots and in `core:` run only when
@@ -366,14 +366,14 @@ test "reads its input" using IO {
    records outcome (pass, failed `try`, trap) and captured output bytes. A
    test passes only if it passes everywhere and the bytes agree. A
    disagreement is reported as `DIVERGED` with the per-backend results, using
-   the comparison of `fuzz_differential.py:438`; trap text and signals are
-   not compared, as there (`fuzz_differential.py:6-7`).
+   the comparison of `tools/checks/fuzz_differential.py:438`; trap text and signals are
+   not compared, as there (`tools/checks/fuzz_differential.py:6-7`).
 8. A backend that cannot run a module (a vendor C binding off native, a
    freestanding-only target off Wasm) is printed as `SKIP [backend] reason`
    and counted. A skip is never silent, and `--require-all-backends` turns
    skips into failures for CI.
 9. Compile-fail tests stay files: first line `// expect: E###` under a
-   `reject/` directory (`conformance.py:194-196`). `crank test` runs them
+   `reject/` directory (`tools/checks/conformance.py:194-196`). `crank test` runs them
    and requires exactly that code.
 
 ### Property tests
@@ -417,7 +417,7 @@ test "reverse twice is identity" (r: mut testing.Random) {
    suppresses it.
 
 Reuse of the fuzz infrastructure, concretely: the four-backend executor
-(`fuzz_differential.py:411`), the divergence grouping (`:438`), the
+(`tools/checks/fuzz_differential.py:411`), the divergence grouping (`:438`), the
 seed-range, `--jobs` and JSON report handling (`:508-522`) move into one
 runner module used by both `crank test` and `crank dev fuzz`. The program
 generator (`:51`, `:361`) and source minimiser (`:473`) stay
@@ -442,7 +442,7 @@ compare; that is the point of Crank's runner.
 ### `crank fmt`
 
 1. One layout, no options, no configuration key in `crank.toml`.
-2. It prints from the lossless token stream (`frontend.py:370`) and the
+2. It prints from the lossless token stream (`crank_lang/frontend/frontend.py:370`) and the
    AST's nesting. It may change whitespace and line breaks only.
 3. Acceptance contract, checked for every fixture in the tree, from
    `docs/design-tooling:docs/TOOLING-SELFHOST-PLAN.md` section 2:
@@ -476,8 +476,8 @@ compare; that is the point of Crank's runner.
 #### Implemented: the syntax rules
 
 `crank fix RULE [PATHS] [--check | --diff]` and `crank fix --list` exist
-(`source_fixes.py`; the rules are in `fix_rules.py`). `imports` and
-`method-calls` run `fix_imports.py` as before; `method-calls` applies
+(`crank_lang/tooling/source_fixes.py`; the rules are in `crank_lang/tooling/fix_rules.py`). `imports` and
+`method-calls` run `crank_lang/tooling/fix_imports.py` as before; `method-calls` applies
 `imports` first. `visibility` and `sort-imports` are not written yet.
 Additions to the design above:
 
@@ -552,7 +552,7 @@ Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
 3. Spans are byte offsets into the caller's source view. Tokens and nodes
    are arena indices, not pointers, which is the handle design
    (`docs/design-order` E240-E249) and the compiler data layout
-   (`docs/COMPILER-DATA-LAYOUT.md`).
+   (`docs/internals/compiler-data-layout.md`).
 4. The token stream is lossless (comments and whitespace are tokens), so
    the self-hosted formatter is a client of `core:crank/lexer` with no
    private lexer.
@@ -575,7 +575,7 @@ Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
 ### `crank lsp`
 
 1. Stage 1 is Python and drives the real checker through one
-   `SemanticSession` (`semantic_session.py:132`) with an overlay of unsaved
+   `SemanticSession` (`crank_lang/incremental/semantic_session.py:132`) with an overlay of unsaved
    buffers keyed by content hash, as planned in
    `docs/design-tooling:docs/TOOLING-SELFHOST-PLAN.md` section 1. Requests:
    diagnostics, definition, hover, document symbols, formatting.
@@ -604,12 +604,12 @@ Crank follows Go and Odin: parser in the standard library, one checker.
 
 | Design | Interaction |
 | --- | --- |
-| `docs/COLLECTIONS.md` (`feat/collections`) | This design adds tables beside `[collections]` and never changes resolution order. E296 stays the code for a bad collection table; E800 covers the rest of the file. `vendor.toml` keeps its format; the lock adds one digest per binding. The session key gains profile, memory limit and lock digest next to `DependencyManifest.collections`. |
-| `docs/MEMORY-DESIGN.md` (`docs/memory-design`) | Profiles and `--memory-limit` semantics are taken from D4/D5 unchanged; section 4 here only fixes selection order and errors. Tests allocate through explicit authorities, and a test that exhausts a bound fails at its `try` line (D6/D7 one failure rule). `core:crank` takes arenas as arguments (D3). |
-| `docs/CONCURRENCY-DESIGN.md` (`docs/concurrency-design`) | The runner starts no tasks inside a test program. A test that uses `task_scope` picks its executor explicitly; with `task.sequential()` the result is deterministic and compared on four backends. Tests with a parallel executor compare outcome and final output only. Parallelism of the test run itself is across processes (`--jobs`), outside the language. |
+| `docs/reference/collections.md` (`feat/collections`) | This design adds tables beside `[collections]` and never changes resolution order. E296 stays the code for a bad collection table; E800 covers the rest of the file. `vendor.toml` keeps its format; the lock adds one digest per binding. The session key gains profile, memory limit and lock digest next to `DependencyManifest.collections`. |
+| `docs/design/memory-design.md` (`docs/memory-design`) | Profiles and `--memory-limit` semantics are taken from D4/D5 unchanged; section 4 here only fixes selection order and errors. Tests allocate through explicit authorities, and a test that exhausts a bound fails at its `try` line (D6/D7 one failure rule). `core:crank` takes arenas as arguments (D3). |
+| `docs/design/concurrency-design.md` (`docs/concurrency-design`) | The runner starts no tasks inside a test program. A test that uses `task_scope` picks its executor explicitly; with `task.sequential()` the result is deterministic and compared on four backends. Tests with a parallel executor compare outcome and final output only. Parallelism of the test run itself is across processes (`--jobs`), outside the language. |
 | Traits (`feat/traits-2`) | Property tests do not need traits: draws are concrete qualified functions. A later `testing.Arbitrary` trait may let `testing.next(T, r)` work for user types; it must specialise statically and stay within the 256-specialisation limit (`SPEC.md:97`). The LSP index sink must record trait method resolution so definition lands on the chosen impl. |
 | `docs/design-tooling` | Sections 4 to 6 there (debug info, docs, self-hosting) are unchanged. Its `[dependencies]` table, git revisions and `crank deps lock` are replaced by sections 2 and 3 here. |
-| C interop (`SPEC.md:717-740`, D5) | `--foreign-object` (`crank.py:219`) stays for project objects; vendor bindings list their objects in `vendor.toml` and the build passes them through the same staging and digest check (`native_build.py:471-489`). |
+| C interop (`SPEC.md:717-740`, D5) | `--foreign-object` (`crank.py:219`) stays for project objects; vendor bindings list their objects in `vendor.toml` and the build passes them through the same staging and digest check (`crank_lang/backends/c/native_build.py:471-489`). |
 
 ## Per-backend lowering notes
 
@@ -619,8 +619,8 @@ Crank follows Go and Odin: parser in the standard library, one checker.
 | Lock verification cost in the artifact | none | none | none | none |
 | `hosted` | default | default | default | default |
 | `bounded` | live-byte counter in the allocation model (MEMORY-DESIGN, to build) | counter in `uni_allocate`, compiled only under `bounded` (to build) | initial pages = maximum pages (exists) | same (exists) |
-| `freestanding` | E809 | E809 today (`resource_profile.py:27`) | supported, artifact verified (`resource_profile.py:325`) | supported |
-| Unit test entry | call the test function in process, fresh interpreter per test | one `tests` executable per module: `tests --run <index> [--seed S --size N]`, one child process per test so a trap ends only that test; replaces one Python `crank call` process per test (`crank.py:346`) | one module, one fresh instance per test under the existing Node host (`wasm-call.mjs`) | same host, module from the direct emitter; exports `__test_<i>` as today (`direct_wasm.py:352`) |
+| `freestanding` | E809 | E809 today (`crank_lang/backends/shared/resource_profile.py:27`) | supported, artifact verified (`crank_lang/backends/shared/resource_profile.py:325`) | supported |
+| Unit test entry | call the test function in process, fresh interpreter per test | one `tests` executable per module: `tests --run <index> [--seed S --size N]`, one child process per test so a trap ends only that test; replaces one Python `crank call` process per test (`crank.py:346`) | one module, one fresh instance per test under the existing Node host (`runtime/js/wasm-call.mjs`) | same host, module from the direct emitter; exports `__test_<i>` as today (`crank_lang/backends/direct_wasm/direct_wasm.py:352`) |
 | Property test | runner loops over seeds in Python, calling the test with a fresh `Random` | seed and size passed as two `u64` scalars to an exported adapter that builds the `Random` and calls the test; scalar-only exports are kept (`SPEC.md:328`) | same adapter as a Wasm export | same |
 | Test trap | `Fault` caught by the runner | non-zero exit or signal of the child | Wasm trap caught by the host | same |
 | `using IO` in a test | runner passes an empty reader and a capturing writer (`crank.py:27` `evaluate(..., input_reader=...)`) | child's stdin closed, stdout piped | host `env.write` import captures (`SPEC.md:674`) | same |
@@ -639,7 +639,7 @@ E296 (invalid `[collections]` table) belongs to the collections block,
 E290-E299, owned by `feat/collections`; this design only refers to it. The
 `crank fix` deprecation warnings move out of that block to E806-E808 so the
 collections block keeps E296 and leaves E297-E299 free. `feat/collections`
-still emits E297-E299 (`modules.py`, `crank --deprecations`); it renames
+still emits E297-E299 (`crank_lang/frontend/modules.py`, `crank --deprecations`); it renames
 them when it adopts this table.
 
 | Code | Meaning | Registry today |
@@ -669,7 +669,7 @@ them when it adopts this table.
 
 Each slice is one pull request to `dev`, with focused tests and the stated
 exit. "Instruction-neutral" means
-`python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`
+`python3 tools/bench/bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`
 reports no increase on the six benchmark programs.
 
 | # | Slice | Depends on | Measurable exit |
@@ -677,7 +677,7 @@ reports no increase on the six benchmark programs.
 | T-1 | `crank` launcher; `dev` command group; `--backend all` includes Direct Wasm; `crank env` | none | `crank <c>` and `crank <c>` give identical output for every existing command on `examples/semantics.crk`; `crank test --backend all` prints four backend tags per test |
 | T-2 | Baseline measurements this design left unchecked | T-1 | recorded in the PR with commands: (a) are `__test_` symbols present in a `--release` native binary and Direct Wasm module; (b) two Direct Wasm builds from two checkout paths compared with `cmp`; (c) the same for emitted C and the native binary |
 | T-3 | Test blocks not lowered outside `crank test`; test body is `!void`; `using IO` on tests; E813, E814 | T-2 | no `__test_` export in `crank build` output on all three compiled backends; artifact size of `examples/semantics.crk` does not grow; instruction-neutral |
-| T-4 | One runner module shared with `fuzz_differential.py`; native `tests` executable; DIVERGED and SKIP reporting | T-3 | a fixture with a deliberately backend-dependent test is reported DIVERGED; wall time of `crank test --backend native` on a 20-test file is lower than today's per-test `crank call`, both measured with the same command |
+| T-4 | One runner module shared with `tools/checks/fuzz_differential.py`; native `tests` executable; DIVERGED and SKIP reporting | T-3 | a fixture with a deliberately backend-dependent test is reported DIVERGED; wall time of `crank test --backend native` on a 20-test file is lower than today's per-test `crank call`, both measured with the same command |
 | T-5 | `core:testing` `Random`, property tests, size halving, `testdata/seeds.toml`, E815 | T-4, `feat/collections` merged | the first 1000 draws for seed 0 are byte-identical on four backends; a seeded failing property reports the same `(seed, size)` on all four; a program not importing `core:testing` is instruction-neutral |
 | T-6 | `[build]`, `[target.*]`, `[test]`, `[package]`; E800, E809, E810; session-key fields | `feat/collections`, `feat/memory-limit` merged | rejection fixtures for each code; a build with no manifest performs zero manifest `stat` calls (counted with `strace -c -e trace=newfstatat,openat` filtered on `crank.toml`) |
 | T-7 | `crank lock`, verification on read, `--unlocked`, E802, E805 | T-6 | one byte changed in a pinned file gives E802 naming it; compiler phase time for a program with a 50-file pinned root rises by less than the SHA-256 time of those files, measured with `profile --compiler` |
@@ -688,7 +688,7 @@ reports no increase on the six benchmark programs.
 | T-12 | `crank lsp` stage 1 with index sink | T-9 | diagnostics latency on the 10k-line program recorded; build with sink absent is neutral in `profile --compiler` |
 | T-13 | `core:crank/token`, `lexer`, `parser` under the collection names | `feat/collections`, memory D3 | token stream equals `frontend.lex` on every fixture; package builds with `--profile freestanding` |
 
-T-1, T-2, T-9 can start now. T-3 and T-9 both edit `frontend.py` or `ir.py`
+T-1, T-2, T-9 can start now. T-3 and T-9 both edit `crank_lang/frontend/frontend.py` or `crank_lang/ir/ir.py`
 paths that the queued branches touch; release them one at a time.
 
 ## Open owner questions
@@ -702,6 +702,6 @@ Each has a recommendation; the design above already assumes it.
 | Q3 | When does `crank` disappear, and does the `.crk` extension change? | Remove `crank` once the six queued branches merge. Decide the extension separately; if it changes, do it as a `crank fix` rule at the same quiet point as the tree-wide format. |
 | Q4 | Is four backends the default for `crank test`? A build is about 0.6 s, mostly Clang (`ROADMAP.md:25`). | Yes; correctness first. `[test] backends` and `--backend interpreter` give a fast edit loop, and CI passes `--require-all-backends`. |
 | Q5 | Shrinking by size halving, or integrated shrinking of the draw sequence? | Size halving first: it needs no change to tests or to `Random`, and works identically on four backends. Revisit with data on how large reported failures are. |
-| Q6 | SHA-256 or BLAKE3 for the lock? | SHA-256: already used for foreign objects and source snapshots (`native_build.py:322`, `backend.py:1607`), no new dependency, and hashing is not on a measured hot path. |
+| Q6 | SHA-256 or BLAKE3 for the lock? | SHA-256: already used for foreign objects and source snapshots (`crank_lang/backends/c/native_build.py:322`, `crank_lang/backends/c/backend.py:1607`), no new dependency, and hashing is not on a measured hot path. |
 | Q7 | Should `crank build --release` refuse `--unlocked` outright? | Warn in this design; make it an error once T-7 has been in use for one release. |
 | Q8 | Do E801, E803 and E804 return to the free pool? | Yes; released here and in the `docs/design-order` registry. |

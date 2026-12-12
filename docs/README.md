@@ -1,0 +1,139 @@
+# Documentation
+
+Start with the [README](../README.md), the [language specification](../SPEC.md) and the
+[roadmap](../ROADMAP.md). The [host contract](../HOST-ABI.md) covers Wasm and native hosts.
+This page lists everything else.
+
+## Language and library reference
+
+Implemented behaviour, next to [SPEC.md](../SPEC.md).
+
+- [Explicit allocator authority](reference/allocator-authority.md)
+- [Arena collections](reference/arena-collections.md)
+- [Hosted arenas](reference/arenas.md)
+- [Scoped borrowed access](reference/borrowed-access-contract.md)
+- [Shared borrowed lookup](reference/borrowed-lookup.md)
+- [Fixed Wasm linear-memory budgets](reference/bounded-memory.md)
+- [Buffer construction and element lifetime](reference/buffer-foundation.md)
+- [Owned byte building](reference/bytebuf.md)
+- [Native C imports and borrowed byte slices](reference/c-interop.md)
+- [Collections and qualified imports](reference/collections.md)
+- [Fixed-region arenas](reference/fixed-regions.md)
+- [Freestanding Wasm profile](reference/freestanding.md)
+- [Function effect summaries](reference/function-effects.md)
+- [Concrete generic records and enums](reference/generic-data-contract.md)
+- [Generic functions over concrete data](reference/generic-functions.md)
+- [Runtime identity tokens](reference/identity-tokens.md)
+- [Indexed collection changes](reference/indexed-collections.md)
+- [Iteration protocol](reference/iteration.md)
+- [Explicit key policies](reference/key-policies.md)
+- [core.map](reference/map.md)
+- [Native allocator providers](reference/native-provider-runtime.md)
+- [Operational contract: access, initialization, cleanup and failure](reference/operational-contract.md)
+- [Buffers of owners](reference/owning-buffer-test-contract.md)
+- [Read-only slices of owning elements](reference/owning-slices.md)
+- [Generational pools](reference/pool.md)
+- [Read-only library access](reference/readonly-library-access.md)
+- [Resource profiles](reference/resource-profiles.md)
+- [core.set](reference/set.md)
+- [Stored views, slices 1 to 6](reference/stored-views.md)
+- [core.text](reference/text.md)
+- [UTF-8 validation](reference/utf8.md)
+
+## Guides
+
+How to use, build, test and measure Crank.
+
+- [Benchmark measurement](guides/bench-measurement.md)
+- [Correctness CI](guides/ci.md)
+- [Unified — experimental compiling core](guides/compiler-guide.md)
+- [Opt-in compiler phase profiles](guides/compiler-profile.md)
+- [Formatter (`crank fmt`)](guides/formatter.md)
+- [Experimental MVP snapshot](guides/mvp-quickstart.md)
+- [Portability evidence](guides/portability.md)
+- [Profiling](guides/profiling.md)
+- [Versioning and release milestones](guides/versioning.md)
+
+## Design
+
+Decisions and proposals. A design can be ahead of the implementation.
+
+- [Allocation domains: implementation boundary](design/allocation-domains-design.md)
+- [Atomics and the memory model](design/atomics-design.md)
+- [Borrowed lookup results: proposed contract](design/borrowed-results-design.md)
+- [Capability effects: enforced OS authority (design)](design/capability-effects-design.md)
+- [Cleanup design: one rule for destruction, defer and drop](design/cleanup-design.md)
+- [Closures design](design/closures-design.md)
+- [Concurrency: structured tasks and cancellation (phase 4 design)](design/concurrency-design.md)
+- [Concurrency lessons from Erlang/OTP and Go](design/concurrency-lessons.md)
+- [Design order, interface locks and diagnostic registry](design/design-order.md)
+- [Distinct types: zero-cost nominal wrappers (design)](design/distinct-types-design.md)
+- [Enforced permissions (design)](design/enforced-effects-design.md)
+- [Generics design: inference, integer parameters, dyn, closures, code size](design/generics-design.md)
+- [Handles, boxes and stored views: design](design/handles-design.md)
+- [Interop design, phase 5: full C interop and library packages at zero overhead](design/interop-design.md)
+- [Keyed table hash (design note)](design/keyed-hash.md)
+- [Lean 4 as an out-of-band verification oracle](design/lean-oracle.md)
+- [Memory design: allocators, bounds, profiles and failure](design/memory-design.md)
+- [Numerics: integers, floats, conversions and SIMD (design)](design/numerics-design.md)
+- [Small integers: `i8`, `i16`, `u16` (design)](design/small-integers-design.md)
+- [Syntax ergonomics: less to write, nothing hidden](design/syntax-ergonomics.md)
+- [Text formatting and printing without hidden allocation](design/text-format-design.md)
+- [Tooling design: the `crank` command, manifest, lockfile, profiles, tests, formatter and compiler library](design/tooling-design.md)
+- [Typed errors](design/typed-errors-design.md)
+- [Unsafe memory model (design)](design/unsafe-model-design.md)
+
+## Compiler internals
+
+How the compiler works, for contributors.
+
+- [Compiler data layout for performance and self-hosting](internals/compiler-data-layout.md)
+- [Sharing transitive checked dependencies](internals/dependency-summary-sharing.md)
+- [Direct Wasm slice descriptor fields](internals/direct-slice-promotion.md)
+- [Direct Wasm immediate try-push fusion](internals/direct-try-push.md)
+- [C Emission Reuse Contract](internals/emission-reuse-contract.md)
+- [Emitted C body reuse](internals/emitted-c-reuse.md)
+- [Reusable frontend parsing](internals/frontend-cache.md)
+- [Immutable analysis pilot](internals/immutable-analysis-pilot.md)
+- [Incremental scalar-call reuse](internals/incremental-pass-reuse.md)
+- [Incremental native object builds](internals/native-incremental.md)
+- [Fresh resolver observations](internals/resolver-freshness.md)
+- [Self-hosted lexer slice](internals/selfhost-lexer.md)
+- [Bounded self-hosted parser](internals/selfhost-parser.md)
+- [Semantic dependency identities and persistent session](internals/semantic-cache-foundation.md)
+- [Syntax identity and immutable function snapshot foundations](internals/semantic-identities.md)
+- [Direct Wasm scalar leaves in structural equality](internals/structural-equality-lowering.md)
+
+## Status
+
+What is complete, what is missing and how Crank compares.
+
+- [Completeness: what Crank needs before self-hosting](status/completeness.md)
+- [Kernel suitability: what Crank needs to be a foundation for a project like Linux](status/kernel-suitability.md)
+- [Language gaps: what Crank lacks to be a production systems language](status/language-gaps.md)
+- [Parity audit: Crank against C, Rust, Go and Zig](status/parity-audit.md)
+
+## Benchmarks and reports
+
+Experiments and their measurements.
+
+- [Borrowed access and explicit copying](reports/borrowing-benchmark.md)
+- [Small compiler-style workload](reports/compiler-workload.md)
+- [Arena configuration parser](reports/config-arena.md)
+- [Configuration format](reports/config-format.md)
+- [Hashed configuration parser](reports/config-hashed.md)
+- [Native resident-input parser experiment](reports/config-resident-benchmark.md)
+- [Controlled optimization comparison](reports/optimization-benchmark.md)
+- [Owned packet report](reports/owned-packet-report.md)
+- [Compile scalability experiment](reports/scalability-benchmark.md)
+- [Persistent semantic-session experiment](reports/semantic-session-benchmark.md)
+- [Semantic-session phase profiles](reports/semantic-session-profile.md)
+
+## History
+
+Kept for the record; not maintained.
+
+- [Foundational implementation programme](history/foundation-execution.md)
+- [Implementation decisions and verification](history/implementation-notes.md)
+- [First public repository preparation](history/publication.md)
+- [Roadmap history](history/roadmap-history.md)

@@ -59,7 +59,7 @@ class DirectCliTests(unittest.TestCase):
             result = self.run_cli('build', source, '--target', 'wasm', '--wasm-backend', 'direct', '-o', output)
             self.assertEqual(result.returncode, 0, result.stderr)
             for name, expected in [('wide', '18446744073709551615'), ('narrow', '4294967295')]:
-                run = subprocess.run(['node', ROOT / 'wasm-call.mjs', output, name],
+                run = subprocess.run(['node', ROOT / 'runtime/js/wasm-call.mjs', output, name],
                                      capture_output=True, text=True, timeout=15)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(run.stdout.strip(), expected)
