@@ -686,7 +686,8 @@ whose type has a `Drop` impl, or that contains one, moved on only some paths
 to a join is E332, as is destructuring a value whose own type has a `Drop`
 impl (it is destroyed whole). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
-a `Drop` impl owns, even with no owning field.
+a `Drop` impl owns, even with no owning field, so `buffer_fill`,
+`buffer_append` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves

@@ -306,6 +306,15 @@ def index(checker):
         tag = fn.attrs.get("trait_dispatch")
         if tag: dispatch[tag] = fn
     checker.trait_methods, checker.trait_dispatch = methods, dispatch
+    if "drop" in methods:
+        # A Drop type owns even with no owning field, and every ownership question
+        # the body checker asks (copy, replace, capture, element kind) needs to know.
+        from ownership import cleanup_trait
+        trait = cleanup_trait(checker, "Drop")
+        for fn in methods["drop"]:
+            record = checker.records.get(impl_self_type(fn).name)
+            if trait is not None and fn.attrs["trait_impl"][0] == trait and record is not None:
+                record.attrs.setdefault("drop", True)
     checker.trait_supers = supers = {trait: fn.attrs["trait_supers"] for (trait, name), fn in dispatch.items() if name == ""}
     for trait in supers:
         if trait in implied(checker, supers[trait]):
