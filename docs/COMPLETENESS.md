@@ -246,6 +246,6 @@ errors can be bound or bridged would break every `!T` caller with E311.
 - The register ABI for `E!T` (T2): performance, after the foundation waves.
 - Release-build trap locations, `Buffer(str)` and a sort comparator.
 
-### 6.5 Wave 3
+### Wave 3
 
 - D4 compiler-throughput gate (`feat/compiler-throughput-gate`): `bench_changed.py --suites compiler-throughput` counts executed instructions of the Python compiler per source line for `check`, C emission and Direct Wasm emission, base against candidate; 2% limit, a rise is accepted by a line in `benchmarks/compiler-throughput/accepted.txt`; job `compiler throughput` (docs/CI.md).
