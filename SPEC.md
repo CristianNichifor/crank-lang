@@ -38,7 +38,7 @@ block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "let" type field-pattern "=" expression
              | lvalue assignment-op expression
-             | "return" [expression]
+             | leave
              | "if" expression block ["else" (block | if-statement)]
              | "match" ["borrow"] expression "{" { match-arm [","] } "}"
              | [identifier ":"] "while" expression block
@@ -46,7 +46,10 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "unsafe" block
              | "with" identifier "=" expression block
              | "defer" call
-             | "break" [identifier] | "continue" [identifier] | expression ;
+             | expression ;
+leave        = "fail" expression | "return" [expression]
+             | "break" [identifier] | "continue" [identifier] ;
+catch        = expression "catch" (["|" identifier "|"] (leave | expression) | "|" identifier "|" block) ;
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
@@ -962,8 +965,11 @@ Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
 
 ## Errors, capabilities, and allocation
 
-`!T` is either a T or an immutable UTF-8 string error. `fail("reason")` constructs
-an error for the enclosing error-returning function. `try` propagates; `catch`
+`!T` is either a T or an immutable UTF-8 string error. The statement `fail "reason"`
+leaves the enclosing error-returning function with that error, after the same
+cleanup as a `return`; in an `E!T` function it takes a value of `E`. The value
+starts on the line of `fail` (E002). `return fail(x)` is the older spelling of
+`fail x` and means the same. `fail` is a reserved word. `try` propagates; `catch`
 handles with a lazily evaluated fallback. Ignoring an error-valued expression is
 rejected. Error values may be stored explicitly.
 Implicit success conversion wraps values at typed value boundaries, including
@@ -1341,7 +1347,15 @@ let file = open(path) catch |e| {
   unless the owner's type has a `Drop` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
   as any other exit does.
-- The catch must be the first thing its statement evaluates: the value of a
+- `catch fail x`, `catch return x`, `catch break` and `catch continue` leave at
+  once on failure, without a block. Each means the block that holds just that
+  statement, and each may follow `|e|`, as in `catch |e| fail wrap(e)`. The value
+  after `fail` or `return` extends as far as a fallback would, and may hold such
+  a `catch` itself. A bare `return` ends at the end of the line or before
+  `)`, `]`, `,`, `{`, `}` or `;`. A label follows `break` or `continue` on its line.
+  The rules of a handler block hold: E314 outside the positions below, E106 and
+  E109 for a jump without its loop.
+- A catch that binds the error or leaves must be the first thing its statement evaluates: the value of a
   `let`, `return`, assignment or expression statement, an `if` condition, a
   `match` scrutinee or `for` sequence, or an operand with only literals and
   variables the caught expression cannot write before it. Anywhere else,

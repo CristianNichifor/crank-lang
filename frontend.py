@@ -976,6 +976,10 @@ def internal_name_token(source, tokens):
     return None
 
 
+# Words that start a statement leaving a block; each may follow catch directly.
+LEAVING = frozenset({"fail", "return", "break", "continue"})
+
+
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
@@ -1021,7 +1025,7 @@ class Parser:
         return t
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
-        if self.t.text == "error": raise Fault("E002", "error is a reserved word", self.t)
+        if self.t.text == "error" or self.t.text == "fail": raise Fault("E002", f"{self.t.text} is a reserved word", self.t)
         return self.take()
     def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
@@ -1396,10 +1400,8 @@ class Parser:
             ty = self.typ() if self.accept(":") else None
             self.expect("=")
             n = Node("bind", name, name.text, [self.expr()], {"mutable": text == "mut", "type": ty})
-        elif text == "return":
-            self.take()
-            items = [] if self.t.text == "}" or self.t.text == ";" or self.t.line > t.line else [self.expr()]
-            n = Node("return", t, children=items)
+        elif text in LEAVING:
+            n = self.leave()
         elif text == "match":
             self.take()
             borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
@@ -1467,12 +1469,6 @@ class Parser:
         elif text == "defer":
             self.take()
             n = Node("defer", t, children=[self.expr()])
-        elif text == "break" or text == "continue":
-            self.take()
-            # A label names the loop to leave; it sits on the keyword's line.
-            label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line
-                     and self.t.text not in _FIXED_SPELLINGS else None)
-            n = Node(text, t, label)
         else:
             lhs = self.expr()
             if self.t.text in {"=", "+=", "-=", "*=", "/="}:
@@ -1481,9 +1477,23 @@ class Parser:
             else: n = Node("expr", t, children=[lhs])
         self.accept(";")
         return n
+    def leave(self, record=True, ends=("}", ";")):
+        """fail X, return [x], break [label] or continue [label]: a statement, or what catch does on failure."""
+        t = self.take()
+        bare = self.t.kind == "eof" or self.t.text in ends or self.t.line > t.line
+        if t.text == "fail":
+            if bare:
+                raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant() or fail \"message\".")
+            # fail X is return fail(X); no later pass sees the statement form.
+            return Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), self.expr(record=record)])])
+        if t.text == "return": return Node("return", t, children=[] if bare else [self.expr(record=record)])
+        # A label names the loop to leave; it sits on the keyword's line.
+        label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line
+                 and self.t.text not in _FIXED_SPELLINGS else None)
+        return Node(t.text, t, label)
     def labelled_loop(self):
         """label: while ... or label: for ...; break label and continue label name it."""
-        label = self.take(); self.expect(":")
+        label = self.ident(); self.expect(":")
         if self.t.text not in {"while", "for"}:
             raise Fault("E114", f"Label {label.text} must precede a while or for loop", label)
         n = self.stmt()
@@ -1721,7 +1731,7 @@ class Parser:
             p = self.PRECEDENCE.get(text, -1)
             if p < minimum: break
             self.take()
-            if text == "catch" and self.t.text == "|":
+            if text == "catch" and (self.t.text == "|" or self.t.text in LEAVING):
                 from error_handlers import parse_handler
                 n = parse_handler(self, t, n, record); continue
             n = Node("binary", t, text, [n, self.expr(p + 1, record)])

@@ -1,0 +1,3 @@
+// expect: E314
+fn f() -> !bool { fail "no" }
+fn main() { while f() catch return { } }

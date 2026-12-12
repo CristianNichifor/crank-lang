@@ -1,0 +1,4 @@
+// expect: E002
+fn main() {
+    let fail = 1
+}

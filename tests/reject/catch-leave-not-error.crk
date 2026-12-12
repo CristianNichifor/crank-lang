@@ -1,0 +1,5 @@
+// expect: E151
+fn main() {
+    let x = 3 catch return
+    print(x)
+}

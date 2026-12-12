@@ -12,7 +12,7 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 "error" or "value". Hoisting A must not change evaluation order, so the catch
 has to be the first thing its statement evaluates.
 """
-from frontend import BOOL, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
+from frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
 CAUGHT = "@caught_"
@@ -20,13 +20,14 @@ TEXT_INTRINSICS = ("error_message", "error_name")
 
 
 def parse_handler(parser, token, operand, record):
-    """The part after "catch", from the opening bar."""
-    parser.expect("|"); name = parser.ident(); parser.expect("|")
-    if parser.t.text in {"return", "break", "continue"}:
-        raise Fault("E314", f"A {parser.t.text} in a catch handler needs a block", parser.t,
-                    "Write catch |" + name.text + "| { " + parser.t.text + " ... }.")
+    """The part after "catch" when it binds the error or leaves at once."""
+    name = None
+    if parser.accept("|"): name = parser.ident(); parser.expect("|")
     attrs = {"caught_name": name}
-    if parser.t.text == "{":
+    if parser.t.text in LEAVING:
+        attrs["handler"] = leaving_handler(parser, record)
+        children = [operand]
+    elif parser.t.text == "{":
         attrs["handler"] = parser.block()
         children = [operand]
     else:
@@ -35,6 +36,15 @@ def parse_handler(parser, token, operand, record):
     node = Node("binary", token, "catch", children, attrs)
     parser.caught.append(node)
     return node
+
+
+def leaving_handler(parser, record):
+    """The block that catch fail X, return x, break and continue stand for."""
+    outer = len(parser.caught)
+    statement = parser.leave(record, ("}", ";", ")", "]", ",", "{"))
+    pending = parser.caught[outer:]
+    del parser.caught[outer:]
+    return [*place_handlers(statement, pending), statement] if pending else [statement]
 
 
 def nodes_of(root):
@@ -60,8 +70,9 @@ def hide_binding(fallback, name, hidden):
 
 
 def misplaced(node):
-    return Fault("E314", "catch |" + node.attrs["caught_name"].text + "| must be the first thing its statement evaluates",
-                 node.token, "Bind it with let on a line of its own, then use the result.")
+    name, handler = node.attrs["caught_name"], node.attrs.get("handler")
+    form = f"|{name.text}|" if name is not None else handler[-1].token.text
+    return Fault("E314", f"catch {form} must be the first thing its statement evaluates", node.token, "Bind it with let on a line of its own, then use the result.")
 
 
 def place_root(node):
@@ -124,11 +135,11 @@ def place_handlers(statement, pending):
         result.append(Node("bind", node.token, held, [source],
                            {"mutable": False, "type": None, "catch_held": True, "catch_follow": follow}))
         take = lambda tag: Node("enum_take", node.token, None, [name(node, held)], {"tag": tag})
-        bind = Node("bind", caught, caught.text, [take("error")], {"mutable": False, "type": None, "caught": caught.text})
+        bind = caught and Node("bind", caught, caught.text, [take("error")], {"mutable": False, "type": None, "caught": caught.text})
         if handler is not None:
             failed = Node("enum_is", node.token, None, [name(node, held)], {"tag": "error"})
             result.append(Node("if", node.token, None, [failed],
-                               {"body": [bind, *handler], "else": [], "catch_handler": held}))
+                               {"body": [bind, *handler] if bind else handler, "else": [], "catch_handler": held}))
             node.kind, node.value, node.children = "enum_take", None, [name(node, held)]
             node.attrs["tag"] = "value"
         else:

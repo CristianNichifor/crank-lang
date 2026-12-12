@@ -1,0 +1,3 @@
+// expect: E106
+fn f() -> !void { fail "no" }
+fn main() { f() catch break }
