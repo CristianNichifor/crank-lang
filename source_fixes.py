@@ -3,13 +3,16 @@
 A rule reads the parser's tokens and tree and proposes places. All places of a
 file are applied together and the result is compiled again: the emitted C and
 Direct Wasm must equal those of the original, source positions left out. When
-they do not, places are tried in halves until the ones that change the code are
-found; those stay as they were and are reported (E816). A function that this
-file never instantiates has no emitted code, so its checked tree must be equal
-instead. Nothing is written until a whole file has passed.
+they do not, the functions whose C differs hold the places at fault. Each such
+function tries its places in halves, all of them in the same compilations;
+those that change the code stay as they were and are reported (E816). A function
+that this file never instantiates has no emitted code, so its checked tree must
+be equal instead. Nothing is written until the whole file has passed as it will
+be written.
 """
 from dataclasses import dataclass, field
 import difflib
+from functools import cached_property
 from pathlib import Path
 import re
 
@@ -34,6 +37,15 @@ def apply(text, places):
     return "".join(out), begins
 
 
+def moved(offset, places):
+    """Where an offset of the text before the places' edits is after them."""
+    shift = 0
+    for start, end, new in (edit for place in places for edit in place.edits):
+        if end <= offset and start < offset: shift += len(new) - (end - start)
+        elif start < offset: shift -= offset - start
+    return offset + shift
+
+
 def line_numbers(text, places, numbers):
     """For each line after the places' edits, the number its line of text has in numbers."""
     result, cursor, line, pending = [], 0, 0, numbers[0]
@@ -52,13 +64,14 @@ _LOCAL = re.compile(r"\bu_(?!function_)\w+_\d+\b")
 
 
 def comparable_c(source):
-    """Emitted C with locals numbered in order of appearance, per function, and without blocks
-    that only open a scope: every local has its own name, so such a block changes nothing."""
-    names, out, scopes = {}, [], []
+    """Emitted C in pieces that end with a function, as (its signature, the piece), with locals
+    numbered in order of appearance, per function, and without blocks that only open a scope:
+    every local has its own name, so such a block changes nothing."""
+    names, out, scopes, pieces, signature = {}, [], [], [], 0
     for line in source.splitlines():
-        if line == "}": names = {}
         text = _LOCAL.sub(lambda m: names.setdefault(m[0], f"u_{len(names)}"), line.strip())
         if not text: continue
+        if line == "{": signature = len(out) - 1
         if text == "{":
             bare = bool(out) and out[-1][-1] in ";{}" and line != "{"
             scopes.append(bare)
@@ -68,9 +81,13 @@ def comparable_c(source):
             if text.endswith("{"): scopes.append(False)
         elif text.endswith("{"): scopes.append(False)
         out.append(text)
-    return "\n".join(out)
+        if line == "}":
+            pieces.append((out[signature], "\n".join(out[:signature]), "\n".join(out[signature:])))
+            names, out, signature = {}, [], 0
+    return [*pieces, ("", "\n".join(out), "")]
 
 
+NO_CODE = "nothing here instantiates this function, so there is no emitted code to compare"
 _PLACED = re.compile(r"(@catch_|@caught_|__start_|__end_)\d+(_\d+)?")
 
 
@@ -93,13 +110,19 @@ class Evidence:
     fault: object = None        # the first diagnostic, when it does not compile
     faults: list = field(default_factory=list)
     c: object = None
-    direct: object = None
+    functions: dict = field(default_factory=dict) # number of a declaration -> the C of its functions
     emitted: set = field(default_factory=set)     # numbers of the declarations with emitted code
     shapes: dict = field(default_factory=dict)    # number of a declaration -> its checked trees
     explicit: dict = field(default_factory=dict)  # "(" of a call -> how many comptime arguments it writes
+    emit_direct: object = None
+
+    @cached_property
+    def direct(self):
+        """Emitted only when asked for: a difference in C already decides."""
+        return self.emit_direct()
 
 
-def compile_text(path, text, *, with_types=False, imported=False):
+def compile_text(path, text, *, imported=False):
     """Compile text as the file at path, without writing it, and collect the Evidence.
 
     imported compiles it as a module of an empty program: some modules export
@@ -143,37 +166,85 @@ def compile_text(path, text, *, with_types=False, imported=False):
         found.shapes.setdefault(number(node), []).append(shape(node))
     for i, (_, _, node) in enumerate(parser.declarations):
         if i not in found.shapes: found.shapes[i] = [shape(node)]
-    if with_types:
-        inferred = {token.start for token, _ in checker.inferred_calls if not token.file or Path(token.file).resolve() == path}
-        for node in nodes_of([n for n in bodies if own(n)]):
-            if node.kind != "call" or node.children[0].kind != "name" or node.token.start in inferred or not own(node): continue
-            callee = checker.functions.get(node.children[0].value)
-            count = sum(q.attrs["comptime"] for q in callee.attrs["params"]) if callee is not None else 0
-            if count and len(node.children) - 1 == len(callee.attrs["params"]) > count: found.explicit[node.token.start] = count
+    inferred = {token.start for token, _ in checker.inferred_calls if not token.file or Path(token.file).resolve() == path}
+    for node in nodes_of([n for n in bodies if own(n)]):
+        if node.kind != "call" or node.children[0].kind != "name" or node.token.start in inferred or not own(node): continue
+        callee = checker.functions.get(node.children[0].value)
+        count = sum(q.attrs["comptime"] for q in callee.attrs["params"]) if callee is not None else 0
+        if count and len(node.children) - 1 == len(callee.attrs["params"]) > count: found.explicit[node.token.start] = count
     checker.program_only = True
     try:
         emitter = CBackend(checker)
         emitter.report_traps()
         emitter.source_site = lambda: '"SITE"'
         source, manifest = emitter.generate()
-        found.c = comparable_c(source), repr(manifest)
-        found.emitted = {number(fn) for fn in emitter.ir.functions.values() if own(fn)}
+        pieces = comparable_c(source)
+        found.c = pieces, repr(manifest)
+        symbols = {emitter.function_symbols[name]: number(fn) for name, fn in emitter.ir.functions.items() if own(fn)}
+        found.emitted = set(symbols.values())
+        for signature, _, body in pieces:
+            holder = next((symbols[word] for word in re.findall(r"(\w+)\(", signature) if word in symbols), None)
+            if holder is not None: found.functions.setdefault(holder, []).append(body)
     except (Fault, ValueError) as error:
         found.c = outcome(error)
-    found.direct = []
-    for inline in (True, False):  # inlining also removes functions that nothing calls, such as a library's
-        try:
-            emitter = Direct(checker, inline_calls=inline)
-            emitter.trap_reports = True
-            binary, manifest = emitter.generate()
-            found.direct.append((bytes(binary), repr(manifest)))
-        except (Fault, ValueError) as error:
-            found.direct.append(outcome(error))
+
+    def emit_direct():
+        results = []
+        for inline in (True, False):  # inlining also removes functions that nothing calls, such as a library's
+            try:
+                emitter = Direct(checker, inline_calls=inline)
+                emitter.trap_reports = True
+                binary, manifest = emitter.generate()
+                results.append((bytes(binary), repr(manifest)))
+            except (Fault, ValueError) as error:
+                results.append(outcome(error))
+        return results
+    found.emit_direct = emit_direct
     return found
 
 
 def outcome(error):
     return (error.diagnostic.code, error.diagnostic.message) if isinstance(error, Fault) else (type(error).__name__, str(error))
+
+
+@dataclass
+class Trial:
+    """The file with every place applied but the excluded ones, rule after rule."""
+    text: str
+    places: dict = field(default_factory=dict)   # key (rule, number among its places) -> Place
+    offsets: dict = field(default_factory=dict)  # key of an applied place -> where its edits begin
+    refused: list = field(default_factory=list)  # places a rule refuses itself
+
+
+class Search:
+    """Finds which places of one declaration change its code, one answer per compilation."""
+
+    def __init__(self, keys):
+        # Loops are the likely cause, so each is tried alone, after everything else together.
+        self.waiting = self.apart(keys, "range-loops")
+        self.trial = self.waiting.pop()
+
+    @staticmethod
+    def apart(keys, rule):
+        others = [key for key in keys if key[0] != rule]
+        return [[key] for key in keys if key[0] == rule] + ([others] if others else [])
+
+    @property
+    def held(self): return {key for keys in self.waiting for key in keys}
+
+    def answer(self, same):
+        """Take in whether the code stayed the same; returns the place that changes it, once it is alone."""
+        if not same and len(self.trial) > 1:
+            half = len(self.trial) // 2
+            self.waiting.append(self.trial[half:])
+            self.trial = self.trial[:half]
+            return None
+        culprit = self.trial[0] if self.trial and not same else None
+        if culprit is not None:
+            # Where one place of a rule changes the code, its others are likely to.
+            self.waiting = [part for keys in self.waiting for part in self.apart(keys, culprit[0])]
+        self.trial = self.waiting.pop() if self.waiting else []
+        return culprit
 
 
 class FileFix:
@@ -186,125 +257,141 @@ class FileFix:
         self.differed = False               # whether some place changed the emitted code
         self.original = None
         self.imported = False
+        self.reasons = {}                   # key of a refused place -> why
+        self.last = None, None              # the text compiled last and its Evidence
 
-    def compile(self, text, **options):
-        return compile_text(self.path, text, imported=self.imported, **options)
+    def compile(self, text):
+        if self.last[0] != text: self.last = text, compile_text(self.path, text, imported=self.imported)
+        return self.last[1]
 
     def compile_original(self):
         self.original = self.compile(self.source)
         if self.original.fault is not None:
-            self.imported = True
-            as_module = self.compile(self.source)
-            if as_module.fault is None: self.original = as_module
-            else: self.imported = False
+            as_module = compile_text(self.path, self.source, imported=True)
+            if as_module.fault is None: self.original, self.imported = as_module, True
 
     def places(self, rule, text, numbers):
         parser = SpanParser(text, self.path)
         parser.finish()
-        if rule == "type-arguments": found = list(type_arguments(parser, self.compile(text, with_types=True)))
-        else: found = list(RULES[rule](parser))
+        found = list(type_arguments(parser, self.original) if rule == "type-arguments" else RULES[rule](parser))
         for place in found: place.line = numbers[place.line - 1]
         return [p for p in found if not p.refused], [p for p in found if p.refused]
 
-    def trouble(self, text, places):
-        """None when text with the places applied keeps its meaning, else (reason, the places to blame or None)."""
-        try:
-            rewritten, begins = apply(text, places)
-            found = self.compile(rewritten)
-        except Refusal as refusal: return str(refusal), None
-        if found.fault is not None:
+    def apply(self, excluded=frozenset()):
+        trial = Trial(self.source)
+        numbers = list(range(1, self.source.count("\n") + 2))
+        for rule in self.rules:
+            places, refused = self.places(rule, trial.text, numbers)
+            trial.refused += refused
+            found = {(rule, i): place for i, place in enumerate(places)}
+            trial.places.update(found)
+            keys = [key for key in found if key not in excluded]
+            used = [found[key] for key in keys]
+            numbers = line_numbers(trial.text, used, numbers)
+            trial.offsets = {key: [moved(at, used) for at in offsets] for key, offsets in trial.offsets.items()}
+            trial.text, begins = apply(trial.text, used)
+            trial.offsets.update((keys[i], offsets) for i, offsets in begins.items())
+        return trial
+
+    def blamed(self, trial, faults):
+        """The places at fault when a trial does not compile."""
+        at_place, nearest = [], []
+        for fault in faults:
+            near = [(abs(at - fault.token.start), key) for key, offsets in trial.offsets.items() for at in offsets
+                    if trial.text.count("\n", 0, at) + 1 == fault.token.line]
             # An error at a place blames it. Others may only follow from an earlier
             # error, so without one at a place the first blames the nearest on its line.
-            blamed, nearest = [], []
-            for fault in found.faults:
-                near = [(abs(at - fault.token.start), i) for i, offsets in begins.items() for at in offsets
-                        if rewritten.count("\n", 0, at) + 1 == fault.token.line]
-                if near: (blamed if min(near)[0] < 2 else nearest).append(places[min(near)[1]])
-            blamed = blamed or nearest[:1]
-            return f"{found.fault.code}: {found.fault.message}", blamed or None
-        parser = SpanParser(rewritten, self.path)
+            if near: (at_place if min(near)[0] < 2 else nearest).append(min(near)[1])
+        return at_place or nearest[:1]
+
+    def changes(self, trial, found):
+        """The declarations whose places changed their code, or their checked tree where there is no code, each with the reason."""
+        parser = SpanParser(trial.text, self.path)
         parser.finish()
-        alone = set()
-        for place, offsets in begins.items():
-            for i in {parser.declaration(offset) for offset in offsets}:
-                if i not in found.emitted and found.shapes.get(i) != self.original.shapes.get(i): alone.add(place)
-        if alone: return "nothing here instantiates this function, so there is no emitted code to compare", [places[i] for i in alone]
-        for name, ours, theirs in (("C", found.c, self.original.c), ("Direct Wasm", found.direct, self.original.direct)):
-            if ours != theirs: return f"the emitted {name} would change", None
+        self.holders = {key: {parser.declaration(at) for at in offsets} for key, offsets in trial.offsets.items()}
+        reasons = {}
+        for i in set().union(*self.holders.values()):
+            if i not in found.emitted:
+                if found.shapes.get(i) != self.original.shapes.get(i): reasons[i] = NO_CODE
+            elif found.functions.get(i) != self.original.functions.get(i): reasons[i] = "the emitted C would change"
+        return reasons
+
+    def trouble(self, trial):
+        """None when the trial as a whole keeps the meaning of the file, else why not."""
+        try: found = self.compile(trial.text)
+        except Refusal as refusal: return str(refusal)
+        if found.fault is not None: return f"{found.fault.code}: {found.fault.message}"
+        if found.c != self.original.c: return "the emitted C would change"
+        if NO_CODE in self.changes(trial, found).values(): return NO_CODE
+        if found.direct != self.original.direct: return "the emitted Direct Wasm would change"
         return None
 
-    def settle(self, text, places):
-        """Apply every place that keeps the meaning; refuse the others."""
-        good = []
+    def narrow(self):
+        """Refuse the places that the compiler, or the code or tree of their declaration, shows to be at fault."""
+        searches = {}
+        while True:
+            trial = self.apply(self.reasons.keys() | {key for search in searches.values() for key in search.held})
+            found = self.compile(trial.text)
+            if found.fault is not None:
+                blamed = self.blamed(trial, found.faults)
+                if not blamed: return
+                reason = f"{found.fault.code}: {found.fault.message}"
+                self.reasons.update(dict.fromkeys(blamed, reason))
+                # Each search goes on with what is left of its trial.
+                for search in searches.values(): search.trial = [key for key in search.trial if key not in self.reasons]
+                continue
+            changed, untried = self.changes(trial, found), set()
+            for i in changed.keys() - searches.keys():
+                searches[i] = Search([key for key, holders in self.holders.items() if i in holders])
+                if searches[i].waiting: untried.add(i)  # this compilation tried its places together
+            for i, search in searches.items():
+                culprit = None if i in untried else search.answer(i not in changed)
+                if culprit is not None: self.reasons[culprit] = changed[i]
+            if not any(search.trial for search in searches.values()): return
 
-        def attempt(candidates):
-            while candidates:
-                problem = self.trouble(text, good + candidates)
-                if problem is None: good.extend(candidates); return
-                reason, blamed = problem
-                blamed = [p for p in blamed or () if any(p is c for c in candidates)]
-                if blamed:
-                    for place in blamed: self.refuse(place, reason)
-                    candidates = [c for c in candidates if not any(c is p for p in blamed)]
-                elif len(candidates) == 1: self.refuse(candidates[0], reason); return
-                else:
-                    half = len(candidates) // 2
-                    attempt(candidates[:half])
-                    candidates = candidates[half:]
-        attempt(places)
-        self.done += good
-        return good
-
-    def refuse(self, place, reason):
-        emitted = reason.startswith("the emitted")
-        self.differed |= emitted
-        place.refused = reason
-        if place.rule not in TYPED_RULES or not re.match(r"[A-Z]\d{3}: ", reason): self.refused.append(place)
+    def halve(self, keys, rest):
+        """Refuse places until the whole passes, where narrow cannot tell which are at fault."""
+        reason = self.trouble(self.apply(self.reasons.keys() | rest))
+        if reason is None: return
+        if len(keys) == 1:
+            self.reasons[keys[0]] = reason
+            return
+        half = len(keys) // 2
+        self.halve(keys[:half], rest | set(keys[half:]))
+        self.halve(keys[half:], rest)
 
     def run(self):
         """Work out the new text; raises Refusal for a file that does not compile."""
-        together, found, pending = self.source, [], []
-        numbers = whole = list(range(1, self.source.count("\n") + 2))
         if "type-arguments" in self.rules: self.compile_original()
-        try:
-            for rule in self.rules:
-                places, refused = self.places(rule, together, numbers)
-                found += places; pending += refused
-                numbers = line_numbers(together, places, numbers)
-                together = apply(together, places)[0]
-        except Refusal:
-            if not found: raise
-            together = None
-        if not found:
-            self.refused = pending
-            return self
-        if self.original is None: self.compile_original()
-        if self.original.fault is not None:
-            raise Refusal(f"does not compile ({self.original.fault.code}: {self.original.fault.message})")
-        if together is not None and self.same(together):
-            self.text, self.done, self.refused = together, found, pending
-        else:
-            numbers = whole
-            for rule in self.rules:
-                places, refused = self.places(rule, self.text, numbers)
-                self.refused += refused
-                good = self.settle(self.text, places)
-                numbers = line_numbers(self.text, good, numbers)
-                self.text = apply(self.text, good)[0]
-        for found in (self.done, self.refused): found.sort(key=lambda p: p.line)
+        trial = self.apply()
+        if trial.places:
+            if self.original is None: self.compile_original()
+            if self.original.fault is not None:
+                raise Refusal(f"does not compile ({self.original.fault.code}: {self.original.fault.message})")
+            if self.trouble(trial) is not None:
+                try: self.narrow()
+                except Refusal: pass
+                trial = self.apply(self.reasons)
+                if trial.offsets: self.halve(list(trial.offsets), frozenset())
+                trial = self.apply(self.reasons)
+                reason = self.trouble(trial) if trial.offsets else None
+                if reason is not None: raise Refusal(f"the places left do not pass together: {reason}")
+        for key, reason in self.reasons.items():
+            place = trial.places[key]
+            place.refused = reason
+            emitted = reason.startswith("the emitted")
+            self.differed |= emitted
+            # What the checker rejects under a typed rule was never a place.
+            if place.rule not in TYPED_RULES or not re.match(r"[A-Z]\d{3}: ", reason): trial.refused.append(place)
+        self.text = trial.text
+        self.done = sorted((trial.places[key] for key in trial.offsets), key=lambda p: p.line)
+        self.refused = sorted(trial.refused, key=lambda p: p.line)
         if self.text != self.source:
             from source_formatter import format_source, significant
             formatted = format_source(self.text)
             if formatted is None or significant(formatted) != significant(self.text): raise Refusal("the rewritten file cannot be formatted")
             self.text = formatted
         return self
-
-    def same(self, text):
-        """Whether the whole text means what the original did."""
-        try: found = self.compile(text)
-        except Refusal: return False
-        return (found.fault is None and found.c == self.original.c and found.direct == self.original.direct
-                and all(i in found.emitted or found.shapes.get(i) == shapes for i, shapes in self.original.shapes.items()))
 
 
 def chosen_rules(name):

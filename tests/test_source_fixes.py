@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -392,6 +393,55 @@ fn main() { print(total([3]i32 {1, 2, 3}, 1)) }
     }
 }
 """, "nothing here instantiates this function")
+
+    def test_a_loop_without_code_does_not_hold_back_its_neighbours(self):
+        text = """fn count(comptime T: Type, items: []T) -> !void {
+    if items.len == 0 { return fail("empty") }
+    mut i: usize = 0
+    while i < items.len {
+        print(i)
+        i += 1
+    }
+}
+"""
+        result = self.run_rule("syntax", text)
+        self.assertEqual(result.text, text.replace('return fail("empty")', 'fail "empty"'))
+        self.assertEqual([p.rule for p in result.refused], ["range-loops"])
+
+    def test_functions_are_searched_in_the_same_compilations(self):
+        both = """fn f{0}(n: usize) {{
+    mut i: usize = 0
+    while i < n / 2 {{
+        print(i)
+        i += 1
+    }}
+    mut j: usize = 0
+    while j < n {{
+        print(j)
+        j += 1
+    }}
+}}
+
+"""
+        half = """fn f{0}(n: usize) {{
+    mut i: usize = 0
+    while i < n / 2 {{
+        print(i)
+        i += 1
+    }}
+    for j in 0..n {{
+        print(j)
+    }}
+}}
+
+"""
+        main = "fn main() {\n    f0(3)\n}\n"
+        compiled = []
+        with unittest.mock.patch.object(source_fixes, "compile_text", side_effect=lambda *a, real=source_fixes.compile_text, **o: compiled.append(1) or real(*a, **o)):
+            result = self.run_rule("range-loops", "".join(both.format(i) for i in range(8)) + main)
+        self.assertEqual(result.text, "".join(half.format(i) for i in range(8)) + main)
+        self.assertEqual({p.refused for p in result.refused}, {"the emitted C would change"})
+        self.assertLessEqual(len(compiled), 5)
 
 
 class TypeArgumentRule(FixCase):
