@@ -40,6 +40,7 @@ class Origins:
         self.views = {}
         self.live = set()
         self.guards, self.pinned, self.given, self.kept_temporaries = set(), set(), set(), set()
+        self.rebinding = False  # in the value of an assigned field that holds views
         self.forced_loans = set()
         self.returned = set()
         self.function = None
@@ -562,7 +563,7 @@ class Origins:
                         arguments[index], function.attrs['params'][index].attrs['type']):
                     result.add(TEMPORARY)
                 else:
-                    result.update(actual_origins[index])
+                    result.update(actual_origins[index] - (self.beside_view(arguments[index]) if self.rebinding else set()))
                     if self.lends_itself(function, index): result |= {self.place_identity(arguments[index])} - {None}
             return result
         return {TEMPORARY} if node.attrs["resolved"].name in {"array", "buffer"} else set()
@@ -646,11 +647,27 @@ class Origins:
         if self.scopes:
             self.scopes[-1][2] = self.iterations
 
+    def beside_view(self, node):
+        """The values whose storage a view field taken out of them, or a part of it, does not borrow."""
+        while node.kind == "slice" and node.children[0].attrs["resolved"].name == "slice": node = node.children[0]
+        return self.holders(node) if node.kind == "member" and node.attrs["resolved"].name == "slice" else set()
+
+    def holders(self, place):
+        """The values that place lies in, also through aliases, where they do not borrow themselves.
+        Their own storage is among the roots of the place but not among what its views borrow."""
+        found, identity = set(), self.place_identity(place)
+        while identity is not None and identity not in found:
+            found.add(identity)
+            identity = self.alias_owners.get(identity)
+        return {identity for identity in found if identity not in self.views.get(identity, {identity})}
+
     def keep_owner(self, identity, place):
         """An alias points into the value it names, whatever that value borrows: the value is
         destroyed after the last use of the alias (effective_live)."""
         owner = self.place_identity(place)
-        if owner is not None and owner != identity: self.info[identity]["origins"].add(owner)
+        if owner is not None and owner != identity:
+            self.info[identity]["origins"].add(owner)
+            self.alias_owners[identity] = owner
 
     def bind_alias(self, node, roots):
         self.bind_origins(node, roots)
@@ -856,9 +873,11 @@ class Origins:
                     owner = self.place_identity(left) if viewed else identity
                     self.check_write({owner} if (viewed or left.kind == "name") and owner in self.view_records else roots, set(), set(), left)
                     if self.through_element(left): self.assigned = roots, self.node_path(left)
+                    self.rebinding = viewed
                     found = self.expression(right)
-                    self.assigned = None
-                    if self.enforce and (viewed or left.kind == "name" and self.view_value(left.attrs["resolved"])) and not found <= roots | {STATIC}:
+                    self.assigned, self.rebinding = None, False
+                    if viewed and right.kind == "member" and self.view_value(right.attrs["resolved"]): found = found - self.holders(right)  # a copy
+                    if self.enforce and (viewed or left.kind == "name" and self.view_value(left.attrs["resolved"])) and not found <= roots - self.holders(left) | {STATIC}:
                         self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
                     if self.enforce and viewed and any(root >= 0 and self.lent_mutably(root) for root in found):
                         # One id stands for the storage of a mut parameter and for what its views
@@ -925,6 +944,7 @@ class Origins:
         self.views = {}
         self.live, self.guards, self.pinned, self.given, self.kept_temporaries = set(), set(), set(), set(), set()
         self.view_records = set()
+        self.alias_owners = {}
         self.returned = set()
         self.forced_loans = set()
         self.active = set()

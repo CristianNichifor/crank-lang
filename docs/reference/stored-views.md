@@ -178,6 +178,9 @@ origins of the whole, so a value over two texts pins both.
   the parameter's own storage and for what its views borrow, so a value that
   borrows `p` could be a view of `p`'s own inline array or buffer, and the caller
   would not see it. A value that borrows any `mut` parameter is refused the same way.
+- The value never borrows its own storage: not its inline arrays, not the buffers of
+  its parts, also not through an alias (E245). `p.part.entry = p.part.other` copies
+  a view and is judged by what `p` was built over.
 - A value whose `Drop` can read a view uses it until it is destroyed, on every path:
   after the whole statement of its block that uses it last, at `return`, `break`,
   `continue` and a failing `try`, and after the deferred calls of its block. A write
