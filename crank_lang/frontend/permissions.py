@@ -45,25 +45,33 @@ def _place(config, lines, at):
     return Token("id", line.strip(), 0, 0, at, column + 1, file=str(config))
 
 
-def parse_permissions(entry, config, raw, token=None):
-    """The table in raw, the bytes of the crank.toml that governs entry, or None without one. E414 for a bad table
-    and for a table that nothing reads, because a misspelled [permissions] would limit nothing."""
+def read_config(config, raw=None):
+    """(lines, document) of a crank.toml, or ConfigError. raw replaces the bytes on disk."""
     import tomllib
-    from crank_lang.frontend.modules import COLLECTION_ROOTS, named_collections
+    from crank_lang.frontend.modules import ConfigError
+    try: text = (config.read_bytes() if raw is None else raw).decode("utf-8")
+    except OSError as error:
+        raise ConfigError(f"{config} cannot be read: {error.strerror}", "Make it readable, or remove it.") from None
+    except UnicodeDecodeError as error: raise ConfigError(f"{config}: {error}", "Fix crank.toml.") from None
+    lines = text.split("\n")
+    try: return lines, tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        found = re.search(r"at line (\d+)", str(error))
+        raise ConfigError(f"{config}: {error}", "Fix crank.toml.",
+                          _place(config, lines, int(found[1]) if found else len(lines))) from None
+
+
+def parse_permissions(entry, config, raw=None, token=None):
+    """The table of config, the crank.toml that governs entry, or None without one; raw replaces the bytes on disk.
+    E414 for a bad table and for a table that nothing reads, because a misspelled [permissions] would limit nothing."""
+    from crank_lang.frontend.modules import COLLECTION_ROOTS, ConfigError, named_collections
     from crank_lang.semantics.host_uses import NAMES
 
     def bad(message, hint="Write one line per library, for example codec = [\"files\"].", at=None):
         raise Fault("E414", f"{config}: {message}", _place(config, lines, at) or token, hint)
 
-    lines = []
-    try:
-        text = raw.decode("utf-8")
-        lines = text.split("\n")
-        document = tomllib.loads(text)
-    except UnicodeDecodeError as error: bad(str(error), "Fix crank.toml.")
-    except tomllib.TOMLDecodeError as error:
-        found = re.search(r"at line (\d+)", str(error))
-        bad(str(error), "Fix crank.toml.", int(found[1]) if found else len(lines))
+    try: lines, document = read_config(config, raw)
+    except ConfigError as error: raise error.fault(token) from None
     for name in document:
         if name not in TABLES:
             near = difflib.get_close_matches(name.lower(), TABLES, 1, 0.75)

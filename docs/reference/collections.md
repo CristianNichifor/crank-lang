@@ -267,7 +267,8 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E293 | namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it |
 | E294 | namespace used as a value, or `ns.Type` names an unbound namespace |
 | E295 | reserved: `value.method()` call syntax |
-| E296 | invalid collection table: a built-in name rebound, a root that is not a directory, two names for one directory, or a malformed `crank.toml` |
+| E296 | invalid collection table: a built-in name rebound, a root that is not a directory, or two names for one directory |
+| E414 | a `crank.toml` that does not parse, cannot be read or is spelled in another case, or a bad `[permissions]` table (SPEC.md) |
 | E806 | warning: legacy selective import of a bundled `core.*` module (on by default; `--no-deprecations` silences it) |
 | E807 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
 | E808 | warning: a `value.method()` call that `method(value)` can replace; `Trait.method(value)`, `os.args` and `time.now` have no such form and do not warn (on by default; `crank fix-imports --calls` rewrites it) |

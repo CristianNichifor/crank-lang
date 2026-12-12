@@ -7,6 +7,7 @@ from pathlib import Path
 from collections import OrderedDict
 import copy
 import hashlib
+import os
 import re
 # Crank sources end in .crk. A .uni file still resolves when no .crk file
 # sits at the same place, and warns E818 for the grace period.
@@ -215,19 +216,14 @@ def named_collections(entry):
     """
     table = {}
     project = Path(entry).absolute().parent
-    for folder in Path(entry).absolute().parents:
-        config = folder / CONFIG_FILE
-        if config.is_file():
-            import tomllib
-            try:
-                section = tomllib.loads(config.read_text()).get("collections", {})
-            except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
-                raise ValueError(f"{config}: {error}") from None
-            if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
-                raise ValueError(f"{config}: [collections] must map names to directory strings")
-            table = {name: folder / value for name, value in section.items()}
-            project = folder
-            break
+    config = nearest_config(entry)
+    if config is not None:
+        from crank_lang.frontend.permissions import read_config
+        section = read_config(config)[1].get("collections", {})
+        if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
+            raise ValueError(f"{config}: [collections] must map names to directory strings")
+        project = config.parent
+        table = {name: project / value for name, value in section.items()}
     table.update(_cli_collections)
     roots = _checked_collection_table(table)
     # The project root may also be a named root: it is not a second name the user chose.
@@ -235,11 +231,32 @@ def named_collections(entry):
     return dict(sorted(roots.items()))
 
 
+class ConfigError(ValueError):
+    """A crank.toml that cannot be read as TOML: E414, at its line when the file has one to show."""
+    def __init__(self, message, hint, token=None):
+        super().__init__(message)
+        self.hint, self.token = hint, token
+
+    def fault(self, token):
+        return Fault("E414", str(self), self.token or token, self.hint)
+
+
 def nearest_config(entry):
-    """The crank.toml that governs entry, or None."""
+    """The crank.toml that governs entry, or None.
+
+    ConfigError for one that is not a file or is spelled in another case: passing it over would
+    switch off the permissions it holds. A folder that cannot be listed shows only the exact name."""
     for folder in Path(entry).absolute().parents:
         config = folder / CONFIG_FILE
-        if config.is_file(): return config
+        try: names = os.listdir(folder)
+        except OSError: names = [CONFIG_FILE] if os.path.lexists(config) else []
+        for name in names:
+            if len(name) == len(CONFIG_FILE) and name != CONFIG_FILE and name.lower() == CONFIG_FILE:
+                raise ConfigError(f"{folder / name} is not read, because the name is {CONFIG_FILE}", f"Rename it to {CONFIG_FILE}.")
+        if CONFIG_FILE in names:
+            if not config.is_file():
+                raise ConfigError(f"{config} is not a file that can be read", "Make it a regular file or a link to one, or remove it.")
+            return config
     return None
 
 
@@ -247,10 +264,12 @@ def load_permissions(entry, token=None):
     """The [permissions] table of the nearest crank.toml at or above entry, or None.
 
     Every build asks, so a program without a crank.toml pays a few file tests and no import."""
-    config = nearest_config(entry)
-    if config is None: return None
-    from crank_lang.frontend.permissions import parse_permissions
-    return parse_permissions(entry, config, config.read_bytes(), token)
+    try:
+        config = nearest_config(entry)
+        if config is None: return None
+        from crank_lang.frontend.permissions import parse_permissions
+        return parse_permissions(entry, config, token=token)
+    except ConfigError as error: raise error.fault(token) from None
 
 
 def module_owners(entry, imports, roots):
@@ -330,6 +349,7 @@ def parse_import(node, named=None):
     if collection not in COLLECTION_ROOTS:
         try:
             roots = {} if named is None or collection in RESERVED_COLLECTIONS else named()
+        except ConfigError as error: raise error.fault(node.token) from None
         except ValueError as error:
             raise Fault("E296", f"Invalid collection table: {error}", node.token,
                         "Fix the --collection flags or the [collections] section of crank.toml") from None
