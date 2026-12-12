@@ -45,6 +45,14 @@ typedef struct { const char *data; uni_u64 len; } uni_str;
 #ifndef UNI_ASSUME
 #define UNI_ASSUME(x) ((void)0)
 #endif
+/* bytes_move: one memmove natively. The Wasm build links no libc, so there the
+   builtin becomes one memory.copy, which Direct Wasm emits too. */
+#ifdef __wasm__
+__attribute__((target("bulk-memory")))
+#endif
+static __attribute__((unused)) void uni_move(uni_u8 *to, const uni_u8 *from, uni_u64 count) {
+    if (count) __builtin_memmove(to, from, (__SIZE_TYPE__)count);
+}
 /* Internal (non-exported) calls return scalar error results without a result
    struct; the message travels through a side slot written only on failure.
    Native returns the value and the flag in two registers. wasm32 would return

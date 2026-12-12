@@ -1496,6 +1496,13 @@ class CBackend(NativeBoundsFacts):
             return self.take_buffer_slot(ty, args[0].children[0], args[1], args[2])
         if name == "buffer_swap_remove":
             return self.take_buffer_slot(ty, args[0].children[0], args[1])
+        if name == "bytes_move":
+            view = args[0].children[0]
+            into = self.temporary(self.ty(view), self.expr(view))
+            start, end, to = [self.temporary(Ty("usize"), value) for value in self.eager(args[1:])]
+            self.line(f"if ({end} > {into}.len || {start} > {end} || {to} > {into}.len - ({end} - {start})) {self.trap('R004', 'Range is outside its backing storage')};")
+            self.line(f"uni_move({into}.data + {to}, {into}.data + {start}, {end} - {start});")
+            return "0"
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_append":

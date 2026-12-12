@@ -275,7 +275,7 @@ and traps unless `at + 4 <= bytes.len`.
 The operands are exactly `u64`, `[]u8` and `usize`; all four backends
 agree on every result and trap.
 
-### Byte search
+### Byte search and moves
 
 `core:bytes` works on `[]u8` without allocating:
 
@@ -288,6 +288,11 @@ agree on every result and trap.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
   each part is a view of `data`, and `n` separators give `n + 1` parts, some
   of which may be empty.
+- `copy_within(mut data, start, end, to)` copies `data[start..end]` to begin at
+  `to`, as if through a second buffer when the ranges overlap. It traps (R004)
+  unless `start <= end <= data.len` and `to + (end - start) <= data.len`, and
+  then no byte has changed. It is the intrinsic `bytes_move`: `memmove` natively
+  and one `memory.copy` on both Wasm backends.
 
 ## Ownership
 

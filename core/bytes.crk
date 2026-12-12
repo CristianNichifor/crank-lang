@@ -1,5 +1,5 @@
 module core.bytes
-// Searching and splitting byte slices; no allocation.
+// Searching, splitting and moving byte slices; no allocation.
 // Trimming ASCII blanks is trim_ascii in core/views.crk.
 
 import base.iter.{Iter}
@@ -73,6 +73,12 @@ export fn starts_with(data: []u8, prefix: []u8) -> bool {
 
 export fn ends_with(data: []u8, suffix: []u8) -> bool {
     return data.len >= suffix.len and data[data.len - suffix.len..data.len] == suffix
+}
+
+// Moves data[start..end] so that it begins at to. The ranges may overlap; bytes
+// outside the destination keep their value. Traps when either is out of range.
+export fn copy_within(data: mut []u8, start: usize, end: usize, to: usize) {
+    bytes_move(mut data, start, end, to)
 }
 
 // The parts of data between separators, in order, as views of data. Always at

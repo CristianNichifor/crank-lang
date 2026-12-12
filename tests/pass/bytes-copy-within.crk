@@ -1,0 +1,61 @@
+import "core:bytes"
+
+// The simple loop through a second array, which no overlap can disturb.
+fn slow(data: mut [20]u8, start: usize, end: usize, to: usize) {
+    let kept = data
+    mut count: usize = 0
+    while start + count < end {
+        data[to + count] = kept[start + count]
+        count += 1
+    }
+}
+
+fn numbered() -> [20]u8 {
+    mut data = [20]u8 { repeat 0 }
+    mut at: usize = 0
+    while at < 20 {
+        data[at] = at as u8 + 1
+        at += 1
+    }
+    return data
+}
+
+fn same(start: usize, count: usize, to: usize) -> bool {
+    mut fast = numbered()
+    mut want = numbered()
+    bytes.copy_within(mut fast, start, start + count, to)
+    slow(mut want, start, start + count, to)
+    return view(fast) == view(want)
+}
+
+fn agree(count: usize) -> bool {
+    mut start: usize = 0
+    while start + count <= 20 {
+        mut to: usize = 0
+        while to + count <= 20 {
+            if !same(start, count, to) { return false }
+            to += 3
+        }
+        start += 4
+    }
+    return true
+}
+
+fn main() -> !void {
+    mut left = try clone(view("abcdefgh"))
+    bytes.copy_within(mut left, 2, 8, 0)
+    print(left[0], left[5], left[6], left[7])
+    mut right = try clone(view("abcdefgh"))
+    bytes.copy_within(mut right[1..8], 0, 5, 2)
+    print(right[0], right[1], right[3], right[7])
+}
+
+test "no bytes move" {
+    assert(agree(0))
+    mut none = [0]u8 {}
+    bytes.copy_within(mut none, 0, 0, 0)
+}
+test "one byte moves" { assert(agree(1)) }
+test "seven bytes move over each other" { assert(agree(7)) }
+test "eight bytes move over each other" { assert(agree(8)) }
+test "seventeen bytes move over each other" { assert(agree(17)) }

@@ -1565,6 +1565,13 @@ class Interpreter:
                 self.heap_take(result, length * size)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
+        if name == "bytes_move":
+            into = self.expr(args[0].children[0])
+            start, end, to = [self.expr(arg) for arg in args[1:]]
+            if not (start <= end <= len(into) and to <= len(into) - (end - start)):
+                raise Fault("R004", "Range is outside its backing storage", n.token)
+            for index, byte in enumerate([into[at] for at in range(start, end)], to): into[index] = byte
+            return None
         if name in NUMERIC_INTRINSICS:
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"wrapping_add", "wrapping_mul"}:
