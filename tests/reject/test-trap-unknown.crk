@@ -1,0 +1,3 @@
+// expect: E717
+test "no such trap" traps R404 { assert(false) }
+fn main() {}

@@ -263,6 +263,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E403 | operation not exportable from a distinct type, or listed twice |
 | E404 | operator, indexing, iteration or `match` on a distinct type |
 | E405 | builtin applied to a value of a distinct type |
+| E717 | expected trap of a `test` is missing or is not a code every backend reports |
 | P001 | freestanding profile violation in a reachable function |
 | R001 | interpreter resource limit exceeded: steps, call depth or output (64 KiB) |
 | R002 | integer overflow, or non-finite float converted to an integer |

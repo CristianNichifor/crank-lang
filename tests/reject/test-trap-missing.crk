@@ -1,0 +1,3 @@
+// expect: E717
+test "no code" traps { assert(false) }
+fn main() {}

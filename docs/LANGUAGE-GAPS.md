@@ -191,7 +191,8 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | `test "name" { }` blocks exist with `crank test --backend all` | SPEC.md:31; crank.py:203-209. #130 added test blocks to every `tests/pass` fixture and `crank` now reports `no tests: <file> declares no test blocks` instead of 0/0 (`crank.py:100-101`) | exists | not a gap |
-| No test selection, no expected-failure or expected-trap test, no per-test allocator or capability injection | none in crank.py:203-209 | **NONE** (4.8) | X3 |
+| Test selection and expected-trap tests exist | `crank test --filter TEXT` and `test "name" traps R004 { }` on four backends (SPEC.md "Tests"; E717; `run_tests.py`, `tests/test_test_runner.py`) | 4.8 rules 1-2 | met |
+| No per-test allocator with a leak check; the only capability a test receives is `(host: Host)` | SPEC.md "Host capability tokens" | 4.8 rules 3-4 | X3 |
 | No fuzzing or benchmarks for user code | `fuzz_differential.py` fuzzes the compiler, not user programs (fuzz_differential.py:1-9) | **NONE** (4.8) | R |
 | No coverage | none | **NONE** (4.8) | L |
 | Interpreter step budget is the only runaway guard | R001 (runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |

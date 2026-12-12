@@ -286,6 +286,9 @@ OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
                           "closure_env_read": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
+# Traps that all four backends report, so a test may expect them. The others
+# are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
+PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031")
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_file"}
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
@@ -1247,8 +1250,16 @@ class Parser:
                     params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": False, "comptime": False}))
                     if not self.accept(","): break
                 self.expect(")")
-            if params: return Node("test", t, label.text[1:-1], self.block(), {"params": params})
-            return Node("test", t, label.text[1:-1], self.block())
+            attrs = {"params": params} if params else {}
+            # "traps" is contextual: it names nothing anywhere else.
+            if self.accept("traps"):
+                code = self.t
+                if code.text != "{": self.take()
+                if code.text in PORTABLE_TRAPS: attrs["traps"] = code.text
+                else:
+                    self.diagnostics.append(Fault("E717", f"{code.text!r} is not a trap code that every backend reports", code,
+                                                  f"Use one of {', '.join(PORTABLE_TRAPS)}.").diagnostic)
+            return Node("test", t, label.text[1:-1], self.block(), attrs)
         raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
     def block(self):
         self.expect("{")
