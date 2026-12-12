@@ -975,6 +975,22 @@ interpreter uses `os.open`. The `host_file_open`, `host_file_read`,
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`, `tests/reject/host-file-*.crk`.
 
+Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
+only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
+create (`Path.wrap` elsewhere is E401). A Path is one or more names joined by
+`/`; it has no parent, root, current-directory or empty segment, so it is
+always relative and cannot name anything above its starting directory. `parse`
+accepts one spelling and never rewrites it:
+
+- an absolute path or a `..` segment fails with `path escapes directory`;
+- an empty path, an empty segment (`a//b`, `a/`), `.`, a byte below 0x20
+  (NUL included), `\`, `:` and invalid UTF-8 fail with `invalid path segment`.
+
+`path.join(space, base, rest)` appends one Path to another, `path.as_bytes`
+borrows the joined bytes and `path.segments` iterates the names. The module is
+plain Crank and behaves the same on all four backends
+(`tests/pass/path.crk`, `tests/reject/path-forged.crk`).
+
 Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_stdin(mut space)` and `allocator_read_file(mut space,
 handle)`: the host writes straight into storage owned by `space`, with no
