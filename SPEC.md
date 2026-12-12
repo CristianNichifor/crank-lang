@@ -1528,11 +1528,15 @@ The bundled modules that allocate or write into given space fail with few enums:
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text`, `core:arena_text` |
 | `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
-| `map.Error` | `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
+| `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
 | `pool.Error` | `mem.Error`, `PoolFull`, `InvalidHandle` | the rest of `core:pool` |
 | `path.Error` | `mem.Error`, `PathEscapes`, `InvalidSegment` | `path.parse` |
 | `text_intern.Error` | `mem.Error`, `utf8.Error`, `InternerTooLarge`, `UnknownSymbol` | `core:text_intern` |
 | `format.Error` | `NoRoom`, `InvalidScalar`, `FillNotAscii` | `core:format`; the first two are `format_digits.Error` |
+
+`key_map.Error` and `map.Error` share their variants through `core:key_error`,
+a small module that keeps `core:map` from loading `core:key_map`. Neither enum
+includes the other: a function that tries calls of both modules includes both.
 
 Their messages are the strings these modules failed with before, and no name is
 used by two enums, so one error enum may include all of them together with

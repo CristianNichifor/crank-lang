@@ -1,15 +1,10 @@
 module core.key_map
 
 import "base:mem"
+import "core:key_error"
 
-// The failures of every keyed table. map.Error includes them.
-export error Error {
-    include mem.Error,
-    KeyNotFound = "key not found",
-    DuplicateKey = "duplicate key",
-    // The limits of 1048576 buckets, and of the entry count.
-    MapTooLarge = "map too large",
-}
+// The failures of every keyed table; map.Error includes the same ones.
+export error Error { include key_error.Error }
 
 // hash caches key_hash(P,key): growth never rehashes keys, and the miss-prone
 // probes (contains, insert, removal) compare it before key_equal. Value lookups,
