@@ -11,9 +11,16 @@ import signal
 import subprocess
 import tempfile
 
+from error_handlers import TRY_FAILED, TRY_FAILED_END
+
 ROOT = Path(__file__).resolve().parent
 TIMEOUT = 15  # seconds for one test
 TRAP_REPORT = re.compile(r"(?:.*:\d+:\d+: )?error\[(R\d+)\]: .*")
+
+
+# A failed try in a test prints one record between these words, then the test
+# traps once its cleanup has run (error_handlers.report_try).
+_TRY_RECORD = re.compile(f"{TRY_FAILED} (\\d+:\\d+) (.*?) {TRY_FAILED_END}\n", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,14 @@ def select(found, text, file):
     if not selected:
         raise ValueError(f"--filter {text!r} matches none of the {len(found)} tests in {file}")
     return selected, f"selected {len(selected)} of {len(found)} tests matching {text!r}"
+
+
+def settle(case, outcome):
+    """The outcome, with a failed try as its cause instead of the trap that ended the test."""
+    record = _TRY_RECORD.search(outcome.output)
+    if record is None: return outcome
+    file = case.position.rsplit(":", 2)[0]
+    return Outcome(f"{file}:{record[1]}: error: {record[2]}", None, _TRY_RECORD.sub("", outcome.output), outcome.errors)
 
 
 def failure(case, outcome):
@@ -169,6 +184,7 @@ def run_compiled(backend, folder, manifest, selected, show, show_error):
     """Run the selected tests of one compiled backend; return its failure lines."""
     failed = []
     for case, outcome in RUNNERS[backend](folder, manifest, selected):
+        outcome = settle(case, outcome)
         reason = failure(case, outcome)
         if outcome.output: show(outcome.output, end="")
         if reason is not None:

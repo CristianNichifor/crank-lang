@@ -1,0 +1,5 @@
+// expect: E002
+fn f() -> !i32 {
+    fail
+}
+fn main() {}

@@ -99,13 +99,14 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     result["exit_code"]=value
                     result["ok"]=value==0
             elif action == "test":
-                from run_tests import Outcome, cases, failure, failure_line, select, summary
+                from run_tests import Outcome, cases, failure, failure_line, select, settle, summary
                 selected, selection = select(cases(typed.tests, name), test_filter, name)
                 if selection: output.append(selection)
                 failed = result["failed"] = []
                 for case in selected:
                     # Independent runtime state, output and step budget for each test.
                     output_bytes = 0
+                    printed, written = len(output), len(chunks)
                     vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
                     outcome, rendered = Outcome(), None
                     try: vm.test(typed.tests[case.index])
@@ -115,6 +116,13 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     except (ValueError, RecursionError, OverflowError) as e:
                         rendered = str(e)
                         outcome = Outcome(rendered)
+                    heard = b"".join(chunks[written:]).decode("utf-8", errors="replace")
+                    settled = settle(case, Outcome(outcome.ended, outcome.code, heard))
+                    if settled.output != heard:
+                        # A failed try: its record is the reason, not output.
+                        outcome, rendered = settled, settled.ended
+                        output[printed:] = settled.output.splitlines()
+                        chunks[written:] = [settled.output.encode()]
                     reason = failure(case, outcome)
                     output.append(f"{'PASS' if reason is None else 'FAIL'} {case.name}")
                     if reason is not None:

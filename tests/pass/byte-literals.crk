@@ -1,0 +1,52 @@
+// 'a' is the number 97: it takes its type from context, or u8 when there is none.
+const ZERO: u8 = '0'
+
+fn digits(data: []u8) -> i32 {
+    mut value: i32 = 0
+    mut at: usize = 0
+    while at < data.len and data[at] >= ZERO and data[at] <= '9' {
+        value = value * 10 + (data[at] - '0') as i32
+        at += 1
+    }
+    return value
+}
+
+fn class(byte: u8) -> str {
+    match byte {
+        'a'..='z' { return "lower" }
+        'A'..='Z' { return "upper" }
+        '\n' { return "newline" }
+        '\'' { return "quote" }
+        '\\' { return "backslash" }
+        ' ' { return "space" }
+        _ { return "other" }
+    }
+}
+
+fn same(comptime T: Type, a: T, b: T) -> bool { return a == b }
+
+fn main() {
+    print(digits(view("2048,")), class('q'), class('Q'), class('\n'), class('\''), class('\\'), class(' '), class('"'))
+    let plain = 'a'
+    let wide: u32 = 'z'
+    let next = 'a' + 1
+    let set = [4]u8 {'\r', '\t', '\0', '~'}
+    print(plain, wide, next, 1 + 'a', set, same('b', next), '/' as i32)
+}
+
+test "a byte literal is its number" {
+    assert_eq('a', 97)
+    assert_eq('\'', 39)
+    assert_eq('\\', 92)
+    assert_eq('"', 34)
+    let code: i64 = '\n'
+    assert_eq(code, 10)
+    let last: u8 = '~' + 129
+    assert_eq(last, 255)
+}
+
+test "quotes and comment marks inside a byte literal" {
+    let marks = [3]u8 {'"', '/', '/'} // '"' is not a string
+    assert_eq(marks[1], '/')
+    assert_eq(digits(view("77x")), 77)
+}

@@ -28,7 +28,8 @@ pinned by `origins.py` (slice 2, below).
   and `[]T` over an owning `T` is E120 at the instance.
 - A view field is initialised from a slice binding `s`, `s[a..b]` or
   `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
-  name is a value copy, so it is E714). A `mut []T` field needs mutable
+  name is a value copy, so it is E714). A `[]u8` field also takes a string
+  literal, whose bytes are static and pin nothing. A `mut []T` field needs mutable
   storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
   such as call results are E714.
 - A view-carrying record is not stored in another record, enum, array, buffer

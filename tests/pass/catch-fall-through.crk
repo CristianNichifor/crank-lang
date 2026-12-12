@@ -1,0 +1,150 @@
+import base.drop.{Drop, MustConsume}
+
+error SaveError { Full = "disk full", Closed }
+
+fn save(n: i32) -> SaveError!void {
+    if n == 0 { fail SaveError.Full() }
+    if n < 0 { fail SaveError.Closed() }
+}
+
+fn check(n: i32) -> !void {
+    if n == 0 { fail "zero" }
+}
+
+fn last(log: mut i32, n: i32) -> !void {
+    check(n) catch |e| { log += e.len as i32 }
+}
+
+fn last_typed(log: mut i32, n: i32) -> SaveError!void {
+    save(n) catch |e| {
+        if e == SaveError.Closed() { fail e }
+        log += 1
+    }
+}
+
+fn plain(log: mut i32, n: i32) {
+    save(n) catch |_| { log += 1 }
+}
+
+fn bytes(n: usize) -> Buffer(u8) {
+    return buffer(u8, n) catch |_| { return bytes(0) }
+}
+
+fn drain(b: Buffer(u8)) -> i32 { return b.len as i32 }
+
+type Handle { fd: i32 }
+
+impl Drop for Handle {
+    fn drop(self: mut Self) { print(self.fd) }
+}
+
+type File { data: ByteBuf, fd: i32 }
+
+impl MustConsume for File {}
+
+fn open(fd: i32) -> File {
+    let data = bytebuf_with_capacity(8) catch |_| { return open(fd) }
+    return File { data: move data, fd: fd }
+}
+
+fn close(file: File) -> i32 {
+    let File {data: data, fd: fd} = move file
+    return fd + bytebuf_len(data) as i32
+}
+
+fn note(n: i32) { print(n) }
+
+// The buffer moves on one path only, so it is released where it is still owned.
+fn moved_in_handler(n: i32) -> i32 {
+    let held = bytes(5)
+    mut total = 0
+    save(n) catch |_| { total += drain(move held) }
+    return total + 1
+}
+
+fn order(n: i32) -> i32 {
+    let outer = Handle { fd: 1 }
+    defer note(2)
+    save(n) catch |e| {
+        let inner = Handle { fd: 3 }
+        defer note(4)
+        print(error_message(e), inner.fd)
+    }
+    note(5)
+    return outer.fd
+}
+
+fn consumed_after(n: i32) -> i32 {
+    let f = open(n)
+    mut failures = 0
+    save(f.fd) catch |_| { failures += 10 }
+    return failures + close(move f)
+}
+
+test "the program goes on after a handled failure" {
+    mut log = 0
+    save(1) catch |e| { log += error_message(e).len as i32 }
+    assert_eq(log, 0)
+    save(0) catch |e| { log += error_message(e).len as i32 }
+    assert_eq(log, 9)
+    save(0) catch |_| { }
+    check(0) catch |e| {
+        assert_eq(e, "zero")
+        log = 1
+    }
+    assert_eq(log, 1)
+}
+
+test "as the last statement of a function" {
+    mut log = 0
+    last(mut log, 0) catch assert(false)
+    last(mut log, 1) catch assert(false)
+    assert_eq(log, 4)
+    last_typed(mut log, 0) catch assert(false)
+    assert_eq(log, 5)
+    last_typed(mut log, -1) catch |e| {
+        assert_eq(error_name(e), "SaveError.Closed")
+        log += 10
+    }
+    assert_eq(log, 15)
+    plain(mut log, 0)
+    plain(mut log, 3)
+    assert_eq(log, 16)
+}
+
+test "inside loops and other handlers" {
+    mut seen = 0
+    for i in -2 as i32..3 {
+        save(i) catch |e| {
+            if e == SaveError.Full() { continue }
+            check(0) catch |_| { seen += 10 }
+            seen += 1
+        }
+        seen += 100
+    }
+    assert_eq(seen, 422)
+    while true {
+        save(0) catch |e| {
+            match e {
+                SaveError.Full { seen = 0 }
+                SaveError.Closed { break }
+            }
+        }
+        break
+    }
+    assert_eq(seen, 0)
+}
+
+test "owners on the path that falls through" {
+    assert_eq(moved_in_handler(1), 1)
+    assert_eq(moved_in_handler(0), 6)
+    assert_eq(consumed_after(1), 1)
+    assert_eq(consumed_after(0), 10)
+    assert_eq(live_allocations(), 0)
+}
+
+fn main() {
+    print(order(1))
+    print(order(0))
+    save(-1) catch |e| { print(error_message(e)) }
+}

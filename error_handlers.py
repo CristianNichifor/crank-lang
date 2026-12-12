@@ -12,7 +12,7 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 "error" or "value". Hoisting A must not change evaluation order, so the catch
 has to be the first thing its statement evaluates.
 """
-from frontend import BOOL, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
+from frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
 CAUGHT = "@caught_"
@@ -20,13 +20,14 @@ TEXT_INTRINSICS = ("error_message", "error_name")
 
 
 def parse_handler(parser, token, operand, record):
-    """The part after "catch", from the opening bar."""
-    parser.expect("|"); name = parser.ident(); parser.expect("|")
-    if parser.t.text in {"return", "break", "continue"}:
-        raise Fault("E314", f"A {parser.t.text} in a catch handler needs a block", parser.t,
-                    "Write catch |" + name.text + "| { " + parser.t.text + " ... }.")
+    """The part after "catch" when it binds the error or leaves at once."""
+    name = None
+    if parser.accept("|"): name = parser.ident(); parser.expect("|")
     attrs = {"caught_name": name}
-    if parser.t.text == "{":
+    if parser.t.text in LEAVING:
+        attrs["handler"] = leaving_handler(parser, record)
+        children = [operand]
+    elif parser.t.text == "{":
         attrs["handler"] = parser.block()
         children = [operand]
     else:
@@ -35,6 +36,15 @@ def parse_handler(parser, token, operand, record):
     node = Node("binary", token, "catch", children, attrs)
     parser.caught.append(node)
     return node
+
+
+def leaving_handler(parser, record):
+    """The block that catch fail X, return x, break and continue stand for."""
+    outer = len(parser.caught)
+    statement = parser.leave(record, ("}", ";", ")", "]", ",", "{"))
+    pending = parser.caught[outer:]
+    del parser.caught[outer:]
+    return [*place_handlers(statement, pending), statement] if pending else [statement]
 
 
 def nodes_of(root):
@@ -59,9 +69,14 @@ def hide_binding(fallback, name, hidden):
         if node.kind == "name" and node.value == name: node.value = hidden
 
 
-def misplaced(node):
-    return Fault("E314", "catch |" + node.attrs["caught_name"].text + "| must be the first thing its statement evaluates",
-                 node.token, "Bind it with let on a line of its own, then use the result.")
+def misplaced(node, statement=None):
+    name, handler = node.attrs["caught_name"], node.attrs.get("handler")
+    form = f"|{name.text}|" if name is not None else handler[-1].token.text
+    if statement is not None and statement.kind == "for" and len(statement.children) == 2 and node in nodes_of(statement.children[1:]):
+        return Fault("E314", f"catch {form} in the end of a range loop needs a literal start", node.token,
+                     f"Bind the end on the line before: let end = ... catch {form} ..., then for {statement.value} in start..end.".replace(" ... ...", " ..."))
+    return Fault("E314", f"catch {form} must be the first thing its statement evaluates", node.token,
+                 "Bind it with let on a line of its own, then use the result.")
 
 
 def place_root(node):
@@ -124,11 +139,11 @@ def place_handlers(statement, pending):
         result.append(Node("bind", node.token, held, [source],
                            {"mutable": False, "type": None, "catch_held": True, "catch_follow": follow}))
         take = lambda tag: Node("enum_take", node.token, None, [name(node, held)], {"tag": tag})
-        bind = Node("bind", caught, caught.text, [take("error")], {"mutable": False, "type": None, "caught": caught.text})
+        bind = caught and Node("bind", caught, caught.text, [take("error")], {"mutable": False, "type": None, "caught": caught.text})
         if handler is not None:
             failed = Node("enum_is", node.token, None, [name(node, held)], {"tag": "error"})
             result.append(Node("if", node.token, None, [failed],
-                               {"body": [bind, *handler], "else": [], "catch_handler": held}))
+                               {"body": [bind, *handler] if bind else handler, "else": [], "catch_handler": held}))
             node.kind, node.value, node.children = "enum_take", None, [name(node, held)]
             node.attrs["tag"] = "value"
         else:
@@ -139,6 +154,8 @@ def place_handlers(statement, pending):
             node.children[0] = name(node, held)
             node.attrs["held_catch"] = hidden
         for item in result: item.attrs["catch_follow"] = item.attrs.get("catch_follow") or held
+        # Nothing reads the value of a statement, so a void success may follow a handled failure.
+        if handler is not None and statement.kind == "expr" and statement.children[0] is node: result[-1].attrs["may_end"] = True
 
     if statement.attrs.get("literal_match"): roots = statement.attrs["body"][0].children
     elif statement.kind == "assign":
@@ -147,9 +164,10 @@ def place_handlers(statement, pending):
         roots = [] if root is None else statement.children[1:]
         if statement.value != "=": before.append(root)  # its old value is read first
     elif statement.kind in {"while", "defer"} or statement.attrs.get("borrowed"): roots = []
+    elif statement.kind == "for" and len(statement.children) == 2 and statement.children[0].kind == "literal": roots = statement.children[1:]
     else: roots = statement.children[:1]
     for root in roots: lift(root)
-    if waiting: raise misplaced(next(n for n in pending if id(n) in waiting))
+    if waiting: raise misplaced(next(n for n in pending if id(n) in waiting), statement)
     statement.attrs["catch_follow"] = result[-1].attrs["catch_follow"]
     return result
 
@@ -313,6 +331,8 @@ def convert_try(checker, node, ty):
     for the caught error. Either runs on the failure path only.
     """
     target = checker.ret
+    if len(node.children) > 1 and node.children[1].children[0].value.startswith(TEST_FAILED):
+        return  # the IR's recheck of a test body: report_try settled this one
     if ty.size and target.size:
         offset = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
         if offset is not None:
@@ -343,7 +363,72 @@ def convert_try(checker, node, ty):
 def bridge_call(node, caught):
     """The message call of a bridged try, over the node that holds the caught error."""
     call = node.children[1]
-    return Node("call", call.token, call.value, [call.children[0], caught], call.attrs)
+    return Node("call", call.token, call.value, [call.children[0], caught, *call.children[2:]], call.attrs)
+
+
+# What a test that uses try returns inside the compiler (SPEC "Tests"). Its
+# identity tells it from the !void a function declares.
+TEST_RESULT = Ty("error", VOID)
+TEST_FAILED = "__test_failed"
+# The words around the record a failed try of a test prints for run_tests.settle.
+TRY_FAILED, TRY_FAILED_END = "\x01try", "\x02"
+
+
+def uses_try(test):
+    """Whether a try of the test itself, not of a closure in it, can fail."""
+    stack = [test.children]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, Node):
+            if value.kind == "closure": continue
+            if value.kind == "prefix" and value.value == "try": return True
+            stack.append(value.children); stack.append(value.attrs)
+        elif isinstance(value, (list, tuple)): stack.extend(value)
+        elif isinstance(value, dict): stack.extend(value.values())
+    return False
+
+
+def report_try(checker, node, ty):
+    """Give a try of a test a second child, like the W311 bridge: the call that
+    reports the caught error with the position of the try, on the failure path."""
+    token = node.token
+    name = lambda text: Node("name", token, text)
+    reporter = f"{TEST_FAILED}_{ty.size.name}" if ty.size else TEST_FAILED
+    if reporter not in checker.functions:
+        added, shown = [], name("e")
+        if ty.size:
+            named = text_function("error_name", ty.size.name)
+            if named not in checker.functions: added.append(text_declaration("error_name", checker.records[ty.size.name]))
+            shown = Node("call", token, None, [name(named), shown])
+        literal = lambda text: Node("literal", token, text)
+        show = Node("call", token, None, [name("print"), literal(TRY_FAILED), name("at"), shown, literal(TRY_FAILED_END)])
+        parameter = lambda text, of: Node("param", token, text, attrs={"type": of, "mutable": False, "comptime": False})
+        added.append(Node("fn", token, reporter, [Node("expr", token, None, [show]), Node("return", token, None, [name("at")])],
+                          {"params": [parameter("e", ty.size or STRING), parameter("at", STRING)],
+                           "return": STRING, "using": None, "constraints": []}))
+        for function in added:
+            function.attrs["test_only"] = True
+            checker.program.children.append(function)
+            checker.functions[function.value] = function
+    caught = Node("literal", token, 0 if ty.size else "", attrs={"resolved": ty.size or STRING})
+    at = Node("literal", token, f"{token.line}:{token.col}", attrs={"resolved": STRING})
+    node.children[1:] = [Node("call", token, None, [name(reporter), caught, at], {"resolved": STRING})]
+
+
+def split_test(test, body_name):
+    """A test that uses try as two IR functions: the body, which returns !void and so
+    cleans up like any function, and the void test, which traps when the body failed."""
+    token = test.token
+    call = Node("call", token, None, [Node("name", token, body_name)], {"resolved": TEST_RESULT})
+    failed = Node("call", token, None, [Node("name", token, "assert"), Node("literal", token, False, attrs={"resolved": BOOL})],
+                  {"resolved": VOID})
+    caught = Node("binary", token, "catch", [call, failed], {"resolved": VOID})
+    attrs = {key: test.attrs.pop(key) for key in ("test_name", "traps") if key in test.attrs}
+    del test.attrs["test_try"]
+    entry = Node("fn", token, test.value, [Node("expr", token, None, [caught])], {**test.attrs, **attrs})
+    test.value = body_name
+    test.attrs["return"] = Ty("error", VOID)
+    return entry
 
 
 def add_text_functions(program):

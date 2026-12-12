@@ -38,27 +38,47 @@ block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "let" type field-pattern "=" expression
              | lvalue assignment-op expression
-             | "return" [expression]
+             | leave
              | "if" expression block ["else" (block | if-statement)]
              | "match" ["borrow"] expression "{" { match-arm [","] } "}"
              | [identifier ":"] "while" expression block
              | [identifier ":"] "for" ["mut"] identifier "in" expression block
+             | [identifier ":"] "for" identifier "in" expression ".." expression block
              | "unsafe" block
              | "with" identifier "=" expression block
              | "defer" call
-             | "break" [identifier] | "continue" [identifier] | expression ;
+             | expression ;
+leave        = "fail" expression | "return" [expression]
+             | "break" [identifier] | "continue" [identifier] ;
+catch        = expression "catch" (["|" identifier "|"] (leave | expression) | "|" identifier "|" block) ;
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
              | match-literal [".." "=" match-literal] block
              | "_" block ;
-match-literal = ["-"] integer | "true" | "false" ;
+match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
+byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'") "'" ;
 variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
+array-value  = "[" affine-integer "]" type "{" ("repeat" expression [","] | [expression {"," expression} [","]]) "}" ;
+record-value = type "{" [field-value {"," field-value} [","]] "}" ;
+field-value  = identifier [":" expression] ;
 ```
 
-Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
+Arrays use `[N]T { elements }`; `[N]T { repeat value }` is the array whose N
+elements all equal `value`, and emits the code of the elements written out. N is a
+literal or a constant, not a `comptime` parameter (E180), and at most 8192 values
+are written out (E181). The value must be copyable (E160) and is computed without
+calls that run code, `try` or `catch`; bind such a result first. Right after the
+brace `repeat` is always this word: a variable of that name is written `(repeat)`,
+and `repeat(` calls a function. Records use `Name { field: value }`, where `field`
+alone is short for `field: field`, also in a variant with named fields. An owning
+field keeps the long form `field: move field` (E160). Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON
-escapes. A bare return ends at a newline. Imports occupy a source line and use
+escapes. A byte literal `'a'` is another spelling of the number 97: one printable
+ASCII character other than `'` and `\`, or one of `\n \r \t \0 \\ \'`. It stands
+wherever a number may, match ranges (`'a'..='z'`) included, and prints as a number.
+Anything else between single quotes is E001; text is a string in double quotes.
+A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
 
 Precedence, low to high: `catch`; `or`; `and`; `|`; `^`; `&`; `== !=`;
@@ -70,7 +90,8 @@ only in a mutable call argument; `move` only in ownership-transfer positions.
 ## Static rules
 
 Signatures and fields are typed; locals infer. Numeric literal types follow their
-expected concrete type. Other numeric conversion is explicit. Fields/bindings
+expected concrete type; without one a byte literal is a `u8`, also beside a plain
+number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit. Fields/bindings
 cannot have `void` or runtime `Type` values. Value-recursive record and enum layouts are
 rejected. All non-void functions require a syntactically provable return; loops are
 handled conservatively. `!void` functions may return without a payload.
@@ -180,6 +201,35 @@ that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
 observed; an error return writes it back first.
 
+### Range loops
+
+`for i in a..b { ... }` runs its body with `i` equal to `a`, `a + 1` and so on,
+and stops before `b`, as the slice `x[a..b]` does. When `a >= b` the body never
+runs.
+
+- Both ends are evaluated once, `a` first. A change of a variable that `b`
+  names does not change the number of rounds.
+- Both ends have one integer type, which `i` takes; any other type, a float
+  included, is E103. An integer literal, or arithmetic on literals, takes the
+  type of the other end; two literals give `usize`,
+  or `u8` when one is a byte literal (`for c in 'a'..'z' + 1`). To count from a
+  negative literal, give it a type: `for i in -3 as i32..3`.
+- `i` is visible in the body only and may hide an outer name, which `a` and `b`
+  still see. Assigning it or lending it `mut` is E110; `for mut i in a..b` and
+  `a..=b` are E002.
+- `continue`, with or without this loop's label, ends the round: deferred calls
+  and owners of the body are cleaned up once, then `i` steps. The step runs only
+  while `i < b`, so it never overflows, even when `b` is the largest value of
+  the type.
+
+The checker turns the loop into `mut i = a` and `while i < b { ...; i += 1 }`
+(`range_loops.py`), and `b` is first read into a local unless it is a literal, or
+a variable or `.len` that the body cannot change. A body without `continue`,
+`defer` or a local named `i` emits exactly the code of that `while`. Otherwise the
+body is a block of its own before the step; a `continue` jumps to the end of that
+block, so each loop has one step. Direct Wasm leaves the overflow check out of a
+step that a `continue` reaches.
+
 ### Labelled loops
 
 `outer: while cond { ... }` and `outer: for x in xs { ... }` give a loop a
@@ -223,6 +273,17 @@ view it is read-only: a `let` binding cannot be written, `mut` bindings and
 argument (E103), and the source binding cannot be reassigned while the view is
 live (E172). Indexing traps out of bounds as for any slice. A view of a string
 temporary must be passed directly; binding one needs a named `str` (E171).
+
+A string literal where a `[]u8` is expected is `view("...")` and compiles to the
+same code: an argument, a returned value, a `let line: []u8 = "..."`, a `[]u8`
+record field as in `Line { text: "..." }` (E714 for a `mut []u8` field), and either
+side of `==` or `!=` against a `[]u8`, `[N]u8` or `Buffer(u8)`. This is a rule for
+the literal only: a `str` variable there is E103 and needs `view(name)`. The bytes
+of a literal live for the whole program, so a view of one may be bound, kept and
+returned freely. It is still read-only, and a `mut []u8` parameter cannot be
+pointed at it (E171), and no field, subslice or `for mut` reaches it for writing
+(E110, E245, E714). A literal given to a `[]T` parameter binds no comptime
+parameter, like a number (E360).
 
 `str` bytes are immutable on every backend. A `str` comes only from a literal
 or a runtime failure message that is itself a literal; no operation builds a
@@ -475,8 +536,10 @@ fn size(message: Message) -> usize {
 }
 ```
 
-Constructors are `Message.Empty()` and `Message.Bytes(value)`. Unit constructors
-require empty parentheses; unit declarations and unit match patterns omit them.
+Constructors are `Message.Empty` and `Message.Bytes(value)`. A variant without a
+payload is written without parentheses in declarations and patterns and when it is
+built; `Message.Empty()` is the same constructor call. Naming a variant that has a
+payload or named fields without them is E190 and says what is missing.
 
 **Named fields.** `Rect { w: i32, h: i32 }` declares a variant with named
 fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
@@ -506,7 +569,7 @@ and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
 covers the variants not named (E700 when it is repeated or not last); a match
 without it stays exhaustive, so adding a variant is still an error there. A
 match on an integer or `bool` scrutinee takes literal arms and inclusive
-integer ranges (`48..=57`), tested in source order. Arms must have the
+integer ranges (`48..=57`, or `'0'..='9'`), tested in source order. Arms must have the
 scrutinee type, be non-empty, lie inside its range and not overlap (E701), and
 must cover the type unless `_` is present (E702). Other scrutinee types,
 including `str`, are rejected (E704). A payload pattern may itself be one
@@ -855,6 +918,9 @@ change, its descriptor cannot.
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
   dropped when another operand of the same condition may write the index.
+- Range loops: `for i in a..b` tests `i < b` and writes `i` only in its step, so
+  the facts of that test hold in the whole body, also after a `continue`. A
+  literal `a >= 1` adds `i >= a`, so `s[i - 1]` needs no check under `1..s.len`.
 - Literal loop bounds for fixed arrays (`proven_array_index`): `i + k < L`
   with a literal `L` proves `i < L - k`; an index `i + k'` into a fixed
   array of `n >= limit + k'` elements needs no check. A literal index below
@@ -962,10 +1028,16 @@ Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
 
 ## Errors, capabilities, and allocation
 
-`!T` is either a T or an immutable UTF-8 string error. `fail("reason")` constructs
-an error for the enclosing error-returning function. `try` propagates; `catch`
+`!T` is either a T or an immutable UTF-8 string error. The statement `fail "reason"`
+leaves the enclosing error-returning function with that error, after the same
+cleanup as a `return`; in an `E!T` function it takes a value of `E`. The value
+starts on the line of `fail` (E002). `return fail(x)` is the older spelling of
+`fail x` and means the same. `fail` is a reserved word. `try` propagates; `catch`
 handles with a lazily evaluated fallback. Ignoring an error-valued expression is
 rejected. Error values may be stored explicitly.
+A function or closure that returns `!void` or `E!void` succeeds when its body ends,
+as if a bare `return` stood before the closing brace; failure is always written.
+One that returns a value must return it on every path (E105).
 Implicit success conversion wraps values at typed value boundaries, including
 arguments, constructors and nested error unions. Returning `!T` as `!!T` produces
 an outer success containing the original result; explicit `try` instead propagates
@@ -1336,14 +1408,31 @@ let file = open(path) catch |e| {
 - `catch |e| fallback` evaluates the fallback only on failure, like
   `catch fallback`. The fallback extends as far as it would there.
 - `catch |e| { ... }` runs the block on failure. Every path through it must end
-  in `return`, `break`, `continue` or an endless loop; a block that can fall through is E314. It
+  in `fail`, `return`, `break`, `continue` or an endless loop; a block that can fall through is E314. It
   therefore may move an owner of the enclosing scope that later code also uses,
   unless the owner's type has a `Drop` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
   as any other exit does.
-- The catch must be the first thing its statement evaluates: the value of a
+- When the caught expression is `!void` or `E!void` and the catch is the whole
+  statement, as in `save() catch |e| { print(e) }`, the block may also reach its
+  end: the failure is handled and the next statement runs, or the function ends
+  as after any last statement. Such a block is judged like the body of an `if`:
+  an owner it moves may not be used afterwards (E160), and a `MustConsume` or
+  `Drop` value must be moved on both paths or on neither (E331, E332). A call
+  with a value, even an ignored one, still needs a block that leaves.
+- `catch fail x`, `catch return x`, `catch break` and `catch continue` leave at
+  once on failure, without a block. Each means the block that holds just that
+  statement, and each may follow `|e|`, as in `catch |e| fail wrap(e)`. The value
+  after `fail` or `return` extends as far as a fallback would, and may hold such
+  a `catch` itself. A bare `return` ends at the end of the line or before
+  `)`, `]`, `,`, `{`, `}` or `;`. A label follows `break` or `continue` on its line,
+  so the next statement starts on a new line or after `;`: `catch continue n += v` names a loop `n` (E109).
+  The rules of a handler block hold: E314 outside the positions below, E106 and
+  E109 for a jump without its loop.
+- A catch that binds the error or leaves must be the first thing its statement evaluates: the value of a
   `let`, `return`, assignment or expression statement, an `if` condition, a
-  `match` scrutinee or `for` sequence, or an operand with only literals and
+  `match` scrutinee or `for` sequence, the end of a range whose start is a
+  literal, or an operand with only literals and
   variables the caught expression cannot write before it. Anywhere else,
   including a `while` condition and `defer`, is E314; bind the result with
   `let` first.
@@ -1524,6 +1613,14 @@ the rest are interpreter limits and interpreter-only checks. `traps` follows the
 overflow has no code in a native program with C imports (Call depth), so
 `traps R011` fails there.
 
+A test may use `try` on any error union, whatever its error type and without
+W311. The first error ends the test: owners are released and `defer` calls run as
+on any error return, then the test fails with the position of the `try` and the
+`Enum.Variant` name of the error, or the message of a string error
+(`main.crk:12:17: error: LineError.BadLevel`). It is an error, not a trap, so it
+fails a `traps` test too. `try` inside a closure belongs to the closure, and
+`fail` in a test stays E151: use `assert`. A test without `try` compiles as before.
+
 `--filter TEXT` runs only the tests whose name contains TEXT and says how many it
 selected; no match is an error with a nonzero status. `--backend` selects the
 interpreter (the default), `native`, `wasm`, `direct-wasm` or `all` four. Under
@@ -1546,8 +1643,8 @@ compiled only by `crank test`; `crank build` and `crank run` leave them out on
 every backend. A program without tests is unchanged.
 
 Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
-`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`,
-`tests/test_imported_tests.py`.
+`tests/fixtures/test-try-failures.crk`, `tests/pass/test-try.crk`, `tests/reject/test-try-*.crk`,
+`tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`, `tests/test_imported_tests.py`.
 
 ## Experimental direct-Wasm stages 1–5
 

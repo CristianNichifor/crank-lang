@@ -212,13 +212,13 @@ allocator. No locale-aware case mapping.
 
 **G7. Iterators.** Rust adapters (`map`, `filter`, `zip`), Go range-over-func.
 *Design:* `feat/iteration` gives `for item in PLACE` over a trait. Missing:
-ranges as values and adapters. Ranges: `for i in range.half_open(0, n)`
-returns a `Range` record implementing the iteration trait (no new syntax).
-Adapters wait for G3 and are plain generic records
+adapters. Counting loops are `for i in a..b` (SPEC.md, "Range loops"); the
+owner chose this over `range.half_open(0, n)` on 2026-12-12, since `a..b`
+already means it in slices. A range is not a value. Adapters wait for G3 and are plain generic records
 (`iter.Filtered(I, F)`) built by qualified calls; they never allocate.
 Labelled `break`/`continue` belong to the iteration design (LANGUAGE-GAPS
 3.5).
-*Effort:* M for ranges; M for adapters after closures.
+*Effort:* M for adapters after closures.
 
 **G8. Compile-time evaluation and constants.** Zig runs general code at
 compile time; Rust has `const fn`; C23 has `constexpr` objects; Go has

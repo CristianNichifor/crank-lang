@@ -1,0 +1,7 @@
+// expect: E245
+type Reader { data: []u8 }
+fn steal(data: []u8) {
+    mut reader = Reader { data: data }
+    for mut byte in reader.data { byte = 0 }
+}
+fn main() { steal([1]u8 {1}) }

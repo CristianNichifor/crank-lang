@@ -1,0 +1,4 @@
+// expect: E312
+error ReadError { Closed }
+fn f() -> ReadError!i32 { fail "closed" }
+fn main() {}

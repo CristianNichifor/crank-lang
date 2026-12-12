@@ -1,0 +1,53 @@
+import "core:option"
+
+const SIZE: usize = 12
+const TABLE: [SIZE]u8 = [SIZE]u8 { repeat 7 }
+
+type Point { x: i32, y: i32 }
+enum Cell { Empty, Full(i32) }
+
+fn repeat(value: i32) -> i32 {
+    return value * 2
+}
+
+fn weight(cell: Cell) -> i32 {
+    match cell {
+        Cell.Empty { return 1 }
+        Cell.Full(value) { return value }
+    }
+}
+
+export fn total(seed: i32) -> i32 {
+    mut counts = [SIZE * 2]i32 { repeat 0 }
+    counts[3] += seed
+    counts[23] += 1
+    let negative = [4]i32 { repeat -1 }
+    let sums = [3]i32 { repeat seed + negative[0] }
+    let points = [2]Point { repeat Point { x: seed, y: 2 } }
+    let rows = [2][3]i32 { repeat [3]i32 { repeat seed } }
+    let cells = [2]Cell { repeat Cell.Full(seed) }
+    let empty = [5]Cell { repeat Cell.Empty }
+    let called = [1]i32 { repeat(4) }
+    let absent = [2]option.Option(i32) { repeat option.Option(i32).None }
+    let nothing = [0]i32 { repeat 1 }
+    mut sum = called[0] + weight(cells[1]) + absent.len as i32 + nothing.len as i32
+    for count in counts { sum += count }
+    for value in sums { sum += value }
+    for point in points { sum += point.x * point.y }
+    for row in rows { for value in row { sum += value } }
+    for cell in empty { sum += weight(cell) }
+    for value in TABLE { sum += value as i32 }
+    return sum
+}
+
+test "one value fills an array" {
+    assert_eq(total(5), 172)
+    mut local = [3]bool { repeat true }
+    local[1] = false
+    assert(local[0] and !local[1] and local[2])
+}
+
+fn main() {
+    print(total(5))
+    print([3]u8 { repeat 9 })
+}

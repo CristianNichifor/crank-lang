@@ -1,0 +1,4 @@
+// expect: E002
+fn main() {
+    print([3]i32 { repeat 0, 1 })
+}

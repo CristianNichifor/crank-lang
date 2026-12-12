@@ -273,6 +273,18 @@ def _numeric_literal(node):
     return node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES
 
 
+_BYTE_VIEW = Ty("slice", Ty("u8"))
+
+
+def _string_literal(node):
+    return node.kind == "literal" and type(node.value) is str
+
+
+def _literal_bytes(node):
+    """Whether node is view("..."), also when written as the literal alone: static bytes."""
+    return node.kind == "call" and node.children[0].value == "view" and len(node.children) == 2 and _string_literal(node.children[1])
+
+
 def _integer_range(name):
     bits = 64 if name == "usize" else int(name[1:])
     low = -(1 << (bits - 1)) if name.startswith("i") else 0
@@ -502,6 +514,29 @@ def enum_path(node):
     return node.kind == "name" and node.value[:1].isupper()
 
 
+def construct_unit(node, is_enum):
+    """Turn Enum.Variant, a member of a name that is_enum accepts, into the constructor call Enum.Variant()."""
+    head = node.children[0]
+    if head.kind == "call": head = head.children[0]
+    if head.kind != "name" or not is_enum(head.value): return
+    node.children = [Node("member", node.token, node.value, node.children)]
+    node.kind, node.value, node.attrs = "call", None, {}
+
+
+def construct_units(program):
+    """Apply construct_unit to a program that is checked without the module loader."""
+    enums = {n.value for n in program.children if n.kind == "enum"}
+    pending = [(program, False)] if enums else []
+    while pending:
+        node, callee = pending.pop()
+        if node.kind == "member" and not callee: construct_unit(node, enums.__contains__)
+        pending.extend((child, node.kind == "call" and i == 0) for i, child in enumerate(node.children))
+        for value in node.attrs.values():
+            if isinstance(value, dict): value = list(value.values())
+            elif isinstance(value, Node): value = [value]
+            if isinstance(value, list): pending.extend((item, False) for item in value if isinstance(item, Node))
+
+
 def type_operand(node, qualified=False):
     """Read an explicit named type operand from call-shaped syntax.
 
@@ -593,7 +628,7 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\'])')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
@@ -618,6 +653,22 @@ _KIND_BY_FIRST["\n"] = "nl"
 _KIND_BY_FIRST.update(dict.fromkeys("0123456789", "number"))
 _KIND_BY_FIRST.update(dict.fromkeys("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_", "id"))
 _KIND_BY_FIRST.update(dict.fromkeys("{}()[],:;.+=*%<>!&|^-", "op"))
+
+
+_BYTE_ESCAPES = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92, "'": 39}
+
+
+def byte_literal(text):
+    """The value of a byte literal such as 'a', or None for any other number."""
+    if text[0] != "'": return None
+    return _BYTE_ESCAPES[text[2]] if text[1] == "\\" else ord(text[1])
+
+
+def _unexpected(t):
+    if t.text[0] != "'": return Diagnostic("E001", f"Unexpected character {t.text!r}", t)
+    return Diagnostic("E001", f"{t.text} is not a byte literal", t,
+                      "Write one printable ASCII character, or \\n \\r \\t \\0 \\\\ \\', between single quotes; "
+                      "write other text as a string in double quotes.")
 
 
 def _kind_of(text):
@@ -674,7 +725,7 @@ def lex(source, *, symbols=None, file="", _view=None):
         else:
             t = Token(kind, text, start, end, line, col, file)
             add_token(t); add_significant(t); add_symbol(NO_SYMBOL)
-            if kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
+            if kind == "bad": diagnostics.append(_unexpected(t))
             col += end - start
         start = end
     t = Token("eof", "<eof>", len(source), len(source), line, col, file)
@@ -808,6 +859,39 @@ def _statement_bindings(node):
 def variant_record_name(enum, variant): return f"{enum}@{variant}"
 
 
+# An array { repeat value } is written out element by element, as if the source did it. Clang takes
+# time quadratic in such an initialiser for Wasm (17 s at 8192 bytes), so the number of values is bounded.
+REPEAT_LIMIT = 8192
+
+
+def repeatable(node):
+    """True when evaluating node again gives the same value and does nothing else, as far as syntax tells."""
+    if node.kind in {"literal", "name"}: return True
+    if node.kind == "prefix" and node.value not in {"-", "!"} or node.kind == "binary" and node.value == "catch": return False
+    # The checker decides which calls only build a value.
+    if node.kind not in {"prefix", "binary", "cast", "member", "index", "record", "array", "call"}: return False
+    return all(map(repeatable, node.children)) and all(map(repeatable, node.attrs.get("fields", {}).values()))
+
+
+def written_values(node):
+    """How many values node spells, or None while an array in it waits for a constant length."""
+    if node.kind == "array" and node.attrs.get("repeat") is False: return None
+    parts = [*node.children[1 if node.kind == "call" else 0:], *node.attrs.get("fields", {}).values()]
+    counts = [written_values(part) for part in parts]
+    return None if None in counts else sum(counts) or 1
+
+
+def expand_repeat(node):
+    """Write [N]T { repeat value } out as N elements once N is a number; attrs["repeat"] records that it happened."""
+    size = node.attrs["type"].size
+    if node.attrs.get("repeat") is not False or type(size) is not int or size < 0: return
+    value = node.children[0]
+    count = written_values(value)
+    if count is None or size * count > REPEAT_LIMIT: return
+    node.children = [value, *(clone_ast(value) for _ in range(size - 1))] if size else []
+    node.attrs["repeat"] = True
+
+
 def replace_constant_names(value, constants, substitute_type, shadowed=frozenset()):
     """Rewrite constant references into typed literals under ordinary scoping.
 
@@ -849,6 +933,7 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
     node.children = replace_constant_names(node.children, constants, substitute_type, shadowed if node.kind == "for" else inner)
     if node.kind == "for" and node.value in constants: inner = inner | {node.value}
     node.attrs = replace_constant_names(node.attrs, constants, substitute_type, inner)
+    if node.kind == "array": expand_repeat(node)
     return node
 
 
@@ -935,6 +1020,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
                 raise Fault("E708", f"A constant cannot hold the owning or capability type {ty}", declaration.token)
             if ty.name == "array":
                 declaration.children[0].attrs["type"] = substitute_type(declaration.children[0].attrs.get("type"), declaration.token)
+                if declaration.children[0].kind == "array": expand_repeat(declaration.children[0])
                 tables[name] = _evaluate_table(declaration, ty, declarations, evaluate)
                 continue
             if ty != BOOL and ty.name not in _INTEGER_NAMES or is_id(ty):
@@ -976,6 +1062,10 @@ def internal_name_token(source, tokens):
     return None
 
 
+# Words that start a statement leaving a block; each may follow catch directly.
+LEAVING = frozenset({"fail", "return", "break", "continue"})
+
+
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
@@ -996,6 +1086,8 @@ class Parser:
         self.pos = 0
         # Binding catches of the statement being parsed, until error_handlers places them.
         self.caught = []
+        # Labels of the loops around the statement being parsed.
+        self.labels = []
         if "error_message" in source or "error_name" in source: _ERROR_TEXT_PARSED[0] = True
         self.internal_name = None if internal else internal_name_token(source, self.tokens)
     @property
@@ -1021,7 +1113,7 @@ class Parser:
         return t
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
-        if self.t.text == "error": raise Fault("E002", "error is a reserved word", self.t)
+        if self.t.text == "error" or self.t.text == "fail": raise Fault("E002", f"{self.t.text} is a reserved word", self.t)
         return self.take()
     def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
@@ -1277,8 +1369,12 @@ class Parser:
             if getattr(self, "in_trait", False):
                 if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
                 self.in_trait = False
-                return Node("fn", t, name, self.block(), {**attrs, "trait_default": True})
-            return Node("fn", t, name, self.block(), attrs)
+                attrs["trait_default"] = True
+            body = self.block()
+            if ret.name == "error" and ret.elem == VOID and not (body and body[-1].kind == "return"):
+                # The closing brace, where the checker adds the return that the body leaves out.
+                attrs["body_end"] = self.tokens[self.pos - 1]
+            return Node("fn", t, name, body, attrs)
         if t.text == "test":
             label = self.take()
             if label.kind != "string": raise Fault("E002", "Expected a test name string", label)
@@ -1299,7 +1395,10 @@ class Parser:
                 else:
                     self.diagnostics.append(Fault("E717", f"{code.text!r} is not a trap code that every backend reports", code,
                                                   f"Use one of {', '.join(PORTABLE_TRAPS)}.").diagnostic)
-            return Node("test", t, label.text[1:-1], self.block(), attrs)
+            test = Node("test", t, label.text[1:-1], self.block(), attrs)
+            from error_handlers import uses_try
+            if uses_try(test): attrs["body_end"] = self.tokens[self.pos - 1]  # as for a !void function
+            return test
         raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
     def block(self):
         self.expect("{")
@@ -1396,10 +1495,8 @@ class Parser:
             ty = self.typ() if self.accept(":") else None
             self.expect("=")
             n = Node("bind", name, name.text, [self.expr()], {"mutable": text == "mut", "type": ty})
-        elif text == "return":
-            self.take()
-            items = [] if self.t.text == "}" or self.t.text == ";" or self.t.line > t.line else [self.expr()]
-            n = Node("return", t, children=items)
+        elif text in LEAVING:
+            n = self.leave()
         elif text == "match":
             self.take()
             borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
@@ -1456,7 +1553,13 @@ class Parser:
             self.take()
             mutable = bool(self.accept("mut")); var = self.ident(); self.expect("in")
             seq = self.expr(record=False)
-            n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
+            if self.accept(".."):
+                if self.t.text == "=": raise Fault("E002", "A range loop leaves out its end", self.t, "Write a..b + 1 to include b.")
+                if mutable: raise Fault("E002", "The index of a range loop cannot be changed", var, "Write for " + var.text + " in a..b.")
+                # Two children mark a range; its token is the index, which the lowered loop declares.
+                n = Node("for", var, var.text, [seq, self.expr(record=False)], {"mutable": False})
+                n.attrs["body"] = self.block()
+            else: n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
         elif text == "unsafe" and self.tokens[self.pos + 1].text == "{":
             self.take()
             n = Node("unsafe", t, attrs={"body": self.block()})
@@ -1467,12 +1570,6 @@ class Parser:
         elif text == "defer":
             self.take()
             n = Node("defer", t, children=[self.expr()])
-        elif text == "break" or text == "continue":
-            self.take()
-            # A label names the loop to leave; it sits on the keyword's line.
-            label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line
-                     and self.t.text not in _FIXED_SPELLINGS else None)
-            n = Node(text, t, label)
         else:
             lhs = self.expr()
             if self.t.text in {"=", "+=", "-=", "*=", "/="}:
@@ -1481,12 +1578,32 @@ class Parser:
             else: n = Node("expr", t, children=[lhs])
         self.accept(";")
         return n
+    def leave(self, record=True, ends=("}", ";")):
+        """fail X, return [x], break [label] or continue [label]: a statement, or what catch does on failure."""
+        t = self.take()
+        bare = self.t.kind == "eof" or self.t.text in ends or self.t.line > t.line
+        if t.text == "fail":
+            if bare:
+                raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant() or fail \"message\".")
+            # fail X is return fail(X); no later pass sees the statement form.
+            return Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), self.expr(record=record)])])
+        if t.text == "return": return Node("return", t, children=[] if bare else [self.expr(record=record)])
+        # A label names the loop to leave; it sits on the keyword's line.
+        label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line
+                 and self.t.text not in _FIXED_SPELLINGS else None)
+        if label is not None and label not in self.labels and self.t.kind != "eof" and self.t.line == t.line and self.t.text not in ends:
+            # What follows may not parse as a statement, which would hide that the name was read as a label.
+            raise Fault("E109", f"{t.text} {label} names no enclosing loop", t,
+                        f"A name on the line of {t.text} is its label. Start the next statement on a new line, or write {t.text}; {label}.")
+        return Node(t.text, t, label)
     def labelled_loop(self):
         """label: while ... or label: for ...; break label and continue label name it."""
-        label = self.take(); self.expect(":")
+        label = self.ident(); self.expect(":")
         if self.t.text not in {"while", "for"}:
             raise Fault("E114", f"Label {label.text} must precede a while or for loop", label)
-        n = self.stmt()
+        self.labels.append(label.text)
+        try: n = self.stmt()
+        finally: self.labels.pop()
         n.attrs["label"] = label.text
         return n
     def pattern_head_follows(self):
@@ -1517,9 +1634,14 @@ class Parser:
         self.expect("{")
         fields = {}
         while self.t.text != "}":
-            f = self.ident(); self.expect(":")
+            f = self.ident()
+            # "field" alone is "field: field". A move stays visible, so it needs the long form.
+            if f.text == "move" and self.t.kind == "id":
+                raise Fault("E002", f"Write {self.t.text}: move {self.t.text}; a moved field names its source", f)
+            short = self.t.text == "," or self.t.text == "}"
+            if not short: self.expect(":")
             if f.text in fields: raise Fault("E002", f"Duplicate field {f.text}", f)
-            fields[f.text] = self.expr()
+            fields[f.text] = Node("name", f, f.text) if short else self.expr()
             if not self.accept(","): break
         self.expect("}")
         attrs = {"fields": fields}
@@ -1589,9 +1711,10 @@ class Parser:
         def bound():
             token = self.take(); negative = token.text == "-"
             number = self.take() if negative else token
-            if number.kind != "number" or not number.text.isdigit():
+            byte = byte_literal(number.text) if number.kind == "number" else None
+            if byte is None and (number.kind != "number" or not number.text.isdigit()):
                 raise Fault("E701", "Match arms take integer or bool literals", number)
-            literal = Node("literal", number, int(number.text))
+            literal = Node("literal", number, int(number.text) if byte is None else byte)
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
@@ -1631,7 +1754,10 @@ class Parser:
         tokens = self.tokens
         t = self.take()
         kind, text = t.kind, t.text
-        if kind == "number":
+        if kind == "number" and text[0] == "'":
+            # The number itself; "byte" only makes u8 its type where no other is expected.
+            n = Node("literal", t, byte_literal(text), attrs={"byte": True})
+        elif kind == "number":
             n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
         elif kind == "string":
             import json
@@ -1648,11 +1774,25 @@ class Parser:
             self.pos -= 1
             ty = self.typ(); self.expect("{")
             elems = []
+            # Right after the brace "repeat" is this word; before "(" it stays a function name.
+            word = self.take() if self.t.text == "repeat" and tokens[self.pos + 1].text != "(" else None
+            if word is not None:
+                if self.t.text in {",", "}"}:
+                    raise Fault("E002", "repeat needs a value", word, "Write { repeat 0 }, or { (repeat) } for a variable of that name.")
+                elems.append(self.expr())
+                if not repeatable(elems[0]):
+                    raise Fault("E002", "repeat takes a value that can be copied without running code again", elems[0].token,
+                                "Bind it first: let value = ..., then { repeat value }.")
+                self.accept(",")
+                if self.t.text != "}": raise Fault("E002", "repeat takes one value and fills the whole array", self.t)
             while self.t.text != "}":
                 elems.append(self.expr())
                 if not self.accept(","): break
             self.expect("}")
             n = Node("array", t, children=elems, attrs={"type": ty})
+            if word is not None:
+                n.attrs["repeat"] = False
+                expand_repeat(n)
         elif text == "fn" and self.t.text == "[":
             n = self.closure_literal(t)
         elif kind == "id":
@@ -1721,7 +1861,7 @@ class Parser:
             p = self.PRECEDENCE.get(text, -1)
             if p < minimum: break
             self.take()
-            if text == "catch" and self.t.text == "|":
+            if text == "catch" and (self.t.text == "|" or self.t.text in LEAVING):
                 from error_handlers import parse_handler
                 n = parse_handler(self, t, n, record); continue
             n = Node("binary", t, text, [n, self.expr(p + 1, record)])
@@ -1736,6 +1876,10 @@ class Binding:
     view_sources: frozenset = frozenset()
     # The declaring node, recorded only for an index sink (editor tooling).
     site: object = field(default=None, compare=False, repr=False)
+    # The index of a range loop: only the loop's own step changes it.
+    loop_index: bool = False
+    # The start of a range loop over two literals, which counts in usize for want of a type.
+    literal_start: object = None
 
 def error_messages(records, ty):
     """Static messages of the error enum of E!T, indexed by code - 1; None for !T."""
@@ -1813,6 +1957,10 @@ class Checker:
         self.distinct = {}
         self.inferred_calls = []
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def in_fallible_test(self):
+        """Whether the code being checked belongs to a test that uses try."""
+        from error_handlers import TEST_RESULT
+        return self.ret is TEST_RESULT
     def error_enum(self, ty, node):
         """The declaration behind the E of a typed union E!T; None for !T."""
         if not ty.size: return None
@@ -1830,19 +1978,6 @@ class Checker:
         binding.site = site
         self.index_sink.definition(site.token, name, binding.ty)
         self.index_sink.annotation(site.token, name, self.nominal_declarations(binding.ty))
-    def reject_bare_variant(self, n, source):
-        """Enum.Variant as a value lacks its call; only a pattern is written without one."""
-        ty = source.attrs.get("applied_type", Ty(source.value))
-        if any(source.value in scope for scope in self.scopes) or (ty.name not in self.records and ty.name not in self.data.templates): return
-        declaration = self.nominal_declaration(ty, n)
-        if declaration is None or declaration.kind != "enum": return
-        shown = f"{self.type_display(ty)}.{n.value}"
-        variant = next((v for v in declaration.children if v.value == n.value), None)
-        if variant is None: self.fail("E190", f"Unknown variant {shown}", n)
-        fields = variant.attrs.get("named_fields")
-        call = (f"{shown} {{ {re.sub(r'(\w+): [^,]*', r'\1: ...', fields)} }}" if fields
-                else f"{shown}()" if variant.attrs["type"] == VOID else f"{shown}(value)")
-        self.fail("E130", f"Enum variant {shown} is not a value by itself", n, f"Construct it: {call}. Only a pattern names a variant alone.")
     def unknown_arm(self, arm, arm_type, ty, variants):
         """E190 for a match arm that names no variant of the matched enum, with the import when that is what is missing."""
         from pathlib import Path
@@ -2368,6 +2503,11 @@ class Checker:
             for child in node.children: resolve(child)
         resolve(n)
         return want
+    def literal_view(self, node):
+        """Rewrite a string literal to view("..."), where a []u8 is expected."""
+        node.children = [Node("name", node.token, "view"), Node("literal", node.token, node.value)]
+        node.kind, node.value = "call", None
+        return self.expr(node)
     def expect_type(self, want, got, node):
         if want.name in RAW_POINTER_TYPES or want.name == "CFn":
             from c_interop import nullability_violation, pointer_converts
@@ -2384,6 +2524,9 @@ class Checker:
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
+        if got == STRING and want == _BYTE_VIEW and _string_literal(node):
+            self.literal_view(node)
+            return
         if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and want.size is None and "constant_type" not in node.children[0].attrs:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
@@ -2406,7 +2549,12 @@ class Checker:
                     self.fail("E400", f"Expected {self.type_name(want)}, found {self.type_name(got)}", node, distinct_hint)
             hint = ("Use try or catch to handle this error union." if got.name == "error"
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
+                    else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want == _BYTE_VIEW
                     else "Use an explicit 'as' conversion if appropriate.")
+            if node.kind == "name" and want.name in _INTEGER_RANGES and want.elem is None:
+                start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
+                if start is not None:
+                    hint = f"Two literals count in usize. Write {start} as {want} in the range of {node.value} to count in {want}."
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
         found = self.check_program()
@@ -2567,6 +2715,9 @@ class Checker:
                 self._disjoint_iteration_names = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
+                if n.kind == "test":
+                    from error_handlers import TEST_RESULT, uses_try
+                    if uses_try(n): self.ret = TEST_RESULT
                 if self.ret.name == "error" and self.ret.size:
                     try:
                         self.error_enum(self.ret, n)
@@ -2661,8 +2812,13 @@ class Checker:
                         if self._analysis_reuse is not None:
                             self._analysis_reuse.body_checks += 1
                         self.block(n.children)
-                        if self.ret != VOID and not self.returns(n.children):
+                        if not self.void_result(self.ret) and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
+                    if self.ret.name == "error" and self.void_result(self.ret) and not n.attrs.get("instance_checked"):
+                        end = n.attrs.pop("body_end", n.token)
+                        # The end of a body without a result is success, as if it ended with return.
+                        if not self.returns(n.children): n.children.append(Node("return", end))
+                        if n.kind == "test": n.attrs["test_try"] = True
                 except Fault as e: closures.report(self, e.diagnostic)
         closures.drop_templates(self)
         if _ERROR_TEXT_PARSED[0]:
@@ -2733,6 +2889,10 @@ class Checker:
                 try: self.stmt(statement)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         finally: self.scopes.pop()
+    @staticmethod
+    def void_result(ty):
+        """True for void, !void and E!void: a body with such a result may simply end."""
+        return ty == VOID or ty.name == "error" and ty.elem == VOID
     def returns(self, body):
         from error_handlers import diverges
         return diverges(body)
@@ -2853,10 +3013,11 @@ class Checker:
         place = n
         while place.kind in {"index", "slice", "member"}:
             base = place.children[0]
-            if (place.kind in {"index", "slice"} and base.kind == "member"
-                    and self.view_record(base.children[0].attrs.get("resolved"))):
-                field = next(f for f in self.records[base.children[0].attrs["resolved"].name].children if f.value == base.value)
-                if not field.attrs["mutable"]: self.fail("E245", f"View field {base.value} is read-only; declare it mut []T", n)
+            if place.kind == "member" and self.view_record(base.attrs.get("resolved")):
+                # Also the field as a whole: f(mut r.data) and for mut x in r.data write through it.
+                field = next(f for f in self.records[base.attrs["resolved"].name].children if f.value == place.value)
+                if field.attrs["type"].name == "slice" and not field.attrs["mutable"]:
+                    self.fail("E245", f"View field {place.value} is read-only; declare it mut []T", n)
             place = base
         root = self.root(n)
         self.unfrozen(root, n, "changed")
@@ -2869,9 +3030,16 @@ class Checker:
             f = next((f for f in self.records[self.caps[-1]].children if f.value == path.value), None)
             if not f or not f.attrs["mutable"]: self.fail("E110", f"Context field {path.value} is immutable", n)
             return
-        if root is None: self.fail("E110", "Mutable access requires a variable, field, or element", n)
+        if root is None:
+            self.fail("E110", "Mutable access requires a variable, field, or element", n,
+                      "The bytes of a string literal are read-only; copy them into an array or a buffer first." if _string_literal(n) else "")
         b = self.lookup(root, n)
-        if not b.mutable: self.fail("E110", f"Cannot mutate immutable binding {root!r}", n, f"Declare '{root}' with mut instead of let.")
+        if b.loop_index and "loop_step" not in n.attrs:
+            self.fail("E110", f"The index {root} of a range loop cannot be changed", n, "Use a while loop when the body moves its index.")
+        if not b.mutable:
+            self.fail("E110", f"Cannot mutate immutable binding {root!r}", n,
+                      "It is a read-only view; change the storage it borrows, or a copy of it." if b.ty.name == "slice"
+                      else f"Declare '{root}' with mut instead of let.")
     def check_alias_bind(self, n, init):
         # let a = mut PLACE: a lexically scoped exclusive alias of a stable place.
         if n.attrs["mutable"] or (n.attrs["type"] is not None and not n.attrs.get("alias_mutable")):
@@ -2987,8 +3155,9 @@ class Checker:
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             sources = self.view_sources(init) if self.view_record(want) else frozenset()
             bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            if "loop_index" in n.attrs: bound.loop_index = True
             if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])
-            if self.index_sink is not None and not n.attrs.get("catch_held"):
+            if self.index_sink is not None and not n.attrs.get("catch_held") and "hidden" not in n.attrs:
                 self.index_declaration(n.attrs.get("caught", n.value), bound, n)
             if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
             n.attrs["resolved"] = want
@@ -3004,11 +3173,11 @@ class Checker:
             # is replaced with its old owner destroyed first (see below).
             field = left.kind == "member" and (self.plain_value(ty) or owns(ty, self.records))
             self.check_projection(left, ty, owning_ok=field)
+            if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
+                self.fail("E245", f"View field {left.value} is fixed at construction", left)
             self.mutable(left, owning_ok=field)
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
-            if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
-                self.fail("E245", f"View field {left.value} is fixed at construction", left)
             if left.kind == "name" and self.view_record(ty):
                 binding = self.lookup(left.value, left)
                 if not self.view_sources(right) <= binding.view_sources:
@@ -3025,8 +3194,8 @@ class Checker:
             if n.children and self.raw_derived_slice(n.children[0]):
                 self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
                           "Copy the elements into owned storage inside the unsafe block.")
-            if n.children: self.expect_type(self.ret, got, n.children[0])
-            elif self.ret != VOID and (self.ret.name != "error" or self.ret.elem != VOID): self.fail("E103", f"Expected a return value of type {self.ret}", n)
+            if n.children: self.expect_type(VOID if self.in_fallible_test() else self.ret, got, n.children[0])
+            elif not self.void_result(self.ret): self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind == "expr" and self.sequence_ptr_write(n):
             self.stmt(n)
         elif n.kind in {"expr", "defer"}:
@@ -3104,11 +3273,15 @@ class Checker:
                 self.block(n.attrs["else"])
                 if n.attrs.get("catch_handler"):
                     from error_handlers import diverges
-                    if not diverges(n.attrs["body"]):
+                    handled = n.attrs.get("may_end") and self.lookup(n.attrs["catch_handler"], n).ty.elem == VOID
+                    if not handled and not diverges(n.attrs["body"]):
                         self.fail("E314", "A catch handler block must not fall through", n,
-                                  "End every path with return, break or continue, or give a fallback value: catch |e| value.")
+                                  "End every path with fail, return, break or continue, or give a fallback value: catch |e| value.")
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            if len(n.children) == 2:
+                from range_loops import lower_range
+                return lower_range(self, n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
             if self.distinct: self.reject_distinct_operand(ty, n, "for iteration")
@@ -3229,6 +3402,15 @@ class Checker:
         if not projection_base:
             self.check_projection(n, ty, readonly_slice)
         return ty
+    def check_repeated(self, n):
+        """Every element of { repeat value } is a copy, so a call in value may only build data."""
+        if n.kind == "call":
+            from distinct_types import operation
+            if not ("enum_constructor" in n.attrs or n.children[0].value in NUMERIC_INTRINSICS or self.distinct and operation(self, n)):
+                self.fail("E103", "repeat takes a value that can be copied without running code again", n,
+                          "Bind it first: let value = ..., then { repeat value }.")
+        for child in n.children[1 if n.kind == "call" else 0:]: self.check_repeated(child)
+        for child in n.attrs.get("fields", {}).values(): self.check_repeated(child)
     def _expr(self, n):
         k = n.kind
         if k == "call": return self.call(n)
@@ -3245,6 +3427,7 @@ class Checker:
         if k == "literal":
             if "constant_type" in n.attrs:
                 n.attrs["resolved"] = n.attrs["constant_type"]; return n.attrs["constant_type"]
+            if "byte" in n.attrs: return Ty("u8")
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
         if k == "function_ref":
             return self.function_value(n)
@@ -3272,8 +3455,21 @@ class Checker:
             return binding.ty
         if k == "array":
             ty = n.attrs["type"]; self.valid_type(ty, n)
-            if ty.name != "array" or affine.Affine(len(n.children)) != affine.as_affine(ty.size): self.fail("E103", "Array initializer length does not match its type", n)
+            repeated = n.attrs.pop("repeat", None)
+            if repeated is False:
+                count = written_values(n.children[0])
+                if count is None: self.expr(n.children[0])  # an array inside it is the one to report
+                if type(ty.size) is int and count is not None:
+                    self.fail("E181", f"repeat writes out at most {REPEAT_LIMIT} values, found {ty.size * count}", n, "Use a Buffer and buffer_fill.")
+                self.fail("E180", f"repeat needs a literal or constant length, found {ty}", n,
+                          "Use a Buffer and buffer_fill for a length known only to the caller.")
+            if ty.name != "array" or affine.Affine(len(n.children)) != affine.as_affine(ty.size):
+                self.fail("E103", "Array initializer length does not match its type", n,
+                          f"Found {len(n.children)} values for {ty}; {{ repeat value }} fills the whole array with one value." if n.children else "")
             for item in n.children: self.expect_type(ty.elem, self.expr(item), item)
+            if repeated and n.children:
+                if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
+                self.check_repeated(n.children[0])
             return ty
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]
@@ -3298,12 +3494,17 @@ class Checker:
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
             if self.index_sink is not None:
-                for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"])
+                for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"], fields[f.value].token)
             sources = set()
             for f in decl.children:
                 if decl.kind != "type" or f.attrs["type"].name != "slice": continue
                 value = fields[f.value]
                 source = self.view_source(value)
+                if source is None and _literal_bytes(value):
+                    if f.attrs["mutable"]:
+                        self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value,
+                                  "The bytes of a string literal are read-only; copy them into an array or a buffer first.")
+                    continue  # static bytes: nothing to keep alive
                 if source is None:
                     self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
                 if value.kind == "name" and self.lookup(source, value).ty.name == "array":
@@ -3317,7 +3518,6 @@ class Checker:
         if k == "member":
             source = n.children[0]
             self.mark_disjoint_iteration_access(n)
-            if source.kind == "name": self.reject_bare_variant(n, source)
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True
@@ -3431,7 +3631,10 @@ class Checker:
             if n.value == "try":
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
                 if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
-                if ty.size != self.ret.size:
+                if self.in_fallible_test():
+                    from error_handlers import report_try
+                    report_try(self, n, ty)
+                elif ty.size != self.ret.size:
                     from error_handlers import convert_try
                     convert_try(self, n, ty)
                 return ty.elem
@@ -3462,11 +3665,16 @@ class Checker:
             if n.value in {"==", "!="} and any(
                     self.contains_owning_buffer(ty, include_bytebuf=True) for ty in (at, bt)):
                 self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
+            if n.value in {"==", "!="}:
+                def holds_bytes(ty): return ty.name in {"array", "slice", "buffer"} and ty.elem == _BYTE_VIEW.elem
+                if at == STRING and holds_bytes(bt) and _string_literal(a): at = self.literal_view(a)
+                elif bt == STRING and holds_bytes(at) and _string_literal(b): bt = self.literal_view(b)
             if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
                 self.expect_type(at.elem, bt.elem, b)
                 return BOOL
             # Numeric literal on either side takes its peer's type.
-            if a.kind == "literal" and "constant_type" not in a.attrs and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
+            # A byte literal keeps u8 beside a plain number: 'a' + 1 has the type of 1 + 'a'.
+            if a.kind == "literal" and "constant_type" not in a.attrs and not ("byte" in a.attrs and _numeric_literal(b)) and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL
@@ -3831,10 +4039,15 @@ class Checker:
                 self.index_sink.reference(target.token, owner, declaration, None)
             if declaration and declaration.kind == "enum":
                 variant = next(((i+1,v) for i,v in enumerate(declaration.children) if v.value == callee.value),None)
-                if variant is None: self.fail("E190", f"Unknown variant {owner}.{callee.value}",n)
+                if variant is None: self.fail("E190", f"Unknown variant {self.type_display(owner_type)}.{callee.value}", n)
                 tag,v = variant; payload = v.attrs["type"]; args = n.children[1:]
                 if self.index_sink is not None: self.index_sink.reference(callee.token, callee.value, v, owner_type)
-                if len(args) != (0 if payload == VOID else 1): self.fail("E190", "Variant constructor has the wrong payload arity",n)
+                if len(args) != (0 if payload == VOID else 1):
+                    written = f"{self.type_display(owner_type)}.{callee.value}"
+                    if payload == VOID: self.fail("E190", f"{written} has no payload", n, f"Write {written}.")
+                    if args: self.fail("E190", f"{written} takes one payload, found {len(args)} values", n)
+                    if "named_fields" in v.attrs: self.fail("E190", f"{written} needs its fields", n, f"Write {written} {{ {v.attrs['named_fields']} }}.")
+                    self.fail("E190", f"{written} needs a payload of type {self.type_display(payload)}", n, f"Write {written}(value).")
                 if args and ("named_fields" in v.attrs) != args[0].attrs.get("variant_payload", False):
                     self.fail("E190", f"{callee.value} has named fields; construct it with {callee.value} {{ field: value }}"
                               if "named_fields" in v.attrs else f"{callee.value} has no named fields; construct it with {callee.value}(value)", n)
@@ -4236,7 +4449,8 @@ class Checker:
                     self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
                 self.expect_type(types[0], types[1], args[1]); return VOID
             if name == "fail" and len(args) == 1:
-                if self.ret.name != "error": self.fail("E151", "fail requires an error-returning function", n)
+                if self.ret.name != "error" or self.in_fallible_test():
+                    self.fail("E151", "fail requires an error-returning function", n, "In a test, use assert or a try that fails." if self.current.kind == "test" else "")
                 given = self.records.get(types[0].name)
                 if self.ret.size:
                     declaration = self.error_enum(self.ret, n)
@@ -4317,9 +4531,10 @@ class Checker:
             pending = generic and self.mentions_unbound(p.attrs["type"], unbound)
             want = p.attrs["type"] if pending else self.substitute(p.attrs["type"], mapping)
             readonly = p.attrs.get("readonly", False)
-            if pending and _numeric_literal(actual):
+            untyped = _numeric_literal(actual) or p.attrs["type"].name == "slice" and _string_literal(actual)
+            if pending and untyped:
                 self.fail("E360", f"Comptime parameter {min(self.unbound_in(want, unbound))} of {self.function_display(name)} is not determined by the call's arguments", arg,
-                          "A numeric literal has no type of its own; write the comptime arguments.")
+                          "A literal has no type of its own here; write the comptime arguments.")
             if readonly:
                 got = self.read_through(actual, self.expr(actual, projection_base=True), owning=True)
                 if not pending and self.owns_value(want): self.borrow_place(actual)
@@ -4336,7 +4551,7 @@ class Checker:
                 finally: self.pointer_operand -= 1
             else:
                 got = self.typed_constant(actual, want) or self.expr(actual, readonly_slice=want.name == "slice")
-            if generic and not _numeric_literal(actual):
+            if generic and not untyped:
                 self.infer_comptime(p.attrs["type"], got, mapping, unbound, sources, (p.value, got), name, arg, fn)
             if pending:
                 missing = self.unbound_in(want, unbound)
@@ -4427,11 +4642,13 @@ class Checker:
         """Runtime (parameter, argument) pairs for a call that omits its whole comptime block.
 
         Numeric literals bind nothing (G1.4), so they are checked after the arguments that can.
+        Neither does a string literal for a []T parameter: its []u8 comes from the parameter.
         """
         runtime = [p for p in params if not p.attrs["comptime"]]
         if len(runtime) == len(params) or len(runtime) != len(args) or fn.attrs.get("foreign"): return None
         pairs = list(zip(runtime, args))
-        return [x for x in pairs if not _numeric_literal(x[1])] + [x for x in pairs if _numeric_literal(x[1])]
+        untyped = [_numeric_literal(arg) or p.attrs["type"].name == "slice" and _string_literal(arg) for p, arg in pairs]
+        return [x for x, late in zip(pairs, untyped) if not late] + [x for x, late in zip(pairs, untyped) if late]
     def unbound_in(self, ty, unbound):
         found, pending = set(), [ty]
         while pending:
@@ -4619,6 +4836,7 @@ def compile_source(source):
         except RecursionError:
             return program, parser, Checker(program), [Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t)]
         return program, parser, checker, diagnostics
+    construct_units(program)
     checker = Checker(program)
     for node in program.children:
         if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))

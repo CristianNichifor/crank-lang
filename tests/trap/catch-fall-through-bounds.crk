@@ -1,0 +1,15 @@
+// expect: R004
+fn check(index: usize) -> !void {
+    if index > 0 { fail "past the end" }
+}
+
+fn at(index: usize) -> i32 {
+    let values = [1]i32 { 7 }
+    check(index) catch |e| { print(e) }
+    return values[index]
+}
+
+fn main() {
+    print(at(0))
+    print(at(3))
+}

@@ -1,0 +1,7 @@
+// expect: E160
+type Packet { bytes: Buffer(u8), id: i32 }
+fn pack(id: i32) -> !Packet {
+    let bytes = try buffer(u8, 3)
+    return Packet { bytes, id }
+}
+fn main() {}

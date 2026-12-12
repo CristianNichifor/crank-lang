@@ -423,7 +423,9 @@ class Lowerer:
         from compiler_profile import phase
         symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
         with phase("specialization"):
+            include_tests = getattr(self.checker, "include_tests", True)
             for name, fn in self.checker.functions.items():
+                if fn.attrs.get("test_only") and not include_tests: continue
                 if fn.attrs.get("foreign"):
                     symbol = fn.attrs["c_symbol"]
                     signature = (tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"])
@@ -450,15 +452,20 @@ class Lowerer:
                             raise Fault("E172", "Public borrowed parameters/results require a scalar adapter", fn.token)
                         self.ir.exports[fn.attrs.get("public_name", name)] = name
             for i, test in enumerate(n for n in self.checker.program.children
-                                     if n.kind == "test" and getattr(self.checker, "include_tests", True)):
+                                     if n.kind == "test" and include_tests):
                 fn = copy.deepcopy(test)
                 self._attach_function_instance_id(
                     fn, test, _FunctionSignature((), False, VOID), {})
                 fn.kind = "fn"
                 fn.attrs.update({"params": [], "return": VOID, "using": None, "test_name": test.value})
                 fn.value = f"__test_{i}"
+                entry = fn
+                if "test_try" in fn.attrs:
+                    from error_handlers import split_test
+                    entry = split_test(fn, f"__test_{i}_body")
+                    self.ir.functions[entry.value] = entry
                 self.ir.functions[fn.value] = fn
-                self.ir.tests.append(fn)
+                self.ir.tests.append(entry)
                 self.pending.append((fn, {}, False))
             while self.pending:
                 fn, mapping, source_replayed = self.pending.popleft()

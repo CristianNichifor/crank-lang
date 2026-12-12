@@ -1,0 +1,5 @@
+// expect: E002
+fn main() {
+    let repeat = 1
+    print([1]i32 { repeat })
+}

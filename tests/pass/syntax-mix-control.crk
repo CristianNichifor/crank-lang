@@ -1,0 +1,115 @@
+// fail, leaving catches and range loops beside the short forms, also in tests that use try.
+error Fault { Odd = "odd", Digit, Limit = "limit" }
+enum Mark { Open, Letter(u8) }
+type Seen { name: []u8, marks: [4]Mark, count: usize }
+
+fn digit(byte: u8) -> Fault!u32 {
+    for c in '0'..'9' + 1 { if c == byte { return (c - '0') as u32 } }
+    fail Fault.Digit
+}
+
+fn number(text: []u8) -> Fault!u32 {
+    mut value: u32 = 0
+    for i in 0..text.len {
+        let next = digit(text[i]) catch |e| fail e
+        value = value * 10 + next
+    }
+    if value % 2 == 1 { fail Fault.Odd }
+    return value
+}
+
+fn plain(text: []u8) -> !u32 {
+    let value = number(text) catch fail "not an even number"
+    return value
+}
+
+fn small(limit: u32) -> Fault!void {
+    for i in 0..limit { if i == 5 { fail Fault.Limit } }
+}
+
+fn until(stop: u8) -> !u8 {
+    mut at: u8 = 'a'
+    while true {
+        if at == stop { return at }
+        if at == 'z' { fail "passed the end" }
+        at += 1
+    }
+}
+
+fn sum_of(words: [3]str) -> u32 {
+    mut total: u32 = 0
+    for i in 0..words.len {
+        defer tick()
+        let value = number(view(words[i])) catch continue
+        if value == 8 { continue }
+        total += value
+    }
+    return total
+}
+
+fn tick() {}
+
+fn seen(name: []u8, letter: u8) -> Seen {
+    mut marks = [4]Mark { repeat Mark.Open }
+    for i in 1..marks.len { marks[i] = Mark.Letter(letter) }
+    return Seen { name, marks, count: marks.len }
+}
+
+test "errors of fail statements" {
+    assert_eq(try number("42"), 42)
+    assert_eq(number("41") catch 1, 1)
+    assert_eq(plain("4x") catch |why| view(why).len as u32, 18)
+    try small(5)
+    small(6) catch |e| {
+        match e { Fault.Limit { print(error_name(e)) } _ { assert(false) } }
+        return
+    }
+    assert(false)
+}
+
+test "byte ranges" {
+    mut line = [5]u8 { repeat '-' }
+    for c in 'a'..'f' { line[(c - 'a') as usize] = c }
+    assert(line == "abcde")
+    mut last: u32 = 0
+    let end: u32 = 100
+    for c in 'a'..end { last = c }
+    assert_eq(last, 99)
+    for x in [2]u8 { repeat 'x' } { assert_eq(x, 'x') }
+    for i in 0..[3]u8 { repeat 1 }.len { assert(i < 3) }
+}
+
+test "a round that continues still steps" {
+    mut rounds: u32 = 0
+    mut total: u32 = 0
+    for i in 0..6 as u32 {
+        rounds += 1
+        if i == 2 { continue }
+        let value = number("7") catch |_e| continue
+        total += value
+    }
+    outer: for i in 0..3 as u32 {
+        for j in 0..3 as u32 {
+            if j == 1 { continue outer }
+            total += try plain("2") + i
+        }
+    }
+    assert_eq(rounds, 6)
+    assert_eq(total, 9)
+    assert_eq(sum_of([3]str { "10", "x", "8" }), 10)
+}
+
+test "endless loops and leaving catches" {
+    assert_eq(try until('c'), 'c')
+    let shown = seen("marks", 'm')
+    assert_eq(shown.name.len + shown.count, 9)
+    match shown.marks[0] { Mark.Open {} Mark.Letter(_) { assert(false) } }
+    match shown.marks[3] { Mark.Open { assert(false) } Mark.Letter(byte) { assert_eq(byte, 'm') } }
+    until('A') catch return
+    assert(false)
+}
+
+fn main() -> Fault!void {
+    print(try number("12"), sum_of([3]str { "10", "x", "6" }))
+    for i in 0..2 { small(i as u32) catch fail Fault.Odd }
+}

@@ -368,7 +368,8 @@ class Ownership:
                 failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
                 if self.must_consume is not None:
                     if failing: self.abandoned(n,"this failing return")
-                    else: self.implicit(n,set(self.env),"this return")
+                    # The checker places the return that a !void body omits at its closing brace.
+                    else: self.implicit(n,set(self.env),"the end of the function" if n.token.text=="}" else "this return")
             elif n.kind in {"break","continue"}:
                 if self.must_consume is not None and self.loops:
                     outer=self.loops[self.labels.index(n.value) if n.value is not None else -1]
@@ -392,11 +393,12 @@ class Ownership:
                 self.expr(n.children[0]); branch_initial=dict(self.env)
                 held=n.attrs.get("catch_handler")
                 if held is not None:
-                    # The handler runs only on failure, where the result holds no payload,
-                    # and never falls through, so its moves do not reach what follows.
+                    # The handler runs only on failure, where the result holds no payload.
+                    # One that never falls through keeps its moves from what follows.
                     ty,live,borrowed=self.env[held]
                     self.env[held]=(ty,live,True)
                     self.block(n.attrs["body"]); self.env[held]=(ty,live,borrowed)
+                    if not diverges(n.attrs["body"]): self.join(self.env,branch_initial); continue
                     if self.has_drop is not None: self.join(self.env,branch_initial)
                     self.env=branch_initial
                     continue

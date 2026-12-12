@@ -1,0 +1,6 @@
+// expect: E314
+fn f() -> !i32 { fail "no" }
+fn main() {
+    let x = f() catch 2 * (f() catch return)
+    print(x)
+}

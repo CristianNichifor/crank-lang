@@ -1,0 +1,28 @@
+// exit: 0
+// output: "50\n0\n100\n101\n1\n52\n2\n102\n103\n3\n9\n50\n0\n100\n101\n1\n102\n2\n-1\n"
+import base.drop.{Drop}
+
+type Handle { fd: i32 }
+impl Drop for Handle {
+    fn drop(self: mut Self) { print(self.fd) }
+}
+
+// Every round runs its deferred call with its own index and drops its owner once,
+// the owner after its last use.
+fn walk(last: i32) -> i32 {
+    for i in 0..6 as i32 {
+        let handle = Handle { fd: i }
+        defer print(100 + i)
+        if i == 1 { continue }
+        if i == last { return -1 }
+        if i == 3 { break }
+        print(50 + handle.fd)
+    }
+    return 9
+}
+
+fn main() -> i32 {
+    print(walk(8))
+    print(walk(2))
+    return 0
+}

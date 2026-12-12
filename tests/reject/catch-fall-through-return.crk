@@ -1,0 +1,4 @@
+// expect: E314
+fn f() -> !void { fail "no" }
+fn g() -> !void { return f() catch |e| { print(e) } }
+fn main() { g() catch return }

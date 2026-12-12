@@ -1,0 +1,5 @@
+// expect: R004
+fn main() {
+    let line: []u8 = "abc"
+    print(line[line.len])
+}

@@ -650,6 +650,11 @@ class Interpreter:
             self.mark_bound(value,False)
             raise Return(value)
         elif n.kind == "expr": self.expr(n.children[0])
+        elif n.kind == "if" and n.attrs.get("latched"):
+            # A continue of this range loop still runs the step after its body.
+            try: self.block(n.attrs["body"])
+            except Continue as e:
+                if not e.targets(n): raise
         elif n.kind == "if": self.block(n.attrs["body"] if self.expr(n.children[0]) else n.attrs["else"])
         elif n.kind == "while":
             while self.loop_condition(n.children[0]):

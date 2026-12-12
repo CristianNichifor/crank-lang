@@ -1,0 +1,16 @@
+// expect: R004
+fn read(index: usize) -> !usize {
+    if index > 2 { fail "past the end" }
+    return index
+}
+
+fn at(index: usize) -> i32 {
+    let values = [1]i32 { 7 }
+    let found = read(index) catch return values[index]
+    return found as i32
+}
+
+fn main() {
+    print(at(0))
+    print(at(3))
+}

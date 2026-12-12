@@ -723,12 +723,16 @@ class MemoryEmitter(FunctionEmitter):
         return code + const(offset, "i32") + OP["i32.add"] if offset else code
 
     def propagate_message(self, node, code):
-        """Return from a !T function with the message of a typed error's code (W311)."""
+        """Return from a !T function with the message of a typed error's code (W311),
+        or after the report of any error, then given as a str, in a test."""
         from error_handlers import Node, bridge_call
         caught = node.children[1].children[1]
-        part, tag = self.capture(code, Ty("u32"))
         slot = self.slot(caught.attrs["resolved"])
-        part += slot + local_get(tag) + store(Ty("u32"))
+        if caught.attrs["resolved"].name == "str":
+            part = self.write(slot, code, Ty("str"))
+        else:
+            part, tag = self.capture(code, Ty("u32"))
+            part += slot + local_get(tag) + store(Ty("u32"))
         self.env["@failure"] = slot
         message = self.expr(bridge_call(node, Node("name", node.token, "@failure", attrs=caught.attrs)))
         if self.ires:
@@ -1769,7 +1773,9 @@ class MemoryEmitter(FunctionEmitter):
         if k == "prefix" and n.value == "try":
             source = n.children[0]
             source_type = source.attrs["resolved"]
-            if (source.kind == "call" and self.fn.attrs["return"].name == "error"
+            # A try in a test reports its string error first, so it takes the general path.
+            reported = len(n.children) > 1 and source_type.size is None
+            if (source.kind == "call" and self.fn.attrs["return"].name == "error" and not reported
                     and source_type == Ty("error", ty) and not is_aggregate(ty)):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "slab_push" and self.scalar_record_fields(args[1]) is not None:
@@ -1783,14 +1789,17 @@ class MemoryEmitter(FunctionEmitter):
                 code, value, overflow = self.checked_arithmetic(name, args, ty)
                 code += overflow + OP["if"] + BLOCK_VOID
                 target = self.fn.attrs["return"]
-                if self.ires:
+                if reported:
+                    from frontend import Node
+                    code += self.propagate_message(n, self.expr(Node("literal", n.token, "integer overflow", attrs={"resolved": Ty("str")})))
+                elif self.ires:
                     code += self.ires_finish(self.ires_static("integer overflow", source), const(1, "i32"))
                 else:
                     code += self.zero(local_get(0), target)
                     code += self.write_static_failure(local_get(0), target, "integer overflow", source)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                 return code + OP["end"] + local_get(value)
-            if (self.backend.fuse_try_push and ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
+            if (self.backend.fuse_try_push and not reported and ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
                     and self.fn.attrs["return"].name == "error"):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "buffer_push":
@@ -1821,7 +1830,7 @@ class MemoryEmitter(FunctionEmitter):
                         code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                     code += OP["end"]
                     return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
-                if len(n.children) > 1:
+                if len(n.children) > 1 and not reported:
                     code, flag = self.capture(code, Ty("u32"))
                     code += local_get(flag) + OP["if"] + BLOCK_VOID + self.propagate_message(n, local_get(flag)) + OP["end"]
                     return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
@@ -1832,7 +1841,13 @@ class MemoryEmitter(FunctionEmitter):
                     # the propagation below expects a just-returned call's.
                     code = local_get(held.failed) + OP["if"] + BLOCK_VOID
                     code += local_get(held.pointer) + global_set(data) + local_get(held.length) + global_set(size)
-                if self.ires:
+                if reported:
+                    string = self.layout(Ty("str"))
+                    message = self.slot(Ty("str"))
+                    code += message + global_get(data) + store(Ty("u32"), string.offset("data"))
+                    code += message + global_get(size) + store(Ty("usize"), string.offset("len"))
+                    code += self.propagate_message(n, message)
+                elif self.ires:
                     unwind = self.emit_unwind(0)
                     if unwind:
                         pointer, length = self.local(Ty("u32")), self.local(Ty("usize"))
@@ -1888,12 +1903,13 @@ class MemoryEmitter(FunctionEmitter):
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
                 return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
                         + self.clear(local_get(original), source_type, source))
-            if len(n.children) > 1:
+            if len(n.children) > 1 and not reported:
                 code += self.propagate_message(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))) + OP["end"]
                 return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
                         + self.clear(local_get(original), source_type, source))
             message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
-            if self.ires:
+            if reported: code += self.propagate_message(n, message) + OP["end"]
+            elif self.ires:
                 part, publish = self.ires_message(message)
                 code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
             else:
@@ -2810,8 +2826,9 @@ class MemoryEmitter(FunctionEmitter):
 
     def statement(self, n):
         # `i + k < len` holds and a length fits its type, so the step cannot
-        # overflow (see bounds_facts.exact_step).
-        self.exact_step = n if exact_step(n, self.proven) else None
+        # overflow (see bounds_facts.exact_step); nor can that of a range loop,
+        # which runs only under i < end.
+        self.exact_step = n if n.attrs.get("range_step") or exact_step(n, self.proven) else None
         entry = self.proven
         stepped = stepped_facts(n, self.proven, self.fact_blockers)
         outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
@@ -3116,7 +3133,7 @@ class MemoryEmitter(FunctionEmitter):
             # the original RHS storage rather than an aggregate snapshot.
             value = self.expression_as(rhs, ty)
             if n.value != "=" and self.__dict__.get("exact_step") is n:
-                code += value + OP["i64.add"]
+                code += value + OP[value_type(ty) + ".add"]
             elif n.value != "=":
                 code += self.numeric_operands("arithmetic", (n.value[:-1], ty.name), n, [value], stacked=1)
             else:
@@ -3142,7 +3159,7 @@ class MemoryEmitter(FunctionEmitter):
             # A scalar result waits on the Wasm stack: cleanup is stack-neutral
             # and cannot reach a value that is already evaluated.
             return code + self.emit_unwind(0) + self.epilogue() + OP["return"]
-        if k == "if" and n.attrs.get("match_scope"):
+        if k == "if" and n.attrs.get("match_scope") and not n.attrs.get("range_scope"):
             return self.block(n.attrs["body"])
         return super().statement(n)
 
