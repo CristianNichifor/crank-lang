@@ -400,6 +400,13 @@ agree on every result and trap.
   unless `start <= end <= data.len` and `to + (end - start) <= data.len`, and
   then no byte has changed. It is the intrinsic `bytes_move`: `memmove` natively
   and one `memory.copy` on both Wasm backends.
+- `read_le(T, data, at)` and `read_be(T, data, at)` give the integer `T` of 16,
+  32 or 64 bits whose first byte is `data[at]`, least or most significant byte
+  first; `write_le(T, mut data, at, value)` and `write_be` store it. `at` may
+  have any alignment. Each has one bounds check and traps (R004) unless all its
+  bytes are inside `data`, and then no byte has changed. `i8` and `u8` are
+  E380: one byte is `data[at]`. They are the intrinsics `load_le(data, T, at)`
+  and `store_le(mut data, T, at, value)`, with `int.byte_swap` for `be`.
 
 ### Views (`core:views`)
 
@@ -2384,8 +2391,8 @@ module emits no code from it.
 ## Text parsing library
 
 `core:parse` turns text into a value without allocation:
-`parse.value(T, text: []u8) -> parse.Error!T` for `u8`, `u32`, `u64`, `usize`,
-`i32`, `i64`, `f32`, `f64` and `bool`. Another type is E223, unless the program
+`parse.value(T, text: []u8) -> parse.Error!T` for every integer
+type, `f32`, `f64` and `bool`. Another type is E223, unless the program
 implements the trait `Parse { fn from_text(text: []u8) -> Error!Self }` for it.
 
 - The whole text is the value. White space, `_`, and the prefixes `0x` and `0b`

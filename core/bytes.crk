@@ -81,6 +81,17 @@ export fn copy_within(data: mut []u8, start: usize, end: usize, to: usize) {
     bytes_move(mut data, start, end, to)
 }
 
+// The integer T of 16, 32 or 64 bits whose first byte is data[at], least
+// significant byte first (le) or last (be). at may have any alignment. Traps
+// unless all its bytes are inside data.
+export fn read_le(comptime T: Type, data: []u8, at: usize) -> T { return load_le(data, T, at) }
+export fn read_be(comptime T: Type, data: []u8, at: usize) -> T { return int.byte_swap(load_le(data, T, at)) }
+
+// Writes value over the bytes the read of the same name reads. Traps as it does,
+// and then no byte has changed.
+export fn write_le(comptime T: Type, data: mut []u8, at: usize, value: T) { store_le(mut data, T, at, value) }
+export fn write_be(comptime T: Type, data: mut []u8, at: usize, value: T) { store_le(mut data, T, at, int.byte_swap(value)) }
+
 // The parts of data between separators, in order, as views of data. Always at
 // least one part: n separators give n + 1 parts and any of them may be empty.
 //     let fields = bytes.split(line, ',')

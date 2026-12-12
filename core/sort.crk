@@ -6,9 +6,12 @@ module core.sort
 export trait Ord { fn less(self: ref Self, other: ref Self) -> bool }
 
 impl Ord for u8 { fn less(self: ref u8, other: ref u8) -> bool { return self < other } }
+impl Ord for u16 { fn less(self: ref u16, other: ref u16) -> bool { return self < other } }
 impl Ord for u32 { fn less(self: ref u32, other: ref u32) -> bool { return self < other } }
 impl Ord for u64 { fn less(self: ref u64, other: ref u64) -> bool { return self < other } }
 impl Ord for usize { fn less(self: ref usize, other: ref usize) -> bool { return self < other } }
+impl Ord for i8 { fn less(self: ref i8, other: ref i8) -> bool { return self < other } }
+impl Ord for i16 { fn less(self: ref i16, other: ref i16) -> bool { return self < other } }
 impl Ord for i32 { fn less(self: ref i32, other: ref i32) -> bool { return self < other } }
 impl Ord for i64 { fn less(self: ref i64, other: ref i64) -> bool { return self < other } }
 

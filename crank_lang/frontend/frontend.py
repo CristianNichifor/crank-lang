@@ -289,7 +289,7 @@ def _literal_bytes(node):
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
-                          "closure_env_read": 1, "int.truncate": 0}
+                          "closure_env_read": 1, "int.truncate": 0, "load_le": 1, "store_le": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # Traps that all four backends report, so a test may expect them. The others
 # are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
@@ -340,10 +340,10 @@ NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INT
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
+    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "load_le", "f64_to_bits", "f32_to_bits",
 }
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "f64_to_bits", "f32_to_bits",
+                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -4563,6 +4563,10 @@ class Checker(ViewTypes):
             arity = 2 if name in INT_BINARY_INTRINSICS else 1
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
             ty = self.value_expr(args[0])
+            if ty.name in self.generics and name not in FLOAT_INTRINSICS:
+                # Checked again for each concrete type, as wrapping_add is.
+                for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+                return Ty("error", ty) if name in INT_CHECKED_INTRINSICS else ty
             domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else LANGUAGE_INTEGERS
             if ty.name not in domain:
                 self.fail("E380", f"{name} is not defined for {ty}", args[0],
@@ -4599,6 +4603,24 @@ class Checker(ViewTypes):
             if len(args) != 1: self.fail("E108", f"{name} expects one {source} operand", n)
             self.expect_type(Ty(source), self.value_expr(args[0]), args[0])
             return Ty(bits)
+        if name in {"load_le", "store_le"}:
+            # The primitives of core:bytes read and write: the bytes, the type, the offset, and the value to write.
+            count = 3 if name == "load_le" else 4
+            if len(args) != count: self.fail("E108", f"{name} expects {count} operands", n)
+            target = args[1].value if args[1].kind == "name" else None
+            if target not in self.generics and (target not in LANGUAGE_INTEGERS or INTEGER_TYPES[target].bits == 8):
+                self.fail("E380", f"{target or 'this'} is not an integer of 16, 32 or 64 bits", args[1],
+                          "A single byte is an element: data[at].")
+            lent = None
+            if name == "store_le":
+                self.read_into_view(name, args[0])
+                lent = self.shared_roots(args[0].children[0])
+            elif self.value_expr(args[0]) != Ty("slice", Ty("u8")):
+                self.fail("E108", f"{name} expects a []u8 slice", args[0])
+            for arg, want in zip(args[2:], (Ty("usize"), Ty(target))):
+                self.expect_type(want, self.value_expr(arg), arg)
+                if lent is not None: self.mark_settled_read(arg, want, lent)
+            return VOID if name == "store_le" else Ty(target)
         if name in {"load_u64_le", "load_u32_le"}:
             # An unaligned little-endian read; traps unless at + width <= bytes.len.
             if len(args) != 2: self.fail("E108", f"{name} expects a []u8 slice and a usize offset", n)

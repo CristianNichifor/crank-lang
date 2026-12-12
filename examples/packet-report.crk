@@ -1,4 +1,5 @@
 module examples.packet_report
+import "core:bytes"
 import "core:host" as core_host
 
 type PacketReport {
@@ -19,7 +20,7 @@ fn summarize(data: []u8) -> !PacketReport {
         if remaining < 3 { fail "truncated frame" }
         let tag = data[offset]
         if tag < 1 or tag > 3 { fail "invalid tag" }
-        let length = (data[offset + 1] as usize) + (data[offset + 2] as usize) * 256
+        let length = bytes.read_le(u16, data, offset + 1) as usize
         if remaining < length + 4 { fail "truncated frame" }
 
         let trailer = offset + 3 + length

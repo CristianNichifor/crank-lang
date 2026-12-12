@@ -1277,6 +1277,16 @@ class CBackend(NativeBoundsFacts):
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
+    def word_bounds(self, data, at, width):
+        # Subtracting first cannot wrap, unlike at + width.
+        self.line(f"if (({data}).len < {width} || {at} > (uni_u64)({data}).len - {width}) {self.trap('R004', f'{width}-byte word is outside its bytes')};")
+    def little_endian(self, word, ty):
+        """Swap a local between the order of the machine and little-endian."""
+        row = INTEGER_TYPES[ty.name]
+        swap = f"__builtin_bswap{row.bits}({word})"
+        self.line("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__")
+        self.line(f"{word} = {f'({self.ctype(ty)}){swap}' if row.signed else swap};")
+        self.line("#endif")
     def numeric_intrinsic(self, name, values, ty, args=()):
         """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
         if name == "float.sqrt":
@@ -1555,6 +1565,16 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if ({end} > {into}.len || {start} > {end} || {to} > {into}.len - ({end} - {start})) {self.trap('R004', 'Range is outside its backing storage')};")
             self.line(f"uni_move({into}.data + {to}, {into}.data + {start}, {end} - {start});")
             return "0"
+        if name == "store_le":
+            into = self.temporary(Ty("slice", Ty("u8")), self.borrow(args[0].children[0]))
+            element = self.ty(args[3])
+            at, value = self.eager(args[2:])
+            at, word = self.temporary(Ty("u64"), f"(uni_u64)({at})"), self.temporary(element, value)
+            width = INTEGER_TYPES[element.name].bits // 8
+            self.word_bounds(into, at, width)
+            self.little_endian(word, element)
+            self.line(f"__builtin_memcpy({into}.data + {at}, &{word}, {width});")
+            return "0"
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_append":
@@ -1594,17 +1614,23 @@ class CBackend(NativeBoundsFacts):
             word = self.temporary(ty, "0")
             self.line(f"{{ {source} uni_bits_source = {value}; __builtin_memcpy(&{word}, &uni_bits_source, sizeof(uni_bits_source)); }}")
             return word
+        if name == "load_le":
+            width = INTEGER_TYPES[ty.name].bits // 8
+            source, at = self.eager([args[0], args[2]])
+            source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
+            self.word_bounds(source, at, width)
+            word = self.temporary(ty, "0")
+            self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
+            self.little_endian(word, ty)
+            return word
         if name in {"load_u64_le", "load_u32_le"}:
             width = 8 if name == "load_u64_le" else 4
             source, at = self.eager(args)
             source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
-            # Subtracting first cannot wrap, unlike at + width.
-            self.line(f"if (({source}).len < {width} || {at} > (uni_u64)({source}).len - {width}) {self.trap('R004', f'{width}-byte word is outside its bytes')};")
+            self.word_bounds(source, at, width)
             word = self.temporary(ty, "0")
             self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
-            self.line("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__")
-            self.line(f"{word} = __builtin_bswap{width * 8}({word});")
-            self.line("#endif")
+            self.little_endian(word, ty)
             return word
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = self.eager(args)

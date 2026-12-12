@@ -339,7 +339,7 @@ class DirectWasmBackend:
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
+        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
                      "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
@@ -381,7 +381,8 @@ class DirectWasmBackend:
                     self.intern_string("buffer empty", n)
                 elif name in INT_CHECKED_INTRINSICS:
                     self.intern_string("integer overflow", n)
-                runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
+                runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "load_le"} else
+                                [args[0], *args[2:]] if name == "store_le" else
                                 args[1:] if name in BUFFER_TYPE_OPERANDS or name == "int.truncate" else
                                 args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
@@ -1139,8 +1140,10 @@ class FunctionEmitter:
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
-            if name in {"load_u64_le", "load_u32_le"}:
-                width = 8 if name == "load_u64_le" else 4
+            if name in {"load_u64_le", "load_u32_le", "load_le"}:
+                row = INTEGER_TYPES[ty.name]
+                width = row.bits // 8
+                if name == "load_le": args = [args[0], args[2]]
                 layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
                 code, (source, at) = self.eager_slots(args)
                 length = local_get(source) + memory_op("i64.load", offset=layout.offset("len"))
@@ -1149,7 +1152,7 @@ class FunctionEmitter:
                 code += local_get(at) + length + const(width, "i64") + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
                 code += OP["if"] + BLOCK_VOID + self.backend.trap(n, "R004", f"{width}-byte word is outside its bytes") + OP["end"]
                 code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
-                return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load" if width == 8 else "i32.load")
+                return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op(row.wasm_load)
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
             if name == "wrapping_add" and INTEGER_TYPES[ty.name].wasm_value == "i32":
