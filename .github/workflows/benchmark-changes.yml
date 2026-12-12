@@ -49,13 +49,14 @@ jobs:
         if: steps.select.outputs.run == 'true'
         run: bash scripts/ci_bootstrap.sh
       # Executed counts gate the check; paired timings on a shared runner are only reported.
+      # --no-native-counts: the runner has not been shown to open the counter (docs/CI.md).
       - name: Benchmark base against candidate
         if: steps.select.outputs.run == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: >-
           python bench_changed.py --base "$BASE_SHA" --candidate HEAD --samples 5
-          --exclude-suites config-arena --max-count-increase 1
+          --exclude-suites config-arena --max-count-increase 1 --no-native-counts
           --markdown "$RUNNER_TEMP/bench.md"
       - name: Add report to workflow summary
         if: ${{ !cancelled() && steps.select.outputs.run == 'true' }}

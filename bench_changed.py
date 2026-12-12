@@ -922,6 +922,9 @@ def main(argv=None):
     parser.add_argument('--max-compiler-total-increase', type=float, default=5.0, metavar='PCT',
                         help='with --max-compiler-increase, also fail when the compiler instructions of a whole '
                              'program rise by more than PCT percent (default 5, plus the accepted percent)')
+    parser.add_argument('--no-native-counts', action='store_true',
+                        help='with --max-count-increase, accept a programs run on a machine that cannot count '
+                             'native instructions; without it such a run fails')
     parser.add_argument('--counter', choices=('auto', 'perf', 'valgrind'), default='auto',
                         help='instruction counter of the compiler-throughput suite: perf_event_open, '
                              'Valgrind, or auto (perf when it counts, else Valgrind, else fail)')
@@ -953,6 +956,11 @@ def main(argv=None):
     COUNTER_REQUEST = args.counter
     if args.spread or 'compiler-throughput' in names:
         choose_counter()   # fail before any work when no counter works
+    native_gate = args.max_count_increase is not None and not args.no_native_counts
+    if native_gate and 'programs' in names:
+        counted, reason = native_availability()
+        if not counted:
+            raise SystemExit(f'native counts unavailable: {reason}\n{NO_NATIVE_COUNTS}')
     base_tree = export(base_commit)
     cand_tree = export(candidate_commit) if candidate_commit else candidate_dir
     if args.spread:
@@ -994,7 +1002,14 @@ def main(argv=None):
         print(f'A justified rise is accepted by adding a line "PERCENT% reason" to {ACCEPTED} in the same pull request.')
     # A workload new in the candidate has no base result to differ from.
     wrong = any(not item['same'] for item in evidence if 'result' in item['key'] and item['base'] is not None)
-    return 1 if wrong or regressions else 0
+    uncounted = native_gate and uncounted_native(names, evidence)
+    if uncounted:
+        print(NO_NATIVE_COUNTS)
+    return 1 if wrong or regressions or uncounted else 0
+
+
+NO_NATIVE_COUNTS = ('no native instruction count was compared, so --max-count-increase did not gate the native builds; '
+                    'pass --no-native-counts where they are not expected')
 
 
 ACCEPTED = 'benchmarks/compiler-throughput/accepted.txt'
@@ -1070,6 +1085,13 @@ def compiler_regressions(evidence, limit, allowances=(), total_limit=None):
         if item['candidate'] > item['base'] * (1 + (most + compiler_allowance(key, allowances)) / 100):
             found.append(item)
     return found
+
+
+def uncounted_native(names, evidence):
+    """Whether the programs suite ran without one native count to compare."""
+    return 'programs' in names and not any(
+        item['key'].endswith(' native executed total') and _number(item['base']) and _number(item['candidate'])
+        for item in evidence)
 
 
 def print_spread(tree, runs):

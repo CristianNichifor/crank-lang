@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -98,6 +100,42 @@ class GateTests(unittest.TestCase):
         evidence = [{'suite': 'programs', 'key': 'native counts', 'base': static['native counts'],
                      'candidate': static['native counts'], 'same': True}]
         self.assertEqual(bench_changed.count_regressions(evidence, 1), [])
+
+    def test_a_gated_run_without_native_counts_fails_unless_told(self):
+        def run(*options, counted):
+            evidence = [{'suite': 'programs', 'key': 'nbody medium native executed total', 'same': True,
+                         'base': 100 if counted else None, 'candidate': 100}]
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(bench_changed, 'ROOT', Path(tmp)), \
+                    mock.patch.object(bench_changed, 'CACHE', Path(tmp)), \
+                    mock.patch.object(bench_changed, 'resolve', lambda ref: 'c' * 40), \
+                    mock.patch.object(bench_changed, 'changed_files', lambda *args: []), \
+                    mock.patch.object(bench_changed, 'export', lambda commit: Path(tmp)), \
+                    mock.patch.object(bench_changed, 'tool_identity', dict), \
+                    mock.patch.object(bench_changed, 'run_suite', lambda *args: ([], evidence)), \
+                    mock.patch.object(bench_changed, 'native_availability', lambda: available), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                return bench_changed.main(['--base', 'a', '--candidate', 'b', '--suites', 'programs', *options])
+
+        available = (True, '')
+        gate = ('--max-count-increase', '1')
+        self.assertEqual(run(*gate, counted=True), 0)
+        self.assertEqual(run(*gate, counted=False), 1)   # a base that was cached without them
+        self.assertEqual(run(counted=False), 0)
+        available = (False, 'paranoid 4')
+        with self.assertRaisesRegex(SystemExit, 'paranoid 4'):
+            run(*gate, counted=False)
+        self.assertEqual(run(*gate, '--no-native-counts', counted=False), 0)
+
+    def test_tools_built_at_the_same_time_stay_executable(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(profile, 'CACHE', Path(tmp)):
+            with ThreadPoolExecutor(8) as pool:
+                built = set(pool.map(lambda _: profile.helper(), range(8)))
+            binary, = built
+            self.assertEqual([path.name for path in Path(tmp).iterdir()], [binary.name])
+            self.assertTrue(os.access(binary, os.X_OK))
+            binary.chmod(0o644)   # a copy an older build left half finished
+            self.assertTrue(os.access(profile.helper(), os.X_OK))
 
     def test_native_total_is_gated_and_c_port_is_not(self):
         evidence = [

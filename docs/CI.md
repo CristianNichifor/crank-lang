@@ -254,9 +254,10 @@ ports (-O3) are counted beside them as a native/C ratio, not gated.
 `perf_event_open` needs a hardware PMU and `kernel.perf_event_paranoid` of 2
 or lower. GitHub-hosted runners are Azure VMs whose PMU exposure is not
 documented, and the workflow sets nothing for it; when the counter cannot be
-opened the report says `native counts unavailable: <reason>` and those rows
-are skipped without failing the check. Run the gate locally for native
-evidence:
+opened a gated run fails, because it would pass with native code unchecked.
+The workflow passes `--no-native-counts` until the counter is shown to work
+there: the report then says `native counts unavailable: <reason>` and those
+rows are skipped. Run the gate locally for native evidence:
 
 ```sh
 python3 bench_changed.py --base origin/dev --candidate HEAD --suites programs --samples 1 --max-count-increase 1
