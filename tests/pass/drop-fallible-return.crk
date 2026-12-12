@@ -1,0 +1,57 @@
+import base.drop.{Drop}
+
+error OpenError { Negative }
+type File { id: i32, data: Buffer(i32) }
+impl Drop for File {
+    fn drop(self: mut Self) { print("close", self.id) }
+}
+type Lock { id: i32 }
+impl Drop for Lock {
+    fn drop(self: mut Self) { print("unlock", self.id) }
+}
+type Session { file: File, n: i32 }
+fn open(id: i32) -> !File {
+    let f = File { id: id, data: try buffer(i32, 1) }
+    if id < 0 { return fail("negative") }
+    return move f
+}
+fn lock(id: i32) -> OpenError!Lock {
+    let l = Lock { id: id }
+    if id < 0 { return fail(OpenError.Negative()) }
+    return move l
+}
+fn start(id: i32) -> !Session {
+    let f = try open(id)
+    let s = Session { file: move f, n: id * 2 }
+    return move s
+}
+fn plain(id: i32) -> !i32 {
+    let f = try open(id)
+    print("have", f.id)
+    return f.id
+}
+fn typed(id: i32) -> OpenError!i32 {
+    let l = try lock(id)
+    print("have", l.id)
+    return l.id
+}
+fn swapped() -> !i32 {
+    mut s = try start(4)
+    s.file = try open(5)
+    print("have", s.file.id)
+    return s.n
+}
+fn main() {
+    print(plain(1) catch 50)
+    print(plain(-1) catch 60)
+    print(typed(2) catch 50)
+    print(typed(-2) catch 60)
+    print(swapped() catch 50)
+}
+test "a value returned from a fallible function is destroyed once, by its receiver" {
+    assert_eq(plain(1) catch 50, 1)
+    assert_eq(plain(-1) catch 60, 60)
+    assert_eq(typed(2) catch 50, 2)
+    assert_eq(typed(-2) catch 60, 60)
+    assert_eq(swapped() catch 50, 8)
+}
