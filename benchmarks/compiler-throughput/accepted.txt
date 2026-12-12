@@ -4,4 +4,3 @@
 # throughput" job allows its limit plus the percent of the lines a pull request
 # adds here, and prints them in its report. Blank lines and lines starting with
 # # are ignored.
-0.5% [imports check total] measured +5.29%: core:views now holds views.chunks and loads base:iter, 54 of the 65 more lines
