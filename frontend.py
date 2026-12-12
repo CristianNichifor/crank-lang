@@ -4991,7 +4991,7 @@ class Checker(ViewTypes):
         not listed here are refused. A closure capture is refused too: it stands
         for the place, whose write during the call would go unseen. The mark
         tells the origin checker, which still refuses every write of a lent root."""
-        if argument.attrs.get("capture"): return False
+        if argument.attrs.get("capture") or not lent: return False
         for ty in (want, argument.attrs.get("resolved")):
             if ty is None or ty.elem is not None or ty.name not in NUMBERS and ty != BOOL: return False
         if not lent & self.mentioned_roots(argument): return False
