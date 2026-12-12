@@ -369,8 +369,12 @@ class SymbolIndex:
         return best
 
 
-def _same_resolution(index, spans, target, new_length):
-    """True when, after renaming spans, exactly the renamed spans resolve to the renamed site."""
+def _same_resolution(before, index, spans, target, new_length):
+    """True when, after renaming spans, exactly those resolve to the renamed site and every other name to its old one.
+
+    The second part matters for a shorthand field pattern: its field name is also
+    a binding, so a use of the old name could fall through to an outer variable.
+    """
     shifted = {}
     for file, start, end in spans:
         shifted.setdefault(file, []).append((start, end))
@@ -385,7 +389,17 @@ def _same_resolution(index, spans, target, new_length):
                 for start, end, _, site in items if site == new_target}
     at_spans = {(file, start, end) for file, items in index.occurrences.items()
                 for start, end, _, _ in items if (file, start, end) in expected}
-    return resolved == expected and at_spans == expected
+    if resolved != expected or at_spans != expected: return False
+
+    def others(items_by_file, place):
+        return {(*place(file, start, end), site and place(*site)) for file, items in items_by_file.items()
+                for start, end, _, site in items}
+
+    renamed = {*spans, target}
+    def shift(file, start, end):
+        return file, moved(file, start), moved(file, start) + (new_length if (file, start, end) in renamed else end - start)
+    kept = {use for use in others(before.occurrences, shift) if use[:3] not in expected}
+    return kept == {use for use in others(index.occurrences, lambda *at: at) if use[:3] not in expected}
 
 
 class OverlayLoader(ModuleLoader):
@@ -699,7 +713,7 @@ class Server:
             if after is None or sum(len(items) for items in after.grouped.values()) > before:
                 raise ValueError(f"renaming to {new_name!r} introduces checker errors")
             seen = [span for span in spans if span[0] in after.sources]
-            if not _same_resolution(after.index, seen, target, len(new_name)):
+            if not _same_resolution(other.index, after.index, seen, target, len(new_name)):
                 raise ValueError(f"renaming to {new_name!r} would change which binding a name refers to")
         changes = {}
         for file, start, end in spans:

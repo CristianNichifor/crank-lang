@@ -352,6 +352,33 @@ class InProcessTests(unittest.TestCase):
             labels = [item["label"] for item in server.completion(body)["items"]]
             self.assertIn("high", labels)
 
+    def test_field_rename_refuses_to_rebind_a_shorthand_pattern(self):
+        shape = ("enum Shape { Dot, Rect { w: i32, h: i32 } }\nfn area(s: Shape, PARAM: i32) -> i32 {\n    match s {\n"
+                 "        Shape.Dot { return PARAM }\n        Shape.Rect { PATTERN } { return USE * 2 }\n    }\n}\n"
+                 "fn main() -> void {\n    print(area(Shape.Rect { w: 3, h: 4 }, 1))\n}\n")
+        point = ("type Rect { w: i32, h: i32 }\nconst PARAM: i32 = 9\nfn area(r: Rect) -> i32 {\n"
+                 "    let Rect { PATTERN } = r\n    return USE * 2\n}\n"
+                 "fn main() -> void {\n    print(area(Rect { w: 3, h: 4 }) + PARAM)\n}\n")
+        cases = (("other", "w, h: high", "w", "checker errors"),  # the use is left without a binding
+                 ("w", "w, h: high", "w", "which binding"),       # the use would read the outer w
+                 ("width", "w, h: high", "width", "which binding"),  # the field would capture the use
+                 ("width", "w: w, h: high", "w", None), ("other", "w: wide, h: high", "wide", None))
+        for text in (shape, point):
+            for outer, pattern, use, refusal in cases:
+                source = text.replace("PARAM", outer).replace("PATTERN", pattern).replace("USE", use)
+                with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                    server, uri, _ = self.serve_text(directory, source)
+                    lines = source.split("\n")
+                    place = {"textDocument": {"uri": uri}, "newName": "width",
+                             "position": {"line": 0, "character": lines[0].index("w: i32")}}
+                    if refusal:
+                        with self.assertRaisesRegex(ValueError, refusal): server.rename(place)
+                        continue
+                    edits = server.rename(place)["changes"][uri]
+                    starts = {(edit["range"]["start"]["line"], edit["range"]["start"]["character"]) for edit in edits}
+                    self.assertEqual(starts, {(number, line.index(mark)) for number, line in enumerate(lines)
+                                              for mark in ("w: i32", pattern, "w: 3") if mark in line})
+
     def test_a_caught_error_resolves_to_its_catch(self):
         text = ("error E { A }\nfn f() -> E!i32 { return fail(E.A()) }\nfn g(e: E) -> i32 { return 1 }\n"
                 "fn main() -> i32 {\n    let x = f() catch |bad| g(bad)\n"
