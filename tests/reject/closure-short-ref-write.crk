@@ -1,0 +1,7 @@
+// expect: E110
+type Point { x: i32 }
+fn visit(points: []Point, f: ref fn(ref Point)) { f(ref points[0]) }
+fn main() {
+    let points = [1]Point { Point { x: 1 } }
+    visit(points[0..1], fn (p) { p.x = 2 })
+}

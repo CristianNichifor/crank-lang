@@ -1,0 +1,2 @@
+// expect: E233
+fn main() { let f = fn (x) { return x } }

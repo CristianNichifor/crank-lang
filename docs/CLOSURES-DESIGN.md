@@ -35,8 +35,9 @@ each(items, fn [copy k, ref limit](x: i32) { ... })         // slice 1
 each(items, fn [mut total](x: i32) { total += x as i64 })   // slice 2
 ```
 
-- A closure literal is `fn [captures](params) -> R { body }`. Captures are
-  always listed (`[]` for none); using an unlisted enclosing local is E229.
+- A closure literal is `fn [captures](params) -> R { body }`. The types may be
+  left out where the callee's `fn` type gives them, and `[]` when nothing is
+  captured: `fn (a, b) { ... }`. Captures are always listed; using an unlisted enclosing local is E229.
 - A capture is `mode name` with mode one of `ref`, `copy`, `mut`, `move`,
   the existing parameter modes with their existing checks.
 - `fn(A) -> R` stays the thin, copyable, non-capturing value of slice 1.

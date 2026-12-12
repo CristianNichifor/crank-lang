@@ -2069,7 +2069,7 @@ environments; none of that is in this slice. The decisions are in
 ## Closures (slice 1: non-escaping literals)
 
 `fn [mode name, ...](p: P, ...) -> R { body }` is a closure literal. Its
-capture list is always written (`[]` for none); a capture is `copy x` (the
+capture list may be left out when it is empty; a capture is `copy x` (the
 value at creation), `ref x` (a read-only borrow of the enclosing place) or
 `mut x` (an exclusive borrow, passed as an explicit `mut` argument). `copy`
 and `ref` captures are read-only inside the body. `ref fn(P...) -> R` is a parameter
@@ -2078,6 +2078,12 @@ type: a borrowed callable that the callee may call or pass on to another
 
 - A literal is allowed only as an argument to a `ref fn` parameter of a
   named function (E233); a named top-level function is also accepted there.
+- What a literal leaves out, it takes from the function type of the parameter
+  it is passed to: `fn (a, b) { return a.x < b.x }` passed to a
+  `ref fn(ref Point, ref Point) -> bool` is
+  `fn [](a: ref Point, b: ref Point) -> bool { return a.x < b.x }`, and both
+  compile to the same code. All parameters have a type or none has (E002). The
+  result type can be left out in either case. `return` stays required.
 - Captures are checked as extra arguments of that call, so the argument
   overlap rule (E112) covers them.
 - Each literal specialises the callee: its body becomes a function whose
@@ -2090,11 +2096,14 @@ type: a borrowed callable that the callee may call or pass on to another
   value type, including records, slices and `!T`, since every call is direct.
 - `try` in the body returns from the closure.
 - A call may omit the comptime types of such a function as of any other: they
-  come from its plain arguments, then from the literal's parameter types.
+  come from its plain arguments, then from the literal's parameter types, in
+  any argument order. A literal without types gives none, so a type that no
+  other argument gives is E360, which names the parameter.
 - A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
   each specialisation, a literal with the same captures that calls the
   original target, so the next callee is specialised in turn.
-- E229: the body uses an enclosing local it did not capture. E232: `move`
+- E229: the body uses an enclosing local it did not capture; the hint shows
+  the literal's head with the name listed. E232: `move`
   capture (escaping slice), or `copy` of an owner. E234: parameters or
   result differ from the `ref fn` type. E235: duplicate capture, capture of a
   non-local, or a parameter shadowing a capture.
@@ -2113,6 +2122,10 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
 
 - A closure literal is `fn [captures](params) -> R { body }`; every
   enclosing local the body reads is listed (E229).
+- It may leave out its types where the `own fn` type is written: a `let` with
+  a type, the result of the enclosing function, or the parameter of a function
+  without comptime parameters. Elsewhere the parameter types are needed (E234)
+  and a missing result type is void.
 - Escaping captures are `copy x` (a copy of a non-owner) or `move x` (the
   environment takes the owner and the source binding is consumed). `ref` and
   `mut` captures cannot escape, and `copy` of an owner or `move` of a

@@ -145,6 +145,7 @@ def _lift(checker, literal, want, number):
         if mode == "copy" and checker.owns_value(ty):
             checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture, "Capture it with ref.")
         captures.append((capture, ty))
+    complete(literal, want)
     params = literal.attrs["params"]
     if (len(params) != len(want.args) or any(p.attrs["type"] != a for p, a in zip(params, want.args))
             or literal.attrs["return"] != want.elem):
@@ -157,14 +158,36 @@ def _lift(checker, literal, want, number):
     declared |= {n.value for n in _nodes(body) if n.kind in {"bind", "for"} and isinstance(n.value, str)}
     for n in _free_names(body):
         if n.value not in declared and _in_scope(checker, n.value):
-            checker.fail("E229", f"Closure uses {n.value} without capturing it", n,
-                         f"Add it to the capture list, e.g. [copy {n.value}].")
+            checker.fail("E229", f"Closure uses {n.value} without capturing it", n, capture_hint(literal, n.value))
     name = f"closure{number}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
     lifted = Node("fn", literal.token, name, body,
                   {"params": [_param(c.token, c.value, ty, _by_address(c.attrs["mode"], ty), c.attrs["mode"] == "mut") for c, ty in captures]
                              + [_param(p.token, p.value, p.attrs["type"], False) for p in params],
                    "return": literal.attrs["return"], "using": None, "constraints": [], "closure": True})
     return lifted, captures
+
+
+def untyped(literal):
+    """Whether a literal leaves out the types of its parameters."""
+    return any(p.attrs["type"] is None for p in literal.attrs["params"])
+
+
+def complete(literal, want):
+    """Write what a literal leaves out: the parameter types and result of `want`.
+
+    From here on the short form and the long one are the same tree."""
+    params = literal.attrs["params"]
+    if len(params) == len(want.args):
+        for p, ty in zip(params, want.args):
+            if p.attrs["type"] is None: p.attrs["type"] = ty
+    if literal.attrs["return"] is None: literal.attrs["return"] = want.elem
+
+
+def capture_hint(literal, name):
+    """Where a missing capture goes, shown on the head of the literal itself."""
+    captures = ", ".join([f"{c.attrs['mode']} {c.value}" for c in literal.attrs["captures"]] + [f"copy {name}"])
+    params = ", ".join(p.value for p in literal.attrs["params"])
+    return f"Add it to the capture list, e.g. [copy {name}]: fn [{captures}]({params}) {{ ... }}."
 
 
 def _forwarding_literal(token, target, names, want):
@@ -263,7 +286,16 @@ def _infer_types(checker, template, n):
     for p, arg in pairs:
         if unbound and is_ref_fn_param(p) and arg.kind == "closure" and len(arg.attrs["params"]) == len(p.attrs["type"].args):
             for declared, given in zip(p.attrs["type"].args, arg.attrs["params"]):
-                bind(declared, given.attrs["type"], p, arg)
+                if given.attrs["type"] is not None: bind(declared, given.attrs["type"], p, arg)
+    for p, arg in pairs:
+        if unbound and is_ref_fn_param(p) and arg.kind == "closure" and untyped(arg):
+            missing = set().union(*(checker.unbound_in(ty, unbound) for ty in p.attrs["type"].args))
+            if missing:
+                written = ", ".join(f"{q.value}: i32" for q in arg.attrs["params"])
+                checker.fail("E360", f"The closure for {p.value} of {checker.function_display(callee.value)} must write its parameter types: "
+                                     f"no other argument gives {min(missing)}", arg,
+                             f"{p.value} is {p.attrs['type']}; write the types, e.g. fn ({written}) {{ ... }}, "
+                             f"or write {min(missing)} in the call.")
     checker.rewrite_inferred_call(n, callee.value, params, args, mapping, unbound)
 
 

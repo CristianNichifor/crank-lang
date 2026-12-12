@@ -40,6 +40,7 @@ ownership rules. Programs without `closure_in` take the single-pass path and
 compile to byte-identical output.
 """
 from affine import Affine
+from closures import capture_hint, complete
 from frontend import Node, Parser, Ty, VOID, clone_ast
 
 INTRINSIC = "closure_in"
@@ -124,9 +125,47 @@ def tag(program):
             number += 1
 
 
+def _creation_literal(expression):
+    """The literal of `closure_in(arena, literal)` or of a `try` of it, else None."""
+    if expression.kind == "prefix" and expression.value == "try": expression = expression.children[0]
+    literal = expression.children[-1] if _is_creation(expression) else None
+    return literal if literal is not None and literal.kind == "closure" else None
+
+
+def complete_creations(program):
+    """Write the types a `closure_in` literal leaves out where the own fn type is
+    written: a let with a type, the function's result, or a parameter it is passed to.
+
+    It runs before the probe, so both checks and the lowering see the long form."""
+    functions = {n.value: n for n in program.children if n.kind == "fn" and not any(p.attrs["comptime"] for p in n.attrs["params"])}
+
+    def give(expression, want):
+        literal = _creation_literal(expression)
+        if want is not None and want.name == "error": want = want.elem
+        if literal is not None and is_own_function_type(want): complete(literal, want)
+
+    pending = [(n, n.attrs.get("return")) for n in program.children if n.kind in {"fn", "test"}]
+    while pending:
+        node, result = pending.pop()
+        if node.kind == "closure": result = node.attrs["return"]
+        elif node.kind == "bind" and node.children: give(node.children[0], node.attrs.get("type"))
+        elif node.kind == "return" and node.children: give(node.children[0], result)
+        elif node.kind == "call" and node.children[0].kind == "name":
+            callee = functions.get(node.children[0].value)
+            if callee is not None and len(callee.attrs["params"]) == len(node.children) - 1:
+                for p, arg in zip(callee.attrs["params"], node.children[1:]): give(arg, p.attrs["type"])
+        # Nothing else gives a result: it is void, as for a function.
+        literal = _creation_literal(node)
+        if literal is not None and literal.attrs["return"] is None: literal.attrs["return"] = VOID
+        for value in [*node.children, *node.attrs.values()]:
+            for item in value if isinstance(value, list) else value.values() if isinstance(value, dict) else [value]:
+                if isinstance(item, Node): pending.append((item, result))
+
+
 def check_two_pass(checker):
     """Probe-check the program, rewrite own fn away, and check the result."""
     from frontend import Checker
+    complete_creations(checker.program)
     tag(checker.program)
     pristine = clone_ast(checker.program)
     probe = Checker(checker.program)
@@ -210,6 +249,10 @@ def check_creation(checker, n):
             checker.fail("E232", f"move capture of {capture.value} needs an owner", capture, "Capture it with copy.")
         captures.append((capture.value, mode, ty))
     params = literal.attrs["params"]
+    bare = next((p for p in params if p.attrs["type"] is None), None)
+    if bare is not None:
+        checker.fail("E234", f"Closure parameter {bare.value} needs a type: no own fn type is written here", bare,
+                     "Write the parameter types, or give them by let f: own fn(i32) -> i32 = try closure_in(...).")
     declared = seen | {p.value for p in params}
     for p in params:
         if p.value in seen:
@@ -217,8 +260,7 @@ def check_creation(checker, n):
     declared |= {m.value for m in nodes(literal.children) if m.kind in {"bind", "for"} and isinstance(m.value, str)}
     for m in nodes(literal.children):
         if m.kind == "name" and m.value not in declared and any(m.value in scope for scope in checker.scopes):
-            checker.fail("E229", f"Closure uses {m.value} without capturing it", m,
-                         f"Add it to the capture list, e.g. [copy {m.value}].")
+            checker.fail("E229", f"Closure uses {m.value} without capturing it", m, capture_hint(literal, m.value))
     _refuse_type_parameters(checker, literal, captures, declared)
     _check_body(checker, literal, captures)
     for value, mode, ty in captures:
