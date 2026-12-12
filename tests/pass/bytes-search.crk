@@ -1,0 +1,107 @@
+import "core:bytes"
+import "core:option"
+
+const NONE: usize = 1000
+
+fn slow(data: []u8, byte: u8, from: usize) -> usize {
+    mut at = from
+    while at < data.len {
+        if data[at] == byte { return at }
+        at += 1
+    }
+    return NONE
+}
+
+fn position(data: []u8, byte: u8, from: usize) -> usize {
+    match bytes.index_of_from(data, byte, from) {
+        option.Option.Some(at) { return at }
+        option.Option.None { return NONE }
+    }
+}
+
+// Every start in a word, every length over two words, from every position. The
+// bytes 0, 1, 127, 128 and 255 are those a word-at-a-time search can confuse.
+fn agree(first: usize, last: usize) -> bool {
+    let kinds = [8]u8 { 0, 1, 127, 128, 255, 1, 0, 128 }
+    mut data = [32]u8 { repeat 0 }
+    mut state: u64 = 12345
+    for mut byte in data {
+        state = (state * 1103515245 + 12345) % 2147483648
+        byte = kinds[(state >> 12) % 8]
+    }
+    mut start = first
+    while start < last {
+        mut end = start
+        while end <= start + 19 {
+            let part = data[start..end]
+            mut from: usize = 0
+            while from <= part.len + 1 {
+                if position(part, 1, from) != slow(part, 1, from) { return false }
+                if position(part, 128, from) != slow(part, 128, from) { return false }
+                from += 3
+            }
+            end += 1
+        }
+        start += 1
+    }
+    return true
+}
+
+// The only match, at every distance from the start and the end.
+fn single() -> bool {
+    mut data = [27]u8 { repeat 0 }
+    mut at: usize = 0
+    while at < 27 {
+        data[at] = 1
+        if position(data, 1, 0) != at or position(data[0..at], 1, 0) != NONE { return false }
+        if position(data, 1, at) != at or position(data, 1, at + 1) != NONE { return false }
+        data[at] = 0
+        at += 1
+    }
+    return true
+}
+
+fn main() {
+    let line: []u8 = "time,level,,service,"
+    print(position(line, ',', 0), position(line, ',', 5), position(line, 'x', 0), position("", 'x', 0))
+    match bytes.index_of(line, 'v') {
+        option.Option.Some(at) { print("found", at) }
+        option.Option.None { print("missing") }
+    }
+    let fields = bytes.split(line, ',')
+    for field in fields { print(field.len, bytes.starts_with(field, "l"), bytes.ends_with(field, "e")) }
+}
+
+test "starts 0 and 1 agree with the byte loop" { assert(agree(0, 2)) }
+test "starts 2 and 3 agree with the byte loop" { assert(agree(2, 4)) }
+test "starts 4 and 5 agree with the byte loop" { assert(agree(4, 6)) }
+test "starts 6 and 7 agree with the byte loop" { assert(agree(6, 8)) }
+test "a single match is found wherever it is" { assert(single()) }
+
+test "a start past the end finds nothing" {
+    assert_eq(position("abc", 'a', 3), NONE)
+    assert_eq(position("abc", 'a', 18446744073709551615), NONE)
+}
+
+test "a prefix or suffix may be empty or the whole" {
+    let text: []u8 = "abc"
+    assert(bytes.starts_with(text, "") and bytes.ends_with(text, ""))
+    assert(bytes.starts_with(text, "abc") and bytes.ends_with(text, "abc"))
+    assert(!bytes.starts_with(text, "abcd") and !bytes.ends_with(text, "0abc"))
+    assert(!bytes.starts_with(text, "b") and !bytes.ends_with(text, "b"))
+}
+
+fn count_parts(text: []u8) -> usize {
+    mut count: usize = 0
+    let parts = bytes.split(text, '/')
+    for part in parts { count += 1 }
+    return count
+}
+
+test "n separators give n + 1 parts" {
+    assert_eq(count_parts(""), 1)
+    assert_eq(count_parts("/"), 2)
+    assert_eq(count_parts("a"), 1)
+    assert_eq(count_parts("a/b"), 2)
+    assert_eq(count_parts("//a//"), 5)
+}

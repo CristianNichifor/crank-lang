@@ -473,6 +473,52 @@ compare; that is the point of Crank's runner.
 5. `crank fix-imports` stays as an alias for `crank fix imports` for as
    long as `crank` exists.
 
+#### Implemented: the syntax rules
+
+`crank fix RULE [PATHS] [--check | --diff]` and `crank fix --list` exist
+(`source_fixes.py`; the rules are in `fix_rules.py`). `imports` and
+`method-calls` run `fix_imports.py` as before; `method-calls` applies
+`imports` first. `visibility` and `sort-imports` are not written yet.
+Additions to the design above:
+
+| Rule | Rewrites |
+| --- | --- |
+| `fail` | `return fail(X)` to `fail X` |
+| `catch-exit` | `A catch \|e\| { fail X }` to `A catch fail X` when `e` is unused; also `return`, `break`, `continue` |
+| `unit-variants` | `Level.Info()` to `Level.Info` |
+| `field-shorthand` | `Entry { level: level }` to `Entry { level }` |
+| `final-return` | the bare `return` that ends a `!void` function goes |
+| `byte-strings` | `view("INFO")` to `"INFO"` where `[]u8` is expected |
+| `repeat` | an array literal of three or more equal literals to `{ repeat v }` |
+| `range-loops` | `mut i = a` directly before `while i < b { ... i += 1 }` to `for i in a..b { ... }` |
+| `syntax` | all of the above, in this order |
+| `type-arguments` | `map.len(i32, mut m)` to `map.len(mut m)` where the arguments give the types |
+
+These rules tie to no warning yet: the old spellings stay valid. Numbers are
+never turned into byte literals, as the tool cannot know that 48 means `'0'`.
+
+**Proof.** The rewritten file is compiled in memory and compared with the
+original before anything is written:
+
+- The emitted Direct Wasm must be equal byte for byte, with and without
+  inlining: inlining drops the functions that a library never calls.
+- The emitted C must be equal as text, after locals are numbered by
+  appearance and blocks that only open a scope are dropped.
+- Both are compared with checks on. Only the source positions in trap reports
+  are left out, since lines move.
+- A function without emitted code, such as a generic one the file never
+  calls, must have an equal checked tree instead.
+- When the whole file does not pass, places are tried in halves, so only
+  those that change the code are left out. Each is reported as E816 with the
+  reason. A place that the checker rejects under `byte-strings` or
+  `type-arguments` was never a place of that rule and is not reported.
+
+`--check` and `--diff` write nothing and prove every place they show.
+Exit status: 0 done; 1 places to change (`--check`); 2 some file does not
+compile and was left alone. Places left unchanged (E816) do not change it.
+A module that only compiles when imported, such as `core/io.crk`, is compiled
+as an import of an empty program.
+
 Compared: `gofmt` has no style options and `go fix` applies API
 migrations as a separate command (https://pkg.go.dev/cmd/gofmt,
 https://pkg.go.dev/cmd/fix, unverified); `goimports` edits imports and is a
@@ -613,7 +659,7 @@ them when it adopts this table.
 | E813 | invalid test declaration: duplicate name in a module, or a parameter list other than one `mut testing.Random` | free |
 | E814 | test declares a context the runner cannot grant under the selected profile | free |
 | E815 | `core:testing` reachable from a non-test entry point | free |
-| E816 | `crank fix` left a site unchanged because the rewrite is not provably meaning-preserving | free |
+| E816 | `crank fix` left a site unchanged because the rewrite is not provably meaning-preserving | printed by `crank fix` |
 | E817 | `--reproduce-check` found differing artifacts | free |
 | E818 | warning: a source file still named `.uni`; rename it to `.crk` (on by default; `--no-deprecations` silences it) | taken by the CLI and extension rename |
 | E819 | unassigned | free |

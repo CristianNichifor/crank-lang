@@ -1,0 +1,9 @@
+// expect: E171
+// The range is taken of an array in the record the call returned.
+type Entry { text: []u8, code: [4]u8 }
+
+fn entry(text: []u8) -> Entry { return Entry { text: text, code: [4]u8 { 1, 2, 3, 4 } } }
+
+fn code_of(text: []u8) -> []u8 { return entry(text).code[0..4] }
+
+fn main() { print(code_of("abc"), code_of("def")) }

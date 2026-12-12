@@ -68,6 +68,7 @@ class ProgramIR:
     program: Node | None = None
     binding_info: dict = field(default_factory=dict)
     analysis_stats: dict = field(default_factory=dict)
+    task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     source_native_only_token: object | None = None
 
     @staticmethod
@@ -509,12 +510,15 @@ class Lowerer:
             d = errors[0]
             raise Fault(d.code, d.message, d.token, d.hint)
         for ty, node in self.data.checked_arguments:
-            checked.valid_type(ty, node)
+            checked.valid_type(ty, node, allow_slice=True)
         endless = None
         if self._self_recursive:
             # Read from the matches as written; reported after the ownership and origin errors.
             from self_recursion import endless_recursion
             endless = endless_recursion(fn for name, fn in self.ir.functions.items() if name in self._self_recursive)
+        if endless is None and len(self.ir.functions) > 1:
+            from self_recursion import mutual_recursion
+            endless = mutual_recursion(self.ir.functions)
         from enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
         from ownership import check_ownership, owns

@@ -1,0 +1,10 @@
+// expect: E713
+type Pair(comptime A: Type, comptime B: Type) { left: []A, right: []B }
+fn make(comptime A: Type, comptime B: Type, left: []A, v: B) -> Pair(A, B) {
+    let right = [2]B { v, v }
+    return Pair(A, B) { left: left, right: right[0..] }
+}
+fn main() {
+    let left = [2]u8 { 1, 2 }
+    print(make(left[0..], 3 as u32).right.len)
+}

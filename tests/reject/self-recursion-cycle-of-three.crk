@@ -1,0 +1,5 @@
+// expect: E712
+fn first(n: i32) -> i32 { return second(n) }
+fn second(n: i32) -> i32 { let next = third(n + 1) return next + 1 }
+fn third(n: i32) -> i32 { return first(n) }
+fn main() { print(first(0)) }

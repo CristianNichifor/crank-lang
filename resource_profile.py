@@ -10,7 +10,7 @@ from frontend import (
 
 
 PROFILES = ("hosted", "bounded", "freestanding")
-_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits", "view",
+_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "f64_to_bits", "f32_to_bits", "view",
                     "closure_env_address", "closure_env_read"} | NUMERIC_INTRINSICS
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
@@ -135,7 +135,8 @@ def _call_chain(parents, name, callee=None):
 # base:pool and base:fixed_buffers still allocate from the system heap; each
 # joins this table once it takes its storage from an allocator parameter.
 CHECKED_BASE_MODULES = {"base:views": "core/views.crk", "base:atomic": "base/atomic.crk",
-                "base:iter": "base/iter.crk", "base:wrapping": "base/wrapping.crk"}
+                "base:iter": "base/iter.crk", "base:wrapping": "base/wrapping.crk",
+                "base:mem": "core/mem.crk"}
 PENDING_BASE_MODULES = {"base:pool": "core/pool.crk", "base:fixed_buffers": "core/fixed_buffers.crk"}
 _REGION_INTRINSICS = {"arena_reserve", "arena_remaining", "arena_reset"}
 

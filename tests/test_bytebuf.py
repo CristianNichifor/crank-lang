@@ -109,7 +109,8 @@ class ByteBufTests(unittest.TestCase):
 
     def test_bounded_growth_fallback_rollback_and_unmoved_finish(self):
         ir = self.program("""
-            fn oom()->!void {return fail("allocation failed")}
+            import "base:mem"
+            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
             fn work()->!i32 {
                 mut b=try bytebuf.with_capacity(24000)
                 let chunk=try buffer_fill(1000,7 as u8)
@@ -173,9 +174,9 @@ class ByteBufTests(unittest.TestCase):
 
     def test_distinct_allocation_attempts_and_atomic_source_staging(self):
         ir = self.program("""
-            fn make(n:usize)->!ByteBuf {return bytebuf.with_capacity(n)}
-            fn extend(b:mut ByteBuf,s:[]u8)->!void {return bytebuf.append_slice(mut b,s)}
-            fn room(b:mut ByteBuf,n:usize)->!void {return bytebuf.reserve(mut b,n)}
+            fn make(n:usize)->!ByteBuf {return try bytebuf.with_capacity(n)}
+            fn extend(b:mut ByteBuf,s:[]u8)->!void {try bytebuf.append_slice(mut b,s) return}
+            fn room(b:mut ByteBuf,n:usize)->!void {try bytebuf.reserve(mut b,n) return}
             fn drop(b:ByteBuf) {}
         """)
         vm = Interpreter(ir)
@@ -221,8 +222,8 @@ class ByteBufTests(unittest.TestCase):
 
     def test_zero_capacity_floor_and_allocation_limit(self):
         ir = self.program("""
-            fn exact(n:usize)->!ByteBuf {return bytebuf.with_capacity(n)}
-            fn more(b:mut ByteBuf,n:usize)->!void {return bytebuf.reserve(mut b,n)}
+            fn exact(n:usize)->!ByteBuf {return try bytebuf.with_capacity(n)}
+            fn more(b:mut ByteBuf,n:usize)->!void {try bytebuf.reserve(mut b,n) return}
             fn discard(b:ByteBuf) {}
         """)
         cap = 64 * 1024 * 1024

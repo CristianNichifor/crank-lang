@@ -182,19 +182,41 @@ the element of an active `for mut item in p.left`). Places under an element
 alias compare at the innermost alias both share, so `add(mut pair.count,
 pair.left[0])` and `swap(mut item, mut p.count)` are admitted. Paths are tracked only for
 the call's own arguments: a call nested inside an argument sees each outer
-root whole. An argument that reaches the whole root (`p`,
-`read(p)`), the same or a prefix path, or an index operand that reads the
-root (`p.left[p.count]`) still overlaps: E112 in the checker, E172 in the
-origin checker.
+root whole. An argument that reaches the whole root (`p`), the same or a
+prefix path overlaps, unless it is a settled read (below): E112 in the
+checker, E172 in the origin checker.
+
+A `mut` argument is only an address until the callee starts. Arguments are
+evaluated left to right, so the place, its index operands and its bounds check
+come first, and then every later argument still sees the old value. A later
+argument may therefore read the lent root when it is a settled read:
+`buffer_push(mut xs, xs.len)`, `take(mut r, r.end)`,
+`add(mut xs[1], sum(view(xs)))`. All of these must hold:
+
+- its value and its parameter are a plain number or `bool`, passed by value.
+  Views, `ref` parameters, records, arrays and closure captures of the root
+  stay in use during the call and are refused;
+- evaluating it only reads the root. It has no `mut` or `move` of the root,
+  and no call that could change it through a `using` context;
+- it is made of names, literals, fields, indexing, operators, casts, `try`,
+  `catch` with a plain fallback, and direct calls. Raw pointer operations,
+  foreign calls and calls of function values are refused.
+
+`Checker.mark_settled_read` decides this for both checkers, so they agree. A
+type parameter is not a plain number inside a generic body (E112); a buffer
+intrinsic there is judged for each instance (E172). The order counts: a `mut`
+argument after a read of its root (`take(r.end, mut r)`) still overlaps. For
+every refused argument, bind the value with `let` before the call.
 
 Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
 the call shares its root, except at a field path that diverges from the `mut`
-argument's (disjoint field borrows above) (E112, `Checker.call` in `frontend.py`, including roots
+argument's (disjoint field borrows above) or as a settled read, which is over
+before the callee starts (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,
-pinned while the record is live and returned only when they borrow read-only
+pinned while the record is live and returned, also through an error union, only when they borrow read-only
 slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
@@ -308,6 +330,25 @@ and traps unless `at + 4 <= bytes.len`.
 The operands are exactly `u64`, `[]u8` and `usize`; all four backends
 agree on every result and trap.
 
+### Byte search and moves
+
+`core:bytes` works on `[]u8` without allocating:
+
+- `index_of(data, byte)` and `index_of_from(data, byte, from)` give the first
+  position as `Option(usize)`; a `from` past the end gives `None`. The search
+  reads eight bytes at a time and agrees with the byte loop at every length and
+  alignment.
+- `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
+  suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
+- `split(data, separator)` is a value that `for` walks, bound to a name first:
+  each part is a view of `data`, and `n` separators give `n + 1` parts, some
+  of which may be empty.
+- `copy_within(mut data, start, end, to)` copies `data[start..end]` to begin at
+  `to`, as if through a second buffer when the ranges overlap. It traps (R004)
+  unless `start <= end <= data.len` and `to + (end - start) <= data.len`, and
+  then no byte has changed. It is the intrinsic `bytes_move`: `memmove` natively
+  and one `memory.copy` on both Wasm backends.
+
 ## Ownership
 
 Copyable `Buffer(T)` storage admits numeric scalars, bool,
@@ -336,13 +377,20 @@ storage, the destruction is a use of every Arena the old owner may come from:
 each local one must still be live at the assignment (E172).
 
 No partial moves, implicit owner duplication, replacement of owning bindings,
-stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
+slices stored in arrays, buffers or contexts, or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
 below. Mutable returned views are not supported. A function result may be a
-fallible view `![]T` (as `!ref T`): its success view follows the origin rules of
-a `[]T` result, and `try`/`catch` keep those origins; `![]T` stays E120 elsewhere.
-`clone(buffer)` explicitly allocates an independent owner of copyable elements
-and returns `!Buffer(T)`.
+fallible view `![]T` (as `!ref T`), or `!Record` or `!Enum` whose views are all
+read-only: the success value follows the origin rules of the bare `[]T` or
+record, and `try` and every form of `catch` keep those origins, a fallback
+adding its own. A fallback may not view a temporary it makes, which ends with
+the fallback (E171). A `let` may hold such a result, which pins its origins while it
+is live (E172, E715); a `mut` local is E170, and parameters, fields and elements
+of these types stay E120 or E713 (docs/STORED-VIEWS.md, slice 4).
+`clone(source)` explicitly allocates an independent owner of copyable elements
+and returns `!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
+`clone(line[2..9])` keeps a part of a longer one; its elements may not own
+storage (E122).
 
 `buffer(T, count)` remains a numeric-only zero constructor.
 `buffer_fill(count: usize, value: T) -> !Buffer(T)` infers `T` from its initializer.
@@ -411,6 +459,14 @@ disarmed and length decreases by one; capacity is retained. It does not preserve
 order. Both results follow ordinary owner cleanup, including ignored results,
 argument errors and returns. Neither operation creates a hole in the live prefix.
 They use the existing trap mechanism; they do not introduce trap unwinding.
+
+`buffer_swap(mut items, a: usize, b: usize)` exchanges two elements in place.
+It captures the destination, evaluates `a` then `b`, checks both against the
+initialized length (R004) and changes nothing when either is outside. Equal
+indices are allowed. No element is copied, dropped or allocated, so it also
+reorders elements that own storage, which a mutable slice cannot reach (E172).
+An index may be a settled read of the buffer: `buffer_swap(mut items, 0, items.len - 1)`.
+
 `buffer_pop` remains the recoverable empty-buffer operation.
 
 `buffer_capacity(items) -> usize` reads the reserved element count of an
@@ -459,8 +515,14 @@ or reads them through the module's namespace (`limits.MAX`, also as an array
 length: `[limits.MAX]u8`; `limits.Row` for an alias), like any other export.
 Both forms emit the same code. A name the module does not export is E204, an
 array length that names another kind of export is E705, and one that is no
-compile-time value (`[x.len]u8`) is E180. An initialiser uses constants of its
-own module only (E705). Errors: E705 initialiser or type
+compile-time value (`[x.len]u8`) is E180. An initialiser may read
+the module's own constants and the exported constants it imports, by name or
+through a namespace (`const NEXT: i32 = BASE + 1`, `limits.MAX * 2`); a
+private constant of another module is not visible (E204 in an import, E705 as
+a bare name), and the imported value obeys the same range and type rules as a
+local one. Modules are folded in import order, so a cycle of constants is E707
+and names the cycle (`A -> B -> A`); one that crosses modules is the import
+cycle E201. Errors: E705 initialiser or type
 not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
 E708 owning or capability type. A parameter, `let`, destructuring, `for` or
 match binding of the same name shadows a local or imported constant for the
@@ -547,8 +609,8 @@ fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
 layout, the emitted code and printing are those of `Rect(Rect)` over a separate
 `type Rect { w: i32, h: i32 }`, but that record has no name in source, so the
 variant is the only way to build it; a diagnostic calls its type `Shape.Rect`,
-or `Slot(i32).Full` for a generic enum. Fields cannot be `private` (E206) or views
-(E713), and a variant without fields is declared without braces (E190).
+or `Slot(i32).Full` for a generic enum. Fields cannot be `private` (E206); they
+may be read-only views (below), and a variant without fields is declared without braces (E190).
 
 A match arm names the fields: `Shape.Rect { w, h: height } { ... }` binds `w`
 and `height`. `field: name` is the pattern of the destructuring `let`, and
@@ -592,6 +654,14 @@ Use `_` to ignore the payload without creating a binding; automatic cleanup stil
 applies to any owner. Direct payload field access is prohibited. A view into an
 arm's local payload cannot escape the function. Return, `try`, break, continue,
 and deferred calls retain the existing cleanup and origin rules.
+
+A payload or a named field may be a read-only view `[]T`, and a payload may be a
+record whose view fields are all read-only. The enum borrows what the payload it
+was built with borrows, and the names an arm binds borrow the same: while one of
+them is live the storage is not written, moved or released (E172, E715), and it
+is returned only when it borrows read-only slice or `ref` parameters (E171). Such
+an enum owns nothing and is not stored in another value (E713); a `mut` local of
+it is not rebound to other storage (E245) (docs/STORED-VIEWS.md, slice 5).
 
 `match borrow PLACE` requires a stable local/parameter or scoped alias, with
 optional field/index projections. Its address and indices evaluate once. Calls,
@@ -654,6 +724,7 @@ Every possible backing binding remains live while the view is live, including
 through aliases, loops, and deferred calls. Mutation and ownership transfer of any
 of those roots are rejected during that interval. No lifetime annotations are used.
 
+A `ref` to an integer indexes as the integer it names.
 A result/local `ref T` is a nonowning read-only reference to stable storable T.
 `return ref place` captures the place once and transfers no ownership. Existing
 `parameter: ref T` syntax continues to borrow a T for the call. A function may
@@ -705,10 +776,18 @@ each element out.
 
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
-are also rejected. A view is stored in a record only as a view field borrowed from a named
+are also rejected, and so is a view of an owned or inline field of a temporary record,
+whatever the record's own views borrow. A view is stored in a record only as a view field borrowed from a named
 slice or array binding, pinned while the record is live, including view fields of generic
-records (docs/STORED-VIEWS.md; #122, #129). Views are still rejected in mutable bindings
-(E170), buffer and array elements, enum payloads and error payloads. Analysis
+records (docs/STORED-VIEWS.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
+ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, an enum
+payload and the value of an error union; it is stored in no record, array, buffer or view (E713).
+A view value passed to a call, the left operand of any operator, or a view field of a literal keeps
+its storage borrowed while the later arguments, the right operand or the later fields run (E172). A `mut []T` parameter may be
+assigned other storage (`out = out[1..]`). It stays writable only when that storage is reached
+through a mutable place: a view field without `mut` is read-only whatever holds it (E172), and a
+record or enum that was ever assigned a literal may hold static bytes (E171). Views are still rejected in mutable bindings
+(E170), buffer and array elements and error payloads. Analysis
 is conservative at whole-binding granularity, including disjoint fields/indices;
 it does not prove that a runtime condition selects only one of several origins.
 
@@ -716,7 +795,14 @@ it does not prove that a runtime condition selects only one of several origins.
 
 Arguments, operands, and fields evaluate left to right. Assignment establishes its
 destination before the right side; compound assignment also snapshots the left
-value. Return values are captured before cleanup.
+value. The replacement of an owning field is the exception: its right side runs first.
+When the destination is inside an element of a buffer or a slice, the right side may
+read the root that holds it (`xs[0] = f(xs)`) but may not lend it `mut` or move it
+(E172), whatever the operator: the call could move or release the element. Bind the
+value with `let` first. A `mut []T` argument is allowed (`s[i] = f(mut s, i)`): the
+callee writes elements, but cannot grow or release the storage behind them.
+A local, an inline field or an inline array element has a fixed place, so
+`p.n = f(mut p)` stays legal, and so does a `mut` lend of a disjoint field. Return values are captured before cleanup.
 
 Owners are destroyed after their last statically established use, at a full
 statement boundary within their declaring block. A live view extends every backing
@@ -733,7 +819,9 @@ evaluated; if a later argument propagates an error, earlier arguments are cleane
 up instead of leaking.
 
 Deferred calls run in reverse order before destruction of owners retained to that exit. Names bind at
-declaration; values are evaluated at scope exit. Deferred calls must return void,
+declaration; values are evaluated at scope exit. A deferred call may not write or move storage
+that the code reached by that exit still views: what follows the block, the code after the loop
+for `break`, the next step for `continue` (E172, E715). Deferred calls must return void,
 cannot use `try`, and cannot transfer an existing owner (a host token is the
 exception, see "Values that must be consumed"). Runtime traps and process termination bypass guest owner cleanup and defers.
 A trap during a defer stops the remaining cleanup. Use a fresh instance when complete reclamation after a trap is required;
@@ -1137,14 +1225,11 @@ same cause gives the same variant on all four backends:
 `core:io` fails with `io.Error`: `NoInputRight`, `NoOutputRight`,
 `InputTooLarge`, `InputFailed` and `OutputFailed`. The variants of `fs.Error`,
 `io.Error` and `parse.Error` have different names, so one error enum may
-include all three. `core:dir` has no enum of its own: an enum that included
-both would receive each `fs.Error` variant twice (E310). For the same reason an
-enum includes `fs.Error` directly or through another enum, not both ways.
+include all three. `core:dir` has no enum of its own.
 
 A function that still returns `!T` writes
 `catch |e| { return fail(error_message(e)) }`; a bare `try` there is W311.
-Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`,
-`tests/reject/host-errors-diamond.crk`.
+Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`.
 
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
 only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
@@ -1366,29 +1451,66 @@ error LoadError {
 ```
 
 - `include X` copies the variants of error enum X, with their messages, under
-  the same names. Each included enum is one contiguous block; blocks are numbered
-  first, in order, and the enum's own variants after them, wherever the includes
-  stand. X may itself include others, and may come from another module.
+  the same names. Included blocks are numbered first, in order, and the enum's
+  own variants after them, wherever the includes stand. X may itself include
+  others, and may come from another module.
+- An enum that arrives more than once, directly or through other enums, is there
+  once, at its first place. So `include map.Error` and `include text.Error` bring
+  one `OutOfMemory`, and adding `include mem.Error` changes nothing.
 - `try` of an `X!U` is accepted in a function returning `LoadError!T`, also when
   X arrived through another include. The failure path adds the offset of X's
-  block to the code, and nothing when that offset is 0; the success path is that
-  of a same-type `try`.
+  block to the code, and nothing when that offset is 0; a block that a repeat
+  split takes one more comparison per part. The success path is that of a
+  same-type `try`.
 - `match` arms and constructors name included variants as `LoadError.NotFound`,
   and `error_name` returns that name. A variant without a message keeps the
   default of the enum that declares it.
 - Inclusion is one way: a `match` gets an `fs.Error` back.
-- An operand that is not an error enum, a cycle, and a variant name that arrives
-  twice are E310, as is a total above 65535. Messages are text, not identity: an
+- An operand that is not an error enum, a cycle, and a variant name that two
+  enums declare are E310, as is a total above 65535. Messages are text, not identity: an
   included message may equal any other, so rewording one breaks no including
   enum. Only two variants declared in the same enum may not share one.
 - `include` is a word only here, before an enum name on the same line; a variant
   may still be named `include`.
 
+Running out of storage is one error, `mem.Error` of `base:mem`:
+
+| Variant | Message | Fails with it |
+| --- | --- | --- |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `allocator_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
+| `BufferFull` | `buffer full` | `buffer_push` |
+
+These builtins still return `!T` with those strings, so a `!T` function and
+`catch |e|` see what they did before. A `try` written directly on such a call in
+a function whose enum is `mem.Error`, or includes it, returns the variant
+instead: the code is a constant on the failure path, no string is built for the
+caller, and the success path is that of the `!T` function. Without the include it is
+E311, and the help names it. The same `try` on a stored result, or on another
+builtin, stays E311. Only the bundled enum counts, not one with equal names.
+Fixtures: `tests/pass/error-memory.crk`, `tests/pass/error-include-diamond.crk`,
+`tests/reject/error-memory-*.crk`.
+
+The bundled modules that allocate or write into given space fail with few enums:
+
+| Enum | Variants | Fails with it |
+| --- | --- | --- |
+| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:arena_bytebuf`, `format.drain_to_bytebuf` |
+| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes` |
+| `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text`, `core:arena_text` |
+| `map.Error` | `mem.Error`, `utf8.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:map`, `core:set` |
+| `format.Error` | `NoRoom`, `InvalidScalar`, `FillNotAscii` | `core:format`; the first two are `format_digits.Error` |
+
+Their messages are the strings these modules failed with before, and no name is
+used by two enums, so one error enum may include all of them together with
+`fs.Error`, `io.Error` and `parse.Error`. `owned_list.pop` still fails with a
+string, `buffer empty`. Fixtures: `tests/pass/*-errors.crk`.
+
 Migration bridge: `try x` of an `E!U` in a `!T` function means
 `x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
 take, and is reported as warning W311. It is meant for code moving from string
-errors to error enums and will be removed. There is no conversion from a string
-to an error enum.
+errors to error enums and will be removed. A bridge inside a bundled module is
+not reported, since the program that uses the module cannot change it. There is
+no conversion from a string to an error enum.
 
 `catch` may bind the error it caught:
 
@@ -1404,7 +1526,8 @@ let file = open(path) catch |e| {
 
 - `e` is an immutable value, visible only in the handler: the enum value for
   `E!T`, the `str` for `!T`. Using it after the handler, or capturing it in a
-  closure inside a fallback expression, is E314.
+  closure inside a fallback expression, is E314. A handler that never names it
+  compiles to the same code as one without `|e|`.
 - `catch |e| fallback` evaluates the fallback only on failure, like
   `catch fallback`. The fallback extends as far as it would there.
 - `catch |e| { ... }` runs the block on failure. Every path through it must end
@@ -1574,7 +1697,9 @@ backend: `file:line:col: error[CODE]: message`. A native program writes the line
 to stderr. A Wasm module leaves it in memory for the host, and `crank run` and
 `crank test` print it (HOST-ABI.md, "Trap reports"); with `--wasi` the module
 writes it to stderr itself. The code and position are the interpreter's for the
-same fault; the message may leave out the offending value. Standard output printed before the trap is
+same fault; the message may leave out the offending value. An index or slice bound
+is evaluated before it is checked, so `s[i - 6]` with `i < 6` and an
+overflowing `s[a..a + n]` report R002 at the arithmetic, not R004. Standard output printed before the trap is
 flushed first. The process still ends by the trap signal, the module by a Wasm
 trap. Release, freestanding
 and `--no-trap` builds contain no report and no source path. Checks inside the
@@ -1596,8 +1721,10 @@ worker thread still end with the plain segmentation fault. A program that recurs
 not portable across backends.
 
 A function that calls itself on every path is E712 at the function, on every
-backend, since no call of it can return. The rule is per specialised function and
-follows no mutual recursion. It holds only when no path can end first: a `return`,
+backend, since no call of it can return. So is a cycle of functions in which each
+calls the next on every path: `ping` calls `pong` and `pong` calls `ping` is E712
+at the first of them, and the message names the cycle (`ping -> pong -> ping`).
+The rule is per specialised function. It holds only when no path can end first: a `return`,
 an error propagated by `try`, an `assert`, a conditional operand, a loop body that
 may not run and an endless loop without the call all keep the function legal.
 
@@ -1918,6 +2045,8 @@ type: a borrowed callable that the callee may call or pass on to another
 - Unlike thin `fn` values (E711), a `ref fn` type may take and return any
   value type, including records, slices and `!T`, since every call is direct.
 - `try` in the body returns from the closure.
+- A call may omit the comptime types of such a function as of any other: they
+  come from its plain arguments, then from the literal's parameter types.
 - A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
   each specialisation, a literal with the same captures that calls the
   original target, so the next callee is specialised in turn.
@@ -1952,6 +2081,10 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
   `f(x)`; a `ref own fn` parameter borrows one. Values move like any owner,
   can be returned and stored in record fields; a field is read into a local
   before it is called.
+- A capture, parameter or result may be an instance of generic data, as in
+  `copy box` of a `Box(i32)` or `move boxes` of a `Buffer(Box(i32))`. Inside
+  a generic function the literal may not depend on a compile-time parameter,
+  in a type or by name (E233): one environment serves every copy.
 - Inside the body, `copy` captures are immutable values and `move` captures
   are read through a borrow of the environment. The body is checked as its
   own function: `try` returns from the closure, and it may create and call
@@ -1993,7 +2126,7 @@ destruction with live dependent owners) still rejects a dangling environment.
 
 Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
-Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. Arrays and error unions may appear in fields, but raw arrays, errors, slices, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
+Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
 Generic functions may use their Type parameters in data applications in signatures,
 constructors and match arms. Specializations share the concrete data-instance interner
 with the base program. Existing move rules apply after substitution: `move` on
@@ -2088,8 +2221,8 @@ slice payload is rejected. `core.map.find` returns `Option(V)` for copyable `V`.
 
 ## UTF-8 library boundary
 
-`core.utf8.validate(bytes: []u8) -> !void` validates a read-only byte slice without
-allocation, I/O or mutation. It returns `invalid UTF-8` for malformed encoding,
+`core.utf8.validate(bytes: []u8) -> utf8.Error!void` validates a read-only byte slice without
+allocation, I/O or mutation. It fails with `InvalidUtf8` (`invalid UTF-8`) for malformed encoding,
 including truncation, overlong forms, surrogate encodings and values above U+10FFFF.
 Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validation
 performs no normalization or BOM removal and reports no byte offset. It does not
@@ -2106,16 +2239,16 @@ parameter, so it cannot outlive or be returned past that scratch. Writes are
 `scalar` (UTF-8 of one Unicode scalar value), `boolean`, `decimal_u64`,
 `decimal_i64`, `hex_lower_u64`, `hex_upper_u64`, `octal_u64` and
 `binary_u64` (bits, no sign or prefix), `padded_text`, `padded_u64`,
-`padded_i64` and `zero_padded_i64`. Every write is `!void`; one that does not
-fit fails with `format: buffer full` and leaves `used` and the accepted bytes
+`padded_i64` and `zero_padded_i64`. Every write is `format.Error!void`; one that does
+not fit fails with `NoRoom` (`format: buffer full`) and leaves `used` and the accepted bytes
 unchanged, and the writer keeps no error state. `scalar` fails with
-`format: invalid scalar value` for surrogates and values above U+10FFFF.
+`InvalidScalar` (`format: invalid scalar value`) for surrogates and values above U+10FFFF.
 `Padding {width, align, fill}` counts width in Unicode scalar values (bytes that
 are not `10xxxxxx`), aligns `Left`, `Right` or `Center` (extra fill on the
-right), writes wider values whole, and fails with `format: fill is not ASCII`
-for a fill byte of 128 or above. `drain_to_bytebuf` appends the accepted bytes
-to a `ByteBuf` and empties the scratch; growth fails with the `ByteBuf`'s
-error and leaves the scratch unchanged. A program that does not import the
+right), writes wider values whole, and fails with `FillNotAscii`
+(`format: fill is not ASCII`) for a fill byte of 128 or above. `drain_to_bytebuf` appends the accepted bytes
+to a `ByteBuf` and empties the scratch; growth fails with `mem.Error`
+and leaves the scratch unchanged. A program that does not import the
 module emits no code from it.
 
 ## Text parsing library
@@ -2145,6 +2278,32 @@ implements the trait `Parse { fn from_text(text: []u8) -> Error!Self }` for it.
 What `print` writes for a supported value parses back to that value. Importing
 the module costs the code of the parsed types only: programs that parse no
 float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
+
+## Sorting library
+
+`core:sort` sorts `mut []T` in place in the order of `T: Ord`, without
+allocating and in O(n log n) at worst. `unstable(mut items)` may move equal
+elements; `stable(mut items, mut scratch)` keeps their order and needs a scratch
+slice at least as long.
+
+`core:sort_by` has the same two sorts with the order as a last argument,
+`before: ref fn(ref T, ref T) -> bool`, true when the first sorts before the
+second:
+
+```
+sort_by.unstable(mut points, fn [ref rank](a: ref Point, b: ref Point) -> bool {
+    return rank[a.x] < rank[b.x]
+})
+```
+
+It must be a strict weak ordering; any other gives some permutation of the
+elements, never a lost or repeated one. The closure is specialised into the
+sort, so its calls are direct.
+
+`sort_by.unstable_owned(mut items, before)` sorts a `Buffer(T)` whose elements own
+storage. They have no mutable slice and cannot be held in a local while others
+move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
+not stable.
 
 ## Configuration reference library
 
@@ -2233,6 +2392,16 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   only use of a scope name (E303). At the closing brace the tasks not
   joined explicitly are joined in spawn order and the first error is the
   scope's result; an error leaving the body propagates at its own `try`.
+- A native build with `--threads N` may run consecutive spawns together. A
+  spawn that writes, moves or is lent `mut` storage that a pending one uses,
+  by name or through a view, a view-carrying record or an enum, first waits
+  for the pending ones, so the result is the sequential one. So does a spawn
+  given an `Arena`, an `Allocator` or an owner allocated from the arena of a
+  pending one, or that reads `live_allocations()`; a parameter stands for
+  every arena the program passes it. The system heap is thread-safe: spawns
+  that use only it, or arenas of their own, stay together. With
+  `--memory-limit` every task runs on the caller, since which allocation meets
+  the bound depends on their order.
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
@@ -2318,6 +2487,9 @@ parameter once, so two impls never overlap and lookup needs no solver. Each
 method is a generic function over the impl parameters, specialised per use like
 any other, and an unused impl or bounded function emits no code. A type
 implements the trait only when the impl's own bounds hold for its arguments.
+
+A receiver of type `ref T`, such as the parameter of a closure, calls the method
+of `T`.
 
 Dispatch is static. Each impl method is an ordinary function named
 `Trait__Type__method`, and every trait call is rewritten to a direct call to

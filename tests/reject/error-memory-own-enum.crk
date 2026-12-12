@@ -1,0 +1,5 @@
+// expect: E311
+// Only the bundled mem.Error stands for a builtin's failure, not its names.
+error Error { OutOfMemory = "allocation failed", BufferFull = "buffer full" }
+fn add(items: mut Buffer(u8)) -> Error!void { try buffer_push(mut items, 1) }
+fn main() {}

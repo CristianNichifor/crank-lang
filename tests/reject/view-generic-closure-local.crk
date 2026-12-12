@@ -1,0 +1,9 @@
+// expect: E171
+fn apply(comptime T: Type, f: ref fn(T) -> T, value: T) -> T { return f(value) }
+
+fn bad() -> []u8 {
+    let a = [2]u8 { 1, 2 }
+    return apply([]u8, fn [](text: []u8) -> []u8 { return text[1..] }, a[0..])
+}
+
+fn main() {}

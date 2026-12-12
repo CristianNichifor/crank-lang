@@ -1,0 +1,22 @@
+// A field of a temporary view record may be used within its statement; its view field borrows elsewhere and stays.
+type Own { text: []u8, data: Buffer(u8), arr: [4]u8 }
+fn own(t: []u8) -> !Own { return Own { text: t, data: try buffer_fill(50, 4 as u8), arr: [4]u8 { 1, 2, 3, 4 } } }
+fn sum(t: []u8) -> i32 { mut s = 0 for c in t { s += c as i32 } return s }
+fn both(a: []u8, b: []u8) -> i32 { return a[0] as i32 + b[0] as i32 }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    print(sum(view((try own("ab")).data)), (try own("ab")).data.len, (try own("ab")).arr[1])
+    print(both(view((try own("ab")).data), view((try own("cd")).arr)), view((try own("ab")).data) == view(xs))
+    let text = (try own("ab")).text
+    let held = try own(text)
+    let found = view(held.data)
+    let inline = held.arr[1..3]
+    print(text, found[0], inline)
+    mut total = 0
+    for c in view((try own(view(xs))).data) { total += c as i32 }
+    for c in (try own("ab")).data { total += c as i32 }
+    print(total)
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

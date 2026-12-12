@@ -37,7 +37,7 @@ fn grow() -> !i32 {
     return sum
 }
 
-fn missing() -> !i32 { return fail("key not found") }
+fn missing() -> map.Error!i32 { return fail(map.Error.KeyNotFound) }
 
 fn collisions() -> !i32 {
     mut m = try map.new(i32, 2)

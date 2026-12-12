@@ -1,0 +1,4 @@
+// expect: E245
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn reset(comptime T: Type, c: mut Cursor(T), other: []T) { c.items = other }
+fn main() {}

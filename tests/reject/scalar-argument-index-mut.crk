@@ -1,0 +1,8 @@
+// expect: E172
+fn cell(a: mut usize, b: i32) { a += 1 }
+fn next(a: mut usize) -> usize { a += 1 return a }
+fn main() {
+    let k = [3]i32 { 1, 2, 3 }
+    mut i: usize = 0
+    cell(mut i, k[next(mut i)])
+}

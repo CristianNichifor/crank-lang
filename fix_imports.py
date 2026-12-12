@@ -234,6 +234,8 @@ def ir_sha256(path):
         _, checker, diagnostics, _ = compile_path(path)
         if diagnostics:
             raise Refusal(f"does not compile ({diagnostics[0].code}: {diagnostics[0].message})")
+        # As for crank check: a library may export what no C or Wasm caller could use.
+        checker.program_only = True
         dump = lower(checker).dump()
     except Fault as fault:
         raise Refusal(f"does not compile ({fault.diagnostic.code}: {fault.diagnostic.message})") from None
@@ -273,12 +275,18 @@ def fix_file(path, *, check=False, calls=False):
     return "rewritten"
 
 
-def fix_imports(paths, *, check=False, calls=False, out=print):
-    """Rewrite every .crk (and legacy .uni) file under paths. Exit status: 0 clean, 1 pending (--check), 2 refused."""
+def source_files(paths):
+    """The .crk (and legacy .uni) files under paths, by default under the current directory."""
     files = []
     for item in paths or ["."]:
         item = Path(item)
         files.extend(sorted([*item.rglob("*.crk"), *item.rglob("*.uni")]) if item.is_dir() else [item])
+    return files
+
+
+def fix_imports(paths, *, check=False, calls=False, out=print):
+    """Rewrite every .crk (and legacy .uni) file under paths. Exit status: 0 clean, 1 pending (--check), 2 refused."""
+    files = source_files(paths)
     pending = refused = 0
     for file in files:
         try:

@@ -111,7 +111,9 @@ def lower_matches(ir, checker=None):
                         branches = [Node("if",arm.token,children=[condition],attrs={"body":arm_body,"else":branches})]
                 # A scope represented by if(true) keeps hidden bindings inaccessible
                 # to source and lets existing return/break/continue cleanup work.
-                result.append(Node("if",node.token,children=[Node("literal",node.token,True,attrs={"resolved":BOOL})],attrs={"body":[binding,*branches],"else":[],"match_scope":True}))
+                lowered = Node("if",node.token,children=[Node("literal",node.token,True,attrs={"resolved":BOOL})],attrs={"body":[binding,*branches],"else":[],"match_scope":True})
+                if "task_wait" in node.attrs: lowered.attrs["task_wait"] = node.attrs["task_wait"]
+                result.append(lowered)
             else:
                 for key in ("body","else"):
                     if key in node.attrs: node.attrs[key] = block(node.attrs[key])

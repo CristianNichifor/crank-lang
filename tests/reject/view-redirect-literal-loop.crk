@@ -1,0 +1,18 @@
+// expect: E171
+// The record is rebound after the redirect, which the next step repeats.
+type Entry { text: []u8, n: i32 }
+fn set(out: mut []u8, text: []u8) {
+    mut entry = Entry { text: out[0..], n: 1 }
+    for i in 0..2 { out = entry.text
+        entry = Entry { text: "abcd", n: 2 } }
+    print(out[0])
+}
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let fixed = [2]u8 { 1, 2 }
+    set(mut xs[0..], fixed[0..])
+    print(fixed, xs)
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

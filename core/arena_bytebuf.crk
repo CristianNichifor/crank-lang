@@ -1,11 +1,13 @@
 module core.arena_bytebuf
 
+import "base:mem"
+
 // Explicit Arena constructors. Existing operations live in core.bytebuf and
 // preserve this allocation domain through growth and into_bytes.
-export fn new(space: mut Allocator) -> !ByteBuf {
-    return allocator_bytebuf_with_capacity(mut space, 0)
+export fn new(space: mut Allocator) -> mem.Error!ByteBuf {
+    return try allocator_bytebuf_with_capacity(mut space, 0)
 }
 
-export fn with_capacity(space: mut Allocator, requested: usize) -> !ByteBuf {
-    return allocator_bytebuf_with_capacity(mut space, requested)
+export fn with_capacity(space: mut Allocator, requested: usize) -> mem.Error!ByteBuf {
+    return try allocator_bytebuf_with_capacity(mut space, requested)
 }

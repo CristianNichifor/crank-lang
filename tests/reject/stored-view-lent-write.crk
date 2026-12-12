@@ -1,0 +1,11 @@
+// expect: E172
+type Entry { service: []u8, number: u64, code: [2]u8 }
+
+fn code(found: ref Entry) -> []u8 { return found.code[0..] }
+
+fn main() {
+    mut found = Entry { service: "x", number: 1, code: [2]u8 { 7, 8 } }
+    let lent = code(found)
+    found.code[0] = 1
+    print(lent[0])
+}

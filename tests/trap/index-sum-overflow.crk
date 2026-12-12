@@ -1,0 +1,8 @@
+// expect: R002
+fn ahead(items: []i32, at: usize, by: usize) -> i32 { return items[at + by] }
+
+fn main() {
+    let items = [4]i32 { 3, 1, 4, 1 }
+    print(ahead(items, 1, 2))
+    print(ahead(items, 1, 18446744073709551615))
+}

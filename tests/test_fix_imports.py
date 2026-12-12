@@ -98,6 +98,13 @@ class FixImportsTests(unittest.TestCase):
         self.assertIn('let core_bytes.Statistics {bytes: n,', path.read_text())
         self.assertEqual(fix_imports.ir_sha256(path), before)
 
+    def test_rewrites_a_library_whose_exports_have_no_c_signature(self):
+        path = self.write("library.crk", "import core.mem.{Error}\n"
+                          "export fn save(xs: mut Buffer(u8)) -> Error!void { try buffer_push(mut xs, 1) }\n"
+                          "export fn size(xs: ref Buffer(u8)) -> usize { return xs.len }\n")
+        self.assertEqual(fix_imports.fix_file(path), "rewritten")
+        self.assertIn("-> mem.Error!void", path.read_text())
+
     def test_check_reports_without_writing(self):
         source = 'import core.utf8.{validate}\nfn main() -> !void { try validate([1]u8 {65})\n return }\n'
         path = self.write('echo.crk', source)

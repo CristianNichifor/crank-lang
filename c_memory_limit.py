@@ -7,13 +7,13 @@ each anchor occurs exactly once in its header, so a header change that moves
 an anchor fails the build instead of silently dropping the accounting.
 """
 
-EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; --uni_live_allocations;\n',
+EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; UNI_COUNT_DOWN(uni_live_allocations);\n',
                         '#else\n'
-                        '    block->state=1; --uni_live_allocations; '
+                        '    block->state=1; UNI_COUNT_DOWN(uni_live_allocations); '
                         'UNI_MEMORY_REFUND(UNI_MEMORY_NOTED(block));\n'),
-                       ('#endif\n    block->size=bytes; block->state=0; ++uni_live_allocations;\n',
+                       ('#endif\n    block->size=bytes; block->state=0; UNI_COUNT_UP(uni_live_allocations);\n',
                         '#endif\n'
-                        '    block->size=bytes; block->state=0; ++uni_live_allocations; '
+                        '    block->size=bytes; block->state=0; UNI_COUNT_UP(uni_live_allocations); '
                         'UNI_MEMORY_CHARGE(bytes); UNI_MEMORY_NOTE(block,bytes);\n'),
                        ('    block->next=0; uni_heap_end=end;\n#else\n',
                         '    block->next=0; uni_heap_end=end;\n'
@@ -52,7 +52,11 @@ EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; --uni_live_allocatio
                         '#define UNI_MEMORY_NOTED(block) 0\n'
                         '#endif\n'
                         '#endif\n')],
- 'c_runtime.h': [('   growth neither copies nor faults in pages the input never reaches. Wasm\n'
+ 'c_runtime.h': [('#if !defined(UNI_THREADS) || defined(__wasm__)\n',
+                  '/* Which allocation meets the limit depends on the order of all of them, so\n'
+                  '   a limited build runs every task at its spawn. */\n'
+                  '#if !defined(UNI_THREADS) || defined(__wasm__) || defined(UNI_MEMORY_LIMIT)\n'),
+                 ('   growth neither copies nor faults in pages the input never reaches. Wasm\n'
                   '   memory only grows, so it keeps the small first slab. */\n'
                   '#ifdef __wasm__\n',
                   '   growth neither copies nor faults in pages the input never reaches. Wasm\n'

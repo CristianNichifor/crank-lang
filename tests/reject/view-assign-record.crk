@@ -1,0 +1,13 @@
+// expect: E172
+// The element is a whole record.
+type Plain { n: i32, m: i32 }
+fn plain(ps: mut Buffer(Plain)) -> Plain { buffer_grow(mut ps, 1000) catch print("full") return Plain { n: 5, m: 6 } }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    mut ps = try buffer_fill(2, Plain { n: 1, m: 2 })
+    ps[0] = plain(mut ps)
+    print(ps[0].n)
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

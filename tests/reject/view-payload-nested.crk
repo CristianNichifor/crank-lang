@@ -1,0 +1,20 @@
+// expect: E713
+type Entry { service: []u8, n: u64 }
+
+enum Next {
+    Line([]u8),
+    Pair { left: []u8, right: []u8 },
+    Full(Entry),
+    Count(u64),
+    End,
+}
+
+fn next(text: []u8) -> Next {
+    if text.len == 0 { return Next.End }
+    if text.len == 2 { return Next.Pair { left: text[0..1], right: text[1..] } }
+    return Next.Line(text)
+}
+
+enum Outer { Inner(Next), None }
+
+fn main() {}

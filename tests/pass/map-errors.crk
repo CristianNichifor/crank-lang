@@ -1,0 +1,64 @@
+import "base:mem"
+import "core:map"
+import "core:set"
+import "core:text"
+
+// mem.Error and utf8.Error arrive through both, and are there once.
+error Failure { include map.Error, include text.Error, Other }
+
+type Table { slots: map.Map(u64), names: set.Set }
+
+fn table(buckets: usize) -> map.Error!Table {
+    return Table { slots: try map.new(u64, buckets), names: try set.create(1) }
+}
+
+fn fill(t: mut Table, name: []u8, n: u64) -> Failure!u64 {
+    let owned = try text.from_slice(name)
+    if !try set.insert(mut t.names, text.as_bytes(owned)) and n == 0 { return fail(Failure.Other) }
+    try map.add(mut t.slots, name, n)
+    try map.set(mut t.slots, name, n + 1)
+    let total = try map.increment(u64, mut t.slots, name, 2)
+    assert_eq(try map.get(u64, mut t.slots, name), total)
+    return try map.take(u64, mut t.slots, "key")
+}
+
+fn status(t: mut Table, name: []u8, n: u64) -> str {
+    let taken = fill(mut t, name, n) catch |e| { return error_name(e) }
+    return "ok"
+}
+
+fn plain(buckets: usize) -> !void { let t = try table(buckets) }
+
+fn in_arena() -> !void {
+    mut space = try arena(512)
+    mut m = try map.new_in(u64, mut space, 1)
+    mut n: u64 = 0
+    while n < 100 {
+        map.add_in(u64, mut space, mut m, [2]u8 { (65 + n / 10) as u8, (48 + n % 10) as u8 }, n) catch |e| {
+            print(error_name(e), n > 1)
+            return
+        }
+        n += 1
+    }
+}
+
+fn main() {
+    mut t = table(4) catch |_e| { return }
+    print(status(mut t, "key", 1))
+    print(status(mut t, "other", 1))
+    print(status(mut t, "other", 1))
+    print(status(mut t, "other", 0))
+    print(status(mut t, [1]u8 { 255 }, 1))
+    plain(2000000) catch |e| print(e)
+    in_arena() catch |e| print(e)
+}
+
+test "a typed failure releases what it built" {
+    assert_eq(owned_run(), "Failure.KeyNotFound")
+    assert_eq(live_allocations(), 0)
+}
+
+fn owned_run() -> str {
+    mut t = table(4) catch |e| { return error_name(e) }
+    return status(mut t, "other", 1)
+}

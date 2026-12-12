@@ -1,15 +1,18 @@
 module applications.log_summary.lines
 
+import "base:mem"
+import "core:bytes"
 import "core:fs"
 import "core:host" as core_host
 import "core:io"
+import "core:option"
 
 const NEWLINE: u8 = 10
 
 pub error Error {
     include fs.Error,
     include io.Error,
-    OutOfMemory = "out of memory",
+    include mem.Error,
 }
 
 pub trait Source {
@@ -43,20 +46,14 @@ pub enum Next {
 }
 
 pub fn reader(capacity: usize) -> Error!Reader {
-    let chunk = buffer_fill(capacity, 0 as u8) catch |_e| { return fail(Error.OutOfMemory()) }
+    let chunk = try buffer_fill(capacity, 0 as u8)
     return Reader { chunk: move chunk, start: 0, end: 0, skipping: false, ended: false }
 }
 
 fn keep_unread(r: mut Reader) {
-    mut to: usize = 0
-    mut from = r.start
-    while from < r.end {
-        r.chunk[to] = r.chunk[from]
-        to += 1
-        from += 1
-    }
+    bytes.copy_within(mut r.chunk, r.start, r.end, 0)
+    r.end -= r.start
     r.start = 0
-    r.end = to
 }
 
 fn take_line(r: mut Reader, end: usize, rest: usize) -> Next {
@@ -71,8 +68,10 @@ fn take_line(r: mut Reader, end: usize, rest: usize) -> Next {
 pub fn next_line(comptime S: Type, r: mut Reader, source: mut S) -> Error!Next where S: Source {
     mut at = r.start
     while !r.ended {
-        while at < r.end and r.chunk[at] != NEWLINE { at += 1 }
-        if at < r.end { return take_line(mut r, at, at + 1) }
+        match bytes.index_of_from(r.chunk[0..r.end], NEWLINE, at) {
+            option.Option.Some(end) { return take_line(mut r, end, end + 1) }
+            option.Option.None {}
+        }
         if r.end - r.start == r.chunk.len {
             r.skipping = true
             r.start = r.end

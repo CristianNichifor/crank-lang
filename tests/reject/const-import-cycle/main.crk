@@ -1,0 +1,5 @@
+// expect: E707
+import lib.{BASE}
+const A: i32 = B + BASE
+const B: i32 = A
+fn main() { print(A) }

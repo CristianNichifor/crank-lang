@@ -1,0 +1,5 @@
+// expect: E713
+type Writer { out: mut []u8 }
+enum Target { Memory(Writer), None }
+
+fn main() {}

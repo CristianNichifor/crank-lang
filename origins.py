@@ -5,7 +5,7 @@ pin all possible backing bindings until their final use. The analysis is deliber
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
 from collections import defaultdict, deque
-from frontend import borrowed_type, fallible_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from liveness import expression_children
 from ownership import owns
 
@@ -30,8 +30,10 @@ class Origins:
         self.info = ir.binding_info
         self.summaries = {name: set() for name, fn in ir.functions.items()
                           if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
-                          or fallible_view(fn.attrs["return"]) or self.view_record(fn.attrs["return"])}
+                          or self.view_result(fn.attrs["return"]) or self.view_value(fn.attrs["return"])}
         self.enforce = False
+        # Lent roots the argument being checked may read (Checker.mark_settled_read).
+        self.settled = frozenset()
         self.views = {}
         self.live = set()
         self.forced_loans = set()
@@ -52,6 +54,26 @@ class Origins:
         return (decl is not None and decl.kind == "type"
                 and any(f.attrs["type"].name == "slice" for f in decl.children))
 
+    def view_enum(self, ty):
+        """An enum with a view payload: its origins are those of the payload it holds."""
+        decl = self.ir.records.get(ty.name) if getattr(ty, "name", None) else None
+        return (decl is not None and decl.kind == "enum"
+                and any(v.attrs["type"].name == "slice" or self.view_record(v.attrs["type"]) for v in decl.children))
+
+    def view_value(self, ty):
+        return self.view_record(ty) or self.view_enum(ty)
+
+    def view_result(self, ty):
+        """E![]T, E!Record or E!Enum with views: its origins are those of the success value."""
+        return fallible_view(ty) or ty.name == "error" and self.view_value(ty.elem)
+
+    def only_views(self, ty):
+        """A view value that holds nothing else a view could be taken of: passed
+        by value, it can be returned, because its origins are the argument's."""
+        if ty.name == "slice" or ty == VOID or ty == BOOL or ty.name in NUMBERS: return True
+        return self.view_value(ty) and not self.mut_view_record(ty) and all(
+            self.only_views(f.attrs["type"]) for f in self.ir.records[ty.name].children)
+
     def mut_view_record(self, ty):
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
                                             for f in self.ir.records[ty.name].children)
@@ -60,6 +82,11 @@ class Origins:
         while node.kind in {"member", "index", "slice", "enum_borrow", "prefix", "deref"}:
             node = node.children[0]
         return node.attrs.get("binding") if node.kind == "name" else None
+
+    def storage_of(self, node):
+        # The binding a stored value lives in, or the temporary a call returned it in.
+        identity = self.place_identity(node)
+        return TEMPORARY if identity is None else identity
 
     def access_path(self, node):
         # The binding and leading field names of a place, up to the first index.
@@ -149,7 +176,19 @@ class Origins:
                if identity not in allowed and not self.disjoint_iteration(identity, node)):
             self.fail("E172", "Access overlaps an exclusive iteration", node)
 
+    def readonly_view(self, node):
+        # Whether the place goes through a view field without mut, or a view payload: the
+        # record may be a mut local, the bytes behind the field are still read-only.
+        while node.kind in {"member", "index", "slice", "enum_borrow", "deref"}:
+            base = node.children[0]
+            if node.kind in {"member", "enum_borrow"} and node.attrs["resolved"].name == "slice":
+                fields = {f.value: f for f in self.ir.records[base.attrs["resolved"].name].children}
+                return node.kind == "enum_borrow" or not fields[node.value].attrs["mutable"]
+            node = base
+        return False
+
     def writable_backing(self, node):
+        if self.readonly_view(node): return False
         identity = self.place_identity(node)
         if identity in self.redirects:
             return self.redirects[identity][1]
@@ -205,8 +244,10 @@ class Origins:
 
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
-        if self.enforce and (roots & exclusive) - self.excused(roots & exclusive, node):
-            self.fail("E172", "Read overlaps an exclusive argument or active mutation", node)
+        overlap = (roots & exclusive) - self.settled
+        if self.enforce and overlap - self.excused(overlap, node):
+            self.fail("E172", "Read overlaps an exclusive argument or active mutation", node,
+                      "Bind the value with let before the call.")
 
     def write_path(self, node):
         # The binding and field path a write reaches: a field place, or the
@@ -227,10 +268,33 @@ class Origins:
                     any(a != b for a, b in zip(place[1], path)) for path in self.loan_paths[root]):
                 self.fail("E172", f"Cannot mutate or move {self.info[root]['name']} while a read-only iteration of it is live", node)
 
+    @staticmethod
+    def through_element(node):
+        # Whether a place is inside storage a call could move or release: an element of a buffer or a slice.
+        while node.kind in {"member", "index", "enum_borrow", "deref"}:
+            if node.kind == "index" and node.children[0].attrs["resolved"].name in {"buffer", "slice"}: return True
+            node = node.children[0]
+        return False
+
+    def check_assigned(self, roots, node):
+        # The place was resolved before the value, which may read its storage but not move it.
+        # Through a mut []T a callee writes elements, but can release nothing if they own nothing.
+        lent = node.attrs.get("resolved")
+        if lent is not None and lent.name == "slice" and not owns(lent.elem, self.ir.records): return
+        held, place = self.assigned
+        path = self.node_path(node)
+        if roots & held and not (place and path and self.places_disjoint(path, place)):
+            names = [self.info[r]["name"] for r in sorted(roots & held) if r >= 0]
+            self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} in the value assigned to one of its elements", node,
+                      "Bind the value with let before the assignment.")
+
     def check_write(self, roots, borrowed, exclusive, node):
         self.check_iteration_access(roots, node)
+        if self.enforce and self.assigned: self.check_assigned(roots, node)
         if self.enforce: self.check_path_loans(roots, node)
         through = self.place_identity(node)
+        # Nothing writes static bytes; a view of what the value itself stores names the value.
+        roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
         if self.enforce and roots & (self.loans(self.place_identity(node)) | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
@@ -239,6 +303,25 @@ class Origins:
             self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} while a read-only view or argument is live", node)
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
+        roots = self.origins_of(node, borrowed, exclusive)
+        if roots or not self.enforce: return roots
+        # Only a slice can be a view of a call's own result: leave every other type out first.
+        resolved = node.attrs.get("resolved")
+        if resolved is None or resolved.name != "slice": return roots
+        return {TEMPORARY} if self.views_temporary(node) else roots
+
+    @staticmethod
+    def views_temporary(node):
+        # A view taken of a call's own result has no binding behind it. An error
+        # union may hold no view at all, so nothing later would miss the origin.
+        resolved = node.attrs.get("resolved")
+        if resolved is None or resolved.name != "slice": return False
+        if node.kind == "call": return node.children[0].value == "view"
+        if node.kind not in {"slice", "member", "index"}: return False
+        while node.kind in {"slice", "member", "index", "enum_borrow", "deref"}: node = node.children[0]
+        return node.kind != "static_table"
+
+    def origins_of(self, node, borrowed, exclusive):
         kind = node.kind
         if kind == "name":
             identity = node.attrs.get("binding")
@@ -259,6 +342,8 @@ class Origins:
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
+            if self.stored_inside(node):
+                roots = roots | {self.storage_of(node)}
             return roots
         if kind == "prefix":
             roots = self.expression(node.children[0], borrowed, exclusive)
@@ -269,8 +354,15 @@ class Origins:
                     if identity in self.redirects:
                         held.update(self.redirects[identity][0])
                 self.check_write(roots, held, exclusive, node.children[0])
-                return {TEMPORARY}
-            if node.value == "ref": return roots
+                # The views of a moved record still borrow what they borrowed.
+                return roots if self.view_value(node.children[0].attrs["resolved"]) else {TEMPORARY}
+            if node.value == "ref":
+                # A reference into a view-carrying value points at the value, not at what it borrows.
+                place = node.children[0]
+                while place.kind in {"member", "index", "enum_borrow"}:
+                    place = place.children[0]
+                    if self.view_value(place.attrs.get("resolved")): return roots | {self.storage_of(place)}
+                return roots
             if node.value == "try":
                 self.check_defers(0)
                 return roots
@@ -290,16 +382,26 @@ class Origins:
         if kind == "binary":
             left = self.expression(node.children[0], borrowed, exclusive)
             left_type = node.children[0].attrs["resolved"]
-            keep = left if left_type.name == "slice" or borrowed_type(left_type) or fallible_view(left_type) or owns(left_type,self.ir.records) else set()
+            # An operand that carries a view is read again by the operator, after the right one ran.
+            keep = left if (left_type.name == "slice" or borrowed_type(left_type) or self.view_value(left_type)
+                            or self.view_result(left_type) or owns(left_type, self.ir.records)) else set()
             right = self.expression(node.children[1], borrowed | keep, exclusive)
-            if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or (fallible_view(left_type) and node.attrs["resolved"].name == "slice")):
+            if node.value == "catch" and (borrowed_type(node.attrs["resolved"]) or self.view_result(left_type)):
+                if self.enforce and TEMPORARY in right:
+                    self.fail("E171", "A view of a temporary made in a catch fallback ends with the fallback; bind its owner with let first", node.children[1])
                 return left | right
             return set()
-        if kind == "enum_take" and node.attrs["tag"] == "value":
+        if kind == "variant" and self.view_enum(node.attrs["resolved"]):
+            for child in node.children:
+                found = self.expression(child, borrowed, exclusive)
+                if child.attrs["resolved"].name == "slice" or self.view_record(child.attrs["resolved"]): return found
+            # A variant without a view borrows nothing, like a literal.
+            return {STATIC}
+        if kind == "enum_take" and (node.attrs["tag"] == "value" or self.view_enum(node.children[0].attrs["resolved"])):
             # The payload of a held result keeps the roots the result was bound with.
             roots = self.expression(node.children[0], borrowed, exclusive)
             ty = node.attrs["resolved"]
-            return roots if ty.name == "slice" or borrowed_type(ty) or self.view_record(ty) else {TEMPORARY} if ty.name in {"array", "buffer"} else set()
+            return roots if ty.name == "slice" or borrowed_type(ty) or self.view_value(ty) else {TEMPORARY} if ty.name in {"array", "buffer"} else set()
         for child in expression_children(node):
             self.expression(child, borrowed, exclusive)
         if kind == "cast" and node.attrs.get("raw_slice"):
@@ -307,14 +409,32 @@ class Origins:
         if node.attrs.get("resolved") and node.attrs["resolved"].name in {"array", "buffer"}:
             return {TEMPORARY}
         if kind == "record" and self.view_record(node.attrs["resolved"]):
+            # Fields run in written order; a later one cannot write what an earlier view borrows.
             roots = set()
-            for field in self.ir.records[node.attrs["resolved"].name].children:
-                found = self.expression(node.attrs["fields"][field.value], borrowed, exclusive)
-                if field.attrs["type"].name == "slice": roots |= found
+            types = {field.value: field.attrs["type"] for field in self.ir.records[node.attrs["resolved"].name].children}
+            for name, value in node.attrs["fields"].items():
+                found = self.expression(value, borrowed | roots, exclusive)
+                if types[name].name == "slice": roots |= found
             return roots or {TEMPORARY}
         if kind == "record":
             return {TEMPORARY}
         return set()
+
+    def lends_itself(self, function, index):
+        # A view-carrying ref argument may lend a view of its own storage, not only
+        # the views it carries: an inline or owned field, or a reference to any field.
+        parameter = function.attrs["params"][index]
+        return (bool(parameter.attrs.get("readonly")) and self.view_value(parameter.attrs["type"])
+                and (borrowed_type(function.attrs["return"]) or not self.only_views(parameter.attrs["type"])))
+
+    def stored_inside(self, node):
+        # An owned or inline field of a view-carrying record lives in the record,
+        # not in the storage its views borrow. So does a payload matched in place.
+        if node.kind not in {"member", "enum_borrow"}: return False
+        base, ty = node.children[0].attrs.get("resolved"), node.attrs.get("resolved")
+        return (base is not None and ty is not None and self.view_value(base)
+                and (ty.name in {"array", "buffer"} or owns(ty, self.ir.records)
+                     or ty.name in self.ir.records and not self.view_record(ty)))
 
     def call(self, node, borrowed, exclusive):
         name, arguments = self.ir.call_parts(node)
@@ -328,6 +448,7 @@ class Origins:
         # a nested call sees every outer root as whole.
         outer_partial, outer_held_partial = self.partial, self.held_partial
         self.partial, self.held_partial = {}, {}
+        outer_settled = self.settled
         actual_origins = []
         for index, argument in enumerate(arguments):
             if index == TYPE_OPERAND_POSITIONS.get(name):
@@ -335,7 +456,7 @@ class Origins:
                 continue
             parameter = function.attrs["params"][index] if function else None
             mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in"} and index == 0
+                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in", "bytes_move"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
             span = argument.attrs.get("subslice_span")
@@ -343,7 +464,12 @@ class Origins:
                 seen_held, seen_writes = (held - span_held) | borrowed, (writes - span_writes) | exclusive
             else:
                 seen_held, seen_writes = held, writes
+            if argument.attrs.get("settled_read"):
+                # Nothing is written through the earlier mut arguments before
+                # the callee starts; check_write still refuses any write here.
+                self.settled = outer_settled | (writes - exclusive)
             roots = self.expression(actual, seen_held, seen_writes)
+            self.settled = outer_settled
             actual_origins.append(roots)
             if mutable:
                 self.require_writable_redirect(actual)
@@ -359,7 +485,7 @@ class Origins:
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
-                is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
+                is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
                 inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "host_file_open", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
@@ -387,6 +513,7 @@ class Origins:
                     result.add(TEMPORARY)
                 else:
                     result.update(actual_origins[index])
+                    if self.lends_itself(function, index): result |= {self.place_identity(arguments[index])} - {None}
             return result
         return {TEMPORARY} if node.attrs["resolved"].name in {"array", "buffer"} else set()
 
@@ -413,7 +540,9 @@ class Origins:
             # parameter (frontend E713); the caller pins that argument while it is live.
             return self.mut_view_record(self.function.attrs["return"])
         return (info['kind'] == 'parameter' and not info['mutable']
-                and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters))
+                and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters
+                     or info['type'].name in self.ir.records and self.only_views(info['type'])
+                     and not borrowed_type(self.function.attrs["return"])))
 
     def validate_view(self, roots, node, returned=False):
         if not self.enforce:
@@ -439,6 +568,15 @@ class Origins:
         self.iteration_places[identity] = {iterator for iterator, backing in self.iterations.items()
                                           if roots & backing}
 
+    def bind_field(self, binding, roots):
+        # A view taken out of a record by a pattern borrows what the record did.
+        identity = binding.attrs["binding"]
+        if self.info[identity]["type"].name != "slice": return
+        if not str(binding.value).startswith("_@"): self.validate_view(roots, binding)
+        self.views[identity] = roots
+        self.info[identity]["origins"] = set(roots)
+        self.iteration_places[identity] = {iterator for iterator, backing in self.iterations.items() if roots & backing}
+
     def bind_mutable_alias(self, node):
         place = node.children[0]
         roots = self.expression(place)
@@ -459,6 +597,9 @@ class Origins:
     def bind_alias(self, node, roots):
         self.bind_origins(node, roots)
         self.forced_loans.update(roots)
+        # The alias points into the value itself, which borrows other storage.
+        place = self.place_identity(node.children[0])
+        if place in self.view_records: self.forced_loans.add(place)
 
     @staticmethod
     def join_redirects(left, right):
@@ -475,14 +616,59 @@ class Origins:
         return {key: (roots if roots <= active else (roots & active) | {EXPIRED}, writable)
                 for key, (roots, writable) in self.redirects.items()}
 
-    def check_defers(self, start):
-        saved = self.active, self.forced_loans, self.iterations, self.live
+    def task_uses(self, call):
+        # The storage a spawned call's arguments read and take over (mut, move), as (root, field path) pairs.
+        reads, takes, pending = set(), set(), [(call, False)]
+        while pending:
+            node, taken = pending.pop()
+            if node.kind == "prefix" and node.value in {"mut", "move"}:
+                pending.append((node.children[0], node.value))
+                continue
+            place = self.access_path(node) if node.kind != "prefix" else None
+            if place is None:
+                pending.extend((child, False) for child in expression_children(node))
+                continue
+            _, identity, path = place
+            own = {(identity, path)}
+            viewed = self.redirects[identity][0] if identity in self.redirects else self.views.get(identity, ())
+            behind = {(root, ()) for root in viewed if root >= 0 and root != identity}
+            reads |= own | behind
+            if taken:
+                takes |= own
+                ty = self.info[identity]["type"]
+                # A moved or lent read-only view leaves its storage as it is.
+                if not (self.view_value(ty) and not self.mut_view_record(ty)) and (taken == "mut" or self.mut_view_record(ty)): takes |= behind
+            while node.kind != "name":  # index and range operands
+                pending.extend((child, False) for child in node.children[1:])
+                node = node.children[0]
+        return reads, takes
+
+    @staticmethod
+    def task_conflict(first, second):
+        return any(a == b and all(x == y for x, y in zip(p, q))
+                   for takes, uses in ((first[1], second[0]), (second[1], first[0])) for a, p in takes for b, q in uses)
+
+    def end_task_batch(self, node, pending):
+        """task_forms ends a batch where two spawns share a name; here a spawn that shares storage
+        with a pending one through a view ends it too."""
+        from task_forms import end_batch
+        self.ir.task_functions.add(self.function.value)  # arena_provenance.py ends batches on shared allocators
+        return end_batch(node, pending, self.task_uses, self.task_conflict)
+
+    def check_defers(self, start, live=()):
+        # live: what the code this exit reaches still uses, beside later defers.
+        saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned
+        self.assigned = None  # an exit leaves the statement before it stores
         for active, loans, _, deferred in reversed(self.scopes[start:]):
             self.active, self.forced_loans = active, loans
             for node, self.iterations in reversed(deferred):
-                self.live = set(node.attrs["deferred_live"])
+                self.live = {*node.attrs["deferred_live"], *live}
                 self.expression(node.children[0])
-        self.active, self.forced_loans, self.iterations, self.live = saved
+        self.active, self.forced_loans, self.iterations, self.live, self.assigned = saved
+
+    def static_views(self):
+        """The view values a literal may reach now; a loop repeats until its body adds none at the head."""
+        return {identity for identity in self.view_records if STATIC in self.views.get(identity, ())}
 
     def loop(self, node):
         source = node.children[0]
@@ -527,7 +713,7 @@ class Origins:
                     self.forced_loans.update(roots)
         head = entry
         while True:
-            self.redirects = head.copy()
+            self.redirects, static = head.copy(), self.static_views()
             self.live = set(node.attrs["live_before"])
             if node.kind == "while":
                 self.expression(source)
@@ -537,7 +723,7 @@ class Origins:
             self.loop_exits.pop()
             back = self.join_redirects(jumps["continue"], self.redirects if reaches_back else None)
             next_head = self.join_redirects(entry, back)
-            if next_head == head:
+            if next_head == head and self.static_views() == static:
                 self.redirects = self.join_redirects(head, jumps["break"])
                 break
             head = next_head
@@ -550,9 +736,10 @@ class Origins:
         self.forced_loans = outer_loans.copy()
         deferred = []
         self.scopes.append([self.active, self.forced_loans, self.iterations, deferred])
-        falls_through = True
+        falls_through, tasks = True, None
         for node in body:
             self.live = set(node.attrs.get("live_before", ()))
+            if self.enforce and (tasks is not None or "task_parallel" in node.attrs): tasks = self.end_task_batch(node, tasks or [])
             if node.kind == "bind" and node.attrs.get("alias_mutable"):
                 self.bind_mutable_alias(node)
                 self.active.add(node.attrs["binding"])
@@ -562,17 +749,18 @@ class Origins:
                     self.bind_alias(node, roots)
                 elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
-                elif self.view_record(node.attrs["resolved"]):
+                elif self.view_value(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
-                    self.view_records.add(node.attrs["binding"])
+                    if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Arena" and roots:
                     # Retain backing storage without treating Arena operations
                     # as reads/writes through an ordinary byte-view descriptor.
                     self.info[node.attrs["binding"]]["origins"] = set(roots)
                 self.active.add(node.attrs["binding"])
             elif node.kind == "destructure":
-                self.expression(node.children[0])
+                roots = self.expression(node.children[0])
                 for binding in node.attrs["bindings"]:
+                    self.bind_field(binding, roots)
                     self.active.add(binding.attrs["binding"])
             elif node.kind == "assign":
                 left, right = node.children
@@ -591,15 +779,22 @@ class Origins:
                 else:
                     roots = self.expression(left)
                     self.require_writable_redirect(left)
-                    self.check_write(roots, set(), set(), left)
-                    self.expression(right)
+                    self.check_write({identity} if left.kind == "name" and identity in self.view_records else roots, set(), set(), left)
+                    if self.through_element(left): self.assigned = roots, self.node_path(left)
+                    found = self.expression(right)
+                    self.assigned = None
+                    if self.enforce and left.kind == "name" and self.view_value(left.attrs["resolved"]) and not found <= roots | {STATIC}:
+                        self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
+                    if STATIC in found and left.kind == "name" and identity in self.view_records and STATIC not in roots:
+                        self.views[identity] = self.views[identity] | {STATIC}
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
-                if self.view_record(self.function.attrs["return"]) and self.enforce and any(
+                result = self.function.attrs["return"]
+                if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
                     self.fail("E713", "A returned view-carrying record may borrow only from read-only slice parameters or its function's single mut []T parameter", node)
-                if self.function.attrs["return"].name == "slice" or borrowed_type(self.function.attrs["return"]) or fallible_view(self.function.attrs["return"]) or self.view_record(self.function.attrs["return"]):
-                    if roots or self.function.attrs["return"].name != "error": self.validate_view(roots, node, returned=True)
+                if result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result):
+                    if roots or result.name != "error": self.validate_view(roots, node, returned=True)
                     self.returned.update(roots)
                 self.check_defers(0)
                 falls_through = False
@@ -626,15 +821,15 @@ class Origins:
                 deferred.append((node, self.iterations))
             elif node.kind in {"break", "continue"}:
                 scope, active, jumps, _ = next(frame for frame in reversed(self.loop_exits) if node.value in {None, frame[3]})
-                self.check_defers(scope)
+                self.check_defers(scope, node.attrs["live_before"])
                 jumps[node.kind] = self.join_redirects(jumps[node.kind], self.leave_scope(active))
                 falls_through = False
                 break
             else:
                 for child in node.children:
                     self.expression(child)
-        if falls_through:
-            self.check_defers(len(self.scopes) - 1)
+        if falls_through and deferred:
+            self.check_defers(len(self.scopes) - 1, body[-1].attrs["live_after"])
         self.scopes.pop()
         self.redirects = self.leave_scope(outer_active)
         self.active, self.forced_loans, self.iterations = outer_active, outer_loans, outer_iterations
@@ -661,6 +856,7 @@ class Origins:
         self.locks = {}
         self.scopes = []
         self.loop_exits = []
+        self.assigned = None
         for parameter in function.attrs["params"]:
             identity = parameter.attrs["binding"]
             self.active.add(identity)

@@ -1,0 +1,16 @@
+// expect: E172
+// The value pops the row whose owned field is replaced.
+type Row { cells: Buffer(u8), n: i32 }
+fn taken(rows: mut Buffer(Row)) -> !Buffer(u8) { let Row { cells, n } = try buffer_pop(mut rows)
+    print(n)
+    return move cells }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    mut rows = try buffer_reserve(Row, 2)
+    try buffer_push(mut rows, Row { cells: try buffer_fill(2, 1 as u8), n: 1 })
+    rows[0].cells = try taken(mut rows)
+    print(rows.len)
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

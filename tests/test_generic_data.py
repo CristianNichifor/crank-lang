@@ -134,7 +134,8 @@ class GenericDataTests(unittest.TestCase):
         ]:
             with self.subTest(usage=usage):
                 self.assertEqual(self.diagnostic(BOX + CHOICE + usage).code, code)
-        for arg in ('[]u8', '!i32', '[2]u8', 'void', 'Type', 'IO', 'Cap', 'unknown', 'Box'):
+        self.assertEqual(self.diagnostic(BOX + 'fn f(a:Box([][]u8)){}').code, 'E120')
+        for arg in ('!i32', '[2]u8', 'void', 'Type', 'IO', 'Cap', 'unknown', 'Box'):
             with self.subTest(arg=arg):
                 self.assertEqual(self.diagnostic(BOX + 'context Cap {v:bool} fn f(a:Box(' +
                                                  arg + ')){}').code, 'E130')
@@ -143,7 +144,7 @@ class GenericDataTests(unittest.TestCase):
         for source, code in [
             ('type Pool(comptime T:Type){rows:Buffer(T)} fn f(x:Pool(str)){}', 'E122'),
             ('type Shell(comptime T:Type){} fn f(x:Shell(Buffer(str))){}', 'E122'),
-            ('enum Bad(comptime T:Type){V([]T)}', 'E120'),
+            ('enum Bad(comptime T:Type){V([2][]T)}', 'E120'),
             ('fn f(x:Buffer(i32(bool))){}', 'E130'),
             ('type A { x:i32 } fn f(x:Buffer(A(i32))){}', 'E130'),
         ]:

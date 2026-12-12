@@ -1,0 +1,7 @@
+// expect: E714
+type Sink(comptime T: Type) { out: mut []T, at: usize }
+fn wrap(comptime T: Type, items: []T) -> usize {
+    let s = Sink(T) { out: items, at: 0 }
+    return s.at
+}
+fn main() {}

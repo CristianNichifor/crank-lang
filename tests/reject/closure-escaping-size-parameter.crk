@@ -1,0 +1,10 @@
+// expect: E233
+fn keep(comptime N: usize, space: mut Arena, held: [N]i32) -> !own fn() -> i32 {
+    return try closure_in(mut space, fn [copy held]() -> i32 { return held[0] })
+}
+
+fn main() -> !void {
+    mut space = try arena(64)
+    let f = try keep(2, mut space, [2]i32 { 4, 5 })
+    print(f())
+}

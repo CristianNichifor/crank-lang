@@ -175,6 +175,13 @@ class CBackend(NativeBoundsFacts):
             if name not in external and not fn.attrs.get("c_symbol")
             and fn.attrs["return"].name == "error" and fn.attrs["return"].size is None
             and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in integers)}
+        # An E!void result is its code alone. A typed scalar stays a struct: packing the code
+        # beside the value cost more at an inlined call than the memory return (word-count).
+        self.typed_void_results = {
+            name for name, fn in self.ir.functions.items()
+            if name not in external and not fn.attrs.get("c_symbol")
+            and fn.attrs["return"].name == "error" and fn.attrs["return"].size is not None
+            and fn.attrs["return"].elem == VOID}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
@@ -365,6 +372,8 @@ class CBackend(NativeBoundsFacts):
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results:
             result = f"UNI_IRES({result})"
+        elif fn.value in self.typed_void_results:
+            result = f"UNI_ERES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     # IR nodes of the largest borrowed lookup that is always inlined.
     LOOKUP_NODES = 96
@@ -508,12 +517,14 @@ class CBackend(NativeBoundsFacts):
                 elif hasattr(value, "kind") and hasattr(value, "children"): pending.append(value)
         return True
     def internal_call(self, name, call):
-        if name not in self.internal_results: return call
+        if name in self.internal_results: macro = "UNI_IUNPACK"
+        elif name in self.typed_void_results: macro = "UNI_EUNPACK"
+        else: return call
         ty = self.ir.functions[name].attrs["return"]
-        return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
+        return f"{macro}({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
         if not self.internal_result: return value
-        macro = "UNI_IPACK"
+        macro = "UNI_IPACK" if self.return_type.size is None else "UNI_EPACK"
         return f"{macro}({self.ctype(self.return_type)}, {value})"
     def below(self, index, bound):
         """Loop condition; a zero-length array loop never runs, and i<0 on
@@ -560,9 +571,11 @@ class CBackend(NativeBoundsFacts):
         exact or, when x < c, wraps to at least 2**64 - c >= 2**63. Every
         length stays below 2**63 (backend_access), so the wrapped index fails
         uni_index exactly where the checked subtraction would have trapped,
-        with nothing observable between the two.
+        with nothing observable between the two. Only a build whose traps
+        report no code may do so: the subtraction's fault is R002, the
+        index's R004.
         """
-        if (index.kind == "binary" and index.value == "-" and self.ty(index) == Ty("usize")
+        if (not self.trap_reports and index.kind == "binary" and index.value == "-" and self.ty(index) == Ty("usize")
                 and index.children[1].kind == "literal" and type(index.children[1].value) is int
                 and 0 <= index.children[1].value < 1 << 63 and id(index) not in self.call_count_sums):
             left = self.expr(index.children[0])
@@ -973,8 +986,12 @@ class CBackend(NativeBoundsFacts):
             if n.value == "try":
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
                 if self.return_type.size is not None:
-                    offset = n.attrs.get("error_offset")
-                    error = f".failed={v}.failed" + (f" + {offset}u" if offset else "")
+                    if "error_code" in n.attrs: error = f".failed={n.attrs['error_code']}u"
+                    else:
+                        runs = n.attrs.get("error_runs", ((1, 0),))
+                        added = f"{runs[0][1] % 2 ** 32}u"
+                        for first, offset in runs[1:]: added = f"({v}.failed >= {first}u ? {offset % 2 ** 32}u : {added})"
+                        error = f".failed={v}.failed" + (f" + {added}" if added != "0u" else "")
                 elif len(n.children) > 1:
                     from error_handlers import Node, bridge_call
                     caught = n.children[1].children[1]
@@ -984,6 +1001,9 @@ class CBackend(NativeBoundsFacts):
                     error = f".failed=1, .error={message}"
                 else: error = f".failed=1, .error={v}.error"
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
+                # Clang must see that a mapped code is still a failure: with a sum that could
+                # wrap to 0, an inlined caller keeps the success value merged with this path.
+                if " + " in error: self.line(f"UNI_ASSUME({ret}.failed != 0);")
                 self.cleanup(0)
                 self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
@@ -1015,7 +1035,12 @@ class CBackend(NativeBoundsFacts):
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
     def counted_end(self, start, end):
-        """k when end is the checked usize sum start + k of a repeated pure start, else None."""
+        """k when end is the checked usize sum start + k of a repeated pure start, else None.
+
+        One check for both the sum and the range cannot tell R002 from R004,
+        so a build whose traps report their code keeps the two apart."""
+        if self.trap_reports:
+            return None
         if not (end.kind == "binary" and end.value == "+" and id(end) not in self.call_count_sums
                 and self.ty(end) == Ty("usize")):
             return None
@@ -1498,6 +1523,15 @@ class CBackend(NativeBoundsFacts):
             return self.take_buffer_slot(ty, args[0].children[0], args[1], args[2])
         if name == "buffer_swap_remove":
             return self.take_buffer_slot(ty, args[0].children[0], args[1])
+        if name == "buffer_swap":
+            return self.swap_buffer_slots(args[0].children[0], args[1], args[2])
+        if name == "bytes_move":
+            view = args[0].children[0]
+            into = self.temporary(Ty("slice", Ty("u8")), self.borrow(view))
+            start, end, to = [self.temporary(Ty("usize"), value) for value in self.eager(args[1:])]
+            self.line(f"if ({end} > {into}.len || {start} > {end} || {to} > {into}.len - ({end} - {start})) {self.trap('R004', 'Range is outside its backing storage')};")
+            self.line(f"uni_move({into}.data + {to}, {into}.data + {start}, {end} - {start});")
+            return "0"
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_append":
@@ -1753,6 +1787,14 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{tail} = ({self.ctype(ty)}){{0}};")
             self.line(f"{buffer}.len = {last};")
         return result
+    def swap_buffer_slots(self, destination, first, second):
+        ty = self.ty(destination)
+        buffer = self.capture_place(self.place(destination), ty, "buffer")
+        a, b = self.eager([first, second])
+        self.line(f"if ({a} >= {buffer}.len || {b} >= {buffer}.len) {self.trap('R004', 'Index is outside its buffer')};")
+        held = self.fresh("held")
+        self.line(f"{{ {self.ctype(ty.elem)} {held} = {buffer}.data[{a}]; {buffer}.data[{a}] = {buffer}.data[{b}]; {buffer}.data[{b}] = {held}; }}")
+        return "0"
     def grow_buffer(self, ty, destination, count):
         buffer_type = self.ty(destination)
         buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
@@ -2383,7 +2425,7 @@ class CBackend(NativeBoundsFacts):
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
                 self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
-                self.internal_result = fn.value in self.internal_results
+                self.internal_result = fn.value in self.internal_results or fn.value in self.typed_void_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"

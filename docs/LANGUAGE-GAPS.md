@@ -66,7 +66,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| `Option(ref T)` is rejected | `core:option` gives one `Option(T)` for copyable and owning `T`, and `map.find` returns it; a borrowed payload is E130 | **NONE** | E3 |
+| `Option(ref T)` is rejected | `core:option` gives one `Option(T)` for copyable and owning `T` and for read-only views (`Option([]u8)`, docs/STORED-VIEWS.md), and `map.find` returns it; a borrowed payload is E130 | **NONE** | E3 |
 | No recursive or linked data in safe code | "Value-recursive record and enum layouts are rejected" (SPEC.md:65) | `docs/design-handles` (`Slab`/`Id`, `Pool`/`Handle`, `Box`); `feat/slab-ids`, `feat/slab-language` | X3 (binary-trees, ROADMAP.md:51-52) |
 | Views are stored only in records that borrow from named bindings; not in mutable bindings, buffers, enum or error payloads | Addressed in part by #122 (stored views slices 1-2) and #129: view fields borrowed from named slice or array bindings and pinned while the record lives (SPEC.md:118-121, docs/STORED-VIEWS.md), disjoint subslices of one root in one call, mut view records tied to one `mut []T` parameter, view fields in generic records, and `![]T` results rooted at a parameter (SPEC.md:180-182). Still rejected: mutable bindings (E170), stored slices in buffers, enum payloads and error payloads (SPEC.md:178, 479) | `docs/STORED-VIEWS.md`; `docs/design-handles` section 4; `feat/stored-views` | X3 for the remainder |
 | Enum variants with named fields | met: `Rect { w: i32, h: i32 }`, field patterns in arms (SPEC.md "Named fields", `tests/pass/variant-fields.crk`) | 4.3 rules 2-3 | X3 |
@@ -587,7 +587,7 @@ E350-E359 is free.
 A gap in section 3 that an in-flight design covers takes its codes from
 that design's block above, not from this document. For the gaps no design
 covers (section 4) this document takes **E700-E719 and W700**, except
-E710 and E711, which function values use, E712, unconditional self recursion
+E710 and E711, which function values use, E712, unconditional self and mutual recursion
 (SPEC.md, Call depth), and E713 and E714, which stored
 views use (`feat/stored-views`). The trap handler takes E750-E751 and
 destructuring E752-E754 instead, outside every assigned block:

@@ -1,0 +1,19 @@
+// expect: E171
+// The record was rebound to a literal in the function that returns it.
+type Entry { text: []u8, n: i32 }
+fn set(out: mut []u8, text: []u8) {
+    out = pick(out[0..]).text
+    out[0] = 9
+}
+fn pick(t: []u8) -> Entry { mut entry = Entry { text: t, n: 1 }
+    entry = Entry { text: "abcd", n: 2 }
+    return entry }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let fixed = [2]u8 { 1, 2 }
+    set(mut xs[0..], fixed[0..])
+    print(fixed, xs)
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

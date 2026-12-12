@@ -468,6 +468,8 @@ def resolve_call(checker, n):
     receiver = operands[0]
     value = receiver.children[0] if receiver.kind == "prefix" and receiver.value == "mut" else receiver
     actual = checker.expr(value)
+    # A ref T value calls the methods of T, as it passes to a ref T parameter.
+    if actual.name == "ref" and value is receiver: actual = actual.elem
     if actual.name in checker.generics:
         if checker.current.attrs.get("bounds", {}).get(actual.name) is None: return
         found = [trait for trait in bound_traits(checker, actual.name) if trait in dispatch]

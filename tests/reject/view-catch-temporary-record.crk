@@ -1,0 +1,13 @@
+// expect: E171
+// A view record from a fallback borrows the fallback's own temporary too.
+type Rec { text: []u8, n: u64 }
+fn rec(t: []u8) -> !Rec { if t[0] == 4 { return Rec { text: t, n: 1 } } return fail("none") }
+fn make(t: []u8) -> Rec { return Rec { text: t, n: 2 } }
+fn size(r: Rec) -> usize { return r.text.len }
+
+fn work() -> !void {
+    let k = try buffer_fill(40, 2 as u8)
+    print(size(rec(view(k)) catch make(view(try buffer_fill(40, 1 as u8)))))
+}
+
+fn main() { work() catch |e| { print("error", e) } }

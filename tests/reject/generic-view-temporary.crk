@@ -1,0 +1,8 @@
+// expect: E714
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn two(comptime T: Type, v: T) -> [2]T { return [2]T { v, v } }
+fn read(comptime T: Type, v: T) -> T {
+    let c = Cursor(T) { items: two(v), at: 0 }
+    return c.items[0]
+}
+fn main() {}

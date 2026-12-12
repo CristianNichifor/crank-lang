@@ -1,0 +1,9 @@
+// expect: E715
+type Rec { text: []u8, end: usize }
+fn rec(text: []u8) -> !Rec { return Rec { text: text, end: text.len } }
+fn touch(xs: mut Buffer(u8), n: usize) { xs[0] = n as u8 }
+fn main() -> !void {
+    mut xs = try clone(view("abc"))
+    let r = try rec(view(xs))
+    touch(mut xs, r.end)
+}

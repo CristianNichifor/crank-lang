@@ -1,0 +1,6 @@
+// expect: E713
+type Writer { out: mut []u8 }
+
+fn bad(out: mut []u8) -> !Writer { return Writer { out: out } }
+
+fn main() {}

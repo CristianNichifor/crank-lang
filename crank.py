@@ -367,6 +367,12 @@ def main():
     s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
     s.add_argument("--calls", action="store_true",
                    help="Also rewrite every value.method(...) call (E808) into method(value, ...)")
+    s = sub.add_parser("fix", help="Rewrite old spellings by a named rule, only where the emitted code stays the same", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("rule", nargs="?", help="A rule of --list, or syntax for all the new syntax forms")
+    s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
+    s.add_argument("--list", action="store_true", help="Print the rules and exit")
+    s.add_argument("--check", action="store_true", help="Write nothing; list the places and exit 1 when there are any")
+    s.add_argument("--diff", action="store_true", help="Write nothing; print the change")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks", formatter_class=DeferredColorHelpFormatter)
     sub.add_parser("play", help="Interactive terminal explorer", formatter_class=DeferredColorHelpFormatter)
     sub.add_parser("lsp", help="Language server on stdio: diagnostics, navigation, hover, rename, completion and formatting", formatter_class=DeferredColorHelpFormatter)
@@ -396,6 +402,15 @@ def main():
         if args.command == "fix-imports":
             from fix_imports import fix_imports
             return fix_imports(args.paths, check=args.check, calls=args.calls)
+        if args.command == "fix":
+            from source_fixes import fix, list_rules
+            if args.list: return list_rules()
+            if args.rule is None: p.error("fix needs a rule; crank fix --list shows them")
+            if args.rule in {"imports", "method-calls"}:
+                if args.diff: p.error(f"the {args.rule} rule has no --diff; use --check")
+                from fix_imports import fix_imports
+                return fix_imports(args.paths, check=args.check, calls=args.rule == "method-calls")
+            return fix(args.rule, args.paths, check=args.check, diff=args.diff)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":

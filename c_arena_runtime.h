@@ -1,5 +1,8 @@
 /* Explicit allocation-domain runtime. Tags route live blocks; static lifetime
-   checks, not generations, establish validity after storage reuse. */
+   checks, not generations, establish validity after storage reuse. The live
+   count uses the atomic macros of c_runtime.h, since pooled tasks allocate from
+   the system heap together; the slots need no lock, since spawns that share an
+   arena never run together (SharedAllocatorBatches in arena_provenance.py). */
 #define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
 #if defined(UNI_ALLOC_PROFILE) && !defined(__wasm__) && !defined(UNI_FREESTANDING)
 #define UNI_ALLOC_PROFILE_ALLOCATE(domain,bytes) uni_alloc_profile_allocate(domain,bytes)
@@ -65,7 +68,7 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!block) return 0;
     block->next=0;
 #endif
-    block->size=bytes; block->state=0; ++uni_live_allocations;
+    block->size=bytes; block->state=0; UNI_COUNT_UP(uni_live_allocations);
     UNI_ALLOC_PROFILE_ALLOCATE(0,bytes);
     return block+1;
 }
@@ -78,14 +81,14 @@ static __attribute__((unused)) void uni_release(void *pointer) {
     if (token) {
         uni_arena_slot *slot=uni_arena_lookup(token);
         UNI_ARENA_CHECK(!slot || !slot->live, return);
-        --slot->live; block->state|=1; --uni_live_allocations;
+        --slot->live; block->state|=1; UNI_COUNT_DOWN(uni_live_allocations);
         UNI_ALLOC_PROFILE_RELEASE(1,block->size);
         return;
     }
 #ifdef UNI_REGION_ONLY
     UNI_ARENA_CHECK(1, return);
 #else
-    block->state=1; --uni_live_allocations;
+    block->state=1; UNI_COUNT_DOWN(uni_live_allocations);
     UNI_ALLOC_PROFILE_RELEASE(0,block->size);
 #ifdef __wasm__
     block->next=uni_domain_free; uni_domain_free=(uni_u32)(unsigned long)block;
@@ -130,7 +133,7 @@ static __attribute__((unused)) void *uni_arena_allocate(uni_u64 token, uni_u64 b
     if (charge>slot->budget-slot->used) return 0;
     uni_domain_block *block=(uni_domain_block *)(slot->backing+slot->used);
     block->size=payload; block->next=0; block->state=(uni_u32)token<<1;
-    slot->used+=charge; ++slot->live; ++uni_live_allocations;
+    slot->used+=charge; ++slot->live; UNI_COUNT_UP(uni_live_allocations);
     UNI_ALLOC_PROFILE_ALLOCATE(1,payload);
     return block+1;
 }

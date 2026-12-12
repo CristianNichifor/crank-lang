@@ -175,9 +175,12 @@ class OwningBufferTests(unittest.TestCase):
                 with self.subTest(name=name, params=params, body=body):
                     self.assert_rejected(ITEM + f' fn check({params})->!void {{ {body} return }}',
                                          expected)
-        for capacity, code in [('rows.len', 'E172'), ('2 as i32', 'E103')]:
+        # rows.len is a plain number, settled before the buffer grows.
+        self.checked(ITEM + ' fn check(rows:mut Buffer(Item))->!void { try buffer_grow(mut rows,rows.len) return }')
+        for capacity, code in [('shrink(mut rows)', 'E172'), ('2 as i32', 'E103')]:
             with self.subTest(capacity=capacity):
-                self.assert_rejected(ITEM + ' fn check(rows:mut Buffer(Item))->!void {'
+                self.assert_rejected(ITEM + ' fn shrink(rows:mut Buffer(Item))->usize { return rows.len }'
+                                     ' fn check(rows:mut Buffer(Item))->!void {'
                                      f'try buffer_grow(mut rows,{capacity}) return }}', code)
 
     def test_grow_uses_padded_stride_at_byte_limit(self):

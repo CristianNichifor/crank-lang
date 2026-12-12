@@ -13,7 +13,13 @@ export fn u64_octal_max() -> usize { return 22 }
 export fn u64_binary_max() -> usize { return 64 }
 export fn scalar_utf8_max() -> usize { return 4 }
 
-fn buffer_full() -> !usize { return fail("format: buffer full") }
+export error Error {
+    NoRoom = "format: buffer full",
+    // A surrogate, or a value above U+10FFFF.
+    InvalidScalar = "format: invalid scalar value",
+}
+
+fn buffer_full() -> Error!usize { return fail(Error.NoRoom) }
 
 fn decimal_length(value: u64) -> usize {
     mut count: usize = 1
@@ -26,7 +32,7 @@ fn decimal_length(value: u64) -> usize {
     return count
 }
 
-export fn decimal_u64(out: mut []u8, at: usize, value: u64) -> !usize {
+export fn decimal_u64(out: mut []u8, at: usize, value: u64) -> Error!usize {
     let count = decimal_length(value)
     if at > out.len or count > out.len - at { return buffer_full() }
     // The guard above bounds end by out.len and "end > at + 1" keeps end >= 2,
@@ -48,7 +54,7 @@ export fn decimal_u64(out: mut []u8, at: usize, value: u64) -> !usize {
     return count
 }
 
-export fn decimal_i64(out: mut []u8, at: usize, value: i64) -> !usize {
+export fn decimal_i64(out: mut []u8, at: usize, value: i64) -> Error!usize {
     if value >= 0 { return decimal_u64(mut out, at, value as u64) }
     // Negate value + 1 so the i64 minimum does not overflow.
     let magnitude = ((0 - (value + 1)) as u64) + 1
@@ -60,7 +66,7 @@ export fn decimal_i64(out: mut []u8, at: usize, value: i64) -> !usize {
     return digits + 1
 }
 
-fn power_of_two(out: mut []u8, at: usize, value: u64, shift: u64, mask: u64, upper: bool) -> !usize {
+fn power_of_two(out: mut []u8, at: usize, value: u64, shift: u64, mask: u64, upper: bool) -> Error!usize {
     mut count: usize = 1
     mut probe = value >> shift
     while probe != 0 {
@@ -82,15 +88,15 @@ fn power_of_two(out: mut []u8, at: usize, value: u64, shift: u64, mask: u64, upp
 }
 
 // Non-decimal radices print the two's-complement bits with no sign or prefix.
-export fn hex_lower_u64(out: mut []u8, at: usize, value: u64) -> !usize { return power_of_two(mut out, at, value, 4, 15, false) }
-export fn hex_upper_u64(out: mut []u8, at: usize, value: u64) -> !usize { return power_of_two(mut out, at, value, 4, 15, true) }
-export fn octal_u64(out: mut []u8, at: usize, value: u64) -> !usize { return power_of_two(mut out, at, value, 3, 7, false) }
-export fn binary_u64(out: mut []u8, at: usize, value: u64) -> !usize { return power_of_two(mut out, at, value, 1, 1, false) }
+export fn hex_lower_u64(out: mut []u8, at: usize, value: u64) -> Error!usize { return power_of_two(mut out, at, value, 4, 15, false) }
+export fn hex_upper_u64(out: mut []u8, at: usize, value: u64) -> Error!usize { return power_of_two(mut out, at, value, 4, 15, true) }
+export fn octal_u64(out: mut []u8, at: usize, value: u64) -> Error!usize { return power_of_two(mut out, at, value, 3, 7, false) }
+export fn binary_u64(out: mut []u8, at: usize, value: u64) -> Error!usize { return power_of_two(mut out, at, value, 1, 1, false) }
 
-export fn scalar_utf8(out: mut []u8, at: usize, scalar: u32) -> !usize {
+export fn scalar_utf8(out: mut []u8, at: usize, scalar: u32) -> Error!usize {
     mut room: usize = 0
     if at < out.len { room = out.len - at }
-    if (scalar >= 55296 and scalar <= 57343) or scalar > 1114111 { return fail("format: invalid scalar value") }
+    if (scalar >= 55296 and scalar <= 57343) or scalar > 1114111 { return fail(Error.InvalidScalar) }
     if scalar < 128 {
         if room < 1 { return buffer_full() }
         out[at] = scalar as u8

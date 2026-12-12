@@ -1,0 +1,66 @@
+import "core:sort_by"
+import "core:text" as texts
+
+type Service { name: texts.Text, count: u64 }
+
+fn services(count: usize, kinds: u64) -> !Buffer(Service) {
+    mut items = try buffer_reserve(Service, count)
+    mut state: u64 = 99
+    while items.len < count {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let letter = [1]u8 { ('a' as u64 + (state >> 8) % 26) as u8 }
+        let name = try texts.from_slice(letter)
+        try buffer_push(mut items, Service { name: move name, count: (state >> 14) % kinds })
+    }
+    return move items
+}
+
+fn main() -> !void {
+    mut rows = try services(5, 10)
+    sort_by.unstable_owned(Service, mut rows, fn [](a: ref Service, b: ref Service) -> bool {
+            return texts.as_bytes(a.name)[0] < texts.as_bytes(b.name)[0]
+    })
+    for row in rows { print(texts.as_bytes(row.name)[0], row.count) }
+}
+
+fn descending(count: usize, kinds: u64) -> !bool {
+    mut rows = try services(count, kinds)
+    mut before: u64 = 0
+    for row in rows { before += row.count }
+    sort_by.unstable_owned(Service, mut rows, fn [](a: ref Service, b: ref Service) -> bool { return a.count > b.count })
+    mut total = rows[0].count
+    mut at: usize = 1
+    while at < count {
+        if rows[at].count > rows[at - 1].count { return false }
+        total += rows[at].count
+        at += 1
+    }
+    return total == before
+}
+
+test "a few owners sort" {
+    mut count: usize = 1
+    while count < 16 {
+        assert(try descending(count, 7))
+        count += 3
+    }
+    assert_eq(live_allocations(), 0)
+}
+test "many owners sort" {
+    assert(try descending(120, 100000))
+    assert_eq(live_allocations(), 0)
+}
+test "equal owners sort" {
+    assert(try descending(60, 1))
+    assert(try descending(60, 2))
+    assert_eq(live_allocations(), 0)
+}
+
+test "sorted and reversed owners sort" {
+    mut rows = try services(50, 1000)
+    sort_by.unstable_owned(Service, mut rows, fn [](a: ref Service, b: ref Service) -> bool { return a.count < b.count })
+    sort_by.unstable_owned(Service, mut rows, fn [](a: ref Service, b: ref Service) -> bool { return a.count < b.count })
+    assert(rows[0].count <= rows[49].count)
+    sort_by.unstable_owned(Service, mut rows, fn [](a: ref Service, b: ref Service) -> bool { return a.count > b.count })
+    assert(rows[0].count >= rows[1].count and rows[48].count >= rows[49].count)
+}

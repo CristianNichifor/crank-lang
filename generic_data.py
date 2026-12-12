@@ -5,7 +5,7 @@ import re
 import affine
 # Raw pointers and C function pointers (c_interop): one word, no declaration.
 _MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr", "CFn"))
-from frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, mentions_ref
+from frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, ViewTypes, mentions_ref
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuf"}
@@ -25,7 +25,7 @@ def _variant_mark(declaration, display=None):
     return {"variant_record": True, "display_name": display or declaration.attrs["display_name"]}
 
 
-class GenericData:
+class GenericData(ViewTypes):
     def __init__(self, program):
         self.program = program
         self.declarations = {}
@@ -68,7 +68,9 @@ class GenericData:
             self.application(ty, node)
             for argument in ty.args:
                 self.check_argument(argument, parameters, node)
-        elif ty.name == "buffer" and ty.elem is not None:
+        elif ty.name in {"buffer", "slice"} and ty.elem is not None:
+            if ty.elem.name == "slice":
+                self.fail("E120", "Views cannot be elements of buffers or of other views", node)
             self.check_argument(ty.elem, parameters, node)
         elif ty.name not in _DATA_SCALARS and ty.name not in parameters and ty.name not in self.concrete:
             declaration = self.declarations.get(ty.name)
@@ -89,7 +91,7 @@ class GenericData:
             # A generic record may hold a view field; the frontend checks each
             # instance's fields and origins like a non-generic record's.
             if not view_ok or ty.elem is None:
-                self.fail("E120", "Views can be fields only of records, not enums, arrays or nested views", node)
+                self.fail("E120", "Views can be fields or payloads, not elements of arrays, buffers or other views", node)
             self.check_field_type(ty.elem, parameters, node)
         elif ty.name in {"array", "error", "buffer"}:
             if ty.elem is None:
@@ -104,6 +106,57 @@ class GenericData:
             if ty.name not in _DATA_SCALARS | parameters | {"IO", "ByteBuf"} and (
                     declaration is None or declaration.kind == "fn"):
                 self.fail("E102", f"Unknown or non-storable field type {ty}", node)
+
+    def applied_fields(self, ty):
+        """(field, type) pairs of a generic application with its arguments substituted.
+        Unlike fields(), this creates no instance, so emitted code is unchanged."""
+        def substitute(ty, mapping):
+            if ty.name in mapping and ty.elem is None: return mapping[ty.name]
+            if ty.elem is None and not ty.args: return ty
+            return Ty(ty.name, ty.elem and substitute(ty.elem, mapping), ty.size,
+                      tuple(substitute(argument, mapping) for argument in ty.args))
+        declaration = self.templates.get(ty.name)
+        if declaration is None: return []
+        mapping = {param.value: arg for param, arg in zip(self.parameters(declaration), ty.args)}
+        return [(field, substitute(field.attrs["type"], mapping)) for field in declaration.children]
+
+    def value_declaration(self, ty):
+        if ty.args: return self.templates.get(ty.name)
+        return self.concrete.get(ty.name) or self.declarations.get(ty.name)
+
+    def value_fields(self, ty):
+        if ty.args: return self.applied_fields(ty)
+        return [(field, field.attrs["type"]) for field in self.value_declaration(ty).children]
+
+    def stored_view(self, held):
+        """The view-carrying value that storing held would store, such as Cursor(T)
+        in Box(Cursor(T)), or None. Only generic types are entered: the frontend
+        checks the fields of ordinary types and of each instance."""
+        seen, pending = set(), [held]
+        while pending:
+            held = pending.pop()
+            while held.name in {"array", "buffer", "error", "slice"}: held = held.elem
+            if held in seen: continue
+            seen.add(held)
+            if self.view_value(held): return held
+            pending.extend(ty for _, ty in self.applied_fields(held))
+        return None
+
+    def refuse_stored_view(self, declaration, fields, node=None):
+        """E713 for a field that stores a view-carrying value. A payload may be a
+        record of read-only views, unless another payload owns storage."""
+        enum = declaration is not None and declaration.kind == "enum"
+        for field, ty in fields:
+            if enum and self.readonly_view_record(ty): continue
+            held = self.stored_view(ty)
+            if held is not None:
+                what = "enum" if self.view_enum(held) else "record"
+                self.fail("E713", f"View-carrying {what} {held} cannot be stored in another value type", node or field)
+        if enum and any(ty.name == "slice" or self.view_record(ty) for _, ty in fields):
+            from ownership import owns
+            owned = next((field for field, ty in fields if owns(ty, self.declarations)), None)
+            if owned is not None:
+                self.fail("E713", f"An enum with a view payload cannot also own storage in {owned.value}", node or owned)
 
     def check_templates(self, reserved_names):
         for declaration in self.templates.values():
@@ -129,7 +182,7 @@ class GenericData:
                 names.add(field.value)
                 ty = field.attrs["type"]
                 if declaration.kind != "enum" or ty != VOID:
-                    self.check_field_type(ty, parameters, field, view_ok=declaration.kind == "type")
+                    self.check_field_type(ty, parameters, field, view_ok=True)
 
     def dependencies(self, node):
         parameters = {param.value for param in node.attrs.get("type_params", ())}
@@ -402,6 +455,8 @@ class GenericData:
         self.check_templates(reserved_names)
         for _ in self.declaration_order(self.declarations, self.dependencies):
             pass
+        for declaration in self.templates.values():
+            self.refuse_stored_view(declaration, [(field, field.attrs["type"]) for field in declaration.children])
         # Only the unexposed no-cache parser path may consume declaration
         # graphs. Parser declarations have separate mutable graphs; the loader
         # adds only immutable identity/type metadata. Preserve the root token

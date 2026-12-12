@@ -1,0 +1,34 @@
+// A view value holds its storage until the call it is passed to returns. A
+// number read from it, or a finished call over it, does not.
+type Rec { text: []u8, end: usize }
+fn rec(text: []u8) -> Rec { return Rec { text: text, end: text.len } }
+fn grow(xs: mut Buffer(u8)) -> u8 {
+    buffer_grow(mut xs, 100000) catch assert(false)
+    return 1
+}
+fn first(r: Rec, n: u8) -> u8 { return r.text[0] + n }
+type Tagged { n: u8, text: []u8 }
+
+fn plus(a: u8, b: u8) -> u8 { return a + b }
+
+fn poke(a: mut [3]u8) -> u8 {
+    a[0] = 9
+    return 1
+}
+
+fn run() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    mut ys = try buffer_fill(1, 'b')
+    print(first(rec(view(xs)), grow(mut ys)))
+    print(plus(rec(view(xs)).text[0], grow(mut xs)))
+    print(plus(first(rec(view(xs)), 0), grow(mut xs)))
+    print(rec(view(xs)).text[0] + grow(mut xs))
+    mut bytes = [3]u8 { 1, 2, 3 }
+    let tagged = Tagged { n: poke(mut bytes), text: bytes[0..] }
+    print(tagged.n, tagged.text[0])
+}
+
+fn main() {
+    run() catch |e| { print(e) }
+    assert_eq(live_allocations(), 0)
+}

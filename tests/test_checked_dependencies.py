@@ -302,9 +302,9 @@ class CheckedDependencyTests(unittest.TestCase):
             fn right()->i32 { return terminal() }
             fn terminal()->i32 { return value() }
             fn value()->i32 { return 1 }
-            fn loop_a()->i32 { return loop_b() }
+            fn loop_a()->i32 { if root() > 0 { return 1 } return loop_b() }
             fn loop_b()->i32 { return loop_a() + root() }
-            fn clean_a()->i32 { return clean_b() }
+            fn clean_a()->i32 { if 2 > 1 { return 1 } return clean_b() }
             fn clean_b()->i32 { return clean_a() }
             fn missing_caller()->i32 { return missing_id() }
             fn missing_id()->i32 { return 1 }

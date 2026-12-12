@@ -19,12 +19,13 @@ import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
 MAP = 'import core.map.{Map,new,len,contains,get,add,set}\n'
-ERRORS = """fn dup() -> !void { return fail("duplicate key") }
-fn invalid() -> !void { return fail("invalid UTF-8") }
-fn missing() -> !i32 { return fail("key not found") }
-fn too_large() -> !void { return fail("map too large") }
-fn oom() -> !void { return fail("allocation failed") }
-fn ok() -> !void { return }
+ERRORS = """import core.map.{Error}
+fn dup() -> Error!void { return fail(Error.DuplicateKey()) }
+fn invalid() -> Error!void { return fail(Error.InvalidUtf8()) }
+fn missing() -> Error!i32 { return fail(Error.KeyNotFound()) }
+fn too_large() -> Error!void { return fail(Error.MapTooLarge()) }
+fn oom() -> Error!void { return fail(Error.OutOfMemory()) }
+fn ok() -> Error!void { return }
 """
 
 
@@ -73,15 +74,17 @@ def ascii_key():
 
 # Malformed keys on every slice-key insert path. Both tables sit at their growth
 # threshold, so a key that got past validation would rehash before its copy.
-INVALID_KEYS = """import core.map.{Map,new,new_in,len,contains,add,set,add_in,set_in}
+INVALID_KEYS = """import core.map.{Error,Map,new,new_in,len,contains,add,set,add_in,set_in}
 import core.set.{create,create_in,insert,insert_in,size}
 import core.arena_text.{from_slice}
+import "core:text" as texts
 import core.text.{Text,into_bytes}
 
-fn invalid() -> !void { return fail("invalid UTF-8") }
-fn invalid_b() -> !bool { return fail("invalid UTF-8") }
-fn dup() -> !void { return fail("duplicate key") }
-fn status(r: !Text) -> !void {
+fn invalid() -> Error!void { return fail(Error.InvalidUtf8()) }
+fn invalid_b() -> Error!bool { return fail(Error.InvalidUtf8()) }
+fn invalid_text() -> texts.Error!void { return fail(texts.Error.InvalidUtf8()) }
+fn dup() -> Error!void { return fail(Error.DuplicateKey()) }
+fn status(r: texts.Error!Text) -> texts.Error!void {
     let t = try move r
     return
 }
@@ -146,7 +149,7 @@ fn in_arena() -> !i32 {
         if add_in(i32, mut keys, mut m, k, 3) != invalid() { return 23 }
         if set_in(i32, mut keys, mut m, k, 3) != invalid() { return 24 }
         if insert_in(mut keys, mut s, k) != invalid_b() { return 25 }
-        if status(from_slice(mut keys, k)) != invalid() { return 26 }
+        if status(from_slice(mut keys, k)) != invalid_text() { return 26 }
         if arena_remaining(mut keys) != key_room or arena_remaining(mut slabs) != slab_room { return 27 }
         if live_allocations() != base { return 28 }
         i += 1
@@ -333,7 +336,7 @@ fn main() -> !void {
 
     def test_capacity_limits(self):
         lines, live = self.run_main(MAP + ERRORS + """
-fn status(r: !Map(i32)) -> !void {
+fn status(r: Error!Map(i32)) -> Error!void {
     let m = try move r
     return
 }
@@ -374,7 +377,7 @@ fn main() {}
         # are fragmented further; they must stay consistent and leak-free.
         ir = self.source(MAP + ERRORS + ascii_key() + """
 type Hog { bytes: Buffer(u8) }
-fn grab(hogs: mut Buffer(Hog)) -> !void {
+fn grab(hogs: mut Buffer(Hog)) -> Error!void {
     let chunk = try buffer(u8, 1024)
     try buffer_push(mut hogs, Hog {bytes: move chunk})
     return
@@ -549,7 +552,7 @@ fn main() -> !void {{
         again = ''.join(f'    let b{i} = k{i}()\n    if (try increment(u32, mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
                         for i in range(len(keys)))
         program = 'import core.map.{new,len,get,set,increment}\n' + ERRORS + decls + f"""
-fn bad() -> !u32 {{ return fail("invalid UTF-8") }}
+fn bad() -> Error!u32 {{ return fail(Error.InvalidUtf8()) }}
 fn run() -> !i32 {{
     mut m = try new(u32, 1)
 {first}    if len(u32, mut m) != {len(keys)} {{ return 1 }}

@@ -5,9 +5,12 @@ import "core:text" as texts
 import "project:entry"
 import "project:lines"
 
-// Tests of entry.crk and lines.crk. They are apart because the tests of an
-// imported module are compiled into the program: there they would make main.crk
-// larger and change what the C compiler inlines.
+// Tests of entry.crk and lines.crk. They are apart because of their helper
+// functions: a program leaves out the tests of the modules it imports, but not
+// the other functions, so there the helpers would make main.crk larger.
+
+// What these tests call can fail with.
+error Failure { include lines.Error, include texts.Error }
 
 fn reason(line: []u8) -> str {
     entry.parse_line(line) catch |why| { return error_name(why) }
@@ -20,7 +23,7 @@ test "a good line gives its service, level and duration" {
         assert(false)
         return
     }
-    assert(view(line)[found.service_start..found.service_end] == view("billing"))
+    assert(found.service == view("billing"))
     assert(found.failed)
     assert_eq(found.millis, 124)
 }
@@ -53,12 +56,12 @@ impl lines.Source for Script {
 }
 
 // Writes each line as "|" and its bytes, and a skipped one as "#".
-fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> !void {
+fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> Failure!void {
     mut source = Script { text: try texts.from_slice(text), at: 0, step: step }
-    mut r = lines.reader(capacity) catch |e| { return fail(error_message(e)) }
+    mut r = try lines.reader(capacity)
     mut seen = try bytebuf.new()
     while true {
-        let next = lines.next_line(mut r, mut source) catch |e| { return fail(error_message(e)) }
+        let next = try lines.next_line(mut r, mut source)
         match next {
             lines.Next.Line { start, end } {
                 try bytebuf.append_byte(mut seen, 124)
@@ -73,7 +76,7 @@ fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> !void {
     return
 }
 
-fn cut_anywhere() -> !void {
+fn cut_anywhere() -> Failure!void {
     mut step: usize = 1
     while step < 14 {
         try expect(view("one\n\nthree\nfour"), step, 6, view("|one||three|four"))

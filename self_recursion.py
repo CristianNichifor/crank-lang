@@ -4,9 +4,13 @@ Clang finds these under -Winfinite-recursion, for native code only and in terms
 of the emitted C. This is the same rule on the specialised source tree, so every
 backend rejects the program at the source position. It answers "every path" only
 when it is sure: a path that may return, propagate an error, fail an assertion or
-loop forever before the call keeps the function legal. Mutual recursion is not
-followed.
+loop forever before the call keeps the function legal.
+
+Mutual recursion is the same rule on a cycle: f calls g on every path, g calls f
+on every path. A cycle in which some function has a path that does not make the
+next call, such as is_even and is_odd with a base case, is legal.
 """
+import re
 from error_handlers import endless
 from frontend import Fault
 
@@ -79,4 +83,88 @@ def endless_recursion(functions):
         if fn.children and not _block(fn.children, fn.value):
             return Fault("E712", "Every path through this function calls it again, so no call returns", fn.token,
                          "Return before the recursive call on some path.")
+    return None
+
+
+def _callees(fn, known):
+    found, stack = set(), list(fn.children)
+    pop, push = stack.pop, stack.extend
+    while stack:
+        node = pop()
+        attrs = node.attrs
+        if node.kind == "call":
+            callee = attrs.get("callee")
+            if callee in known: found.add(callee)
+        push(node.children)
+        # Most nodes carry none of these keys: look each up only when the node has any attribute at all.
+        if attrs:
+            for key in ("body", "else", "arms"):
+                if key in attrs: push(attrs[key])
+            if "fields" in attrs: push(attrs["fields"].values())
+    return found
+
+
+def _components(graph):
+    """The strongly connected components of graph (name -> set of names) with two or more members."""
+    index, low, on_stack, stack, found, counter = {}, {}, set(), [], [], [0]
+    for root in graph:
+        if root in index: continue
+        work = [(root, iter(sorted(graph[root])))]
+        index[root] = low[root] = counter[0]; counter[0] += 1
+        stack.append(root); on_stack.add(root)
+        while work:
+            name, successors = work[-1]
+            for successor in successors:
+                if successor not in index:
+                    index[successor] = low[successor] = counter[0]; counter[0] += 1
+                    stack.append(successor); on_stack.add(successor)
+                    work.append((successor, iter(sorted(graph[successor]))))
+                    break
+                if successor in on_stack: low[name] = min(low[name], index[successor])
+            else:
+                work.pop()
+                if work: low[work[-1][0]] = min(low[work[-1][0]], low[name])
+                if low[name] == index[name]:
+                    members = set()
+                    while True:
+                        member = stack.pop(); on_stack.discard(member); members.add(member)
+                        if member == name: break
+                    if len(members) > 1: found.append(members)
+    return found
+
+
+def _source_name(name):
+    return re.sub(r"^m\d+__", "", name)
+
+
+def _cycle(edges, start):
+    """A path start -> ... -> start along edges (name -> set of names), or None."""
+    path, choices, visited = [start], [iter(sorted(edges[start]))], set()
+    while choices:
+        for following in choices[-1]:
+            if following == start: return [*path, start]
+            if following not in visited and following in edges:
+                visited.add(following)
+                path.append(following); choices.append(iter(sorted(edges[following])))
+                break
+        else:
+            path.pop(); choices.pop()
+    return None
+
+
+def mutual_recursion(functions):
+    """The fault for a cycle of two or more functions that each call the next on every path, or None.
+
+    functions maps a name to its function. The message names the cycle: a -> b -> a."""
+    graph = {name: _callees(fn, functions) - {name} for name, fn in functions.items()}
+    for members in _components({name: calls & graph.keys() for name, calls in graph.items()}):
+        # The calls a function makes on every path; a cycle needs one in each member.
+        always = {name: {callee for callee in graph[name] & members if not _block(functions[name].children, callee)}
+                  for name in members}
+        for start in sorted(members, key=lambda n: (functions[n].token.line, functions[n].token.col, n)):
+            cycle = _cycle(always, start)
+            if cycle:
+                shown = " -> ".join(_source_name(name) for name in cycle)
+                return Fault("E712", f"These functions call each other on every path, so no call returns: {shown}",
+                             functions[start].token, "Return before the call on some path of one of them.")
     return None

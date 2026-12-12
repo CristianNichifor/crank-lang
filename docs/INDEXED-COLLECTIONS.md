@@ -27,8 +27,8 @@ They do not insert entries or resize storage.
 
 | `core.map` call | Existing key | Missing key |
 | --- | --- | --- |
-| `update(V, mut map, key, value) -> !V` | Stores `value` and returns the previous value. The stored key and entry count stay unchanged. | Returns `key not found` and drops the offered value. |
-| `take(V, mut map, key) -> !V` | Removes the entry, drops the stored key and returns the value. | Returns `key not found`. |
+| `update(V, mut map, key, value) -> map.Error!V` | Stores `value` and returns the previous value. The stored key and entry count stay unchanged. | Returns `key not found` and drops the offered value. |
+| `take(V, mut map, key) -> map.Error!V` | Removes the entry, drops the stored key and returns the value. | Returns `key not found`. |
 | `remove(V, mut map, key) -> bool` | Removes the entry, drops both key and value, and returns `true`. | Returns `false`. |
 
 `update` validates the offered key first. Invalid UTF-8 produces `invalid UTF-8`

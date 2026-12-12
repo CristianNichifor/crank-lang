@@ -1,11 +1,13 @@
 """Stored views slice 1 (docs/STORED-VIEWS.md): mutable subslices and
 view-carrying records, compared across the four backends."""
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
 from conformance import checked
 from frontend import Fault
+import fuzz_differential as fuzz
 import test_arena_domains as helpers
 
 REJECTS = Path(__file__).parent / 'reject'
@@ -17,7 +19,19 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds',
             'stored-view-return-mut-pinned', 'stored-view-return-mut-alias', 'stored-view-return-mut-local',
             'stored-view-generic-owning', 'stored-view-generic-nested', 'stored-view-generic-local-write',
-            'stored-view-generic-field-assign', 'stored-view-generic-enum')
+            'stored-view-generic-field-assign', 'stored-view-generic-enum',
+            'stored-view-destructure-write', 'stored-view-destructure-temporary',
+            'stored-view-owned-field-return', 'stored-view-inline-field-return',
+            'stored-view-moved-write', 'stored-view-lent-inline-field', 'stored-view-lent-owned-field',
+            'stored-view-lent-write', 'stored-view-lent-number', 'stored-view-reference-static',
+            'stored-view-reference-parameter')
+
+# Every way a view inside E![]T, E!Record (slice 4), an enum (slice 5) or a type argument (slice 6) could outlive its storage,
+# then the statements and operators that could release the storage of a view still in use.
+RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('view-result-*.crk', 'view-payload-*.crk', 'view-option-*.crk', 'view-generic-*.crk',
+                                                         'view-operand-*.crk', 'view-temporary-*.crk', 'view-catch-*.crk', 'view-defer-*.crk', 'view-jump-*.crk',
+                                                         'view-assign-*.crk', 'view-redirect-*.crk')
+                               for path in REJECTS.glob(pattern)))
 
 SUBSLICE = '''
 fn put_digits(out: mut []u8, value: u32) -> usize {
@@ -262,8 +276,19 @@ class StoredViewTests(unittest.TestCase):
     def test_generic_view_records_per_instance(self):
         self.compare(GENERIC_VIEW_RECORDS, 8300)
 
+    def test_generic_view_records_agree_on_four_backends(self):
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((REJECTS.parent / 'pass' / 'generic-view-records.crk').read_text(), folder)
+        self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results['interpreter']['output'].decode().split(),
+                         ['6', '15', '7', '331', '3', '6', '43', '4', '4', '33', '2', '89'])
+
     def test_unsound_stored_views_are_rejected(self):
-        for name in FIXTURES:
+        generic = sorted(path.stem for path in REJECTS.glob('generic-view-*.crk'))
+        self.assertTrue(generic)
+        self.assertGreaterEqual(len(RESULT_FIXTURES), 68)
+        for name in (*FIXTURES, 'fallible-view-temporary', *RESULT_FIXTURES, *generic):
             path = REJECTS / f'{name}.crk'
             want = re.search(r'expect: (E\d+)', path.read_text())[1]
             with self.subTest(name=name), self.assertRaises(Fault) as caught:

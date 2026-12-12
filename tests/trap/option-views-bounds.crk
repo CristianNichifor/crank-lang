@@ -1,0 +1,14 @@
+// expect: R004
+import "core:option"
+
+fn rest(text: []u8) -> option.Option([]u8) {
+    if text.len == 0 { return option.Option([]u8).None }
+    return option.Option([]u8).Some(text[1..])
+}
+
+fn main() {
+    let text = [2]u8 { 1, 2 }
+    let found = option.unwrap_or([]u8, rest(text[0..]), "none")
+    print(found[0])
+    print(found[found.len])
+}

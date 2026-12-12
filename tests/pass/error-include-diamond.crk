@@ -1,0 +1,94 @@
+// An enum that arrives more than once, however it arrives, is there once.
+error Memory { OutOfMemory = "allocation failed", Full }
+
+error ParseError { include Memory, BadDigit, TooLong = "line too long" }
+
+error TableError { include Memory, NoKey, SameKey }
+
+error Early { Early }
+
+// Codes: Early 1, OutOfMemory 2, Full 3, NoKey 4, SameKey 5, BadDigit 6, TooLong 7, Own 8.
+error AppError {
+    include Early
+    include Memory
+    include TableError
+    include ParseError
+    Own
+}
+
+// Reaches Memory through two enums, and then everything again.
+error Outer { include ParseError, include AppError, Last }
+
+fn memory(n: i32) -> Memory!i32 {
+    if n == 1 { return fail(Memory.OutOfMemory) }
+    if n == 2 { return fail(Memory.Full) }
+    return n
+}
+
+fn parse(n: i32) -> ParseError!i64 {
+    if n == 3 { return fail(ParseError.BadDigit) }
+    if n == 4 { return fail(ParseError.TooLong) }
+    return try memory(n) as i64
+}
+
+fn table(n: i32) -> TableError!void {
+    if n == 5 { return fail(TableError.NoKey) }
+    if n == 6 { return fail(TableError.SameKey) }
+    let checked = try memory(n)
+}
+
+fn app(n: i32, late: bool) -> AppError!i64 {
+    if n == 7 { return fail(AppError.Own) }
+    if late { try table(n) }
+    return try parse(n)
+}
+
+fn outer(n: i32, late: bool) -> Outer!i64 {
+    if n == 8 { return fail(Outer.Last) }
+    return try app(n, late)
+}
+
+fn app_code(e: AppError) -> i32 {
+    match e {
+        AppError.Early { return 1 }
+        AppError.OutOfMemory { return 2 }
+        AppError.Full { return 3 }
+        AppError.NoKey { return 4 }
+        AppError.SameKey { return 5 }
+        AppError.BadDigit { return 6 }
+        AppError.TooLong { return 7 }
+        AppError.Own { return 8 }
+    }
+}
+
+fn show(n: i32, late: bool) {
+    let code = app(n, late) catch |e| {
+        print(n, app_code(e), error_name(e), error_message(e))
+        outer(n, late) catch |o| {
+            print(error_name(o), error_message(o))
+            return
+        }
+        return
+    }
+    print(n, code)
+    outer(n, late) catch |o| {
+        print(error_name(o))
+        return
+    }
+}
+
+fn main() {
+    mut n = 0
+    while n < 9 {
+        show(n, false)
+        show(n, true)
+        n += 1
+    }
+}
+
+test "a repeated enum keeps one code on both ways" {
+    let direct = app(1, false) catch |e| app_code(e) as i64
+    let through_table = app(1, true) catch |e| app_code(e) as i64
+    assert_eq(direct, 2)
+    assert_eq(through_table, 2)
+}

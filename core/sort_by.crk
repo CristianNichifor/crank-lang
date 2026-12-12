@@ -1,0 +1,374 @@
+module core.sort_by
+// Sorts in the order a closure gives, specialised into the sort so that its
+// calls are direct:
+//     sort_by.unstable(mut points, fn [](a: ref Point, b: ref Point) -> bool { return a.x < b.x })
+// before(a, b) is true when a sorts before b and must be a strict weak ordering.
+// The algorithms are those of core/sort.crk. Its Ord sorts cannot call these
+// yet: the method of a generic impl and a function with a usize parameter
+// cannot pass a closure on.
+
+// Ranges of at most 16 elements are finished by insertion sort; above 128
+// the pivot is a median of three medians; partial insertion sort gives up
+// after 8 out-of-order elements.
+
+fn swap(comptime T: Type, items: mut []T, a: usize, b: usize) {
+    let held = items[a]
+    items[a] = items[b]
+    items[b] = held
+}
+
+// Sorts items[lo..hi]; stable because only strictly smaller elements move left.
+fn insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) {
+    mut i = lo + 1
+    while i < hi {
+        let held = items[i]
+        mut j = i
+        while j > lo and before(ref held, ref items[j - 1]) {
+            items[j] = items[j - 1]
+            j -= 1
+        }
+        items[j] = held
+        i += 1
+    }
+}
+
+// Fixes a nearly sorted range with a bounded number of shifts; true when sorted.
+fn partial_insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) -> bool {
+    mut shifted: u32 = 0
+    mut i = lo + 1
+    while i < hi {
+        if before(ref items[i], ref items[i - 1]) {
+            if shifted == 8 { return false }
+            shifted += 1
+            let held = items[i]
+            mut j = i
+            while j > lo and before(ref held, ref items[j - 1]) {
+                items[j] = items[j - 1]
+                j -= 1
+            }
+            items[j] = held
+        }
+        i += 1
+    }
+    return true
+}
+
+fn sift_down(comptime T: Type, items: mut []T, lo: usize, count: usize, start: usize, before: ref fn(ref T, ref T) -> bool) {
+    mut root = start
+    while true {
+        mut child = 2 * root + 1
+        if child >= count { return }
+        if child + 1 < count and before(ref items[lo + child], ref items[lo + child + 1]) { child += 1 }
+        if before(ref items[lo + root], ref items[lo + child]) == false { return }
+        swap(T, mut items, lo + root, lo + child)
+        root = child
+    }
+}
+
+// O(n log n) worst case; used when quicksort keeps choosing bad pivots.
+fn heap_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) {
+    let count = hi - lo
+    mut start = count / 2
+    while start > 0 {
+        start -= 1
+        sift_down(T, mut items, lo, count, start, before)
+    }
+    mut end = count
+    while end > 1 {
+        end -= 1
+        swap(T, mut items, lo, lo + end)
+        sift_down(T, mut items, lo, end, 0, before)
+    }
+}
+
+// Orders items[a] <= items[b] <= items[c].
+fn sort3(comptime T: Type, items: mut []T, a: usize, b: usize, c: usize, before: ref fn(ref T, ref T) -> bool) {
+    if before(ref items[b], ref items[a]) { swap(T, mut items, a, b) }
+    if before(ref items[c], ref items[b]) { swap(T, mut items, b, c) }
+    if before(ref items[b], ref items[a]) { swap(T, mut items, a, b) }
+}
+
+// Moves the chosen pivot to items[lo].
+fn choose_pivot(comptime T: Type, items: mut []T, lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) {
+    let count = hi - lo
+    let mid = lo + count / 2
+    if count > 128 {
+        sort3(T, mut items, lo, mid, hi - 1, before)
+        sort3(T, mut items, lo + 1, mid - 1, hi - 2, before)
+        sort3(T, mut items, lo + 2, mid + 1, hi - 3, before)
+        sort3(T, mut items, mid - 1, mid, mid + 1, before)
+    } else {
+        sort3(T, mut items, lo, mid, hi - 1, before)
+    }
+    swap(T, mut items, lo, mid)
+}
+
+// Swaps a few elements to pseudo-random places after an unbalanced split.
+fn break_patterns(comptime T: Type, items: mut []T, lo: usize, hi: usize) {
+    let count = hi - lo
+    mut state = count as u64
+    let mid = lo + count / 2
+    mut k: usize = 0
+    while k < 3 {
+        state = (state % 2147483648 * 1103515245 + 12345) % 2147483648
+        let other = lo + (state % (count as u64)) as usize
+        swap(T, mut items, mid - 1 + k, other)
+        k += 1
+    }
+}
+
+type Split { mid: usize, moved: bool }
+
+// Pivot at items[lo]. Result: [lo, mid) < pivot <= [mid + 1, hi).
+fn partition_right(comptime T: Type, items: mut []T, lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) -> Split {
+    let pivot = items[lo]
+    mut i = lo + 1
+    mut j = hi
+    mut moved = false
+    while true {
+        while i < j and before(ref items[i], ref pivot) { i += 1 }
+        while i < j and before(ref items[j - 1], ref pivot) == false { j -= 1 }
+        if i >= j { break }
+        swap(T, mut items, i, j - 1)
+        moved = true
+        i += 1
+        j -= 1
+    }
+    let mid = i - 1
+    swap(T, mut items, lo, mid)
+    return Split { mid: mid, moved: moved }
+}
+
+// Pivot at items[lo], no element of the range is below it.
+// Groups elements equal to the pivot at the front; returns the end of that group.
+fn partition_equal(comptime T: Type, items: mut []T, lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) -> usize {
+    let pivot = items[lo]
+    mut i = lo + 1
+    mut j = hi
+    while true {
+        while i < j and before(ref pivot, ref items[i]) == false { i += 1 }
+        while i < j and before(ref pivot, ref items[j - 1]) { j -= 1 }
+        if i >= j { break }
+        swap(T, mut items, i, j - 1)
+        i += 1
+        j -= 1
+    }
+    return i
+}
+
+// Pattern-defeating quicksort on items[lo..hi]. has_floor means items[lo - 1]
+// is a pivot that no element of the range sorts below.
+fn quick_sort(comptime T: Type, items: mut []T, lo_start: usize, hi_start: usize, has_floor_start: bool, limit_start: u32, before: ref fn(ref T, ref T) -> bool) {
+    mut lo = lo_start
+    mut hi = hi_start
+    mut has_floor = has_floor_start
+    mut limit = limit_start
+    mut balanced = true
+    mut partitioned = true
+    while true {
+        let count = hi - lo
+        if count <= 16 {
+            insertion_sort(T, mut items, lo, hi, before)
+            return
+        }
+        if limit == 0 {
+            heap_sort(T, mut items, lo, hi, before)
+            return
+        }
+        if balanced == false {
+            break_patterns(T, mut items, lo, hi)
+            limit -= 1
+        }
+        choose_pivot(T, mut items, lo, hi, before)
+        if has_floor and before(ref items[lo - 1], ref items[lo]) == false {
+            lo = partition_equal(T, mut items, lo, hi, before)
+            continue
+        }
+        let split = partition_right(T, mut items, lo, hi, before)
+        let mid = split.mid
+        let left = mid - lo
+        let right = hi - mid - 1
+        mut smaller = right
+        if left < right { smaller = left }
+        balanced = smaller >= count / 8
+        partitioned = split.moved == false
+        if balanced and partitioned {
+            if partial_insertion_sort(T, mut items, lo, mid, before) and partial_insertion_sort(T, mut items, mid + 1, hi, before) { return }
+        }
+        if left < right {
+            quick_sort(T, mut items, lo, mid, has_floor, limit, before)
+            lo = mid + 1
+            has_floor = true
+        } else {
+            quick_sort(T, mut items, mid + 1, hi, true, limit, before)
+            hi = mid
+        }
+    }
+}
+
+fn log2_floor(value: usize) -> u32 {
+    mut bits: u32 = 0
+    mut rest = value
+    while rest > 1 {
+        rest = rest >> 1
+        bits += 1
+    }
+    return bits
+}
+
+// In place, O(n log n) worst case, no allocation; equal elements may move.
+export fn unstable(comptime T: Type, items: mut []T, before: ref fn(ref T, ref T) -> bool) {
+    let count = items.len
+    if count < 2 { return }
+    quick_sort(T, mut items, 0, count, false, 2 * log2_floor(count) + 2, before)
+}
+
+// Merges sorted items[lo..mid] and items[mid..hi] through scratch[lo..mid].
+fn merge(comptime T: Type, items: mut []T, scratch: mut []T, lo: usize, mid: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) {
+    if before(ref items[mid], ref items[mid - 1]) == false { return }
+    mut c = lo
+    while c < mid {
+        scratch[c] = items[c]
+        c += 1
+    }
+    mut i = lo
+    mut j = mid
+    mut k = lo
+    while i < mid and j < hi {
+        if before(ref items[j], ref scratch[i]) {
+            items[k] = items[j]
+            j += 1
+        } else {
+            items[k] = scratch[i]
+            i += 1
+        }
+        k += 1
+    }
+    while i < mid {
+        items[k] = scratch[i]
+        i += 1
+        k += 1
+    }
+}
+
+// Equal elements keep their order. The caller passes scratch at least as long
+// as items: a shorter one traps like an out-of-bounds index.
+export fn stable(comptime T: Type, items: mut []T, scratch: mut []T, before: ref fn(ref T, ref T) -> bool) {
+    let count = items.len
+    if count < 2 { return }
+    scratch[count - 1] = items[count - 1]
+    mut lo: usize = 0
+    while lo < count {
+        mut hi = count
+        if lo + 16 < count { hi = lo + 16 }
+        insertion_sort(T, mut items, lo, hi, before)
+        lo = hi
+    }
+    mut width: usize = 16
+    while width < count {
+        mut start: usize = 0
+        while start + width < count {
+            let mid = start + width
+            mut end = count
+            if mid + width < count { end = mid + width }
+            merge(T, mut items, mut scratch, start, mid, end, before)
+            start = end
+        }
+        width = width * 2
+    }
+}
+
+// Elements that own storage have no mutable slice and cannot be copied into a
+// local, so these move them only by exchanging two places of their Buffer.
+
+fn sink_owned(comptime T: Type, items: mut Buffer(T), lo: usize, count: usize, start: usize, before: ref fn(ref T, ref T) -> bool) {
+    mut root = start
+    while 2 * root + 1 < count {
+        mut child = 2 * root + 1
+        if child + 1 < count and before(ref items[lo + child], ref items[lo + child + 1]) { child += 1 }
+        if !before(ref items[lo + root], ref items[lo + child]) { return }
+        buffer_swap(mut items, lo + root, lo + child)
+        root = child
+    }
+}
+
+fn heap_sort_owned(comptime T: Type, items: mut Buffer(T), lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) {
+    let count = hi - lo
+    mut start = count / 2
+    while start > 0 {
+        start -= 1
+        sink_owned(T, mut items, lo, count, start, before)
+    }
+    mut end = count
+    while end > 1 {
+        end -= 1
+        buffer_swap(mut items, lo, lo + end)
+        sink_owned(T, mut items, lo, end, 0, before)
+    }
+}
+
+fn insertion_sort_owned(comptime T: Type, items: mut Buffer(T), lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) {
+    mut i = lo + 1
+    while i < hi {
+        mut j = i
+        while j > lo and before(ref items[j], ref items[j - 1]) {
+            buffer_swap(mut items, j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+// Puts the median of the first, middle and last element at lo and splits the
+// rest around it; returns where it ends up. Elements equal to it stop both
+// scans, so many equal elements still split evenly.
+fn partition_owned(comptime T: Type, items: mut Buffer(T), lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) -> usize {
+    let mid = lo + (hi - lo) / 2
+    if before(ref items[mid], ref items[lo]) { buffer_swap(mut items, mid, lo) }
+    if before(ref items[hi - 1], ref items[mid]) { buffer_swap(mut items, hi - 1, mid) }
+    if before(ref items[mid], ref items[lo]) { buffer_swap(mut items, mid, lo) }
+    buffer_swap(mut items, lo, mid)
+    mut i = lo + 1
+    mut j = hi
+    while true {
+        while i < j and before(ref items[i], ref items[lo]) { i += 1 }
+        while i < j and before(ref items[lo], ref items[j - 1]) { j -= 1 }
+        if i >= j { break }
+        j -= 1
+        buffer_swap(mut items, i, j)
+        i += 1
+    }
+    buffer_swap(mut items, lo, i - 1)
+    return i - 1
+}
+
+fn quick_sort_owned(comptime T: Type, items: mut Buffer(T), lo_start: usize, hi_start: usize, limit_start: u32, before: ref fn(ref T, ref T) -> bool) {
+    mut lo = lo_start
+    mut hi = hi_start
+    mut limit = limit_start
+    while hi - lo > 12 {
+        if limit == 0 {
+            heap_sort_owned(T, mut items, lo, hi, before)
+            return
+        }
+        limit -= 1
+        let mid = partition_owned(T, mut items, lo, hi, before)
+        // The larger side stays in this loop, so the depth is logarithmic.
+        if mid - lo < hi - mid {
+            quick_sort_owned(T, mut items, lo, mid, limit, before)
+            lo = mid + 1
+        } else {
+            quick_sort_owned(T, mut items, mid + 1, hi, limit, before)
+            hi = mid
+        }
+    }
+    insertion_sort_owned(T, mut items, lo, hi, before)
+}
+
+// unstable for a Buffer whose elements own storage: nothing is copied,
+// dropped or allocated. Plain elements sort faster with unstable.
+export fn unstable_owned(comptime T: Type, items: mut Buffer(T), before: ref fn(ref T, ref T) -> bool) {
+    let count = items.len
+    if count < 2 { return }
+    quick_sort_owned(T, mut items, 0, count, 2 * log2_floor(count) + 2, before)
+}

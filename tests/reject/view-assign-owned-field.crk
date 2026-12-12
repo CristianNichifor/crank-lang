@@ -1,0 +1,15 @@
+// expect: E172
+// The value lends the owned field the element is in.
+type Plain { n: i32, m: i32 }
+type Box { b: Buffer(u8), ys: Buffer(u8), p: Plain, n: i32 }
+fn byte(xs: mut Buffer(u8)) -> u8 { buffer_grow(mut xs, 1000) catch print("full") return 9 }
+fn box() -> !Box { return Box { b: try buffer_fill(2, 1 as u8), ys: try buffer_fill(2, 1 as u8), p: Plain { n: 1, m: 2 }, n: 0 } }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    mut b = try box()
+    b.b[0] = byte(mut b.b)
+    print(b.b[0])
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

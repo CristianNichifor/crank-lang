@@ -73,6 +73,14 @@ class Ref:
     def set(self, value): self.container[self.key] = value
 
 @dataclass
+class InlineRef:
+    """A field or element stored inside another place: replacing that whole place keeps this one valid."""
+    parent: object
+    key: object
+    def get(self): return self.parent.get()[self.key]
+    def set(self, value): self.parent.get()[self.key] = value
+
+@dataclass
 class Result:
     value: object = None
     error: str | None = None
@@ -372,6 +380,18 @@ class Interpreter:
             if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
             return EnumPayloadRef(source)
         raise Fault("R003", "Expression is not assignable", n.token)
+    def place(self, n):
+        """The destination of an assignment, as the address the compiled backends take: the value
+        computed next may replace the record or array around it."""
+        base = n.children[0] if n.kind in {"member", "index"} else None
+        if (base is None or base.kind not in {"name", "member", "index"} or base.kind == "name" and base.value == "context"
+                or base.attrs["resolved"].name in {"buffer", "slice", "ref"}):
+            return self.ref(n)
+        parent = self.place(base)
+        if n.kind == "member": return InlineRef(parent, n.value)
+        i, length = self.expr(n.children[1]), len(parent.get())
+        if not 0 <= i < length: raise Fault("R004", f"Index {i} is outside 0..{length - 1}", n.token)
+        return InlineRef(parent, i)
     def adopt(self, buffer, element):
         """Give a densely constructed buffer the prefix/capacity model (capacity == length)."""
         if buffer.element_type is None:
@@ -625,8 +645,8 @@ class Interpreter:
             if cell.get() is not None: self.release(cell.get(), n.attrs["type"] if self.calls_drop(n.attrs["type"]) else None)
             cell.set(None)
         elif n.kind == "assign" and n.attrs.get("replaces_owner"):
-            dest = self.ref(n.children[0])
             incoming = self.snapshot(n.children[1])
+            dest = self.ref(n.children[0])
             self.consume(incoming)
             old = dest.get()
             # The new owner joins the scope that owned the old one: it dies with the record.
@@ -636,7 +656,7 @@ class Interpreter:
             self.mark_bound(incoming, True)
             self.transfer(incoming, owner)
         elif n.kind == "assign":
-            dest = self.ref(n.children[0]); before = copy.deepcopy(dest.get())
+            dest = self.place(n.children[0]); before = copy.deepcopy(dest.get())
             value = self.expr(n.children[1])
             if n.value != "=": value = self.binary(n.value[0], before, value, n)
             dest.set(copy.deepcopy(self.adapt(value, n.children[1].attrs["resolved"], n.children[0].attrs["resolved"], n)))
@@ -792,7 +812,10 @@ class Interpreter:
             if n.value == "try":
                 self.consume(v)
                 if v.error is not None:
-                    if "error_offset" in n.attrs: v = Result(None, EnumValue(v.error.tag + n.attrs["error_offset"]))
+                    if "error_code" in n.attrs: v = Result(None, EnumValue(n.attrs["error_code"]))
+                    elif "error_runs" in n.attrs:
+                        from error_handlers import mapped_code
+                        v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag)))
                     elif len(n.children) > 1:
                         from error_handlers import Node, bridge_call
                         caught = Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)
@@ -1442,12 +1465,17 @@ class Interpreter:
                 if name == "buffer_replace":
                     incoming = self.snapshot(args[2])
                     self.consume(incoming)
+                other = self.expr(args[2]) if name == "buffer_swap" else index
                 length = len(destination)
-                if not 0 <= index < length:
-                    raise Fault("R004", f"Index {index} is outside 0..{length - 1}", n.token)
+                for position in (index, other):
+                    if not 0 <= position < length:
+                        raise Fault("R004", f"Index {position} is outside 0..{length - 1}", n.token)
                 # Normalize legacy descriptors only after validation. The slot
                 # transfers below cannot fail in the guest or call its code.
                 self.adopt(destination, element)
+                if name == "buffer_swap":
+                    destination.data[index], destination.data[other] = destination.data[other], destination.data[index]
+                    return None
                 old = destination.data[index]
                 if name == "buffer_replace":
                     destination.data[index] = incoming
@@ -1570,6 +1598,13 @@ class Interpreter:
                 self.heap_take(result, length * size)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
+        if name == "bytes_move":
+            into = self.expr(args[0].children[0])
+            start, end, to = [self.expr(arg) for arg in args[1:]]
+            if not (start <= end <= len(into) and to <= len(into) - (end - start)):
+                raise Fault("R004", "Range is outside its backing storage", n.token)
+            for index, byte in enumerate([into[at] for at in range(start, end)], to): into[index] = byte
+            return None
         if name in NUMERIC_INTRINSICS:
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"wrapping_add", "wrapping_mul"}:

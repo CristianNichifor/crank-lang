@@ -1,0 +1,13 @@
+// expect: E172
+// break runs the defer, and the code after the loop reads found.
+fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = view(xs)
+    while true { defer enlarge(mut xs)
+        if xs.len == 3 { break } return }
+    print(found[0])
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

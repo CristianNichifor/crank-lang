@@ -21,10 +21,9 @@ pub error Error {
     NoMessage = "message is missing",
 }
 
-// One line: the service is a range of it.
+// One line: the service is a view of it.
 pub type Entry {
-    service_start: usize,
-    service_end: usize,
+    service: []u8,
     failed: bool,
     millis: u32,
 }
@@ -83,5 +82,5 @@ pub fn parse_line(line: []u8) -> Error!Entry {
     if duration == duration_end { return fail(Error.NoDuration()) }
     let millis = try parse.value(u32, line[duration..duration_end])
     if skip_blanks(line, duration_end) == line.len { return fail(Error.NoMessage()) }
-    return Entry { service_start: service, service_end: service_end, failed: failed, millis: millis }
+    return Entry { service: line[service..service_end], failed: failed, millis: millis }
 }

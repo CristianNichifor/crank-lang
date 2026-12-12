@@ -17,7 +17,7 @@ pub fn triple(value: i32) -> i32 { return value * 3 }
 ENTRY = """import library.{double,triple}
 import "core:utf8"
 enum Signal { Ready(i32), Idle }
-fn main() -> !void {
+fn main() -> utf8.Error!void {
     let text = "export"
     try utf8.validate([1]u8 {65})
     let ready = Signal.Ready(4.double())

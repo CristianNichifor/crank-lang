@@ -7,10 +7,10 @@ union or clear.
 
 | Call | Contract |
 | --- | --- |
-| `create(buckets: usize) -> !Set` | As `Map.new`: `0` is one bucket, more than 1048576 is `map too large`, otherwise rounded up to a power of two. |
-| `create_in(mut a, buckets) -> !Set` | Same bounds as `create`; fresh map slabs use `a`. |
-| `insert_in(mut a, mut s, key: []u8) -> !bool` | Same validation and duplicate behavior as `insert`; fresh keys, buckets and rehash scratch use `a`. |
-| `insert(mut s, key: []u8) -> !bool` | Validates UTF-8 first (`invalid UTF-8`, no change). `true`: newly inserted. `false`: already present; nothing is allocated and the size is unchanged. |
+| `create(buckets: usize) -> map.Error!Set` | As `Map.new`: `0` is one bucket, more than 1048576 is `map too large`, otherwise rounded up to a power of two. |
+| `create_in(mut a, buckets) -> map.Error!Set` | Same bounds as `create`; fresh map slabs use `a`. |
+| `insert_in(mut a, mut s, key: []u8) -> map.Error!bool` | Same validation and duplicate behavior as `insert`; fresh keys, buckets and rehash scratch use `a`. |
+| `insert(mut s, key: []u8) -> map.Error!bool` | Validates UTF-8 first (`invalid UTF-8`, no change). `true`: newly inserted. `false`: already present; nothing is allocated and the size is unchanged. |
 | `has(mut s, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice is absent. |
 | `remove(mut s, key: []u8) -> bool` | Bytewise lookup with no UTF-8 validation. Returns `true` and releases the stored key if present. Returns `false` if absent, including an invalid slice. Does not allocate or shrink capacity. |
 | `size(mut s) -> usize` | Number of keys. |

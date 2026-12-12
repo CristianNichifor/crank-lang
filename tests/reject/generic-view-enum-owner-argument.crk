@@ -1,0 +1,4 @@
+// expect: E713
+enum Two(comptime A: Type, comptime B: Type) { One(A), Other(B) }
+fn hold(comptime T: Type, b: Two([]T, Buffer(T))) {}
+fn main() {}

@@ -1,0 +1,10 @@
+// expect: E172
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn rest(comptime T: Type, c: ref Cursor(T)) -> []T { return c.items[c.at..] }
+fn main() {
+    mut items = [2]u8 { 1, 2 }
+    let c = Cursor(u8) { items: items[0..], at: 0 }
+    let view = rest(c)
+    items[0] = 9
+    print(view[0])
+}

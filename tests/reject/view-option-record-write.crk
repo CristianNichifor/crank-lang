@@ -1,0 +1,12 @@
+// expect: E715
+import "core:option"
+
+type Entry { service: []u8, number: u64 }
+
+fn main() {
+    mut a = [1]u8 { 1 }
+    let found = option.Option(Entry).Some(Entry { service: a[0..], number: 1 })
+    let entry = option.unwrap_or(Entry, found, Entry { service: "x", number: 0 })
+    a[0] = 7
+    print(entry.service[0])
+}

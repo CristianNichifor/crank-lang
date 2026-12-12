@@ -1,0 +1,7 @@
+// expect: E120
+fn keep(comptime T: Type, value: T) -> usize {
+    let kept = [1]T { value }
+    return kept.len
+}
+
+fn main() { print(keep([]u8, "x")) }

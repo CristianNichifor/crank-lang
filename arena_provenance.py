@@ -148,6 +148,10 @@ class ArenaProvenance:
         self.enforce = False
         self.scope_of = {}
         self.nodes = {}
+        # For the batches of pooled spawns: the allocators a call may use or release into, by the
+        # node of the call or of the authority named, and every atom a parameter receives, by (function, index); both name (function, atom).
+        self.call_allocators = defaultdict(set)
+        self.received = defaultdict(set)
         for function in ir.functions.values():
             for param in function.attrs['params']:
                 self.scope_of[param.attrs['binding']] = (function.value,)
@@ -417,6 +421,8 @@ class ArenaProvenance:
                 value = Value(project(self.values.get(location.binding, Value()).pv, location.path), location.backing)
             else: value = self.values.get(identity, Value())
             self.observe(value)  # Deferred reads use the place's backing too.
+            if self.enforce and arena_operand and self.ir.task_functions:
+                self.call_allocators[id(node)] |= {(self.function_node.value, atom) for atom in value.atoms()}
             return Value(value.pv, value.backing if ty.name == 'slice' or borrowed_type(ty) else frozenset())
         if kind == 'deref':
             value = self.expr(node.children[0])
@@ -564,6 +570,12 @@ class ArenaProvenance:
                 actuals.append(value); places.append(self.place(actual))
                 providers.append(self.provider_atoms(actual.attrs["resolved"], value) if is_arena else frozenset())
             summary = self.summaries[name]
+            if self.enforce and self.ir.task_functions:
+                for index, (param, value) in enumerate(zip(fn.attrs['params'], actuals)):
+                    atoms = {(self.function_node.value, atom) for atom in value.atoms()}
+                    self.received[name, index] |= atoms
+                    if param.attrs['mutable'] or not (param.attrs.get('readonly') or param.attrs['type'].name == 'slice'):
+                        self.call_allocators[id(node)] |= atoms
             self.found.unknown_foreign |= summary.unknown_foreign
             self.found.allocates_from |= self.substitute_effects(summary.allocates_from, providers, actuals)
             self.found.constructs |= summary.constructs
@@ -613,7 +625,7 @@ class ArenaProvenance:
             return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
         if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
         known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
-                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_file_open', 'host_file_read', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
+                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_file_open', 'host_file_read', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'bytes_move',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
         return Value()
@@ -956,9 +968,71 @@ def needs_arena_provenance(ir):
 
 
 def analyze_arena_provenance(ir):
-    if not needs_arena_provenance(ir):
-        return
-    ArenaProvenance(ir).run()
+    provenance = ArenaProvenance(ir) if needs_arena_provenance(ir) else None
+    if provenance is not None: provenance.run()
+    if ir.task_functions: SharedAllocatorBatches(ir, provenance).run()
+
+
+class SharedAllocatorBatches:
+    """Ends a batch of pooled spawns before a spawn that uses an allocator a pending one uses.
+
+    An Arena or a provider has no lock, and a full Arena fails by allocation order, so two spawns
+    given owners or authorities of one allocator must run in spawn order. A parameter stands for
+    every allocator the program passes it, and a provider for all of them. The system
+    heap is thread-safe, but live_allocations() in a spawn the caller runs must see what the
+    pending spawns allocate and release."""
+    def __init__(self, ir, provenance):
+        self.ir, self.info = ir, ir.binding_info
+        self.calls = provenance.call_allocators if provenance else {}
+        self.received = provenance.received if provenance else {}
+        self.resolved = {}
+
+    def run(self):
+        for name in sorted(self.ir.task_functions): self.block(self.ir.functions[name].children)
+
+    def block(self, body):
+        from task_forms import end_batch
+        pending = None
+        for node in body:
+            if pending is not None or 'task_parallel' in node.attrs:
+                pending = end_batch(node, pending or [], self.uses, self.conflict)
+            for key in ('body', 'else'): self.block(node.attrs.get(key, ()))
+
+    @staticmethod
+    def conflict(first, second):
+        # A provider call locks out every other allocation in the process, the heap's included.
+        return (bool(first[0] & second[0]) or 'provider' in first[0] | second[0] or first[1] or second[1])
+
+    def uses(self, node):
+        allocators, counts = set(), False
+        for item in walk(node):
+            for source in self.calls.get(id(item), ()): allocators |= self.resolve(source)
+            counts = counts or item.kind == 'call' and self.reads_count(item)
+        return allocators, counts
+
+    def resolve(self, source):
+        """The local Arenas behind an atom of a function, through every call that fills its parameters."""
+        if source not in self.resolved:
+            found, seen, pending = set(), {source}, [source]
+            while pending:
+                name, atom = pending.pop()
+                if atom.kind == 'local':
+                    found.add('provider' if self.info[atom.index].get('arena_kind') == 'native' else atom.index)
+                elif atom.kind != 'system':
+                    sources = self.received.get((name, atom.index), set()) - seen
+                    seen |= sources; pending.extend(sources)
+            self.resolved[source] = found
+        return self.resolved[source]
+
+    def reads_count(self, call):
+        pending, seen = [call], set()
+        while pending:
+            for item in walk(pending.pop()):
+                name = item.children[0].value if item.kind == 'call' else None
+                if name == 'live_allocations': return True
+                if name in self.ir.functions and name not in seen:
+                    seen.add(name); pending.extend(self.ir.functions[name].children)
+        return False
 
 
 class ArenaCleanupVerifier:

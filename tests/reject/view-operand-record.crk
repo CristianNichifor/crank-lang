@@ -1,0 +1,12 @@
+// expect: E172
+// A record with a view is an operand like an enum with one.
+type Rec { text: []u8, n: i32 }
+fn rec(t: []u8) -> Rec { return Rec { text: t, n: 1 } }
+fn growr(xs: mut Buffer(u8)) -> Rec { buffer_grow(mut xs, 1000) catch print("full") return Rec { text: "a", n: 1 } }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    print(rec(view(xs)) == growr(mut xs))
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

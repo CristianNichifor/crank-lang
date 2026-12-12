@@ -1,0 +1,5 @@
+// expect: E713
+// A payload holds read-only views only; W(T) can write.
+type W(comptime T: Type) { out: mut []T, at: usize }
+enum Outer(comptime T: Type) { Some(W(T)), Nothing }
+fn main() {}

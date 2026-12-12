@@ -1,0 +1,29 @@
+// A catch fallback may view named storage or a literal, and own its value; the operand's temporaries live on.
+type Own { data: Buffer(u8) }
+
+fn own(b: u8) -> !Own { return Own { data: try buffer_fill(40, b) } }
+
+fn find(t: []u8) -> ![]u8 { if t[0] == 4 { return t } return fail("none") }
+
+fn pass(t: []u8) -> []u8 { return t }
+
+fn sum(t: []u8) -> u64 {
+    mut s: u64 = 0
+    for x in t { s += x as u64 }
+    return s
+}
+
+fn work() -> !void {
+    let k = try buffer_fill(40, 2 as u8)
+    let o = try own(3)
+    print(sum(find(view(k)) catch view(o.data)))
+    print(sum(find(view(k)) catch pass(view(o.data))))
+    print(sum(find(view((try own(4)).data)) catch "a"), sum(find(view(k)) catch "a"))
+    print(sum(view((own(1) catch try own(2)).data)))
+    for x in find(view(k)) catch view(o.data) { if x == 3 { print("loop", x) break } }
+}
+
+fn main() {
+    work() catch |e| { print("error", e) }
+    print(live_allocations())
+}

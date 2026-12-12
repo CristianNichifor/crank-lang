@@ -1,0 +1,10 @@
+// expect: E172
+import "core:option"
+
+fn main() {
+    mut a = [1]u8 { 1 }
+    let found = option.Option([]u8).Some(a[0..])
+    let text = option.unwrap_or([]u8, found, "x")
+    a[0] = 7
+    print(text[0])
+}

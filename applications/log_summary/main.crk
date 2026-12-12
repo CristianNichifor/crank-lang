@@ -1,5 +1,6 @@
 module applications.log_summary.main
 
+import "base:mem"
 import "core:format"
 import "core:fs"
 import "core:host" as core_host
@@ -26,9 +27,11 @@ const SPACE: u8 = 32
 // Why the program stops.
 error Failure {
     include lines.Error,
+    include map.Error,
+    include texts.Error,
+    include format.Error,
     Usage = "usage: log_summary [FILE]",
     NoArguments = "command line is not available",
-    RowTooLong = "table row too long",
 }
 
 type Service {
@@ -48,7 +51,7 @@ type Summary {
     first_malformed: Buffer(Malformed),
 }
 
-fn new_summary() -> !Summary {
+fn new_summary() -> Failure!Summary {
     return Summary {
         slots: try map.new(usize, 64),
         services: try owned_list.new(Service),
@@ -57,7 +60,7 @@ fn new_summary() -> !Summary {
     }
 }
 
-fn slot_of(summary: mut Summary, name: []u8) -> !usize {
+fn slot_of(summary: mut Summary, name: []u8) -> Failure!usize {
     match map.find(summary.slots, name) {
         option.Option.Some(slot) { return slot }
         option.Option.None {
@@ -72,8 +75,8 @@ fn slot_of(summary: mut Summary, name: []u8) -> !usize {
 
 fn service_at(summary: mut Summary, slot: usize) -> mut Service { return mut summary.services.storage[slot] }
 
-fn add_entry(summary: mut Summary, name: []u8, found: entry.Entry) -> !void {
-    let slot = try slot_of(mut summary, name)
+fn add_entry(summary: mut Summary, found: entry.Entry) -> Failure!void {
+    let slot = try slot_of(mut summary, found.service)
     let service = mut service_at(mut summary, slot)
     service.count += 1
     service.total += found.millis as u64
@@ -82,7 +85,7 @@ fn add_entry(summary: mut Summary, name: []u8, found: entry.Entry) -> !void {
     return
 }
 
-fn add_malformed(summary: mut Summary, line: u64, why: entry.Error) -> !void {
+fn add_malformed(summary: mut Summary, line: u64, why: entry.Error) -> mem.Error!void {
     summary.malformed += 1
     if summary.first_malformed.len < REPORTED_LINES {
         try buffer_push(mut summary.first_malformed, Malformed { line: line, why: why })
@@ -90,25 +93,25 @@ fn add_malformed(summary: mut Summary, line: u64, why: entry.Error) -> !void {
     return
 }
 
-fn add_line(summary: mut Summary, line: []u8, number: u64) -> !void {
+fn add_line(summary: mut Summary, line: []u8, number: u64) -> Failure!void {
     if entry.skip_blanks(line, 0) == line.len { return }
-    let found = entry.parse_line(line) catch |why| { return add_malformed(mut summary, number, why) }
-    return add_entry(mut summary, line[found.service_start..found.service_end], found)
+    let found = entry.parse_line(line) catch |why| { return try add_malformed(mut summary, number, why) }
+    return add_entry(mut summary, found)
 }
 
 fn summarise(comptime S: Type, source: mut S) -> Failure!Summary where S: lines.Source {
     mut r = try lines.reader(CHUNK_BYTES)
-    mut summary = new_summary() catch |_e| { return fail(Failure.OutOfMemory()) }
+    mut summary = try new_summary()
     mut number: u64 = 0
     while true {
         let next = try lines.next_line(mut r, mut source)
         number += 1
         match next {
             lines.Next.Line { start, end } {
-                add_line(mut summary, r.chunk[start..end], number) catch |_e| { return fail(Failure.OutOfMemory()) }
+                try add_line(mut summary, r.chunk[start..end], number)
             }
             lines.Next.TooLong {
-                add_malformed(mut summary, number, entry.Error.LineTooLong()) catch |_e| { return fail(Failure.OutOfMemory()) }
+                try add_malformed(mut summary, number, entry.Error.LineTooLong())
             }
             lines.Next.End { break }
         }
@@ -126,7 +129,7 @@ impl sort.Ord for Rank {
     }
 }
 
-fn ranked(summary: ref Summary) -> !Buffer(Rank) {
+fn ranked(summary: ref Summary) -> mem.Error!Buffer(Rank) {
     mut ranks = try buffer_reserve(Rank, owned_list.len_readonly(summary.services))
     for service in summary.services.storage {
         let slot = ranks.len
@@ -142,7 +145,7 @@ fn mean_tenths(total: u64, count: u64) -> u64 { return (total * 10 + count / 2) 
 fn left(width: usize) -> format.Padding { return format.Padding { width: width, align: format.Align.Left(), fill: SPACE } }
 fn right(width: usize) -> format.Padding { return format.Padding { width: width, align: format.Align.Right(), fill: SPACE } }
 
-fn heading(row: mut []u8, width: usize) -> !usize {
+fn heading(row: mut []u8, width: usize) -> format.Error!usize {
     mut out = format.Writer { out: row, used: 0 }
     try format.padded_text(mut out, view("service"), left(width))
     try format.padded_text(mut out, view("count"), right(10))
@@ -153,7 +156,7 @@ fn heading(row: mut []u8, width: usize) -> !usize {
     return out.used
 }
 
-fn service_row(row: mut []u8, service: ref Service, width: usize) -> !usize {
+fn service_row(row: mut []u8, service: ref Service, width: usize) -> format.Error!usize {
     let mean = mean_tenths(service.total, service.count)
     mut out = format.Writer { out: row, used: 0 }
     try format.padded_text(mut out, texts.as_bytes(service.name), left(width))
@@ -167,7 +170,7 @@ fn service_row(row: mut []u8, service: ref Service, width: usize) -> !usize {
     return out.used
 }
 
-fn malformed_count(row: mut []u8, count: u64) -> !usize {
+fn malformed_count(row: mut []u8, count: u64) -> format.Error!usize {
     mut out = format.Writer { out: row, used: 0 }
     try format.text(mut out, "malformed lines: ")
     try format.decimal_u64(mut out, count)
@@ -175,7 +178,7 @@ fn malformed_count(row: mut []u8, count: u64) -> !usize {
     return out.used
 }
 
-fn malformed_row(row: mut []u8, bad: Malformed) -> !usize {
+fn malformed_row(row: mut []u8, bad: Malformed) -> format.Error!usize {
     mut out = format.Writer { out: row, used: 0 }
     try format.text(mut out, "  line ")
     try format.decimal_u64(mut out, bad.line)
@@ -197,18 +200,18 @@ fn print_summary(output: ref core_host.Stream, summary: ref Summary) -> Failure!
         let name = texts.as_bytes(service.name)
         if name.len > width { width = name.len }
     }
-    let ranks = ranked(summary) catch |_e| { return fail(Failure.OutOfMemory()) }
-    mut row = buffer_fill(ROW_BYTES, 0 as u8) catch |_e| { return fail(Failure.OutOfMemory()) }
-    let title = heading(mut row, width) catch |_e| { return fail(Failure.RowTooLong()) }
+    let ranks = try ranked(summary)
+    mut row = try buffer_fill(ROW_BYTES, 0 as u8)
+    let title = try heading(mut row, width)
     try io.write_stream(output, row[0..title])
     for rank in ranks {
-        let used = service_row(mut row, summary.services.storage[rank.slot], width) catch |_e| { return fail(Failure.RowTooLong()) }
+        let used = try service_row(mut row, summary.services.storage[rank.slot], width)
         try io.write_stream(output, row[0..used])
     }
-    let counted = malformed_count(mut row, summary.malformed) catch |_e| { return fail(Failure.RowTooLong()) }
+    let counted = try malformed_count(mut row, summary.malformed)
     try io.write_stream(output, row[0..counted])
     for bad in summary.first_malformed {
-        let used = malformed_row(mut row, bad) catch |_e| { return fail(Failure.RowTooLong()) }
+        let used = try malformed_row(mut row, bad)
         try io.write_stream(output, row[0..used])
     }
     return
@@ -252,7 +255,7 @@ fn main(host: core_host.Host) -> Failure!i32 {
     return 0
 }
 
-fn total_of_two() -> !void {
+fn total_of_two() -> Failure!void {
     mut summary = try new_summary()
     try add_line(mut summary, view("2026-12-12T13:37:00Z INFO api 10 ok"), 1)
     try add_line(mut summary, view("2026-12-12T13:37:00Z ERROR api 21 late"), 2)

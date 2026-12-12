@@ -141,10 +141,19 @@ def bundled_core(path):
     return Path(path).parent == BUNDLED_CORE
 
 
-# Collection roots (docs/COLLECTIONS.md). Both bundled collections are served
-# from core/ until the files move; base: admits only the freestanding modules.
+# Collection roots (docs/COLLECTIONS.md). base: admits only the freestanding
+# modules: those written for it live in base/, the others in core/ until they move.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
-BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"})
+BASE_DIRECTORY_MODULES = frozenset({"atomic", "drop", "iter", "wrapping"})
+BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIRECTORY_MODULES
+
+
+def bundled_root(collection, module_path):
+    """The bundled directory that serves base:module_path or core:module_path, or None."""
+    if collection == "base" and module_path in BASE_DIRECTORY_MODULES: return BUNDLED_CORE.parent / "base"
+    return COLLECTION_ROOTS.get(collection)
+
+
 # Modules the compiler provides without a source file. Each member maps to an
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
 COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
@@ -269,8 +278,11 @@ def parse_import(node, named=None):
                         "Known collections: " + ", ".join(sorted({*COLLECTION_ROOTS, *roots}))
                         + "; name a root with --collection name=dir or crank.toml")
     if collection == "base" and module_path not in BASE_MODULES and f"base:{module_path}" not in COMPILER_MODULES:
+        known = sorted({*BASE_MODULES, *(name.removeprefix("base:") for name in COMPILER_MODULES)})
+        in_core = BUNDLED_CORE.joinpath(*module_path.split("/")).with_suffix(SOURCE_SUFFIX).is_file()
         raise Fault("E292", f"Module {module_path} is not part of base:", node.token,
-                    f'base: holds only freestanding modules; import "core:{module_path}"')
+                    "base: holds only freestanding modules; " + (
+                        f'import "core:{module_path}"' if in_core else "it has " + ", ".join(known)))
     module_name = f"{collection}:{module_path}"
     return module_name, (), alias or module_path.rsplit('/', 1)[-1]
 
@@ -295,7 +307,7 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     """
     if ':' in module_name:
         collection, module_path = module_name.split(':', 1)
-        root = COLLECTION_ROOTS.get(collection) or named()[collection]
+        root = bundled_root(collection, module_path) or named()[collection]
         stem = root.joinpath(*module_path.split('/'))
         # The bundled library is all .crk; only a named root may still hold .uni.
         return stem.with_suffix(SOURCE_SUFFIX) if collection in COLLECTION_ROOTS else source_file(stem)[0]
@@ -334,6 +346,8 @@ class ModuleLoader:
             raise TypeError("stable_identities must be a boolean")
         self.parse_cache = parse_cache
         self.stable_identities = stable_identities
+        # One realpath per path in this load: each import resolves its target several times.
+        self._real_paths = {}
         self.modules = {}
         self.core_only = {}
         self.exported_constants = {}
@@ -496,8 +510,12 @@ class ModuleLoader:
             if missing:
                 self.error("E222", f"Impl of {trait} for {self_type.name} is missing {', '.join(missing)}", token)
         return scope, checks
+    def real(self, path):
+        found = self._real_paths.get(path)
+        if found is None: found = self._real_paths[path] = Path(path).resolve()
+        return found
     def visit(self, path, entry=False, import_token=None):
-        path = Path(path).resolve()
+        path = self.real(path)
         if self._entry is None: self._entry = path
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
         if path in self.active: self.error("E201", "Import cycle: " + " -> ".join(p.name for p in [*self.active, path]), import_token)
@@ -543,7 +561,7 @@ class ModuleLoader:
             # reported syntax errors in an imported test; its body is never checked.
             program.children = [n for n in program.children if n.kind != "test"]
         for node in program.children: node.attrs["module_id"] = index
-        if Path(path).resolve() == _BASE_ATOMIC:
+        if self.real(path) == _BASE_ATOMIC:
             # Cell access outside the atomic operations is E764, not the generic E206.
             for node in program.children: node.attrs["base_atomic"] = True
         decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}
@@ -554,7 +572,9 @@ class ModuleLoader:
         }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
         exported_constants = program.attrs.get("exported_constants", {})
-        for name in (*exported_constants, *program.attrs.get("exported_aliases", {})):
+        pending_constants = program.attrs.get("pending_constants", {})
+        for name in (*exported_constants, *program.attrs.get("exported_aliases", {}),
+                     *(name for name, node in pending_constants.items() if node.attrs.get("export"))):
             public[name] = f"@constant_{index}_{name}"
         self.exported_constants[path] = exported_constants
         in_core = bundled_core(path)
@@ -602,8 +622,8 @@ class ModuleLoader:
                 if names and not in_core and module_name.startswith("core.") and bundled_core(target):
                     self.selective_core_imports.append((n.token, module_name, names))
                 # Names the target exports only to its package, hidden from this importer.
-                package_only = self.core_only[Path(target).resolve()]
-                if package_only and same_package(path, Path(target).resolve()): package_only = frozenset()
+                package_only = self.core_only[self.real(target)]
+                if package_only and same_package(path, self.real(target)): package_only = frozenset()
                 scope = "core.* modules" if bundled_core(target) else "modules in its package"
             if namespace is not None:
                 if namespace in namespaces or namespace in imported or namespace in renamed:
@@ -612,7 +632,7 @@ class ModuleLoader:
                 namespaces[namespace] = (module_name, symbols, package_only, scope)
                 if module_name not in COMPILER_MODULES:
                     # Constants and aliases are read through the namespace under their dotted spelling.
-                    resolved_target = Path(target).resolve()
+                    resolved_target = self.real(target)
                     for exported, found in ((self.exported_constants, constant_imports), (self.exported_aliases, alias_imports)):
                         found.update({f"{namespace}.{name}": value for name, value in exported.get(resolved_target, {}).items()
                                       if name not in package_only})
@@ -624,12 +644,23 @@ class ModuleLoader:
                     self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 if name in namespaces:
                     self.error("E293", f"Namespace {name} conflicts with another module symbol", n.token)
-                resolved_target = Path(target).resolve()
+                resolved_target = self.real(target)
                 if name in self.exported_constants.get(resolved_target, {}):
                     constant_imports[name] = self.exported_constants[resolved_target][name]
                 elif name in self.exported_aliases.get(resolved_target, {}):
                     alias_imports[name] = self.exported_aliases[resolved_target][name]
                 else: imported[name] = symbols[name]
+        if pending_constants:
+            # Constants that read imported ones: every import is visited now, and an
+            # import cycle was refused before any value could be read through it.
+            from frontend import evaluate_pending_constants
+            known = {**program.attrs.get("local_constants", {}), **constant_imports}
+            folded, faults = evaluate_pending_constants(pending_constants, known)
+            if faults:
+                d = faults[0]
+                self.error(d.code, d.message, d.token, d.hint)
+            constant_imports.update(folded)
+            exported_constants.update({name: value for name, value in folded.items() if pending_constants[name].attrs.get("export")})
         if not in_core:
             # Prelude: Host and stdio need no import. Bound only when the module
             # names them, so modules that do not use them load nothing extra.

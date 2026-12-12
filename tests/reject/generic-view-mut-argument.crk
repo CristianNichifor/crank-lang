@@ -1,0 +1,5 @@
+// expect: E245
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn clear(comptime T: Type, out: mut []T, v: T) { out[0] = v }
+fn poke(comptime T: Type, c: mut Cursor(T), v: T) { clear(mut c.items, v) }
+fn main() {}

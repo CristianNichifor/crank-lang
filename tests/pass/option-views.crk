@@ -1,0 +1,96 @@
+import "core:option"
+
+// []T as a type argument: Option of a view or of a record with views, the
+// core:option functions over them, and generic code that only hands T on.
+type Entry { service: []u8, number: u64 }
+
+type Tagged(comptime T: Type) { value: T, tag: u64 }
+
+enum Either(comptime T: Type, comptime U: Type) { Left(T), Right(U) }
+
+fn word(text: []u8) -> option.Option([]u8) {
+    for i in 0..text.len {
+        if text[i] == ' ' { return option.Option([]u8).Some(text[0..i]) }
+    }
+    return option.Option([]u8).None
+}
+
+fn entry(text: []u8) -> option.Option(Entry) {
+    match word(text) {
+        option.Option.Some(service) {
+            return option.Option(Entry).Some(Entry { service, number: text.len as u64 })
+        }
+        option.Option.None { return option.Option(Entry).None }
+    }
+}
+
+fn checked(text: []u8) -> !option.Option([]u8) {
+    if text.len == 0 { return fail("empty") }
+    return word(text)
+}
+
+fn same(comptime T: Type, value: T) -> T { return value }
+
+fn tagged(comptime T: Type, value: T, tag: u64) -> Tagged(T) { return Tagged(T) { value, tag } }
+
+fn apply(comptime T: Type, f: ref fn(T) -> T, value: T) -> T { return f(value) }
+
+fn length(side: Either([]u8, u64)) -> u64 {
+    match side {
+        Either.Left(text) { return text.len as u64 }
+        Either.Right(n) { return n }
+    }
+}
+
+test "an optional view" {
+    let text = [4]u8 { 'a', 'b', ' ', 'c' }
+    let found = word(text[0..])
+    assert(option.is_some([]u8, found))
+    assert(option.unwrap_or([]u8, found, "none") == "ab")
+    assert(option.unwrap_or([]u8, word(text[3..]), "none") == "none")
+    assert(option.unwrap_or(word(text[3..]), text[3..]) == "c")
+}
+
+test "an optional record with a view" {
+    let text = [4]u8 { 'a', 'b', ' ', 'c' }
+    let missing = Entry { service: "-", number: 0 }
+    let first = option.unwrap_or(Entry, entry(text[0..]), missing)
+    assert(first.service == "ab")
+    assert_eq(first.number, 4)
+    let second = option.unwrap_or(Entry, entry(text[3..]), missing)
+    assert(second.service == "-")
+}
+
+test "a fallible optional view" {
+    let text = [3]u8 { 'a', ' ', 'c' }
+    let found = checked(text[0..]) catch option.Option([]u8).None
+    assert(option.unwrap_or([]u8, found, "x") == "a")
+    let none = checked(text[0..0]) catch option.Option([]u8).None
+    assert(!option.is_some([]u8, none))
+}
+
+test "generic functions hand a view on" {
+    mut text = [3]u8 { 'a', 'b', 'c' }
+    assert(same([]u8, text[1..]) == "bc")
+    assert(same(text[2..]) == "c")
+    let pair = tagged([]u8, text[0..2], 7)
+    assert(pair.value == "ab")
+    assert_eq(pair.tag, 7)
+    assert(apply([]u8, fn [](t: []u8) -> []u8 { return t[1..] }, text[0..]) == "bc")
+    text[0] = 'z'
+    assert_eq(length(Either([]u8, u64).Left(text[0..2])), 2)
+    assert_eq(length(Either([]u8, u64).Right(9)), 9)
+}
+
+fn owned() -> !usize {
+    mut data = try buffer_fill(3, ' ')
+    data[0] = 'q'
+    let size = option.unwrap_or([]u8, word(view(data)), "none").len
+    data[0] = ' '
+    return size + option.unwrap_or([]u8, word(view(data)), "none").len
+}
+
+fn main() {
+    print(owned() catch 99)
+    assert_eq(live_allocations(), 0)
+}

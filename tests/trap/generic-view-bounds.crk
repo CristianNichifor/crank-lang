@@ -1,0 +1,11 @@
+// expect: R004
+type Chunks(comptime T: Type) { data: []T, size: usize }
+
+fn at(comptime T: Type, c: ref Chunks(T), index: usize) -> T { return c.data[index] }
+
+fn main() {
+    let numbers = [3]i32 { 1, 2, 3 }
+    let c = Chunks(i32) { data: numbers[0..2], size: 1 }
+    print(at(c, 1))
+    print(at(c, 2))
+}

@@ -294,6 +294,33 @@ class SemanticSessionTests(unittest.TestCase):
             else: raise AssertionError('closed session used')
         ''')
 
+    def test_edit_of_an_imported_constant_rechecks_the_dependent_module(self):
+        self.client('''
+            from benchmark_semantic_session import canonical_ir_sha256
+            from frontend import Fault
+            from ir import lower
+            from modules import compile_path
+            session = SemanticSession()
+            entry = root / 'main.crk'; library = root / 'lib.crk'
+            entry.write_text('import lib.{BASE}\\nconst LIMIT: i32 = BASE * 2\\nfn main()->i32{return LIMIT}')
+            def fresh():
+                _, checker, diagnostics, _ = compile_path(entry)
+                assert not diagnostics
+                return canonical_ir_sha256(lower(checker))
+            library.write_text('export const BASE: i32 = 4')
+            first = canonical_ir_sha256(session.compile(entry))
+            assert canonical_ir_sha256(session.compile(entry)) == first == fresh() and session.hits == 1
+            library.write_text('export const BASE: i32 = 5')
+            second = canonical_ir_sha256(session.compile(entry))
+            assert second != first and second == fresh() and session.misses == 2
+            library.write_text('export const BASE: i32 = 2147483647')
+            try: session.compile(entry)
+            except Fault as error: assert error.diagnostic.code == 'E706', error.diagnostic.code
+            else: raise AssertionError('overflow through an edited constant accepted')
+            library.write_text('export const BASE: i32 = 5')
+            assert canonical_ir_sha256(session.compile(entry)) == second
+        ''')
+
     def test_private_edits_and_semantic_lifetime_generic_failures_after_hit(self):
         self.client('''
             import os

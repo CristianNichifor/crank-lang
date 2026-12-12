@@ -1,0 +1,5 @@
+// expect: E122
+fn copy(rows: []Buffer(u8)) -> !void {
+    let again = try clone(rows)
+}
+fn main() {}

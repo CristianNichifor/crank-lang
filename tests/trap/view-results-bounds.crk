@@ -1,0 +1,17 @@
+// expect: R004
+type Entry {
+    service: []u8,
+    number: u64,
+}
+
+fn entry(line: []u8) -> !Entry {
+    if line.len == 0 { return fail("empty") }
+    return Entry { service: line[0..2], number: 1 }
+}
+
+fn main() {
+    let text = [3]u8 { 1, 2, 3 }
+    let found = entry(text[0..]) catch return
+    print(found.service[found.number as usize])
+    print(found.service[found.number as usize + 1])
+}

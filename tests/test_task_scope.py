@@ -1,5 +1,6 @@
 """Slice C1 of docs/CONCURRENCY-DESIGN.md on the four backends."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,9 @@ LIVE_DEADLINE = ROOT / "tests" / "pass" / "task-deadline-live.crk"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.crk"
 PARALLEL = ROOT / "tests" / "pass" / "task-parallel.crk"
 ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.crk"
+VIEWS = ROOT / "tests" / "pass" / "task-view-batch.crk"
+LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
+SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":10:40:"), "spawn-argument-count.crk": ("E108", ":10:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -136,6 +140,28 @@ fn main() {
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertEqual(text.count("uni_task_group(u_task_group"), 3, "owned results, moved arguments and closures")
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+
+    def batches(self, fixture, *flags):
+        """The pooled batch sizes of the threaded build, after it and every backend agreed on the output."""
+        expected = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
+        self.agree(fixture, expected)
+        with tempfile.TemporaryDirectory() as folder:
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4", *flags)
+            self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            return sorted(int(size) for size in re.findall(r"uni_task_group\(u_task_group\w*, (\d+)\)", text))
+
+    def test_a_spawn_that_changes_viewed_storage_ends_the_batch(self):
+        # through_values(0) and together share no storage between their pooled spawns.
+        self.assertEqual(self.batches(VIEWS), [1] * 8 + [2, 3, 4])
+
+    def test_a_statement_lowering_replaces_waits_for_the_batch(self):
+        self.assertEqual(self.batches(LOWERED), [2] * 5)
+
+    def test_a_spawn_that_shares_an_arena_ends_the_batch(self):
+        # own_arenas keeps its five spawns together: two arenas of their own and the system heap.
+        self.assertEqual(self.batches(SHARED), [1] * 8 + [5])
+        self.batches(SHARED, "--memory-limit", "1MiB")
 
     def test_observable_effects_and_mut_captures_stay_on_the_caller(self):
         source = """fn noisy(x: i64) -> i64 {

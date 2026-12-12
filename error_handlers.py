@@ -12,6 +12,7 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 "error" or "value". Hoisting A must not change evaluation order, so the catch
 has to be the first thing its statement evaluates.
 """
+from dataclasses import replace
 from frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
@@ -141,6 +142,7 @@ def place_handlers(statement, pending):
         take = lambda tag: Node("enum_take", node.token, None, [name(node, held)], {"tag": tag})
         bind = caught and Node("bind", caught, caught.text, [take("error")], {"mutable": False, "type": None, "caught": caught.text})
         if handler is not None:
+            if bind and not any(n.kind in {"name", "capture"} and n.value == caught.text for n in nodes_of(handler)): bind.attrs["unread"] = True
             failed = Node("enum_is", node.token, None, [name(node, held)], {"tag": "error"})
             result.append(Node("if", node.token, None, [failed],
                                {"body": [bind, *handler] if bind else handler, "else": [], "catch_handler": held}))
@@ -170,6 +172,11 @@ def place_handlers(statement, pending):
     if waiting: raise misplaced(next(n for n in pending if id(n) in waiting), statement)
     statement.attrs["catch_follow"] = result[-1].attrs["catch_follow"]
     return result
+
+
+def drop_unread(body):
+    """Take the checked binding of a caught error out of its handler when nothing there reads it, so it costs nothing."""
+    if body and body[0].attrs.get("unread"): del body[0]
 
 
 def check_access(checker, node):
@@ -274,9 +281,12 @@ def lower_catches(body, records):
 def expand_includes(program):
     """Replace "include X" in each error enum by X's variants, numbered before its own.
 
-    included maps every error enum whose variants arrived this way, directly or
-    through another include, to the offset of its block: a code of that enum
-    plus the offset is the same variant's code here.
+    An enum that arrives more than once, directly and through another include,
+    keeps its first place, so its variants are the same ones whichever way they
+    came. included maps every error enum whose variants arrived to its runs:
+    (first code, offset) pairs in ascending order, where a code of that enum
+    plus the offset of the last run that starts at or below it is the same
+    variant's code here. There is one run unless a repeat split the block.
     """
     declared = {n.value: n for n in program.children if n.kind in {"enum", "type", "context"}}
     expanding = []
@@ -286,15 +296,20 @@ def expand_includes(program):
         if not includes: return
         expanding.append(enum.value)
         variants, included = [], {}
-        names = {}
+        names = {}  # variant name -> (the enum that declares it, its code here)
 
         def add(variant, origin, site):
+            """The variant's code here, the earlier one if the same variant has already arrived."""
             name = variant.value
+            origin = variant.attrs.get("origin", origin)
             if name in names:
-                raise Fault("E310", f"Variant {name} of {origin} clashes with {names[name]}.{name}", site,
-                            "An included variant keeps its name, so each name may arrive only once.")
-            names[name] = origin
+                first, code = names[name]
+                if first == origin and origin != enum.value: return code
+                raise Fault("E310", f"Variant {name} of {origin} clashes with {first}.{name}", site,
+                            "An included variant keeps its name, so two enums that declare the same name cannot both arrive.")
             variants.append(variant)
+            names[name] = origin, len(variants)
+            return len(variants)
 
         for node in includes:
             ty = node.attrs["type"]
@@ -306,11 +321,14 @@ def expand_includes(program):
                 cycle = [*expanding[expanding.index(source.value):], source.value]
                 raise Fault("E310", "Error enums include each other: " + " -> ".join(cycle), node.token)
             expand(source)
-            offset = len(variants)
+            codes = []
             for variant in source.children:
-                add(Node("variant_decl", variant.token, variant.value, attrs=dict(variant.attrs)), source.value, node.token)
-            for name, inner in source.attrs.get("included", {}).items(): included[name] = offset + inner
-            included[source.value] = offset
+                attrs = {"origin": source.value, **variant.attrs}
+                codes.append(add(Node("variant_decl", variant.token, variant.value, attrs=attrs), source.value, node.token))
+            for name, inner in source.attrs.get("included", {}).items():
+                size = len(declared[name].children)
+                included[name] = _runs([codes[mapped_code(inner, code) - 1] for code in range(1, size + 1)])
+            included[source.value] = _runs(codes)
         for variant in enum.children:
             if variant.kind != "include": add(variant, enum.value, variant.token)
         if len(variants) > 65535:
@@ -323,10 +341,55 @@ def expand_includes(program):
         if enum.attrs.get("error_enum"): expand(enum)
 
 
+def _runs(codes):
+    """The (first code, offset) pairs that take code i + 1 to codes[i]."""
+    runs = []
+    for code, target in enumerate(codes, 1):
+        if not runs or runs[-1][1] != target - code: runs.append((code, target - code))
+    return tuple(runs)
+
+
+def mapped_code(runs, code):
+    """The code an including enum gives to a code of the enum its runs describe."""
+    return code + next(offset for first, offset in reversed(runs) if first <= code)
+
+
+# The builtins that fail for want of storage only, by the variant of the
+# bundled mem.Error that says so (core/mem.crk). Their own result is !T; a try
+# of one in a function that fails with mem.Error, or with an enum that includes
+# it, returns the variant's code, which is known here.
+MEMORY_FAILURES = {
+    **dict.fromkeys(("buffer", "buffer_fill", "buffer_reserve", "buffer_grow", "buffer_append", "clone",
+                     "arena_reserve", "allocator_reserve", "slab_reserve",
+                     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity",
+                     "bytebuf_reserve", "bytebuf_append_slice"), "OutOfMemory"),
+    "buffer_push": "BufferFull",
+}
+
+
+def _memory_failure(node):
+    """The mem.Error variant a failure of this expression means, or None."""
+    if node.kind != "call" or not node.children or node.children[0].kind != "name": return None
+    return MEMORY_FAILURES.get(node.children[0].value)
+
+
+def _bundled_module(token):
+    """The bundled module a token was read from, or None."""
+    from modules import builtin_module_name
+    path = getattr(token, "file", None)  # empty for a source given as text
+    return builtin_module_name(path) if path else None
+
+
+def _is_memory_error(checker, name):
+    enum = checker.records.get(name)
+    return enum is not None and enum.attrs.get("error_enum") and _bundled_module(enum.token) == "core.mem"
+
+
 def convert_try(checker, node, ty):
     """Accept a try whose operand fails with another error type, or report E311.
 
-    An including enum adds error_offset to the code. The migration bridge keeps
+    An including enum maps the code by its runs, error_runs. A builtin that can
+    only run out of storage gives error_code, a constant. The migration bridge keeps
     a call of the enum's message function as a second child; its argument stands
     for the caught error. Either runs on the failure path only.
     """
@@ -334,9 +397,9 @@ def convert_try(checker, node, ty):
     if len(node.children) > 1 and node.children[1].children[0].value.startswith(TEST_FAILED):
         return  # the IR's recheck of a test body: report_try settled this one
     if ty.size and target.size:
-        offset = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
-        if offset is not None:
-            node.attrs["error_offset"] = offset
+        runs = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
+        if runs is not None:
+            node.attrs["error_runs"] = runs
             return
         handle = f"handle the error with catch |e| and fail with a value of {target.size}."
         if target.size.name in checker.records[ty.size.name].attrs.get("included", {}):
@@ -349,11 +412,23 @@ def convert_try(checker, node, ty):
             function = text_declaration("error_message", enum)
             checker.program.children.append(function)
             checker.functions[name] = function
+        if len(node.children) > 1 and node.children[1].children[0].value == name:
+            return  # the IR's recheck: lowering has resolved this call already
         caught = Node("literal", node.token, 0, attrs={"resolved": ty.size})
         node.children[1:] = [Node("call", node.token, None, [Node("name", node.token, name), caught], {"resolved": STRING})]
-        checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
+        # Who builds the program cannot move a bundled module to typed errors.
+        if not _bundled_module(node.token):
+            checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
                                            f"Return {ty.size}!T, or write catch |e| {{ return fail(error_message(e)) }}."))
         return
+    elif (variant := _memory_failure(node.children[0])) is not None:
+        enum = checker.records[target.size.name]
+        if _is_memory_error(checker, enum.value) or any(_is_memory_error(checker, name) for name in enum.attrs.get("included", {})):
+            # No other variant of the enum has the name (E310).
+            node.attrs["error_code"] = next(code for code, v in enumerate(enum.children, 1) if v.value == variant)
+            return
+        hint = (f'This can only fail with {variant}: import "base:mem" and add include mem.Error to error {target.size}, '
+                f"or handle the failure with catch |_e| and fail with a value of {target.size}.")
     else:
         hint = (f"Only an error enum can be added with include; handle the string with catch |e| "
                 f"and fail with a value of {target.size}.")
@@ -445,7 +520,7 @@ def text_declaration(text, enum):
     """The function from a value of enum to its message or name."""
     import re
     shown = re.sub(r"\bm\d+__", "", enum.attrs.get("display_name", enum.value))
-    token = enum.token
+    token = replace(enum.token)  # the IR may take this function without a copy
     value = lambda v: v.attrs["message"] if text == "error_message" else f"{shown}.{v.value}"
     answer = lambda v: Node("return", token, None, [Node("literal", token, value(v))])
     last = enum.children[-1]

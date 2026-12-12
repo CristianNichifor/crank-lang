@@ -1,0 +1,10 @@
+// expect: E715
+type Cursor(comptime T: Type) { items: []T, at: usize }
+fn skip(comptime T: Type, items: []T) -> Cursor(T) { return Cursor(T) { items: items[1..], at: 0 } }
+fn peek(comptime T: Type, c: ref Cursor(T)) -> T { return c.items[c.at] }
+fn main() {
+    mut items = [3]u8 { 1, 2, 3 }
+    let c = skip(items[0..])
+    items[1] = 7
+    print(peek(c))
+}

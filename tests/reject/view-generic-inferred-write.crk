@@ -1,0 +1,9 @@
+// expect: E172
+fn same(comptime T: Type, value: T) -> T { return value }
+
+fn main() {
+    mut a = [1]u8 { 1 }
+    let text = same(a[0..])
+    a[0] = 7
+    print(text[0])
+}

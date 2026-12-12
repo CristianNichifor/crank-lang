@@ -1,0 +1,9 @@
+// expect: E171
+import "core:option"
+
+fn bad() -> []u8 {
+    let a = [1]u8 { 1 }
+    return option.unwrap_or([]u8, option.Option([]u8).Some(a[0..]), "x")
+}
+
+fn main() {}

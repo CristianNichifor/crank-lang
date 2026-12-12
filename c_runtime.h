@@ -45,6 +45,14 @@ typedef struct { const char *data; uni_u64 len; } uni_str;
 #ifndef UNI_ASSUME
 #define UNI_ASSUME(x) ((void)0)
 #endif
+/* bytes_move: one memmove natively. The Wasm build links no libc, so there the
+   builtin becomes one memory.copy, which Direct Wasm emits too. */
+#ifdef __wasm__
+__attribute__((target("bulk-memory")))
+#endif
+static __attribute__((unused)) void uni_move(uni_u8 *to, const uni_u8 *from, uni_u64 count) {
+    if (count) __builtin_memmove(to, from, (__SIZE_TYPE__)count);
+}
 /* Internal (non-exported) calls return scalar error results without a result
    struct; the message travels through a side slot written only on failure.
    Native returns the value and the flag in two registers. wasm32 would return
@@ -170,6 +178,10 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
     if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
         uni_ires_error.len = uni_r.error.len; uni_o.failed = 1; } \
     else { uni_o.value = (uni_u64)uni_r.value; } uni_o; })
+/* An E!void result is the code and an unused byte: one register as it is. */
+#define UNI_ERES(T) T
+#define UNI_EPACK(T, x) (x)
+#define UNI_EUNPACK(T, V, x) (x)
 #define UNI_IUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); T uni_r = {0}; \
     if (uni_i.failed) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
         uni_r.error.len = uni_ires_error.len; } \
@@ -190,6 +202,11 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
         uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
         uni_r.error.len = uni_ires_error.len; } \
     else uni_r.value = (V)uni_i; uni_r; })
+/* The wasm32 C ABI returns a struct through memory: an E!void result travels
+   as its code, in the half of the i64 where UNI_IPACK puts its status. */
+#define UNI_ERES(T) uni_u64
+#define UNI_EPACK(T, x) ((uni_u64)(x).failed << 32)
+#define UNI_EUNPACK(T, V, x) ((T){.failed = (uni_u32)((x) >> 32)})
 #endif
 
 /* UNI_FLOAT_FORMATTER: the C backend puts c_pow5_tables.h and c_float_ryu.h here when the program prints a float. */

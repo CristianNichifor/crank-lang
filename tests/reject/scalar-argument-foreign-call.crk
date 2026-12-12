@@ -1,0 +1,7 @@
+// expect: E112
+extern "C" fn example_add(a: i32, b: i32) -> i32;
+fn cell(a: mut i32, b: i32) { a += b }
+fn main() {
+    mut xs = [2]i32 { 1, 2 }
+    unsafe { cell(mut xs[0], example_add(xs[0], xs[1])) }
+}

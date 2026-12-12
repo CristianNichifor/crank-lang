@@ -1,0 +1,13 @@
+// expect: E171
+// The view passes through a call that returns its argument.
+type Own { text: []u8, data: Buffer(u8), arr: [4]u8 }
+fn own(t: []u8) -> !Own { return Own { text: t, data: try buffer_fill(50, 4 as u8), arr: [4]u8 { 1, 2, 3, 4 } } }
+fn same(t: []u8) -> []u8 { return t }
+
+fn work() -> !void {
+    mut xs = try buffer_fill(3, 'a')
+    let found = same(view((try own("ab")).data))
+    print(found[0])
+}
+
+fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }

@@ -1,0 +1,31 @@
+// The positions of buffer_swap and bytes_move may read what the call lends.
+import "core:bytes"
+import "core:text" as texts
+
+type Named { name: texts.Text, next: usize }
+type Row { data: Buffer(u8), end: usize }
+
+fn last(data: []u8) -> usize { return data.len - 1 }
+
+fn swap_owned() -> !usize {
+    mut items = try buffer_reserve(Named, 3)
+    try buffer_push(mut items, Named { name: try texts.from_slice("a"), next: 2 })
+    try buffer_push(mut items, Named { name: try texts.from_slice("bcd"), next: 0 })
+    try buffer_push(mut items, Named { name: try texts.from_slice("ef"), next: 1 })
+    buffer_swap(mut items, 0, items.len - 1)
+    buffer_swap(mut items, items[1].next, items[2].next - 1)
+    return texts.as_bytes(items[0].name).len * 10 + texts.as_bytes(items[1].name).len
+}
+
+fn main() -> !void {
+    mut numbers = try clone(view("abcd"))
+    buffer_swap(mut numbers, 0, numbers.len - 1)
+    buffer_swap(mut numbers, numbers.len - 2, last(view(numbers)) - 2)
+    print(numbers[0], numbers[1], numbers[2], numbers[3])
+    print(try swap_owned())
+    mut row = Row { data: try clone(view("abcdef")), end: 4 }
+    bytes_move(mut row.data, row.end - 2, row.data.len, 0)
+    print(row.data[0], row.data[3], row.data[4])
+    bytes.copy_within(mut row.data, 0, row.data.len - 1, 1)
+    print(row.data[0], row.data[1], row.data[5])
+}

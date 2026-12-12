@@ -12,7 +12,7 @@ fn label(a: u8, b: u8) -> !text.Text {
     mut out = try bytes.with_capacity(2)
     try bytes.append_byte(mut out, a)
     try bytes.append_byte(mut out, b)
-    return text.from_bytes(bytes.into_bytes(move out))
+    return try text.from_bytes(bytes.into_bytes(move out))
 }
 fn total(values: []i32) -> i32 {
     mut sum = 0

@@ -1,0 +1,6 @@
+// expect: R004
+import "core:bytes"
+fn main() {
+    mut data = [4]u8 { repeat 0 }
+    bytes.copy_within(mut data, 1, 4, 2)
+}

@@ -33,8 +33,8 @@ _SQRT_COST = 20
 # values the task holds alone. Output, identity tokens, live-allocation reads, native providers
 # and the arena slot table are process-wide state, so they are absent.
 TASK_SAFE_INTRINSICS = frozenset({
-    "fail", "error_message", "error_name", "sqrt", "assert", "assert_eq", "view", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
-    "buffer", "buffer_capacity", "buffer_push", "buffer_pop", "buffer_grow", "buffer_replace", "buffer_swap_remove",
+    "fail", "error_message", "error_name", "sqrt", "assert", "assert_eq", "view", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move",
+    "buffer", "buffer_capacity", "buffer_push", "buffer_pop", "buffer_grow", "buffer_replace", "buffer_swap_remove", "buffer_swap",
     "bytebuf_len", "bytebuf_capacity", "bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear",
     "slab_reserve", "slab_push", "slab_clear", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
 })
@@ -69,6 +69,26 @@ def _argument_names(call):
 def _conflict(first, second):
     (first_reads, first_takes), (second_reads, second_takes) = first, second
     return bool(first_takes & second_reads or second_takes & first_reads)
+
+
+def end_batch(node, pending, uses_of, conflict):
+    """The pooled spawns still pending after a statement of a scope body, as (handle, uses) pairs.
+
+    Pooled spawns of one batch run together, and after every spawn the caller runs itself. A bind
+    whose uses conflict with a pending spawn waits for all of them first, as rewriting does for a
+    shared name; the waits written further on lose the handles that ended here."""
+    waited = node.attrs.get("task_wait")
+    if waited:
+        left = [handle for handle, _ in pending if handle in waited]
+        if left: node.attrs["task_wait"] = left
+        else: del node.attrs["task_wait"]
+        pending = []
+    if node.kind != "bind": return pending
+    uses = uses_of(node.children[0])
+    if any(conflict(uses, other) for _, other in pending):
+        node.attrs["task_wait"] = [handle for handle, _ in pending]
+        pending = []
+    return [*pending, (node.value, uses)] if node.attrs.get("task_parallel") else pending
 
 
 def _moved_name(argument):
@@ -249,6 +269,7 @@ class _Rewriter:
                 scope.tokens = [entry for entry in scope.tokens if entry[0] != statement.value]
             if statement.kind == "expr" and _try_of(statement.children[0], "task_scope"):
                 body[index] = self.scope(statement.children[0].children[0], scope)
+                if "task_wait" in statement.attrs: body[index].attrs["task_wait"] = statement.attrs["task_wait"]
                 continue
             if statement.kind == "bind" and _try_of(statement.children[0], "spawn"):
                 spawn = statement.children[0].children[0]

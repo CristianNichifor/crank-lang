@@ -1,0 +1,37 @@
+type Point { x: i64, y: u8 }
+
+fn upper_first(text: []u8) -> !Buffer(u8) {
+    mut copy = try clone(text)
+    if copy.len > 0 { copy[0] -= 32 }
+    return move copy
+}
+
+fn all_but_first(comptime T: Type, items: []T) -> !Buffer(T) { return clone(items[1..items.len]) }
+
+fn main() -> !void {
+    let text: []u8 = "hello"
+    let copy = try upper_first(text[1..4])
+    print(copy.len, copy[0], copy[1], copy[2], text[1])
+    let points = [3]Point { Point { x: 1, y: 2 }, Point { x: 3, y: 4 }, Point { x: 5, y: 6 } }
+    mut kept = try clone(points[1..3])
+    kept[0].x = 9
+    print(kept.len, kept[0].x, kept[1].y, points[1].x)
+    let rest = try all_but_first(Point, points)
+    print(rest.len, rest[0].x)
+}
+
+test "an empty slice gives an empty buffer" {
+    let none = try clone(view(""))
+    assert_eq(none.len, 0)
+}
+
+fn round_trip() -> !void {
+    let first = try clone(view("abc"))
+    let second = try clone(first[0..2])
+    assert(view(second) == "ab")
+}
+
+test "every copy is released" {
+    try round_trip()
+    assert_eq(live_allocations(), 0)
+}

@@ -1,0 +1,67 @@
+// The place comes before the value, except for an owning field, whose new owner is made first.
+type Point { x: i32, y: i32 }
+type Line { from: Point, ends: [2]i32 }
+type Row { cells: Buffer(u8), n: i32 }
+
+context Cursor { p: mut Point, ends: mut [2]i32 }
+
+fn at(i: usize) -> usize { print("index", i) return i }
+fn value(n: i32) -> i32 { print("value", n) return n }
+fn parsed(n: i32) -> !i32 { print("value", n) if n < 0 { fail "negative" } return n }
+fn fresh(n: usize) -> !Buffer(u8) { print("value", n) return buffer_fill(n, 5 as u8) }
+fn moved(p: mut Point) -> i32 { p = Point { x: 80, y: 90 } return 1 }
+fn redrawn(l: mut Line) -> i32 { l = Line { from: Point { x: 70, y: 70 }, ends: [2]i32 { 60, 60 } } return 2 }
+fn renewed(r: mut Row) -> !Buffer(u8) { r.n += r.cells.len as i32 return buffer_fill(3, 2 as u8) }
+
+fn elements() -> !void {
+    mut xs = try buffer_fill(2, 1)
+    xs[at(0)] = value(5)
+    xs[at(1)] += value(6)
+    mut points = [2]Point { Point { x: 1, y: 2 }, Point { x: 3, y: 4 } }
+    points[at(1)].y = value(7)
+    points[at(1)].y *= value(2)
+    xs[at(0)] = parsed(-3) catch 8
+    print(xs[0], xs[1], points[1].y)
+}
+
+fn owners() -> !void {
+    mut rows = try buffer_reserve(Row, 2)
+    try buffer_push(mut rows, Row { cells: try buffer_fill(2, 1 as u8), n: 1 })
+    rows[at(0)].cells = try fresh(4)
+    mut row = Row { cells: try buffer_fill(2, 1 as u8), n: 1 }
+    row.cells = try renewed(mut row)
+    print(rows[0].cells.len, row.cells.len, row.n)
+}
+
+// The value may replace the record or array around the place; the place stays the same storage.
+fn replaced() {
+    mut p = Point { x: 5, y: 6 }
+    p.x += moved(mut p)
+    print(p.x, p.y)
+    p.y = moved(mut p)
+    print(p.x, p.y)
+    mut l = Line { from: Point { x: 1, y: 2 }, ends: [2]i32 { 3, 4 } }
+    l.from.x += redrawn(mut l)
+    print(l.from.x, l.from.y, l.ends)
+    l.ends[at(1)] -= redrawn(mut l)
+    print(l.from.x, l.ends)
+    mut lines = [2]Line { l, l }
+    for mut line in lines { line.ends[0] = redrawn(mut line) }
+    print(lines[1].ends, lines[1].from.x)
+}
+
+fn shifted() -> i32 using Cursor { context.p = Point { x: 66, y: 66 } context.ends = [2]i32 { 77, 77 } return 1 }
+fn through_context() using Cursor {
+    context.p.x = shifted()
+    context.p.y += shifted()
+    context.ends[at(1)] = shifted()
+    print(context.p.x, context.p.y, context.ends)
+}
+
+fn main() {
+    elements() catch |e| { print("error", e) }
+    owners() catch |e| { print("error", e) }
+    replaced()
+    with Cursor = Cursor { p: Point { x: 1, y: 2 }, ends: [2]i32 { 3, 4 } } { through_context() }
+    print(live_allocations())
+}

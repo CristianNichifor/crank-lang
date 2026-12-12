@@ -140,7 +140,7 @@ class AllocatorTests(unittest.TestCase):
             else:
                 create='mut c=try new_in(Buffer(u8),mut local,1)'
                 put='try add_in(Buffer(u8),mut local,mut c,[1]u8{97},try child(mut source))'
-                get='return take(Buffer(u8),mut c,[1]u8{97})'
+                get='return try take(Buffer(u8),mut c,[1]u8{97})'
             extra+=f'''fn fixed_{container}(source:mut Allocator)->!Buffer(u8) {{
                 mut raw={backing(512)} mut local=try arena_from_slice(mut raw)
                 {create} {put} {get}
@@ -160,9 +160,9 @@ class AllocatorTests(unittest.TestCase):
             {canaries(128,64)} return 61''',extra),61)
 
     def test_fixed_oom_preserves_stored_child_and_releases_offered_owner(self):
-        extra='''import core.map.{Map,new_in,add_in,take,len}
-        fn oom()->!void {return fail("allocation failed")}
-        fn insert(p:mut Allocator,m:mut Map(Buffer(u8)),value:Buffer(u8))->!void {
+        extra='''import core.map.{Error,Map,new_in,add_in,take,len}
+        fn oom()->Error!void {return fail(Error.OutOfMemory())}
+        fn insert(p:mut Allocator,m:mut Map(Buffer(u8)),value:Buffer(u8))->Error!void {
             return add_in(Buffer(u8),mut p,mut m,[1]u8{98},move value)
         }'''
         self.compare(probe(f'''

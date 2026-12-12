@@ -1,0 +1,96 @@
+import "base:mem"
+
+// A builtin that allocates fails with mem.Error where the function does.
+error TableError { include mem.Error, NoKey }
+
+error AppError {
+    Usage
+    include TableError
+}
+
+error Late { include TableError, include mem.Error, Other }
+
+type Pair { a: u64, b: u64 }
+
+const HUGE: usize = 1000000000000
+
+fn full(items: mut Buffer(Pair)) -> mem.Error!void {
+    while true { try buffer_push(mut items, Pair { a: 1, b: 2 }) }
+}
+
+fn builtin(n: i32) -> TableError!Buffer(u8) {
+    mut bytes = try buffer_fill(2, 'a')
+    if n == 0 { try buffer_push(mut bytes, 'b') }
+    if n == 1 { let more = try buffer(u8, HUGE) }
+    if n == 2 { let more = try buffer_fill(HUGE, 0) }
+    if n == 3 { let more = try buffer_reserve(Pair, HUGE) }
+    if n == 4 { try buffer_grow(mut bytes, HUGE) }
+    if n == 5 { return fail(TableError.NoKey) }
+    try buffer_append(mut bytes, "cd")
+    mut copy = try clone(bytes)
+    assert_eq(copy.len, 4)
+    if n == 6 { try buffer_push(mut copy, 'e') }
+    return move copy
+}
+
+// The result is a scalar, so it travels in registers.
+fn count(n: i32) -> AppError!usize {
+    mut items = try buffer_reserve(Pair, 3)
+    try buffer_push(mut items, Pair { a: 1, b: 2 })
+    if n == 7 { try full(mut items) }
+    if n == 8 { buffer_grow(mut items, HUGE) catch try buffer_grow(mut items, HUGE) }
+    let bytes = try builtin(n)
+    return items.len + bytes.len
+}
+
+fn generic(comptime T: Type, value: T, times: i32) -> Late!usize {
+    mut items = try buffer_reserve(T, 2)
+    mut n = 0
+    while n < times {
+        try buffer_push(mut items, value)
+        n += 1
+    }
+    return items.len
+}
+
+fn reserve_in(space: mut Arena, bytes: usize) -> AppError!usize {
+    let held = try arena_reserve(mut space, u8, bytes)
+    return buffer_capacity(held)
+}
+
+fn in_arena() -> !void {
+    mut space = try arena(64)
+    print(reserve_in(mut space, 16) catch 0)
+    let failed = reserve_in(mut space, 4096) catch |e| {
+        print(error_name(e))
+        return
+    }
+}
+
+fn main() {
+    mut n = 0
+    while n < 10 {
+        let total = count(n) catch |e| {
+            print(n, error_name(e), error_message(e))
+            n += 1
+            continue
+        }
+        print(n, total)
+        n += 1
+    }
+    print(generic(u32, 7, 2) catch 0, generic(bool, true, 1) catch 0)
+    print(error_name_of(3))
+    in_arena() catch assert(false)
+    assert_eq(live_allocations(), 0)
+}
+
+fn error_name_of(times: i32) -> str {
+    let n = generic(Pair, Pair { a: 1, b: 2 }, times) catch |e| { return error_name(e) }
+    return "none"
+}
+
+test "a full buffer and a refused allocation differ" {
+    assert_eq(error_name_of(3), "Late.BufferFull")
+    assert_eq(count(9) catch 0, 5)
+    assert_eq(live_allocations(), 0)
+}

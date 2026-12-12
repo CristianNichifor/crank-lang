@@ -1,0 +1,12 @@
+// expect: E171
+type Entry { service: []u8, number: u64 }
+
+fn entry(line: []u8) -> Entry { return Entry { service: line, number: 1 } }
+
+fn work() -> !void {
+    let Entry { service, number } = entry(view(try buffer_fill(2, 7 as u8)))
+    print(service[0], number)
+    return
+}
+
+fn main() { work() catch return }

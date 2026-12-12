@@ -1,0 +1,85 @@
+// A generic record that holds views follows the rules of an ordinary one:
+// read by ref, walked through Iter, returned with its parameters' origins.
+import base.iter.{Iter}
+
+type Chunks(comptime T: Type) { data: []T, size: usize }
+type Pair(comptime A: Type, comptime B: Type) { left: []A, right: []B, skip: usize }
+type Sink(comptime T: Type) { out: mut []T, at: usize }
+
+impl(comptime T: Type) Iter for Chunks(T) {
+    fn start(self: ref Chunks(T)) -> usize { return 0 }
+    fn has_item(self: ref Chunks(T), cursor: usize) -> bool { return cursor < self.data.len }
+    fn item(self: ref Chunks(T), cursor: usize) -> []T {
+        if self.data.len - cursor < self.size { return self.data[cursor..] }
+        return self.data[cursor..cursor + self.size]
+    }
+    fn advance(self: ref Chunks(T), cursor: usize) -> usize {
+        if self.data.len - cursor <= self.size { return self.data.len }
+        return cursor + self.size
+    }
+}
+
+fn chunks(comptime T: Type, data: []T, size: usize) -> Chunks(T) { return Chunks(T) { data: data, size: size } }
+
+fn first_chunk(comptime T: Type, c: ref Chunks(T)) -> []T { return c.data[0..c.size] }
+
+fn count(comptime T: Type, c: ref Chunks(T)) -> usize {
+    mut n: usize = 0
+    for part in c { n = n * 10 + part.len }
+    return n
+}
+
+fn walk(comptime C: Type, c: ref C) -> usize where C: Iter {
+    mut n: usize = 0
+    for part in c { n += 1 }
+    return n
+}
+
+fn sum(values: []i32) -> i32 {
+    mut total = 0
+    for value in values { total += value }
+    return total
+}
+
+fn pair(comptime A: Type, comptime B: Type, left: []A, right: []B) -> Pair(A, B) {
+    return Pair(A, B) { left: left[1..], right: right, skip: 1 }
+}
+
+fn pick(comptime A: Type, comptime B: Type, p: ref Pair(A, B)) -> B { return p.right[p.skip] }
+
+fn sizes(comptime A: Type, comptime B: Type, p: ref Pair(A, B)) -> usize { return p.left.len * 10 + p.right.len }
+
+fn step(comptime T: Type, c: mut Chunks(T)) -> usize {
+    c.size += 1
+    return count(c)
+}
+
+fn sink(comptime T: Type, out: mut []T, at: usize) -> Sink(T) { return Sink(T) { out: out[at..], at: 0 } }
+
+fn push(comptime T: Type, s: mut Sink(T), value: T) {
+    s.out[s.at] = value
+    s.at += 1
+}
+
+fn main() {
+    let numbers = [7]i32 { 1, 2, 3, 4, 5, 6, 7 }
+    mut c = chunks(numbers[0..], 3)
+    for part in c { print(sum(part)) }
+    print(count(c))
+    print(walk(c))
+    print(sum(first_chunk(c)))
+    print(step(mut c))
+    let bytes = [4]u8 { 1, 2, 3, 4 }
+    let b = Chunks(u8) { data: bytes[0..], size: 4 }
+    print(count(b))
+    let p = pair(bytes[0..], numbers[2..5])
+    print(pick(p))
+    print(sizes(p))
+    let swapped = pair(numbers[0..], bytes[0..])
+    print(pick(swapped))
+    mut out = [3]u32 { 0, 0, 0 }
+    mut s = sink(mut out[0..], 1)
+    push(mut s, 8)
+    push(mut s, 9)
+    print(out[1] * 10 + out[2])
+}

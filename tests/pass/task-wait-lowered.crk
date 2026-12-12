@@ -1,0 +1,69 @@
+// The first statement after pooled spawns waits for them whatever it lowers to.
+enum Pick { some(usize), none }
+
+fn filled(value: u8) -> !Buffer(u8) {
+    mut items = try buffer(u8, 300)
+    for i in 0..items.len { items[i] = value }
+    return move items
+}
+fn pick(count: usize) -> Pick {
+    if count == 0 { return Pick.none }
+    return Pick.some(count)
+}
+
+fn before_range(count: usize) -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, filled(1 as u8)
+        let b = try spawn tasks, filled(2 as u8)
+        mut sum: usize = 0
+        for i in 0..count { sum += i }
+        let x = try task.join(move a)
+        let y = try task.join(move b)
+        print("range", sum, x[299], y[299])
+    }
+}
+fn range_first(count: usize) -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, filled(1 as u8)
+        let b = try spawn tasks, filled(2 as u8)
+        for i in 0..count { if i == 1 { print("loop", i) } }
+        let x = try task.join(move a)
+        let y = try task.join(move b)
+        print("range first", x[299], y[299])
+    }
+}
+fn match_first(count: usize) -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, filled(3 as u8)
+        let b = try spawn tasks, filled(4 as u8)
+        match pick(count) { Pick.some(n) { print("some", n) } Pick.none { print("none") } }
+        let x = try task.join(move a)
+        let y = try task.join(move b)
+        print("match first", x[299], y[299])
+    }
+}
+fn scope_first() -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, filled(5 as u8)
+        let b = try spawn tasks, filled(6 as u8)
+        try task_scope inner = task.scope(task.sequential(), task.Policy.join_all) {
+            let c = try spawn inner, filled(7 as u8)
+            let d = try spawn inner, filled(8 as u8)
+            let z = try task.join(move c)
+            let w = try task.join(move d)
+            print("inner", z[299], w[299])
+        }
+        let x = try task.join(move a)
+        let y = try task.join(move b)
+        print("scope first", x[299], y[299])
+    }
+}
+
+fn main() {
+    before_range(3) catch |e| { print("error", e) }
+    range_first(3) catch |e| { print("error", e) }
+    match_first(3) catch |e| { print("error", e) }
+    match_first(0) catch |e| { print("error", e) }
+    scope_first() catch |e| { print("error", e) }
+    print(live_allocations())
+}

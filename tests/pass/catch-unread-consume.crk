@@ -1,0 +1,39 @@
+import base.drop.{MustConsume}
+
+// A handler that does not read the error consumes what must be consumed.
+type Ticket { id: i32, stubs: Buffer(i32) }
+impl MustConsume for Ticket {}
+
+fn close(ticket: Ticket) {
+    let Ticket { id, stubs } = move ticket
+    print("close", id, stubs.len)
+}
+
+fn filled(n: i32) -> !Buffer(i32) {
+    if n == 0 { fail "zero" }
+    mut items = try buffer_reserve(i32, 1)
+    try buffer_push(mut items, n)
+    return move items
+}
+
+fn consumed(n: i32) -> i32 {
+    let stubs = filled(1) catch |_e| { return -2 }
+    let ticket = Ticket { id: n, stubs: move stubs }
+    let items = filled(n) catch |_e| {
+        close(move ticket)
+        return -1
+    }
+    close(move ticket)
+    return items[0]
+}
+
+fn main() {
+    print(consumed(0), consumed(3))
+    assert_eq(live_allocations(), 0)
+}
+
+test "consumed on both paths" {
+    assert_eq(consumed(0), -1)
+    assert_eq(consumed(3), 3)
+    assert_eq(live_allocations(), 0)
+}

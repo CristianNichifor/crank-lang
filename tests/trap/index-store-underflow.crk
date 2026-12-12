@@ -1,0 +1,13 @@
+// expect: R002
+fn shift(items: mut []i32) {
+    mut at = items.len
+    while at > 0 {
+        at -= 1
+        items[at - 1] = items[at]
+    }
+}
+
+fn main() {
+    mut items = [4]i32 { 3, 1, 4, 1 }
+    shift(mut items)
+}

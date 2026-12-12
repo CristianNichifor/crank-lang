@@ -54,7 +54,8 @@ class OwnedListTests(unittest.TestCase):
         ir = self.check_module("""
             type Item {bytes:Buffer(u8)}
             fn blank()->!Item {return Item {bytes:try buffer(u8,0)}}
-            fn oom()->!void {return fail("allocation failed")}
+            import "base:mem"
+            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
             fn transfer(list:owned_list.List(Item))->owned_list.List(Item) {return move list}
             fn work()->!i32 {
                 mut original=try owned_list.with_capacity(Item,1000)
@@ -119,7 +120,7 @@ class OwnedListTests(unittest.TestCase):
                     try buffer_push(mut list.storage,Item{bytes:try buffer(u8,0)})
                     n+=1
                 }
-                return owned_list.push(Item,mut list,Item{bytes:try buffer(u8,1)})
+                return try owned_list.push(Item,mut list,Item{bytes:try buffer(u8,1)})
             }
         """)
         maximum = 2**64 - 1
@@ -168,7 +169,8 @@ class OwnedListTests(unittest.TestCase):
                 bytes[0]=mark
                 return Large{pad:[0][16][1000000]u8{}, bytes:move bytes}
             }
-            fn oom()->!void {return fail("allocation failed")}
+            import "base:mem"
+            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
             fn probe()->!usize {
                 mut list=try owned_list.with_capacity(Large,3)
                 mut mark:u8=0
@@ -195,7 +197,7 @@ class OwnedListTests(unittest.TestCase):
 
     def test_capacity_inspection_preserves_mutable_argument_exclusion(self):
         for body, code in [
-            ('return consume(mut rows,buffer_capacity(rows))', 'E112'),
+            ('return consume(mut rows,buffer_capacity(rows)+consume(mut rows,0))', 'E112'),
             ('let b=[2]u8{1,2} return buffer_capacity(b)', 'E122'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:

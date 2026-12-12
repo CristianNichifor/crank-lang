@@ -307,7 +307,7 @@ ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reser
 HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
-BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
+BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove", "buffer_swap"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
@@ -345,10 +345,15 @@ TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
 NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
 NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
+# What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
+SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
+SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
+    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
+}
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
+                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
+                                 "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -552,6 +557,8 @@ def type_operand(node, qualified=False):
         args = tuple(type_operand(arg, qualified) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
+        if name == "[]" and len(args) == 1:
+            return Ty("slice", args[0])
         if name == "Slab" and len(args) == 1:
             return slab_type(args[0])
         if name == "Id" and len(args) == 1:
@@ -559,6 +566,21 @@ def type_operand(node, qualified=False):
         if args:
             return Ty(name, args=args)
     raise Fault("E130", "Expected a named type or explicit type application", node.token)
+
+
+def slice_operand(ty, token):
+    """[]T in call-shaped syntax, which type_operand reads back."""
+    def operand(item):
+        if item.name == "slice": return Node("call", token, children=[Node("name", token, "[]"), operand(item.elem)])
+        if item.name == "buffer" and item.size in {None, "slab"}:
+            return Node("call", token, children=[Node("name", token, "Slab" if item.size else "Buffer"), operand(item.elem)])
+        if item.size == "id": return Node("call", token, children=[Node("name", token, "Id"), operand(item.elem)])
+        if item.elem is not None or item.size is not None:
+            raise Fault("E130", f"[]{item} cannot be written as a compile-time argument", token, "Name the element type.")
+        namespace, _, name = item.name.rpartition(".")
+        head = Node("member", token, name, [Node("name", token, namespace)]) if namespace else Node("name", token, name)
+        return Node("call", token, children=[head, *map(operand, item.args)]) if item.args else head
+    return operand(ty)
 
 
 def mentions_arena(ty):
@@ -753,6 +775,8 @@ def _evaluate_constant(node, ty, values, evaluate):
         value = node.value
     elif kind == "name" and node.value in values:
         value = evaluate(node.value, node)
+    elif kind == "member" and qualified_name(node) in values:
+        value = evaluate(qualified_name(node), node)
     elif kind == "prefix" and node.value == "-" and len(node.children) == 1:
         value = -_evaluate_constant(node.children[0], ty, values, evaluate)
     elif kind == "binary" and len(node.children) == 2:
@@ -787,6 +811,51 @@ def _evaluate_constant(node, ty, values, evaluate):
     elif ty != BOOL:
         raise Fault("E705", f"A {ty} constant needs an integer initialiser", node.token)
     return value
+
+
+def _free_names(node, local):
+    """Names, and namespace.NAME spellings, a constant initialiser reads that this module does not declare."""
+    if node.kind == "call": return set()  # a call is E705 whatever it names
+    if node.kind == "name": return {node.value} - local.keys()
+    if node.kind == "member":
+        name = qualified_name(node)
+        if name is not None: return {name} if node.children[0].value not in local else set()
+    found = set()
+    for child in node.children: found |= _free_names(child, local)
+    return found
+
+
+def evaluate_pending_constants(pending, known):
+    """Fold the constants whose initialisers read other modules' constants.
+
+    pending maps a name to its declaration; known maps a name or namespace.NAME
+    to (value, type), the constants this module can already read. The rules are
+    those of a local constant. Returns name -> (value, type) for pending."""
+    results, evaluating = {}, []
+    names = {**known, **pending}
+
+    def evaluate(name, site):
+        if name in results: return results[name][0]
+        if name in known:
+            if isinstance(known[name][0], StaticTable):
+                raise Fault("E705", f"Constant array {name} is not a scalar; index it inside a function", site.token)
+            return known[name][0]
+        if name in evaluating:
+            raise Fault("E707", f"Constants depend on each other: {' -> '.join([*evaluating[evaluating.index(name):], name])}", site.token)
+        declaration = pending[name]
+        ty = declaration.attrs["type"]
+        if ty != BOOL and ty.name not in _INTEGER_NAMES or is_id(ty):
+            raise Fault("E705", f"Constants of type {ty} are not supported; use an integer or bool", declaration.token)
+        evaluating.append(name)
+        try: results[name] = (_evaluate_constant(declaration.children[0], ty, names, evaluate), ty)
+        finally: evaluating.pop()
+        return results[name][0]
+
+    diagnostics = []
+    for name, declaration in pending.items():
+        try: evaluate(name, declaration)
+        except Fault as e: diagnostics.append(e.diagnostic)
+    return results, diagnostics
 
 
 class StaticTable:
@@ -974,12 +1043,29 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         finally: resolving.pop()
         return resolved_aliases[name]
 
+    # A constant that reads a name this module does not declare may be reading an
+    # imported constant, which is known only once the imports are visited. It
+    # and every constant that reads it wait for modules.py.
+    pending = {}
+    if any(n.kind == "import" for n in nodes):
+        waiting = True
+        while waiting:
+            waiting = False
+            for name, declaration in declarations.items():
+                if name in pending or declaration.attrs["type"].name == "array": continue
+                if _free_names(declaration.children[0], {k: 0 for k in declarations if k not in pending}):
+                    pending[name] = declaration
+                    waiting = True
+        # An initialiser that names a pending constant counts as free above, but a
+        # pending name that no import supplies is reported by the module pass.
+        declarations = {k: v for k, v in declarations.items() if k not in pending}
+
     values, evaluating, tables = {}, [], {}
 
     def evaluate(name, site):
         if name in values: return values[name]
         if name in evaluating:
-            raise Fault("E707", f"Constant {name} depends on itself", site.token)
+            raise Fault("E707", f"Constants depend on each other: {' -> '.join([*evaluating[evaluating.index(name):], name])}", site.token)
         declaration = declarations[name]
         if declaration.attrs["type"].name == "array":
             raise Fault("E705", f"Constant array {name} is not a scalar; index it inside a function", site.token)
@@ -1011,6 +1097,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         try:
             if name in TYPES or name in declarations: raise Fault("E709", f"Type alias {name} redeclares a name", declaration.token)
             alias(name, declaration.token)
+        except Fault as e: diagnostics.append(e.diagnostic)
+    for declaration in pending.values():
+        try: declaration.attrs["type"] = substitute_type(declaration.attrs["type"], declaration.token)
         except Fault as e: diagnostics.append(e.diagnostic)
     for name, declaration in declarations.items():
         try:
@@ -1046,6 +1135,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
                           if declarations[name].attrs.get("export")})
         aliases = {name: resolved_aliases[name] for name, node in aliases.items()
                    if node.attrs.get("export") and name in resolved_aliases}
+        if pending:
+            exports["pending_constants"] = pending
+            exports["local_constants"] = {name: (values[name], declarations[name].attrs["type"]) for name in values}
         if constants: exports["exported_constants"] = constants
         if aliases: exports["exported_aliases"] = aliases
         package_only = tuple(sorted(n.value for n in nodes if n.kind in _MODULE_CONSTANT_KINDS and n.attrs.get("export_core")))
@@ -1772,7 +1864,10 @@ class Parser:
             n = self.expr(); self.expect(")")
         elif text == "[":
             self.pos -= 1
-            ty = self.typ(); self.expect("{")
+            ty = self.typ()
+            # []T written as a compile-time argument: Option([]u8).
+            if ty.name == "slice" and self.t.text in {")", ","}: return slice_operand(ty, t)
+            self.expect("{")
             elems = []
             # Right after the brace "repeat" is this word; before "(" it stays a function name.
             word = self.take() if self.t.text == "repeat" and tokens[self.pos + 1].text != "(" else None
@@ -1890,7 +1985,34 @@ def entry_result(ty):
     """main returns void, i32, or an error union of either."""
     return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
 
-class Checker:
+class ViewTypes:
+    """Which types carry views (docs/STORED-VIEWS.md).
+
+    The checker and GenericData share these answers. Inside a generic body
+    Cursor(T) has no instance yet, so its template answers with the arguments
+    substituted: value_declaration gives the record or enum a type names, and
+    value_fields its (field, type) pairs."""
+    def view_record(self, ty):
+        """A record with a []T field: it borrows from the parameters it was built from."""
+        declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
+        return declaration is not None and declaration.kind == "type" and any(held.name == "slice" for _, held in self.value_fields(ty))
+    def mut_view_record(self, ty):
+        """A view-carrying record with a mut []T field: it cannot be returned."""
+        return self.view_record(ty) and any(held.name == "slice" and field.attrs.get("mutable") for field, held in self.value_fields(ty))
+    def readonly_view_record(self, ty):
+        """A view-carrying record with only read-only views: a ref to it borrows
+        the record for the call, and the views it holds already outlive it."""
+        return self.view_record(ty) and not self.mut_view_record(ty)
+    def view_enum(self, ty):
+        """An enum with a payload that is a read-only view or a record of them."""
+        declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
+        return declaration is not None and declaration.kind == "enum" and any(
+            held.name == "slice" or self.view_record(held) for _, held in self.value_fields(ty))
+    def view_value(self, ty):
+        return self.view_record(ty) or self.view_enum(ty)
+
+
+class Checker(ViewTypes):
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
                  _owned_generic_data=False):
         if _analysis_reuse is not None or _source_body_reuse is not None:
@@ -2001,11 +2123,11 @@ class Checker:
             if t.elem is not None: pending.append(t.elem)
             pending.extend(t.args)
         return found
-    def view_record(self, ty):
-        """A record with a []T field: it borrows from the parameters it was built from."""
-        if not isinstance(ty, Ty) or ty.args or ty.name not in self.records: return False
-        decl = self.records[ty.name]
-        return decl.kind == "type" and any(f.attrs["type"].name == "slice" for f in decl.children)
+    def value_declaration(self, ty):
+        return self.data.templates.get(ty.name) if ty.args else self.records.get(ty.name)
+    def value_fields(self, ty):
+        if ty.args: return self.data.applied_fields(ty)
+        return [(field, field.attrs["type"]) for field in self.records[ty.name].children]
     def view_source(self, n):
         """The binding a stored view borrows from: s, s[a..b] or s[a..] where s
         is a slice parameter, a slice local or an array local. origins.py pins
@@ -2015,24 +2137,27 @@ class Checker:
         binding = self.lookup(n.value, n)
         if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
         return n.value
-    def readonly_view_record(self, ty):
-        """A view-carrying record with only read-only views: a ref to it borrows
-        the record for the call, and the views it holds already outlive it."""
-        return self.view_record(ty) and not self.mut_view_record(ty)
-    def mut_view_record(self, ty):
-        """A view-carrying record with a mut []T field: it cannot be returned."""
-        return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
-                                            for f in self.records[ty.name].children)
+    def view_result(self, ty):
+        """E![]T or E!Record whose record has only read-only view fields: the
+        success value borrows like the bare view or record (docs/STORED-VIEWS.md)."""
+        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and (self.readonly_view_record(ty.elem) or self.view_enum(ty.elem))
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
         if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
         if n.kind == "call":
-            # A returned view-carrying record borrows from the call's arguments.
-            return frozenset().union(*(self.read_roots(a) for a in n.children[1:]))
+            # A returned view-carrying value, or a variant, borrows from its arguments
+            # and from what they borrow. A number lends nothing, and a read-only
+            # view never comes from a mut argument (origins.returned_parameter).
+            readonly = not self.mut_view_record(n.attrs.get("resolved"))
+            def lends(a):
+                ty = a.attrs.get("resolved")
+                return not (ty is not None and (ty.name in NUMBERS or ty == BOOL) or readonly and a.kind == "prefix" and a.value == "mut")
+            return frozenset().union(*(self.shared_roots(a) for a in n.children[1:] if lends(a)))
         if n.kind == "name":
             binding = self.lookup(n.value, n)
             return binding.view_sources if binding.view_sources else frozenset({n.value})
-        if n.kind == "enum_take": return self.view_sources(n.children[0])
+        if n.kind == "enum_take" or n.kind == "prefix" and n.value == "try": return self.view_sources(n.children[0])
+        if n.kind == "binary" and n.value == "catch": return self.view_sources(n.children[0]) | self.view_sources(n.children[1])
         return frozenset()
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
@@ -2230,11 +2355,16 @@ class Checker:
                 self.admitted_pointee(ty, node)
                 return
             self.resolve_data_type(ty, node)
+            self.data.refuse_stored_view(self.data.templates.get(ty.name), self.data.applied_fields(ty), node)
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
-        if ty.name in {"buffer", "slice", "array", "error"} and self.view_record(ty.elem):
-            self.fail("E713", f"View-carrying record {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
+        view_result = allow_fallible_view and self.view_result(ty)
+        if ty.name == "error" and allow_fallible_view and self.mut_view_record(ty.elem):
+            self.fail("E713", f"View-carrying record {ty.elem} has a mut view field and cannot be the value of an error union", node,
+                      "Return the record itself, or give it read-only view fields.")
+        if ty.name in {"buffer", "slice", "array", "error"} and not view_result and self.view_value(ty.elem):
+            self.fail("E713", f"View-carrying {'enum' if self.view_enum(ty.elem) else 'record'} {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
             if self.data.depends(ty.elem, self.generics):
                 self.valid_type(ty.elem, node)
@@ -2250,8 +2380,9 @@ class Checker:
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
-            # ![]T is admitted only as a function result, with the same origins as a []T result.
-            self.valid_type(ty.elem, node, allow_slice=allow_fallible_view and fallible_view(ty))
+            # ![]T and !Record with views are admitted only as a function result or an
+            # immutable local, with the origins of the success value.
+            self.valid_type(ty.elem, node, allow_slice=view_result)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
             if match is not None:
@@ -2637,7 +2768,7 @@ class Checker:
             else:
                 foreign_symbols[symbol] = (signature, fn)
         for ty, node in data_arguments:
-            try: self.valid_type(ty, node)
+            try: self.valid_type(ty, node, allow_slice=True)
             except Fault as error: self.diagnostics.append(error.diagnostic)
         from c_interop import c_layout_records, validate_c_layout
         c_records = c_layout_records(self.records)
@@ -2655,15 +2786,17 @@ class Checker:
                     if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
-                    # Stored views (docs/STORED-VIEWS.md): a record field may be a view.
-                    view_field = (n.kind == "type" and f.attrs["type"].name == "slice"
+                    # Stored views (docs/STORED-VIEWS.md): a record field or a payload may be a view.
+                    view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice"
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.index_sink is not None and n.kind == "type":
                         self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))
-                    if self.view_record(f.attrs["type"]):
+                    if self.mut_view_record(f.attrs["type"]) if n.kind == "enum" else self.view_value(f.attrs["type"]):
                         inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
-                        self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", f)
+                        self.fail("E713", f"View-carrying {'enum' if self.view_enum(f.attrs['type']) else 'record'} {inner} cannot be stored in another value type", f)
+                    if n.kind == "enum" and self.view_enum(f.attrs["type"]):
+                        self.fail("E713", f"View-carrying enum {self.type_name(f.attrs['type'])} cannot be the payload of another enum", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
@@ -2697,6 +2830,12 @@ class Checker:
         for name in self.records:
             try: visit_record(name)
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
+        for name, n in self.records.items():
+            if name not in visited or not self.view_enum(Ty(name)): continue
+            owned = next((v for v in n.children if self.owns_value(v.attrs["type"])), None)
+            if owned is not None:
+                self.diagnostics.append(Diagnostic("E713", f"An enum with a view payload cannot also own storage in {owned.value}", owned.token,
+                                                   "Use one enum for views and another for owned values."))
         from key_policies import validate_declarations
         validate_declarations(self)
         check_exported_pointers(self)
@@ -2775,7 +2914,7 @@ class Checker:
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
                         if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
-                                and not self.readonly_view_record(p.attrs["type"]))):
+                                and not self.readonly_view_record(p.attrs["type"]) and not self.view_enum(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         declared = self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
@@ -3015,8 +3154,8 @@ class Checker:
             base = place.children[0]
             if place.kind == "member" and self.view_record(base.attrs.get("resolved")):
                 # Also the field as a whole: f(mut r.data) and for mut x in r.data write through it.
-                field = next(f for f in self.records[base.attrs["resolved"].name].children if f.value == place.value)
-                if field.attrs["type"].name == "slice" and not field.attrs["mutable"]:
+                field, held = next((f, t) for f, t in self.value_fields(base.attrs["resolved"]) if f.value == place.value)
+                if held.name == "slice" and not field.attrs["mutable"]:
                     self.fail("E245", f"View field {place.value} is read-only; declare it mut []T", n)
             place = base
         root = self.root(n)
@@ -3146,14 +3285,14 @@ class Checker:
                 return
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
-            self.valid_type(want, n, allow_slice=True)
-            if (want.name == "slice" or borrowed_type(want)) and n.attrs["mutable"]:
+            self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
+            if (want.name == "slice" or borrowed_type(want) or self.view_result(want)) and n.attrs["mutable"]:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
-            sources = self.view_sources(init) if self.view_record(want) else frozenset()
+            sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else frozenset()
             bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
             if "loop_index" in n.attrs: bound.loop_index = True
             if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])
@@ -3178,11 +3317,12 @@ class Checker:
             self.mutable(left, owning_ok=field)
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
+            self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
             if left.kind == "name" and self.view_record(ty):
+                # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
                 if not self.view_sources(right) <= binding.view_sources:
                     self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
-            self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
             self.reject_cell_copy(right, ty)
             if self.raw_derived_slice(right):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
@@ -3254,7 +3394,8 @@ class Checker:
                 arm.attrs.update({"tag":tag,"type":payload})
                 scope = {}
                 if binding not in {None,"_"}:
-                    declared = scope[binding] = Binding(payload,False,borrowed)
+                    declared = scope[binding] = Binding(payload,False,borrowed,
+                        view_sources=self.view_sources(n.children[0]) if self.view_record(payload) else frozenset())
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"): self.block(n.attrs["else"])
@@ -3272,7 +3413,8 @@ class Checker:
                 self.block(n.attrs["body"], n.attrs.get("iteration_root"))
                 self.block(n.attrs["else"])
                 if n.attrs.get("catch_handler"):
-                    from error_handlers import diverges
+                    from error_handlers import diverges, drop_unread
+                    drop_unread(n.attrs["body"])
                     handled = n.attrs.get("may_end") and self.lookup(n.attrs["catch_handler"], n).ty.elem == VOID
                     if not handled and not diverges(n.attrs["body"]):
                         self.fail("E314", "A catch handler block must not fall through", n,
@@ -3552,6 +3694,7 @@ class Checker:
         if k == "index":
             source = n.children[0]
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
+            if idx.name == "ref" and idx.elem.name in _INTEGER_NAMES: idx = self.read_through(n.children[1], idx)
             if self.distinct: self.reject_distinct_operand(base, n, "indexing")
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
             lowered = n.children[1].kind == "cast" and n.children[1].attrs.get("id_index")
@@ -4054,7 +4197,11 @@ class Checker:
                 if args and "named_fields" in v.attrs:
                     args[0].value = payload.name
                     if payload.args: args[0].attrs["instance_type"] = payload
-                if args: self.expect_type(payload,self.expr(args[0]),args[0])
+                if args:
+                    got = self.expr(args[0])
+                    if payload.name == "slice" and got.name in {"array", "buffer"}:
+                        self.fail("E714", f"{callee.value} borrows its payload only through a slice", args[0], "Write a[0..] or view(a).")
+                    self.expect_type(payload,got,args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
         if callee.kind == "name" and callee.value == "closure_in" and not any(callee.value in scope for scope in self.scopes):
@@ -4289,6 +4436,7 @@ class Checker:
                 "buffer_append": (2, "a mutable buffer and a slice of its elements"),
                 "buffer_replace": (3, "a mutable buffer, an index, and an item"),
                 "buffer_swap_remove": (2, "a mutable buffer and an index"),
+                "buffer_swap": (3, "a mutable buffer and two indices"),
             }[name]
             if len(args) != arity:
                 self.fail("E108", f"{name} expects {description}", n)
@@ -4314,19 +4462,37 @@ class Checker:
                 return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_type(expected, self.expr(argument), argument)
+            self.mark_settled_read(argument, expected, self.shared_roots(place))
+            if name == "buffer_swap":
+                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
+                self.mark_settled_read(args[2], Ty("usize"), self.shared_roots(place))
+                return VOID
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 if name == "buffer_replace":
                     self.expect_type(ty.elem, self.expr(args[2]), args[2])
+                    self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))
                 return ty.elem
             return Ty("error", VOID)
         if name == "clone":
-            if len(args) != 1: self.fail("E108", "clone expects one buffer", n)
+            if len(args) != 1: self.fail("E108", "clone expects one buffer or slice", n)
             ty = self.expr(args[0])
-            if ty.name != "buffer": self.fail("E103", "clone requires a Buffer", n)
+            if ty.name not in {"buffer", "slice"}: self.fail("E103", "clone requires a Buffer or a slice", n)
             if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
+            if ty.name == "slice":
+                if self.buffer_element_kind(ty.elem, site=args[0]) not in {"copy", "dependent"}:
+                    self.fail("E122", "clone requires a slice of copyable elements", args[0])
+                ty = Ty("buffer", ty.elem)
             if self.contains_owning_buffer(ty):
                 self.fail("E122", "clone requires a buffer of copyable elements", args[0])
             return Ty("error", ty)
+        if name == "bytes_move":
+            if len(args) != 4: self.fail("E108", "bytes_move expects a mutable []u8, a start, an end and a destination", n)
+            self.read_into_view(name, args[0])
+            lent = self.shared_roots(args[0].children[0])
+            for position in args[1:]:
+                self.expect_type(Ty("usize"), self.expr(position), position)
+                self.mark_settled_read(position, Ty("usize"), lent)
+            return VOID
         if name == "identity_token":
             if args: self.fail("E108", "identity_token takes no arguments", n)
             return Ty("u64")
@@ -4468,6 +4634,7 @@ class Checker:
         if not fn:
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
+            if name == "[]": self.fail("E130", "Type values are only supported as comptime call arguments", n)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if self.index_sink is not None:
             self.index_sink.reference(n.children[0].token, name, fn, None)
@@ -4507,7 +4674,8 @@ class Checker:
                 if mentions_arena(argument_type): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", arg)
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
-                self.valid_type(argument_type, arg)
+                # The concrete copy is checked again, so a view is refused wherever its body would store it.
+                self.valid_type(argument_type, arg, allow_slice=True)
                 if fn.attrs.get("base_atomic") and not self.same_module(fn) \
                         and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics \
                         and argument_type not in self.reported_cell_elements:
@@ -4575,11 +4743,10 @@ class Checker:
                 self.fail("E112", "A mutable context field cannot also be accessed through a using capability in the same call", arg)
             root = self.root(actual)
             # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
-            roots = self.read_roots(actual)
-            # A view-carrying record shares the roots of the parameters it borrows from.
-            for r in list(roots):
-                binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
-                if binding is not None: roots |= binding.view_sources
+            roots = self.shared_roots(actual)
+            lent = {r for r, _, was_mut, _ in accesses if was_mut}
+            settled = (not explicit and not readonly and not fn.attrs.get("foreign")
+                       and self.mark_settled_read(arg, want, lent))
             path = self.argument_field_path(actual)
             if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
@@ -4587,13 +4754,15 @@ class Checker:
                 here = bounds if bounds and r == bounds[0] else None
                 own = path if r == root else ()
                 for old, old_path, was_mut, span in accesses:
-                    if old != r or not (explicit or was_mut): continue
+                    if old != r or settled or not (explicit or was_mut): continue
                     if self.paths_disjoint(own, old_path): continue
                     if here and span and disjoint_spans(here, span):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
-                    self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
+                    self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg,
+                              "Make an explicit value copy before the call." if explicit and was_mut
+                              else "Bind the value with let before the call.")
             if bounds: arg.attrs["subslice_span"] = True
             accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
         if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
@@ -4724,6 +4893,7 @@ class Checker:
         if value.args: head, inner = value.name, value.args
         elif value.name == "buffer" and value.size in (None, "slab"): head, inner = "Slab" if value.size == "slab" else "Buffer", (value.elem,)
         elif value.size == "id": head, inner = "Id", (value.elem,)
+        elif value.name == "slice": head, inner = "[]", (value.elem,)
         else: return None
         children = [self.comptime_argument_node(item, token) for item in inner]
         return None if None in children else Node("call", token, None, [Node("name", token, head), *children])
@@ -4743,7 +4913,7 @@ class Checker:
             if isinstance(value, Ty):
                 if mentions_arena(value): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", n)
                 self.data.check_argument(value, self.generics, n)
-                self.valid_type(value, n)
+                self.valid_type(value, n, allow_slice=True)
                 node.attrs["comptime_type"] = value
             explicit.append(node)
         callee = n.children[0]
@@ -4783,6 +4953,7 @@ class Checker:
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(argument, readonly_slice=True), argument)
             else:
                 self.expect_type(usize, self.expr(argument), argument)
+                self.mark_settled_read(argument, usize, self.shared_roots(place))
             return Ty("error", VOID)
         readonly = name in BYTEBUF_INSPECTION_INTRINSICS
         self.expect_type(BYTEBUF, self.expr(target, projection_base=readonly), target)
@@ -4803,6 +4974,53 @@ class Checker:
             return False
         start, end = n.children[1], n.children[2]
         return (base, start, end) if stable(start) and stable(end) else None
+    def shared_roots(self, n):
+        """read_roots, and for a view-carrying record the roots it borrows from."""
+        roots = self.read_roots(n)
+        for r in list(roots):
+            binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
+            if binding is not None: roots |= binding.view_sources
+        return roots
+    def mark_settled_read(self, argument, want, lent):
+        """Whether a call argument may read the roots that earlier arguments lend as mut.
+
+        A mut argument is only an address until the callee starts, and arguments
+        are evaluated left to right. So the read is sound when nothing of its
+        value can point into those roots (a plain number or bool) and evaluating
+        it cannot move or change them, which could leave the address stale. Forms
+        not listed here are refused. A closure capture is refused too: it stands
+        for the place, whose write during the call would go unseen. The mark
+        tells the origin checker, which still refuses every write of a lent root."""
+        if argument.attrs.get("capture") or not lent: return False
+        for ty in (want, argument.attrs.get("resolved")):
+            if ty is None or ty.elem is not None or ty.name not in NUMBERS and ty != BOOL: return False
+        if not lent & self.mentioned_roots(argument): return False
+        pending = [argument]
+        while pending:
+            n = pending.pop()
+            if "comptime_type" in n.attrs: continue
+            if n.kind not in SETTLED_READ_KINDS or any(key.startswith(("raw_", "c_", "volatile_")) for key in n.attrs): return False
+            if n.kind == "prefix" and n.value not in {"-", "!", "try"} and lent & self.mentioned_roots(n.children[0]): return False
+            if n.kind != "call":
+                pending.extend(n.children)
+                continue
+            callee = n.children[0]
+            if n.attrs.get("indirect") or callee.kind != "name": return False
+            fn = self.functions.get(callee.value)
+            if fn is None:
+                if callee.value not in SETTLED_READ_INTRINSICS: return False
+            elif fn.attrs.get("foreign") or "context" in lent and fn.attrs["using"]: return False
+            pending.extend(n.children[1:])
+        argument.attrs["settled_read"] = True
+        return True
+    def mentioned_roots(self, n):
+        """shared_roots of every name in n, index operands included."""
+        roots, pending = set(), [n]
+        while pending:
+            item = pending.pop()
+            if item.kind == "name": roots |= self.shared_roots(item)
+            pending.extend(item.children)
+        return roots
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}

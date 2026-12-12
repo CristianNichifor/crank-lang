@@ -1,0 +1,15 @@
+// expect: E715
+// The second iteration would read what the first one overwrote.
+enum Part { Text([]u8), None }
+
+fn main() {
+    mut a = [1]u8 { 1 }
+    let found = Part.Text(a[0..])
+    for i in 0..2 {
+        match found {
+            Part.Text(text) { print(text[0]) }
+            Part.None {}
+        }
+        a[0] = i as u8
+    }
+}

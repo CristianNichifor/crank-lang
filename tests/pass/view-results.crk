@@ -1,0 +1,160 @@
+// A function that can fail returns a view of its input: E![]T and E!Record
+// with read-only view fields borrow what the bare view or record would.
+error Bad {
+    Short,
+    NoSpace,
+}
+
+type Entry {
+    service: []u8,
+    rest: []u8,
+    number: u64,
+}
+
+type Window(comptime T: Type) {
+    items: []T,
+    start: usize,
+}
+
+type Lines {
+    data: Buffer(u8),
+}
+
+trait Source {
+    fn first(self: ref Self) -> Bad![]u8
+}
+
+impl Source for Lines {
+    fn first(self: ref Lines) -> Bad![]u8 {
+        return word(view(self.data))
+    }
+}
+
+fn word(line: []u8) -> Bad![]u8 {
+    if line.len == 0 { fail Bad.Short }
+    for i in 0..line.len {
+        if line[i] == ' ' { return line[0..i] }
+    }
+    fail Bad.NoSpace
+}
+
+fn entry(line: []u8, number: u64) -> Bad!Entry {
+    let service = try word(line)
+    return Entry { service, rest: line[service.len + 1..], number }
+}
+
+// Through two more calls: one hands the result on, one takes it apart.
+fn forwarded(line: []u8) -> Bad!Entry {
+    return entry(line, 7)
+}
+
+fn second(line: []u8) -> Bad![]u8 {
+    let found = try forwarded(line)
+    return word(found.rest)
+}
+
+fn tail(comptime T: Type, items: []T, start: usize) -> Bad!Window(T) {
+    if start > items.len { fail Bad.Short }
+    return Window(T) { items: items[start..], start }
+}
+
+fn either(line: []u8, other: []u8) -> Bad!Entry {
+    return entry(line, 1) catch Entry { service: other, rest: other[0..0], number: 0 }
+}
+
+fn plain(line: []u8) -> ![]u8 {
+    return word(line) catch |e| {
+        match e {
+            Bad.Short { return fail("short") }
+            Bad.NoSpace { return line }
+        }
+    }
+}
+
+fn sum(found: ref Entry) -> u64 {
+    return found.service.len as u64 * 100 + found.rest.len as u64 * 10 + found.number
+}
+
+fn total(text: []u8) -> u64 {
+    mut sum_all: u64 = 0
+    mut at: usize = 0
+    while at < text.len {
+        let one = entry(text[at..], at as u64) catch |e| {
+            if e == Bad.Short { break }
+            at += 1
+            continue
+        }
+        sum_all += one.service.len as u64
+        at += one.service.len + 1
+    }
+    return sum_all
+}
+
+fn owned() -> !u64 {
+    mut data = try buffer_fill(6, 'x')
+    data[2] = ' '
+    let found = entry(view(data), 3) catch return 0
+    let score = sum(found)
+    // The record is dead here, so its storage may change again.
+    data[0] = ' '
+    let again = entry(view(data), 4) catch return 0
+    let length = again.service.len as u64
+    let lines = Lines { data: move data }
+    let first = Source.first(lines) catch "none"
+    return score * 100 + length * 10 + first.len as u64
+}
+
+test "a fallible view and record borrow their argument" {
+    let text = [7]u8 { 'a', 'b', ' ', 'c', ' ', 'd', 'e' }
+    let one = word(text[0..]) catch |e| { assert(false) return }
+    assert(one == "ab")
+    let found = entry(text[0..], 5) catch return
+    assert(found.service == "ab")
+    assert(found.rest == "c de")
+    assert_eq(sum(found), 245)
+    let next = second(text[0..]) catch "?"
+    assert(next == "c")
+}
+
+test "a fallback may borrow other storage" {
+    let text = [3]u8 { 'a', 'b', 'c' }
+    let other = [2]u8 { 'y', 'z' }
+    let missing = word(text[0..]) catch other[0..1]
+    assert(missing == "y")
+    let named = word(text[0..]) catch |e| text[2..]
+    assert(named == "c")
+    let record = either(text[0..], other[0..]) catch return
+    assert(record.service == "yz")
+    assert_eq(record.number, 0)
+    let whole = plain(text[0..]) catch "?"
+    assert(whole == "abc")
+    let empty = plain(text[0..0]) catch "?"
+    assert(empty == "?")
+}
+
+test "a held result keeps its views" {
+    let text = [4]u8 { 'a', ' ', 'c', 'd' }
+    let held = forwarded(text[0..])
+    let first = held catch return
+    let again = held catch return
+    assert(first.service == again.service)
+    mut moved = held catch return
+    moved = entry(text[0..], 9) catch moved
+    assert_eq(moved.number, 9)
+}
+
+test "generic view records" {
+    let words = [3]u64 { 10, 20, 30 }
+    let last = tail(u64, words[0..], 1) catch return
+    assert_eq(last.items[1], 30)
+    let none = tail(u64, words[0..], 4) catch Window(u64) { items: words[0..], start: 9 }
+    assert_eq(none.start, 9)
+    assert_eq(none.items.len, 3)
+}
+
+fn main() {
+    let text = [8]u8 { 'a', 'b', ' ', 'c', ' ', 'd', 'e', ' ' }
+    print(total(text[0..]))
+    print(owned() catch 0)
+    assert_eq(live_allocations(), 0)
+}
