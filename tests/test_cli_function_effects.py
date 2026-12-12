@@ -24,10 +24,11 @@ class FunctionEffectsCliTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(first.stdout, second.stdout)
         report = json.loads(first.stdout)
-        self.assertEqual((report['schema'], report['version']), ('uni.function_effects', 1))
+        self.assertEqual((report['schema'], report['version']), ('uni.function_effects', 2))
         self.assertIn('Informational', report['scope'])
         self.assertEqual(sorted(report['functions']), ['main', 'scalar'])
         self.assertFalse(report['functions']['scalar']['may_mutable_state'])
+        self.assertEqual(report['functions']['scalar']['uses'], {})
 
     def test_malformed_source_keeps_checker_error_status(self):
         result = self.run_cli('fn main( {')
@@ -42,6 +43,8 @@ class FunctionEffectsCliTests(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertTrue(report['functions']['main']['may_foreign'])
         self.assertTrue(report['functions']['main']['may_unknown'])
+        self.assertEqual(report['functions']['main']['uses'],
+                         {'extern': ['main', 'foreign_value'], 'unsafe': ['main', 'unsafe']})
 
 
 if __name__ == '__main__':

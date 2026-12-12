@@ -143,6 +143,9 @@ def validate_effects(ir):
     for policy in ir.records.values():
         if 'key_policy_type' in policy.attrs:
             pending.extend((policy.attrs['key_policy_hash'], policy.attrs['key_policy_equal']))
+    if not pending: return
+    from crank_lang.semantics.drop_calls import DropCalls
+    drops = DropCalls(ir)
     seen = set()
     while pending:
         name = pending.pop()
@@ -159,6 +162,7 @@ def validate_effects(ir):
             raise Fault('E185', str(error), function.token) from None
         if function.attrs.get('using'):
             raise Fault('E185', 'Key-policy helpers cannot use capabilities', function.token)
+        pending.extend(drops.of_function(function))
         nodes = list(function.children)
         while nodes:
             node = nodes.pop()

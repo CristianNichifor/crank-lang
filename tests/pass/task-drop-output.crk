@@ -1,0 +1,117 @@
+import base.drop.{Drop}
+
+// A pooled task may destroy a value, so its Drop body must have no effect another task can see.
+type Noisy { id: i64 }
+impl Drop for Noisy {
+    fn drop(self: mut Self) { report(self.id) }
+}
+fn report(id: i64) { print("drop", id) }
+
+type Quiet { id: i64 }
+impl Drop for Quiet {
+    fn drop(self: mut Self) { self.id = 0 }
+}
+
+type Box(comptime T: Type) { value: T, extra: i64 }
+enum Slot {
+    Empty
+    Full(Box(Noisy))
+}
+
+fn spin(x: i64) -> i64 {
+    mut sum: i64 = 0
+    mut i: i64 = 0
+    while i < x {
+        sum += i % 7
+        i += 1
+    }
+    return sum
+}
+
+fn local(id: i64, work: i64) -> i64 {
+    let value = Noisy { id: id }
+    let sum = spin(work)
+    return sum + value.id - id
+}
+
+fn consume(comptime T: Type, box: Box(T), work: i64) -> i64 {
+    return spin(work) + box.extra
+}
+
+fn boxed(id: i64, work: i64) -> i64 {
+    return consume(Noisy, Box(Noisy) { value: Noisy { id: id }, extra: 1 }, work)
+}
+
+fn slotted(id: i64, work: i64) -> i64 {
+    let slot = Slot.Full(Box(Noisy) { value: Noisy { id: id }, extra: 1 })
+    let sum = spin(work)
+    match move slot {
+        Slot.Empty { return sum }
+        Slot.Full(box) { return sum + box.extra - 1 }
+    }
+}
+
+fn listed(id: i64, work: i64) -> !i64 {
+    mut list = try buffer_reserve(Noisy, 2)
+    try buffer_push(mut list, Noisy { id: id })
+    try buffer_push(mut list, Noisy { id: id + 1 })
+    return spin(work)
+}
+
+fn carved(id: i64, work: i64) -> !i64 {
+    mut space = try arena(256)
+    mut list = try arena_reserve(mut space, Noisy, 1)
+    try buffer_push(mut list, Noisy { id: id })
+    return spin(work)
+}
+
+fn quiet(id: i64, work: i64) -> i64 {
+    let value = Quiet { id: id }
+    return spin(work) + value.id - id
+}
+
+fn locals() -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, local(1, 4000)
+        let b = try spawn tasks, local(2, 900)
+        let c = try spawn tasks, local(3, 20)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c)
+    }
+    return total
+}
+
+fn nested() -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, boxed(4, 4000)
+        let b = try spawn tasks, slotted(5, 900)
+        let c = try spawn tasks, listed(6, 200)
+        let d = try spawn tasks, carved(8, 20)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c) + try task.join(move d)
+    }
+    return total
+}
+
+// Only the loud task leaves the pool: the batch around it stays together.
+fn mixed() -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, quiet(1, 3000)
+        let b = try spawn tasks, local(9, 20)
+        let c = try spawn tasks, quiet(2, 900)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c)
+    }
+    return total
+}
+
+fn main() {
+    print("locals", locals() catch -1)
+    print("nested", nested() catch -1)
+    print("mixed", mixed() catch -1)
+}
+
+test "the results do not depend on the pool" {
+    assert_eq(locals() catch -1, 14745)
+    assert_eq(mixed() catch -1, 11745)
+}

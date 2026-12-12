@@ -11,9 +11,12 @@ Direct effects propagate across calls to a monotone fixed point, including
 recursive call graphs. Unknown nodes, intrinsics, and foreign calls are
 conservative; their summary carries unknown and possible side-effect flags.
 Owned parameters and locals may be released during cleanup, even when source
-code has no explicit `drop`. Mutable formals and `mut` call arguments count as
-possible state writes. `identity_token()` and `live_allocations()` observe
-runtime mutable state.
+code has no explicit `drop`. Destroying a value is a call of its `Drop` body and
+of those of the values it holds, so a function that may destroy such a value has
+the effects of that body; a function that only moves the value on is counted too.
+Mutable formals and `mut` call arguments count as
+possible state writes. `identity_token()`, `live_allocations()` and a clock
+read observe runtime mutable state.
 
 These flags do not describe exact execution paths. `may_trap` and
 `may_diverge` are separate from effects on state and resources. A false value
@@ -21,8 +24,29 @@ does not prove termination, absence of resource exhaustion, safety for
 autovectorization, or general purity. Consumers must not infer purity from
 absence of a `mut` formal or `using` declaration.
 
+## Named uses
+
+The report of the command also has `uses` for each function: the outside
+facilities it can reach, each with a shortest chain of calls that ends at the
+host function. The names are `files`, `input`, `output`, `args`, `env`,
+`clock`, `extern` (a call into C) and `unsafe` (an `unsafe` block), as in
+[Enforced permissions](../design/enforced-effects-design.md). For example:
+
+```json
+"uses": {"output": ["main", "leaf", "Drop__Noisy__drop", "print"]}
+```
+
+A function counts where it is called or named as a value, and a `Drop` body
+where a value may be destroyed. A call through a plain `fn` value adds nothing,
+because the code that named the function already counts. A call through an
+`own fn` or `ref fn` value still counts as a call of the closures it may run.
+Functions are listed by their lowered names, and nothing is grouped by library
+yet.
+
+## Command
+
 Run `python crank effects FILE` to print a deterministic JSON report with
-schema `uni.function_effects` and version `1`. The command parses, checks, and
+schema `uni.function_effects` and version `2`. The command parses, checks, and
 lowers the source before analysis. It does not create an interpreter or invoke
 the program, native foreign functions, or allocator callbacks. The report is
 informational and does not authorize optimization or rejection decisions.

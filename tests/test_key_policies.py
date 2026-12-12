@@ -100,6 +100,12 @@ fn main() { print(probe()) }
         for helper in ['print(k)','defer print(k)']:
             self.reject(POLICY.replace('return (k as u64) % 4','return h(k)')+f'fn h(k:i32)->u64 {{ {helper} return 1 }} fn main() {{}}','E185')
 
+    def test_effects_follow_drop_bodies(self):
+        source = ('import base.drop.{Drop}\n' + POLICY.replace('return (k as u64) % 4', 'let g=Guard {id:k} return g.id as u64')
+                  + 'type Guard {id:i32} impl Drop for Guard {fn drop(self:mut Self) {BODY}} fn main() {}')
+        self.reject(source.replace('BODY', 'print(self.id)'), 'E185')
+        self.source(source.replace('BODY', 'self.id=0'))
+
     def test_policy_identity_is_part_of_map_type(self):
         self.reject('import core.key_map.{Map,new,contains}\n'+POLICY+'''
 keypolicy Another(i32) { hash:hash_key,equal:equal_key }

@@ -7,6 +7,7 @@ resource effects. Unknown syntax and calls fail closed.
 from collections import defaultdict, deque
 
 from crank_lang.frontend.frontend import Node, Ty, expression_children, NUMERIC_INTRINSICS, TRAPPING_NUMERIC_INTRINSICS
+from crank_lang.semantics.drop_calls import DropCalls
 from crank_lang.semantics.ownership import owns
 
 _KNOWN_NODES = frozenset({
@@ -43,7 +44,7 @@ _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
     'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow', 'buffer_append',
     'buffer_replace', 'buffer_swap_remove', 'buffer_swap', 'bytebuf_reserve',
     'bytebuf_append_slice', 'bytebuf_clear',
-}) | _IO | NUMERIC_INTRINSICS
+}) | _IO | _STATE_OBSERVATION | NUMERIC_INTRINSICS
 _FLAGS = ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',
           'may_allocator_mutation', 'may_foreign', 'may_unknown',
           'may_trap', 'may_diverge')
@@ -83,9 +84,9 @@ def _walk(function):
 
 def compute_function_effects(ir):
     """Return deterministic conservative may-effect summaries without mutation."""
-    seeds, calls = {}, {}
+    seeds, calls, drops = {}, {}, DropCalls(ir)
     for name, function in sorted(ir.functions.items()):
-        flags, reasons, targets = {key: False for key in _FLAGS}, set(), set()
+        flags, reasons, targets = {key: False for key in _FLAGS}, set(), set(drops.of_function(function))
         params = function.attrs.get('params', ())
         for parameter in params:
             if _owned(parameter.attrs.get('type'), ir):

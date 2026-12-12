@@ -1380,6 +1380,8 @@ profile; `hosted` is the default.
 - `freestanding` prohibits host I/O and system allocation (`--target wasm`
   or `native`). A rejection is P001 and names the call chain from the entry
   point to the offending call, e.g. `call chain: main -> middle -> leaf -> print`.
+  Destroying a value counts as a call of its `Drop` body and of those of the
+  values it holds.
 - Evidence: a bounded or freestanding build writes `module.profile.json`
   (format `unified.resource-profile.v1`). For `bounded` it names the
   profile, the targets, the provider set (`system`), the bound in bytes with
@@ -2480,7 +2482,9 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   given an `Arena`, an `Allocator` or an owner allocated from the arena of a
   pending one, or that reads `live_allocations()`; a parameter stands for
   every arena the program passes it. The system heap is thread-safe: spawns
-  that use only it, or arenas of their own, stay together. With
+  that use only it, or arenas of their own, stay together. A task that may
+  destroy a value whose `Drop` body prints, or has another effect a second task
+  can see, runs on the caller, so its output keeps the sequential order. With
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order.
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
