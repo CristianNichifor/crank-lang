@@ -102,6 +102,16 @@ def tag_is(records, ty, tag):
     return load(Ty("u32")) + const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
 
 
+def enum_payload(layout, tag):
+    """Offset of a variant's payload, or of a field of a result held by catch |e|.
+
+    A typed union's failed word is the error code, which is also the whole
+    error enum value, so that value is read in place."""
+    if type(tag) is int: return layout.offset("payload", "v_" + str(tag))
+    if tag == "value": return layout.offset("value")
+    return layout.offset("error" if any(f.name == "error" for f in layout.fields) else "failed")
+
+
 def trap_if(condition):
     return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
 
@@ -1117,24 +1127,31 @@ class MemoryEmitter(FunctionEmitter):
         return held
 
     def clear(self, address, ty, source=None):
-        """Zero a moved-from owner; source is the IR node whose value moved.
-
-        A Drop owner is forgotten by identity: a named one by its binding's
-        address, a temporary by the node that produced it."""
+        """Zero a moved-from owner; source is the IR node whose value moved."""
         if not self.owns(ty):
             return b""
-        if self.backend.destruction.calls_drop(ty):
-            if source is not None and source.kind == "prefix" and source.value == "move":
-                self.cleanup.forget(identity=source)
-                source = source.children[0]
-            if source is not None and source.kind == "name" and source.value in self.env:
-                self.cleanup.forget(self.env[source.value])
-            self.cleanup.forget(address, identity=source)
+        self.forget_moved(address, ty, source)
         # A moved-from place is not read again before it is rewritten whole,
         # except by its scope's destroy: clear only the words that destroy
         # reads when they are known without a tag.
         disarmed = self.disarm_stores(address, ty) if zero_stores(address, 0) is not None else None
         return self.zero(address, ty) if disarmed is None else disarmed
+
+    def forget_moved(self, address, ty, source=None):
+        """Stop tracking a moved-from Drop owner: zeroing its bytes, which
+        disarms every other owner, would still run its Drop body.
+
+        It is forgotten by identity: a named owner by its binding's address, a
+        temporary by the node that produced it. Every move out of an owner
+        must come through here, whichever way it clears the bytes."""
+        if not self.backend.destruction.calls_drop(ty):
+            return
+        if source is not None and source.kind == "prefix" and source.value == "move":
+            self.cleanup.forget(identity=source)
+            source = source.children[0]
+        if source is not None and source.kind == "name" and source.value in self.env:
+            self.cleanup.forget(self.env[source.value])
+        self.cleanup.forget(address, identity=source)
 
     def disarm_stores(self, address, ty):
         """Stores clearing the owned pointers and lengths destroy reads, or None."""
@@ -1273,6 +1290,7 @@ class MemoryEmitter(FunctionEmitter):
         tests of the other arms, which decide a niche enum because its word has
         two states (SPEC "Niche enum layout").
         """
+        if type(n.attrs["tag"]) is str: return True  # placed by catch |e| after its test
         known = n.attrs.get("tag_known")
         if known == "rest":
             return bool(niche_tag(self.backend.ir.records[n.children[0].attrs["resolved"].name]))
@@ -1620,8 +1638,10 @@ class MemoryEmitter(FunctionEmitter):
                 if not self.tag_known(n):
                     test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
                     code += trap_if(test + OP["i32.eqz"])
-                offset = self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"]))
-                return code + self.write(destination, add_offset(local_get(base), offset), ty) + self.clear(local_get(base), source_type)
+                offset = enum_payload(self.layout(source_type), n.attrs["tag"])
+                if n.attrs["tag"] == "error":
+                    return code + self.write(destination, add_offset(local_get(base), offset), ty)
+                return code + self.write(destination, add_offset(local_get(base), offset), ty) + self.clear(local_get(base), source_type, *([source] if n.attrs["tag"] == "value" else []))
         return self.write(destination, self.expr(n), ty)
 
     def return_aggregate(self, node, ty):
@@ -1664,6 +1684,7 @@ class MemoryEmitter(FunctionEmitter):
                 # Nothing runs between reading the binding and clearing it.
                 code, original = self.capture(moved, Ty("u32"))
                 code += clear + self.write(value, local_get(original), ty.elem)
+                self.forget_moved(local_get(original), ty.elem, node)
                 return code + self.zero(local_get(original), ty.elem, stores=True)
             if not self.owns(ty.elem):
                 return clear + self.write_into(value, node, ty.elem)
@@ -1802,7 +1823,7 @@ class MemoryEmitter(FunctionEmitter):
                     code += self.write(local_get(0), self.code_value(target, error), target)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
                 return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
-                        + self.clear(local_get(original), source_type))
+                        + self.clear(local_get(original), source_type, source))
             message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
             if self.ires:
                 part, publish = self.ires_message(message)
@@ -1957,6 +1978,12 @@ class MemoryEmitter(FunctionEmitter):
             source = n.children[0]
             source_type = source.attrs["resolved"]
             code, base = self.capture(self.base_place(source), source_type)
+            if type(n.attrs["tag"]) is str:
+                if k == "enum_is":
+                    return code + local_get(base) + load(Ty("i32"), self.layout(source_type).offset("failed")) + const(0, "i32") + OP["i32.ne"]
+                payload = add_offset(local_get(base), enum_payload(self.layout(source_type), n.attrs["tag"]))
+                code += self.read(payload, ty)
+                return code if n.attrs["tag"] == "error" else code + self.clear(local_get(base), source_type, source)
             test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
             if k == "enum_is":
                 return code + test
@@ -2192,7 +2219,7 @@ class MemoryEmitter(FunctionEmitter):
         code += part
         if item is not None:
             value = local_get(offered)
-            code += self.write(slot, value, ty) + self.clear(value, ty)
+            code += self.write(slot, value, ty) + self.clear(value, ty, item)
         else:
             part, last = self.capture(length + const(1, "i64") + OP["i64.sub"], Ty("usize"))
             code += part
@@ -2958,7 +2985,7 @@ class MemoryEmitter(FunctionEmitter):
                 code, base = self.capture(self.base_place(source), source_type)
                 if not self.tag_known(init):
                     code += trap_if(local_get(base) + tag_is(self.backend.ir.records, source_type, init.attrs["tag"]) + OP["i32.eqz"])
-                offset = self.layout(source_type).offset("payload", "v_" + str(init.attrs["tag"]))
+                offset = enum_payload(self.layout(source_type), init.attrs["tag"])
                 part, pointer = self.capture(add_offset(local_get(base), offset), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
                 return code + part
@@ -2988,7 +3015,7 @@ class MemoryEmitter(FunctionEmitter):
             part, address = self.reuse(self.place(lhs), Ty("u32"))
             code += part
             slot, value = local_get(address), local_get(offered)
-            return code + self.destroy(slot, ty) + self.write(slot, value, ty) + self.clear(value, ty)
+            return code + self.destroy(slot, ty) + self.write(slot, value, ty) + self.clear(value, ty, rhs)
         if k == "assign":
             lhs, rhs = n.children
             if lhs.kind == "name" and isinstance(self.name_storage(lhs.value), int):

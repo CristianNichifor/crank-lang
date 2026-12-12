@@ -441,6 +441,7 @@ class ArenaProvenance:
             return self.observe(Value(project(base.pv, ELEMENT))) if owns(ty, self.ir.records) else Value()
         if kind in {'enum_take', 'enum_borrow'}:
             value = self.expr(node.children[0])
+            if node.attrs['tag'] == 'value': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
             return self.observe(Value(project(value.pv, ('variant', node.attrs['tag'])), self.address(node) if kind == 'enum_borrow' else frozenset()))
         if kind == 'slice':
             base_value = self.expr(node.children[0])

@@ -30,7 +30,7 @@ class SqrtDomainCheckTests(unittest.TestCase):
                            check=True, capture_output=True)
             emitted = (out / 'module.c').read_text()
             self.assertEqual(emitted.count('__builtin_sqrt('), 2)
-            self.assertEqual(emitted.count('< 0) uni_trap();'), 1)
+            self.assertEqual(emitted.count('< 0) uni_trap_at("R005"'), 1)
             run = subprocess.run([str(out / 'program')], capture_output=True)
             self.assertNotEqual(run.returncode, 0)
             self.assertTrue(run.stdout.startswith(b'1.4142135623730951'), run.stdout)

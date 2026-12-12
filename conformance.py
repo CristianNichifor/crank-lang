@@ -18,6 +18,8 @@ ROOT=Path(__file__).resolve().parent
 DIRECT_REQUIRED = {
     "tests/pass/pool.crk", "examples/generational-pool.crk",
     "tests/pass/typed-errors.crk", "tests/pass/typed-errors-stored.crk",
+    "tests/pass/catch-binding.crk", "tests/pass/catch-binding-owned.crk",
+    "tests/trap/catch-binding-bounds.crk",
     "tests/pass/graph-analyzer.crk",
     "tests/pass/identity-token.crk",
     "examples/owning-slices.crk",
@@ -93,7 +95,7 @@ DIRECT_REQUIRED = {
     "tests/pass/private-fields.crk", "tests/pass/private-fields-local.crk",
     "tests/pass/record-destructure.crk", "tests/exit/record-destructure-order.crk",
     "tests/exit/record-destructure-once.crk", "tests/pass/qualified-patterns.crk",
-    "tests/pass/drop.crk", "tests/pass/must-consume.crk", "tests/pass/cleanup-exit-order.crk",
+    "tests/pass/drop.crk", "tests/pass/drop-fallible-return.crk", "tests/pass/must-consume.crk", "tests/pass/cleanup-exit-order.crk",
     "tests/pass/text.crk", "examples/text-validate.crk",
     "tests/pass/collection-imports.crk",
     "tests/pass/scoped-alias.crk", "examples/scoped-alias.crk",
