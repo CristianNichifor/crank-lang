@@ -1,5 +1,6 @@
 """crank test: filters, expected traps, isolation and the failure summary on every backend."""
 import json
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -19,6 +20,7 @@ from source_formatter import format_source
 
 TRAPS = ROOT / "tests/fixtures/test-traps.crk"
 FAILURES = ROOT / "tests/fixtures/test-failures.crk"
+TRY_FAILURES = ROOT / "tests/fixtures/test-try-failures.crk"
 BACKENDS = ("interpreter", "native", "wasm", "direct-wasm")
 TOOLS = unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Clang and Node required")
 
@@ -26,6 +28,13 @@ TOOLS = unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Cla
 def crank_test(*args):
     run = command([sys.executable, ROOT / "crank", "test", *args], timeout=120)
     return run.returncode, run.stdout.decode(), run.stderr.decode()
+
+
+def checked_source(text):
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "main.crk"
+        path.write_text(text)
+        return checked(path)
 
 
 class ExpectedTrapSyntaxTests(unittest.TestCase):
@@ -81,6 +90,12 @@ class InterpreterRunnerTests(unittest.TestCase):
         self.assertEqual(len(json.loads(out)["failed"]), 4)
 
 
+    def test_try_needs_no_bridge_warning(self):
+        status, out, err = crank_test(ROOT / "tests/pass/test-try.crk")
+        self.assertEqual(status, 0, err)
+        self.assertNotIn("W311", out + err)
+
+
 @TOOLS
 class CompiledRunnerTests(unittest.TestCase):
     def test_expected_traps_pass_on_four_backends(self):
@@ -106,6 +121,37 @@ class CompiledRunnerTests(unittest.TestCase):
                         ("16:1", "no trap", "expected trap R004, but the test finished without a trap"),
                         ("18:1", "other trap", f"expected trap R004, got {FAILURES}:18:41: error[R010]: Assertion")):
                     self.assertIn(f"  {FAILURES}:{position}: {name} [{backend}]: {reason}", listed)
+
+    def test_a_failed_try_names_its_error_and_line(self):
+        status, out, err = crank_test("--backend", "all", TRY_FAILURES)
+        self.assertEqual(status, 1)
+        self.assertEqual(out.count("2/10 tests passed"), 4, out)
+        self.assertEqual(out.count("heard\n2 0\ncleanup\n"), 4, out)
+        self.assertEqual(out.count("0 8\n"), 4, out)
+        for leaked in ("never", "\x01", "\x02", "SKIP", "Assertion"):
+            self.assertNotIn(leaked, out + err)
+        listed = out[out.index("32 failed:"):]
+        for backend in BACKENDS:
+            for start, name, line, text in (
+                    ("22:1", "typed", "27:16", "Fault.Broken"), ("31:1", "string in a loop", "34:22", "no luck"),
+                    ("39:1", "held result", "42:17", "no luck"), ("46:1", "owner", "46:27", "two\nlines"),
+                    ("48:1", "builtin", "51:5", "buffer full"), ("54:1", "slab", "58:18", "slab full"),
+                    ("62:1", "checked arithmetic", "64:15", "integer overflow")):
+                with self.subTest(backend=backend, test=name):
+                    self.assertIn(f"  {TRY_FAILURES}:{start}: {name} [{backend}]: {TRY_FAILURES}:{line}: error: {text}\n", listed)
+            self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:69:11: error: Fault.Late\n", listed)
+
+    def test_try_changes_only_the_test_that_uses_it(self):
+        plain = ('fn value() -> !i32 { return 1 }\nfn main() { print(value() catch 2) }\n'
+                 'test "plain" { assert_eq(value() catch 2, 1) }\n')
+        program = checked_source(plain)
+        self.assertEqual([t.value for t in program.tests], ["__test_0"])
+        self.assertEqual(program.tests[0].attrs["return"].name, "void")
+        self.assertFalse([name for name in program.functions if "failed" in name or "body" in name])
+        both = checked_source(plain + 'test "try" { assert_eq(try value(), 1) }\n')
+        self.assertEqual(sorted(set(both.functions) - set(program.functions)), ["__test_1", "__test_1_body", "__test_failed"])
+        shown = [re.sub(r"'[^']*main.crk'", "", str(p.functions["__test_0"].dump())) for p in (program, both)]
+        self.assertEqual(*shown)
 
     def test_filter_on_compiled_backends(self):
         for backend in BACKENDS[1:]:

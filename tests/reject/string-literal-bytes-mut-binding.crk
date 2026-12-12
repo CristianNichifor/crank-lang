@@ -1,0 +1,5 @@
+// expect: E170
+fn main() {
+    mut line: []u8 = "abc"
+    print(line.len)
+}

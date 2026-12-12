@@ -1,0 +1,7 @@
+// expect: E103
+fn main() {
+    for c in 'a'..'e' {
+        let wide: u32 = c
+        print(wide)
+    }
+}

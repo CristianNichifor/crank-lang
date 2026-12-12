@@ -1,0 +1,97 @@
+error Refused { Negative, Large }
+type Counter { hits: i32 }
+
+trait Sink {
+    fn put(self: mut Self, value: i32) -> !void
+    fn put_twice(self: mut Self, value: i32) -> !void {
+        try Sink.put(mut self, value)
+        try Sink.put(mut self, value)
+    }
+}
+
+impl Sink for Counter {
+    fn put(self: mut Counter, value: i32) -> !void {
+        if value < 0 { return fail("negative") }
+        self.hits += value
+    }
+}
+
+fn nothing() -> !void {
+}
+
+fn check(value: i32) -> Refused!void {
+    if value < 0 { return fail(Refused.Negative) }
+    if value > 100 { return fail(Refused.Large) } else { print(value) }
+}
+
+fn branches(value: i32, seen: mut i32) -> !void {
+    match value {
+        0 { return }
+        1 { seen += 1 }
+        _ {
+            while value > seen {
+                seen += 1
+                if seen == 50 { return fail("limit") }
+            }
+        }
+    }
+}
+
+fn owner(size: usize, seen: mut i32) -> !void {
+    let bytes = try buffer(u8, size)
+    defer note(mut seen)
+    seen += bytes.len as i32
+}
+
+fn note(seen: mut i32) { seen = seen * 2 }
+
+fn store(comptime T: Type, space: mut Buffer(T), value: T) -> !void {
+    try buffer_push(mut space, value)
+}
+
+fn apply(f: ref fn(i32) -> !void, value: i32) -> !void {
+    try f(value)
+}
+
+export fn total(value: i32) -> i32 {
+    mut seen = 0
+    nothing() catch |_| { return -1 }
+    check(value) catch |e| {
+        match e {
+            Refused.Negative { return -2 }
+            Refused.Large { return -3 }
+        }
+    }
+    branches(value, mut seen) catch |_| { return -4 }
+    owner(3, mut seen) catch |_| { return -5 }
+    return seen
+}
+
+fn collect() -> !i32 {
+    mut items = try buffer_reserve(i32, 2)
+    try store(i32, mut items, 7)
+    try store(i32, mut items, 8)
+    mut counter = Counter { hits: 0 }
+    try Sink.put_twice(mut counter, 4)
+    let limit = 5
+    try apply(fn [copy limit](value: i32) -> !void {
+            if value > limit { return fail("large") }
+        }, 3)
+    return items[0] + items[1] + counter.hits
+}
+
+test "the end of a body without a result is success" {
+    assert_eq(total(1), 8)
+    assert_eq(total(0), 6)
+    assert_eq(total(4), 14)
+    assert_eq(total(60), -4)
+    assert_eq(total(-1), -2)
+    assert_eq(total(101), -3)
+    assert_eq(collect() catch -1, 23)
+}
+
+fn main() -> !void {
+    print(total(4))
+    let value = try collect()
+    print(value)
+}

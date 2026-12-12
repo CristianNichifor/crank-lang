@@ -978,7 +978,8 @@ class CBackend(NativeBoundsFacts):
                 elif len(n.children) > 1:
                     from error_handlers import Node, bridge_call
                     caught = n.children[1].children[1]
-                    self.env["@failure"] = f"({self.ctype(self.ty(caught))}){{.tag={v}.failed}}"
+                    typed = self.ty(caught).name != "str"  # a try in a test also reports a string error
+                    self.env["@failure"] = f"({self.ctype(self.ty(caught))}){{.tag={v}.failed}}" if typed else f"{v}.error"
                     message = self.expr(bridge_call(n, Node("name", n.token, "@failure", attrs=caught.attrs)))
                     error = f".failed=1, .error={message}"
                 else: error = f".failed=1, .error={v}.error"

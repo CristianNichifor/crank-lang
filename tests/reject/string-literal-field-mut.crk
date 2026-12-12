@@ -1,0 +1,6 @@
+// expect: E714
+type Writer { data: mut []u8 }
+fn main() {
+    mut writer = Writer { data: "abc" }
+    writer.data[0] = 'x'
+}

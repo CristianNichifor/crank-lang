@@ -23,13 +23,13 @@ class DiagnosticFixes(unittest.TestCase):
         self.assertIn(words, found[0].message + ' ' + found[0].hint)
         self.assertEqual(self.check(accepted), [])
 
-    def test_a_bare_variant_names_its_constructor(self):
+    def test_a_bare_variant_with_a_payload_names_its_constructor(self):
         for bare, told, right in (
-                ('Next.End', 'Next.End()', 'Next.End()'),
-                ('Next.Word', 'Next.Word(value)', 'Next.Word(1)'),
-                ('Next.Line', 'Next.Line { start: ..., end: ... }', 'Next.Line { start: 1, end: 2 }')):
+                ('Next.Word', 'Write Next.Word(value).', 'Next.Word(1)'),
+                ('Next.Line', 'Write Next.Line { start: usize, end: usize }.', 'Next.Line { start: 1, end: 2 }')):
             with self.subTest(bare=bare):
-                self.fixed(VARIANTS.replace('NEXT', bare), 'E130', told, VARIANTS.replace('NEXT', right))
+                self.fixed(VARIANTS.replace('NEXT', bare), 'E190', told, VARIANTS.replace('NEXT', right))
+        self.assertEqual(self.check(VARIANTS.replace('NEXT', 'Next.End')), [])
 
     def test_an_unknown_bare_variant_is_called_unknown(self):
         found = self.check(VARIANTS.replace('NEXT', 'Next.Stop'))

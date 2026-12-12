@@ -223,7 +223,7 @@ def _check_body(checker, literal, captures):
         checker.active_iteration = type(saved[3])()
     try:
         checker.block(literal.children)
-        if checker.ret != VOID and not checker.returns(literal.children):
+        if not checker.void_result(checker.ret) and not checker.returns(literal.children):
             checker.fail("E105", f"Closure may finish without returning {checker.ret}", literal)
     finally:
         checker.scopes, checker.ret, checker.loop = saved[0], saved[1], saved[2]

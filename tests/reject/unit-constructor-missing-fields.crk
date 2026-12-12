@@ -1,0 +1,3 @@
+// expect: E190
+enum Shape { Dot, Rect { w: i32, h: i32 } }
+fn main() { let x = Shape.Rect }

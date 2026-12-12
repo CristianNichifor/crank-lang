@@ -1,0 +1,67 @@
+import "core:option"
+import base.atomic.{Order, cell, load, store}
+
+enum Level { Debug, Info, Text(str) }
+error Broken { Empty = "nothing here", Full }
+enum Outcome { Ready(Level), Waiting }
+type Entry { level: Level, count: i32 }
+const POW5: [4]u64 = [4]u64 { 1, 5, 25, 125 }
+
+fn rank(level: Level) -> i32 {
+    match level {
+        Level.Debug { return 0 }
+        Level.Info { return 1 }
+        Level.Text(_) { return 2 }
+    }
+}
+
+fn pick(code: i32) -> Broken!Level {
+    if code == 0 { return Level.Debug }
+    if code == 1 { return fail(Broken.Empty) }
+    if code == 2 { return fail(Broken.Full()) }
+    return Level.Info
+}
+
+fn describe(outcome: Outcome) -> i32 {
+    match outcome {
+        Outcome.Ready(level) { return rank(level) }
+        Outcome.Waiting { return 10 }
+    }
+}
+
+fn absent(value: option.Option(i32)) -> bool {
+    match value {
+        option.Option.None { return true }
+        option.Option.Some(_) { return false }
+    }
+}
+
+export fn total(code: i32) -> i32 {
+    let found = pick(code) catch Level.Text("bad")
+    let levels = [3]Level { Level.Debug, Level.Info, found }
+    mut sum = 0
+    for level in levels { sum += rank(level) }
+    let entry = Entry { level: Level.Info, count: 3 }
+    if absent(option.Option(i32).None) and !absent(option.Option(i32).Some(2)) { sum += 100 }
+    return sum + rank(entry.level) + entry.count + describe(Outcome.Waiting) + describe(Outcome.Ready(Level.Info))
+}
+
+test "a variant without payload needs no parentheses" {
+    assert_eq(total(0), 116)
+    assert_eq(total(1), 118)
+    assert_eq(total(2), 118)
+    assert_eq(total(3), 117)
+}
+
+test "a qualified enum and an atomic ordering take the short form" {
+    mut flag = cell(u64, 4)
+    store(mut flag, 9, Order.relaxed)
+    assert_eq(load(flag, Order.seq_cst), 9)
+    assert_eq(POW5.len, 4)
+}
+
+fn main() {
+    print(total(1))
+    print(Level.Info)
+    match Level.Debug { Level.Debug { print(1) } _ { print(2) } }
+}

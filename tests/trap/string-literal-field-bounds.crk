@@ -1,0 +1,6 @@
+// expect: R004
+type Reader { data: []u8 }
+fn main() {
+    let reader = Reader { data: "abc" }
+    print(reader.data[reader.data.len])
+}

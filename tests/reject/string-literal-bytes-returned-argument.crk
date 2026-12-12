@@ -1,0 +1,4 @@
+// expect: E110
+fn clear(data: mut []u8) { for mut byte in data { byte = 0 } }
+fn greeting() -> []u8 { return "abc" }
+fn main() { clear(mut greeting()) }

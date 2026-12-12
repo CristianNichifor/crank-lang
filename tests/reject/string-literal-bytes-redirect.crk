@@ -1,0 +1,9 @@
+// expect: E171
+fn point(data: mut []u8) {
+    data = "abc"
+    print(data.len)
+}
+fn main() {
+    mut storage = [1]u8 {0}
+    point(mut storage)
+}

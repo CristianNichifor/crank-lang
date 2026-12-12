@@ -15,6 +15,8 @@ EXPIRED = -3
 # A c.slice_from view borrows from its enclosing unsafe block; the checker
 # keeps it inside the block (E371), so the block is a live origin here.
 UNSAFE_BLOCK = -4
+# The bytes of a string literal, which live for the whole program.
+STATIC = -5
 
 
 class Origins:
@@ -371,13 +373,15 @@ class Origins:
         self.partial, self.held_partial = outer_partial, outer_held_partial
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
+        if name == "view" and arguments[0].kind == "literal":
+            return {STATIC}
         if name in {"view", "arena_from_slice"}:
             return actual_origins[0]
         if name in self.summaries:
             result = set()
             for index in self.summaries[name]:
                 if index < 0:
-                    result.add(TEMPORARY)
+                    result.add(STATIC if index == STATIC else TEMPORARY)
                 elif function.attrs['params'][index].attrs.get('readonly') and not self.stable_ref_result_argument(
                         arguments[index], function.attrs['params'][index].attrs['type']):
                     result.add(TEMPORARY)
@@ -416,9 +420,9 @@ class Origins:
             return
         if not roots or roots & {TEMPORARY, CONTEXT, EXPIRED}:
             self.fail("E171", "A view must refer to stable local storage or a read-only slice parameter, not a temporary or context", node,
-                      "" if returned else "Bind the value to a local of its own first, as in let text = \"abc\", then view that local.")
+                      "" if returned else "Bind the value to a local of its own first, as in let text = name(), then view that local.")
         if returned:
-            for root in roots:
+            for root in roots - {STATIC}:
                 if root == UNSAFE_BLOCK:
                     self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", node)
                 info = self.info[root]
@@ -575,6 +579,10 @@ class Origins:
                 identity = left.attrs.get("binding")
                 if left.kind == "name" and identity in self.redirects:
                     roots = self.expression(right)
+                    if STATIC in roots:
+                        if self.enforce:
+                            self.fail("E171", "A mut []u8 cannot refer to a string literal: its bytes are read-only", right)
+                        roots = roots - {STATIC} | {TEMPORARY}
                     self.validate_view(roots, right)
                     self.redirects[identity] = (roots, self.writable_backing(right))
                     if self.redirects[identity][1] and any(roots & backing for backing in self.iterations.values()):
@@ -588,7 +596,7 @@ class Origins:
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
                 if self.view_record(self.function.attrs["return"]) and self.enforce and any(
-                        root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots):
+                        root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
                     self.fail("E713", "A returned view-carrying record may borrow only from read-only slice parameters or its function's single mut []T parameter", node)
                 if self.function.attrs["return"].name == "slice" or borrowed_type(self.function.attrs["return"]) or fallible_view(self.function.attrs["return"]) or self.view_record(self.function.attrs["return"]):
                     if roots or self.function.attrs["return"].name != "error": self.validate_view(roots, node, returned=True)
@@ -669,7 +677,7 @@ class Origins:
             if info and self.returned_parameter(root, info):
                 result.add(info["parameter"])
             else:
-                result.add(-1)
+                result.add(STATIC if root == STATIC else -1)
         return result
 
     def run(self):

@@ -1,0 +1,5 @@
+// expect: E181
+fn main() {
+    let data = [8193]u8 { repeat 0 }
+    print(data.len)
+}

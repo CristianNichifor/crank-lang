@@ -18,7 +18,7 @@ cannot overflow, even when b is the largest value of the type.
 from error_handlers import nodes_of
 from frontend import BOOL, Node, Ty, constant_integer
 
-USIZE = Ty("usize")
+USIZE, BYTE = Ty("usize"), Ty("u8")
 INTEGERS = frozenset({"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize"})
 
 
@@ -27,7 +27,8 @@ def lower_range(checker, n):
     start, end = n.children
     token, index, body, label = n.token, n.value, n.attrs["body"], n.attrs.get("label")
     start, end = folded(start), folded(end)
-    bound_type = USIZE if untyped(end) else stable_type(checker, end, index, body)
+    if untyped(start) and untyped(end): bound_type = BYTE if "byte" in {**start.attrs, **end.attrs} else USIZE
+    else: bound_type = USIZE if untyped(end) else stable_type(checker, end, index, body)
     statements = []
 
     def declare(name, value, ty, **attrs):
@@ -84,9 +85,10 @@ def untyped(n):
 
 
 def folded(n):
-    """An arithmetic literal expression as one literal."""
+    """An arithmetic literal expression as one literal, a byte literal if it holds one."""
     value = constant_integer(n)
-    return Node("literal", n.token, value) if n.kind == "binary" and value is not None and value >= 0 and untyped(n) else n
+    if n.kind != "binary" or value is None or value < 0 or not untyped(n): return n
+    return Node("literal", n.token, value, attrs={"byte": True} if any("byte" in m.attrs for m in nodes_of(n)) else {})
 
 
 def stable_type(checker, end, index, body):

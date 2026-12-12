@@ -325,6 +325,8 @@ def convert_try(checker, node, ty):
     for the caught error. Either runs on the failure path only.
     """
     target = checker.ret
+    if len(node.children) > 1 and node.children[1].children[0].value.startswith(TEST_FAILED):
+        return  # the IR's recheck of a test body: report_try settled this one
     if ty.size and target.size:
         offset = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
         if offset is not None:
@@ -355,7 +357,72 @@ def convert_try(checker, node, ty):
 def bridge_call(node, caught):
     """The message call of a bridged try, over the node that holds the caught error."""
     call = node.children[1]
-    return Node("call", call.token, call.value, [call.children[0], caught], call.attrs)
+    return Node("call", call.token, call.value, [call.children[0], caught, *call.children[2:]], call.attrs)
+
+
+# What a test that uses try returns inside the compiler (SPEC "Tests"). Its
+# identity tells it from the !void a function declares.
+TEST_RESULT = Ty("error", VOID)
+TEST_FAILED = "__test_failed"
+# The words around the record a failed try of a test prints for run_tests.settle.
+TRY_FAILED, TRY_FAILED_END = "\x01try", "\x02"
+
+
+def uses_try(test):
+    """Whether a try of the test itself, not of a closure in it, can fail."""
+    stack = [test.children]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, Node):
+            if value.kind == "closure": continue
+            if value.kind == "prefix" and value.value == "try": return True
+            stack.append(value.children); stack.append(value.attrs)
+        elif isinstance(value, (list, tuple)): stack.extend(value)
+        elif isinstance(value, dict): stack.extend(value.values())
+    return False
+
+
+def report_try(checker, node, ty):
+    """Give a try of a test a second child, like the W311 bridge: the call that
+    reports the caught error with the position of the try, on the failure path."""
+    token = node.token
+    name = lambda text: Node("name", token, text)
+    reporter = f"{TEST_FAILED}_{ty.size.name}" if ty.size else TEST_FAILED
+    if reporter not in checker.functions:
+        added, shown = [], name("e")
+        if ty.size:
+            named = text_function("error_name", ty.size.name)
+            if named not in checker.functions: added.append(text_declaration("error_name", checker.records[ty.size.name]))
+            shown = Node("call", token, None, [name(named), shown])
+        literal = lambda text: Node("literal", token, text)
+        show = Node("call", token, None, [name("print"), literal(TRY_FAILED), name("at"), shown, literal(TRY_FAILED_END)])
+        parameter = lambda text, of: Node("param", token, text, attrs={"type": of, "mutable": False, "comptime": False})
+        added.append(Node("fn", token, reporter, [Node("expr", token, None, [show]), Node("return", token, None, [name("at")])],
+                          {"params": [parameter("e", ty.size or STRING), parameter("at", STRING)],
+                           "return": STRING, "using": None, "constraints": []}))
+        for function in added:
+            function.attrs["test_only"] = True
+            checker.program.children.append(function)
+            checker.functions[function.value] = function
+    caught = Node("literal", token, 0 if ty.size else "", attrs={"resolved": ty.size or STRING})
+    at = Node("literal", token, f"{token.line}:{token.col}", attrs={"resolved": STRING})
+    node.children[1:] = [Node("call", token, None, [name(reporter), caught, at], {"resolved": STRING})]
+
+
+def split_test(test, body_name):
+    """A test that uses try as two IR functions: the body, which returns !void and so
+    cleans up like any function, and the void test, which traps when the body failed."""
+    token = test.token
+    call = Node("call", token, None, [Node("name", token, body_name)], {"resolved": TEST_RESULT})
+    failed = Node("call", token, None, [Node("name", token, "assert"), Node("literal", token, False, attrs={"resolved": BOOL})],
+                  {"resolved": VOID})
+    caught = Node("binary", token, "catch", [call, failed], {"resolved": VOID})
+    attrs = {key: test.attrs.pop(key) for key in ("test_name", "traps") if key in test.attrs}
+    del test.attrs["test_try"]
+    entry = Node("fn", token, test.value, [Node("expr", token, None, [caught])], {**test.attrs, **attrs})
+    test.value = body_name
+    test.attrs["return"] = Ty("error", VOID)
+    return entry
 
 
 def add_text_functions(program):

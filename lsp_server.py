@@ -252,7 +252,9 @@ class SymbolIndex:
         self.occurrences = {}        # resolved path -> [(start, end, hover, target)]
         self.field_sites = set()     # declaration sites of record fields
         self.variant_sites = set()   # declaration sites of enum variants
+        self.shorthand = set()       # spans of record fields written "name" for "name: name"
         self._resolved = {}
+        self._after_colon = {}       # resolved path -> _colon_values
 
     def _file(self, token):
         if token is None or not token.file:
@@ -340,11 +342,24 @@ class SymbolIndex:
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), _outline(declaration), target)
 
-    def initializer(self, token, name, field, ty):
-        """A field name inside a record construction starting at token: "name:"."""
+    def _colon_values(self, file, source):
+        """Start offsets of the tokens that follow a ":" in file."""
+        if file not in self._after_colon:
+            from frontend import lex
+            code = [t for t in lex(source)[0] if t.kind not in {"space", "nl", "comment"}]
+            self._after_colon[file] = {t.start for before, t in zip(code, code[1:]) if before.text == ":"}
+        return self._after_colon[file]
+
+    def initializer(self, token, name, field, ty, value):
+        """A field name inside a record construction starting at token: "name:", or the value token itself in the shorthand."""
         file = self._file(token)
         source = self.sources.get(file) if file else None
         if source is None:
+            return
+        if value.text == name and value.start not in self._colon_values(file, source):
+            where = (file, value.start, value.end)
+            self.shorthand.add(where)
+            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
             return
         found = re.compile(r"\b" + re.escape(name) + r"\s*:(?!:)").search(source, token.start, token.start + 4096)
         if found is not None:
@@ -369,21 +384,30 @@ class SymbolIndex:
         return best
 
 
-def _same_resolution(before, index, spans, target, new_length):
-    """True when, after renaming spans, exactly those resolve to the renamed site and every other name to its old one.
+def _rename_edits(spans, shorthand, target_is_field, new_name, old_name):
+    """span -> (replacement, offset of the new name in it).
+
+    A shorthand field names the field and the variable at once, so renaming one
+    of them writes both: "name" becomes "name: new" or "new: name".
+    """
+    expanded = (f"{new_name}: {old_name}", 0) if target_is_field else (f"{old_name}: {new_name}", len(old_name) + 2)
+    return {span: expanded if span in shorthand else (new_name, 0) for span in spans}
+
+
+def _same_resolution(before, index, edits, target, new_length):
+    """True when, after the edits, exactly those resolve to the renamed site and every other name to its old one.
 
     The second part matters for a shorthand field pattern: its field name is also
     a binding, so a use of the old name could fall through to an outer variable.
     """
     shifted = {}
-    for file, start, end in spans:
-        shifted.setdefault(file, []).append((start, end))
+    for (file, start, end), (text, _) in edits.items():
+        shifted.setdefault(file, []).append((start, len(text) - (end - start)))
 
     def moved(file, offset):
-        delta = sum(new_length - (end - start) for start, end in shifted.get(file, ()) if start < offset)
-        return offset + delta
+        return offset + sum(delta for start, delta in shifted.get(file, ()) if start < offset)
 
-    expected = {(file, moved(file, start), moved(file, start) + new_length) for file, start, _ in spans}
+    expected = {(file, moved(file, start) + at, moved(file, start) + at + new_length) for (file, start, _), (_, at) in edits.items()}
     new_target = (target[0], moved(target[0], target[1]), moved(target[0], target[1]) + new_length)
     resolved = {(file, start, end) for file, items in index.occurrences.items()
                 for start, end, _, site in items if site == new_target}
@@ -392,14 +416,21 @@ def _same_resolution(before, index, spans, target, new_length):
     if resolved != expected or at_spans != expected: return False
 
     def others(items_by_file, place):
-        return {(*place(file, start, end), site and place(*site)) for file, items in items_by_file.items()
+        return {(*place(file, start, end, site == target), site and place(*site)) for file, items in items_by_file.items()
                 for start, end, _, site in items}
 
-    renamed = {*spans, target}
-    def shift(file, start, end):
-        return file, moved(file, start), moved(file, start) + (new_length if (file, start, end) in renamed else end - start)
+    def shift(file, start, end, renamed=True):
+        """Where a use or a site lies after the edits; the name an expanded shorthand keeps is not renamed."""
+        text, at = edits.get((file, start, end), ("", 0))
+        length = new_length if text or (file, start, end) == target else end - start
+        if len(text) > new_length:
+            if renamed: start_at = at
+            else: start_at, length = (0 if at else new_length + 2), end - start
+        else: start_at = 0
+        begin = moved(file, start) + start_at
+        return file, begin, begin + length
     kept = {use for use in others(before.occurrences, shift) if use[:3] not in expected}
-    return kept == {use for use in others(index.occurrences, lambda *at: at) if use[:3] not in expected}
+    return kept == {use for use in others(index.occurrences, lambda file, start, end, _=True: (file, start, end)) if use[:3] not in expected}
 
 
 class OverlayLoader(ModuleLoader):
@@ -700,26 +731,28 @@ class Server:
                     if site == target:
                         owners.setdefault((file, start, end), other)
         spans = sorted(owners)
+        edits = _rename_edits(spans, {span for _, other in entries for span in other.index.shorthand},
+                              any(target in other.index.field_sites for _, other in entries), new_name, name)
         renamed = dict(self.documents)
         for file in {span[0] for span in spans}:
             in_file = [span for span in spans if span[0] == file]
             text = owners[in_file[0]].sources.get(file) or self.text_of(file)
-            for _, start, end in sorted(in_file, key=lambda span: -span[1]):
-                text = text[:start] + new_name + text[end:]
+            for span in sorted(in_file, key=lambda span: -span[1]):
+                text = text[:span[1]] + edits[span][0] + text[span[2]:]
             renamed[file] = text
         for entry, other in entries:
             before = sum(len(items) for items in other.grouped.values())
             after = self.analyse_overlay(entry, renamed)
             if after is None or sum(len(items) for items in after.grouped.values()) > before:
                 raise ValueError(f"renaming to {new_name!r} introduces checker errors")
-            seen = [span for span in spans if span[0] in after.sources]
+            seen = {span: edit for span, edit in edits.items() if span[0] in after.sources}
             if not _same_resolution(other.index, after.index, seen, target, len(new_name)):
                 raise ValueError(f"renaming to {new_name!r} would change which binding a name refers to")
         changes = {}
         for file, start, end in spans:
             lines = self.lines_of(owners[(file, start, end)], file)
             changes.setdefault(uri_from_path(file), []).append(
-                {"range": self._range(lines, start, end), "newText": new_name})
+                {"range": self._range(lines, start, end), "newText": edits[(file, start, end)][0]})
         return {"changes": changes}
 
     def analyse_overlay(self, path, overlay):

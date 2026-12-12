@@ -1,0 +1,91 @@
+// The short forms together: each one is the long form before lowering.
+enum Level { Info, Warn, Custom(u8), Span { first: u8, last: u8 } }
+error Refused { Empty, Odd = "odd byte" }
+type Word { text: []u8, level: Level }
+type Cell { mark: u8, level: Level }
+
+fn level_of(word: []u8) -> Refused!Level {
+    if word == "" { return fail(Refused.Empty) }
+    if word == "info" { return Level.Info }
+    if word[0] == '#' { return Level.Custom(word[word.len - 1]) }
+    let first = word[0]
+    let last = word[word.len - 1]
+    return Level.Span { first, last }
+}
+
+fn code(level: Level) -> u8 {
+    match level {
+        Level.Info { return 'i' }
+        Level.Warn { return 'w' }
+        Level.Custom(mark) { return mark }
+        Level.Span { first, last } { return last - first + '0' }
+    }
+}
+
+fn labelled(level: Level) -> Word { return Word { text: "static", level } }
+
+fn all_printable(bytes: []u8) -> Refused!void {
+    for byte in bytes {
+        match byte { ' '..='~' {} _ { return fail(Refused.Odd) } }
+    }
+}
+
+fn fill(out: mut []u8, mark: u8) -> !void {
+    if out.len == 0 { return fail("no room") }
+    for mut byte in out { byte = mark }
+}
+
+fn until(limit: u32, rounds: mut u32) -> !void {
+    while true {
+        rounds += 1
+        if rounds == limit { return }
+        if rounds > 100 { return fail("too many") }
+    }
+}
+
+test "repeated bytes and variants" {
+    mut line = [4]u8 { repeat 'x' }
+    assert(line == "xxxx")
+    let levels = [3]Level { repeat Level.Info }
+    for level in levels { assert_eq(code(level), 'i') }
+    let mark = '!'
+    let cells = [2]Cell { repeat Cell { mark, level: Level.Custom('c') } }
+    assert_eq(code(cells[1].level) + cells[0].mark, 'c' + '!')
+    try fill(mut line, '-')
+    assert(line == "----")
+}
+
+test "literal fields beside shorthand ones" {
+    let level = try level_of("az")
+    let text: []u8 = "bound"
+    let both = [2]usize { labelled(level).text.len, Word { text, level: Level.Warn }.text.len }
+    assert_eq(both[0] + both[1], 11)
+    assert_eq(code(level), 'I')
+    assert_eq(code(try level_of("#z")), 'z')
+    assert_eq(code(labelled(Level.Warn).level), 'w')
+}
+
+test "try of bodies that end in success" {
+    try all_printable("plain text")
+    let bell = [1]u8 { repeat 7 }
+    all_printable(bell[0..]) catch |e| {
+        assert_eq(error_message(e), "odd byte")
+        return
+    }
+    assert(false)
+}
+
+test "an endless loop in a !void body" {
+    mut rounds: u32 = 0
+    try until(3, mut rounds)
+    assert_eq(rounds, 3)
+    while true {
+        rounds += 1
+        if rounds == 5 { return }
+    }
+}
+
+fn main() -> Refused!void {
+    print(code(try level_of("info")), labelled(Level.Info).text.len)
+    try all_printable("done")
+}
