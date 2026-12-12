@@ -16,7 +16,7 @@ from functools import lru_cache
 
 from backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
 from wasm_binary import OP, const, local_get, local_set, local_tee, uleb
-from wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, decode
+from wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, UNREACHABLE, decode
 
 
 @dataclass(frozen=True)
@@ -66,6 +66,42 @@ def inline(helper, operands, scratch):
         source = mapping[index]
         out += [parts[i], source] if isinstance(source, bytes) else [parts[i], op, uleb(source)]
     return b"".join(out) + tail
+
+
+def failures(category, *args):
+    """(trap code, message) of each failing check of the operation, in code order.
+
+    The last entry also stands for every later check."""
+    overflow = ("R002", f"Integer overflow for {args[-1]}")
+    if category == "sqrt":
+        return [("R005", "sqrt requires a nonnegative argument")]
+    if category == "arithmetic" and args[0] in {"<<", ">>"}:
+        return [("R005", f"Shift amount must be in 0..{numeric_type(args[1]).bits - 1}"), overflow]
+    if category == "arithmetic" and args[0] in {"/", "%"}:
+        return [("R005", "Division by zero"), overflow]
+    return [overflow]
+
+
+def with_reports(code, reports):
+    """`code` with its failing checks replaced by the given trap codes, in order."""
+    out, at = [], 0
+    for op, _, raw in decode(code):
+        if op == UNREACHABLE:
+            raw = reports[min(at, len(reports) - 1)]
+            at += 1
+        out.append(raw)
+    return b"".join(out)
+
+
+def explicit_division(helper, op, type_name):
+    """The division with its engine traps spelled out as checks a report can name."""
+    ty = numeric_type(type_name)
+    w = helper.params[0]
+    code = _trap(local_get(1) + _op(f"{w}.eqz"))
+    if ty.signed and op == "/":
+        code += _trap(_compare_const(w, "eq", 0, ty.bounds.lower)
+                      + _compare_const(w, "eq", 1, -1) + _op("i32.and"))
+    return Helper(helper.params, helper.result, (), code + helper.code)
 
 
 def _op(name):

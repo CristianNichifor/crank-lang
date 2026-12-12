@@ -203,7 +203,7 @@ class CBackend(NativeBoundsFacts):
     def line(self, text):
         if self.no_trap: reject_trap_site(text, self.trap_site)
         self.lines.append("    " * self.indent + text)
-    # Hosted native debug builds name the code and source line of a failed
+    # Hosted debug builds name the code and source line of a failed
     # check (c_trap_report.h); build() turns this on before generate().
     trap_reports = False
     def report_traps(self):
@@ -2694,10 +2694,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
-    # Only hosted native debug code reports: release text never changes, and a
+    # Only hosted debug code reports: release text never changes, and a
     # freestanding object has no stderr.
     if trap_reports is None:
-        trap_reports = not optimize and target != "wasm" and profile == "hosted" and not no_trap
+        trap_reports = not optimize and profile == "hosted" and not no_trap
     if trap_reports:
         emitter.report_traps()
     with phase("emission"):
@@ -2705,6 +2705,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if wasi:
         from wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
+        if trap_reports: source = "#define UNI_TRAP_WASI 1\n" + source
     if memory_limit is not None:
         # In the source, not only the command, so every build cache keys on it.
         define = f"#define UNI_MEMORY_LIMIT {memory_limit}ULL\n"
@@ -3096,6 +3097,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
+        if emitter.trap_reports:
+            # crank_trap_report tells an exhausted stack by its place at address 0.
+            wasm_command.append("-Wl,--stack-first")
         if emitter.region_only and wasm_memory_pages is None:
             wasm_command.append("-Wl,--no-growable-memory")
         if memory_limit is not None:

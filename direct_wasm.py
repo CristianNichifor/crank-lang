@@ -12,7 +12,7 @@ from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE
 from ir import lower, _lower_owned_fresh
 from backend_cleanup import join_owners
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
+from wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from backend_arena import uses_arena, uses_fixed_regions
 from float_facts import never_negative, record_binding
 from backend_layouts import BackendLayouts
@@ -46,8 +46,16 @@ class FloatFormatterRequired(Exception):
     """
 
 
+# Where a failed check copies its report: the words below STACK_BOTTOM, which
+# nothing else uses. A WASI build puts its iovec in front.
+TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
+
+
 class DirectWasmBackend:
     no_trap = False
+    # Debug builds name the code and source line of a failed check (HOST-ABI.md,
+    # "Trap reports"); _build() turns this on before generate().
+    trap_reports = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
                  wasi=False):
@@ -116,6 +124,9 @@ class DirectWasmBackend:
         self.identity_global = None
         self.destruction = DestructionPlans(self.ir.records)
         self.allocator = None
+        self.trap_texts = {}
+        self.trap_pool = bytearray()
+        self.trap_function = self.trap_global = None
 
     internal_results = internal_result_ids = frozenset()
     # Source file of the compiled-in core/format_float, once generate() knows it.
@@ -171,6 +182,39 @@ class DirectWasmBackend:
     def signature(self, fn):
         params, result = signature(fn)
         return (params[1:], "i32") if id(fn) in self.internal_result_ids else (params, result)
+
+    def trap(self, node, code, message):
+        """Code for a failed check; without a node the report has no position."""
+        if not self.trap_reports: return OP["unreachable"]
+        text = f"error[{code}]: {message}\n"
+        if node is not None:
+            text = f"{node.token.file or '<source>'}:{node.token.line}:{node.token.col}: {text}"
+        data = text.encode("utf-8", "replace")[:TRAP_TEXT_BYTES - 1] + b"\0"
+        if data not in self.trap_texts:
+            self.trap_texts[data] = len(self.trap_pool)
+            self.trap_pool += data
+        return (const(self.trap_texts[data], "i32") + const(len(data), "i32")
+                + call(self.trap_function) + OP["unreachable"])
+
+    def declare_trap_report(self):
+        self.trap_function = self.module.declare_function(("i32", "i32"), None)
+        self.trap_global = self.module.declare_global("i32", 0)
+
+    def define_trap_report(self):
+        """The texts live in a passive segment, so they take file size but no
+        memory, and only the failing one is copied in."""
+        code = (const(TRAP_TEXT, "i32") + local_get(0) + local_get(1) + memory_init(self.module.passive_segment())
+                + const(TRAP_TEXT, "i32") + global_set(self.trap_global))
+        if self.wasi:
+            code += (const(0, "i32") + const(TRAP_TEXT, "i32") + memory_op("i32.store")
+                     + const(0, "i32") + local_get(1) + const(1, "i32") + OP["i32.sub"] + memory_op("i32.store", offset=4)
+                     + const(2, "i32") + const(0, "i32") + const(1, "i32") + const(8, "i32")
+                     + call(self.wasi_imports["fd_write"]) + OP["drop"])
+        self.module.define_function(self.trap_function, (), code + OP["unreachable"])
+        self.module.set_passive_data(bytes(self.trap_pool))
+        report = self.module.declare_function((), "i32", export="trap_report")
+        self.module.define_function(report, (), global_get(self.trap_global)
+                                    + const(0, "i32") + global_set(self.trap_global))
 
     def emit_identity_token(self):
         identity = self.identity_global
@@ -405,7 +449,7 @@ class DirectWasmBackend:
             # Static data ends at pool_end, above the stack below STACK_TOP.
             self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
         # WASI preview 1 hosts read and write through the exported "memory".
-        if self.memory or self.wasm_memory_pages is not None or self.wasi:
+        if self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
             if self.wasm_memory_pages is not None:
@@ -414,6 +458,8 @@ class DirectWasmBackend:
                                      f"and the reserved stack (needs {pages} pages)")
                 pages = maximum = self.wasm_memory_pages
             self.module.declare_memory(pages, max_pages=maximum, export="memory")
+        if self.trap_reports:
+            self.declare_trap_report()
         if self.memory:
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
             from wasm_abi import internal_result
@@ -505,6 +551,8 @@ class DirectWasmBackend:
             if self.wasi:
                 from wasi_target import define_wasi_start
                 define_wasi_start(self, index)
+        if self.trap_reports:
+            self.define_trap_report()
         if unreferenced:
             self.drop_functions(unreferenced)
         # Every internal result returns an i32 status, nonzero on failure.
@@ -615,11 +663,27 @@ class FunctionEmitter:
             pool[key] = self.local(Ty(valtype))
         return pool[key]
 
+    def checked_form(self, category, args, node):
+        form = self.backend.numeric_form(category, *args, node=node)
+        if (self.backend.trap_reports and category == "arithmetic" and args[0] in {"/", "%"}
+                and not args[1].startswith("f") and self.numeric_in_place()
+                and not (node.kind == "binary" and proven_operator(node, args[1]))):
+            return wasm_numeric.explicit_division(form, *args)
+        return form
+
+    def reported(self, body, failures, node):
+        """`body` with each failing check naming its code and source line."""
+        if not self.backend.trap_reports: return body
+        return wasm_numeric.with_reports(body, [self.backend.trap(node, *failure) for failure in failures])
+
+    def shift_count_trap(self, node, bits):
+        return self.backend.trap(node, "R005", f"Shift amount must be in 0..{bits - 1}")
+
     def numeric(self, category, args, node, operands=None):
         """Code leaving the checked result on the stack.
 
         The operands are on the stack, or in the locals `operands` when given."""
-        form = self.backend.numeric_form(category, *args, node=node)
+        form = self.checked_form(category, args, node)
         pushes = b"".join(local_get(i) for i in operands or ())
         if not self.numeric_in_place():
             return pushes + call(self.backend.helper(category, *args, node=node))
@@ -631,6 +695,7 @@ class FunctionEmitter:
             operands = [self.numeric_local("operand", i, ty) for i, ty in enumerate(form.params)]
             spill = b"".join(local_set(i) for i in reversed(operands))
         body = wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
+        body = self.reported(body, wasm_numeric.failures(category, *args), node)
         if spill and body.startswith(local_get(operands[0])):
             # The body reads the first operand first: keep it on the stack.
             first = local_set(operands[0])
@@ -657,7 +722,7 @@ class FunctionEmitter:
         them to locals. A constant is repeated instead, and so is a local read
         when only such operands follow it: nothing can write the local between
         its evaluation point and the reads."""
-        form = self.backend.numeric_form(category, *args, node=node)
+        form = self.checked_form(category, args, node)
         kinds = [None] * stacked + [self.rereadable(code) for code in codes]
         direct = [kind == "const" or (kind == "local" and None not in kinds[i + 1:])
                   for i, kind in enumerate(kinds)]
@@ -674,7 +739,8 @@ class FunctionEmitter:
             sets.append(slot)
             operands.append(slot)
         code += b"".join(local_set(slot) for slot in reversed(sets))
-        return code + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
+        body = wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
+        return code + self.reported(body, wasm_numeric.failures(category, *args), node)
 
     EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}
     PROVEN_OPS = {">>": "shr", "/": "div", "%": "rem"}
@@ -805,7 +871,7 @@ class FunctionEmitter:
             code += self.write(add_offset(destination, layout.offset("f_" + field.value)), value, field.attrs["type"])
         return code + destination
 
-    def numeric_intrinsic(self, name, args, ty):
+    def numeric_intrinsic(self, name, args, ty, node):
         """base:int and base:float operations as single Wasm instructions.
 
         Wasm clz/ctz already give the width for zero, and a 32-bit add, sub or
@@ -833,12 +899,17 @@ class FunctionEmitter:
             return self.eager(args) + op("shl")
         if name == "int.wrapping_shift_left":
             code, (value, count) = self.eager_slots(args)
-            code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+            code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + self.shift_count_trap(node, bits) + OP["end"]
             return code + local_get(value) + local_get(count) + op("shl")
         maximum = (1 << (bits - 1)) - 1 if signed else (1 << bits) - 1
         minimum = -(1 << (bits - 1)) if signed else 0
         if name in {"int.floor_div", "int.floor_rem"}:
             code, (a, b) = self.eager_slots(args)
+            if self.backend.trap_reports:
+                check = wasm_numeric.explicit_division(wasm_numeric.Helper((carrier, carrier), carrier, (), b""),
+                                                       "/" if name == "int.floor_div" else "%", ty.name)
+                code += self.reported(wasm_numeric.inline(check, (a, b), None),
+                                      wasm_numeric.failures("arithmetic", "/", ty.name), node)
             if not signed:
                 return code + local_get(a) + local_get(b) + op("div_u" if name == "int.floor_div" else "rem_u")
             # div_s traps on a zero divisor and MIN / -1 as / does; rem_s gives 0 for MIN % -1 as % does.
@@ -890,7 +961,7 @@ class FunctionEmitter:
         if name in {"int.rotate_left", "int.rotate_right"}:
             code, (value, count) = self.eager_slots(args)
             code += local_get(count) + const(64 if carrier == "i64" else 32, carrier) + OP[f"{carrier}.ge_u"]
-            code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+            code += OP["if"] + BLOCK_VOID + self.shift_count_trap(node, bits) + OP["end"]
             return code + local_get(value) + local_get(count) + OP[f"{carrier}.{'rotl' if name == 'int.rotate_left' else 'rotr'}"]
         op = {"int.wrapping_add": "add", "int.wrapping_sub": "sub", "int.wrapping_mul": "mul"}[name]
         return self.eager(args) + OP[f"{carrier}.{op}"]
@@ -970,7 +1041,7 @@ class FunctionEmitter:
                 shift = wasm_numeric.literal_shift(n.value, ty.name, right.value,
                                                    lambda: self.local(ty))
                 if shift is not None:
-                    return self.expr(left) + shift
+                    return self.expr(left) + self.reported(shift, wasm_numeric.failures("literal_shift", ty.name), n)
             operand_type = left.attrs["resolved"].name
             if n.value in {"==", "!=", "<", "<=", ">", ">="}:
                 return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else
@@ -1002,10 +1073,10 @@ class FunctionEmitter:
                 # A length never reaches 2**63, so len - width wraps only below width.
                 code += length + const(width, "i64") + OP["i64.lt_u"]
                 code += local_get(at) + length + const(width, "i64") + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
-                code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                code += OP["if"] + BLOCK_VOID + self.backend.trap(n, "R004", f"{width}-byte word is outside its bytes") + OP["end"]
                 code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load" if width == 8 else "i32.load")
-            if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty)
+            if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
             if name == "wrapping_add" and ty.name in {"i32", "u32", "u8"}:
                 return code + OP["i32.add"] + (const(255, "i32") + OP["i32.and"] if ty.name == "u8" else b"")
@@ -1021,7 +1092,7 @@ class FunctionEmitter:
                 operand_type = args[0].attrs["resolved"].name
                 code += self.numeric("comparison", ("==", "i32" if operand_type == "bool" else operand_type), n)
             if name in {"assert", "assert_eq"}:
-                return code + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                return code + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + self.backend.trap(n, "R010", "Assertion failed") + OP["end"]
         self.backend.fail(n, f"unsupported expression {n.kind}")
 
     def loop_condition(self, node):
@@ -1210,24 +1281,26 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
-          _owned_lowering=False, wasi=False, recompile=None, no_trap=False):
+          _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
-    the program needs a bundled module compiled in (float output under --wasi)."""
+    the program needs a bundled module compiled in (float output under --wasi).
+    trap_reports makes a hosted module a debug one whose failed checks name
+    their code and source line."""
     try:
         return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
-                      can_recompile=recompile is not None, no_trap=no_trap)
+                      can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports)
     except FloatFormatterRequired:
         if recompile is None:
             from wasi_target import float_output_error
             raise float_output_error() from None
         return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
-                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap)
+                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
-           memory_limit=None, can_recompile=False, no_trap=False):
+           memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False):
     validate_profile(profile, "wasm")
     validate_memory_bound(profile, memory_limit, wasm_memory_pages)
     bounded = profile == "bounded"
@@ -1244,6 +1317,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     emitter.no_trap = no_trap
+    emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
