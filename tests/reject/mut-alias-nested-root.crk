@@ -1,8 +1,8 @@
 // expect: E112
 fn bump(a: mut i32, b: i32) { a += b }
-fn twice(x: i32) -> i32 { return x * 2 }
+fn next(x: mut i32) -> i32 { x += 1 return x }
 fn main() {
     mut value = 5
-    bump(mut value, twice(value + 1))
+    bump(mut value, next(mut value) + 1)
     print(value)
 }

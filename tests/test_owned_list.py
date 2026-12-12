@@ -195,7 +195,7 @@ class OwnedListTests(unittest.TestCase):
 
     def test_capacity_inspection_preserves_mutable_argument_exclusion(self):
         for body, code in [
-            ('return consume(mut rows,buffer_capacity(rows))', 'E112'),
+            ('return consume(mut rows,buffer_capacity(rows)+consume(mut rows,0))', 'E112'),
             ('let b=[2]u8{1,2} return buffer_capacity(b)', 'E122'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:

@@ -1,0 +1,7 @@
+// expect: E112
+import "base:ptr"
+fn cell(a: mut i32, b: i32) { a += b }
+fn main() {
+    mut xs = [2]i32 { 1, 2 }
+    unsafe { cell(mut xs[0], ptr.read(ptr.of(ref xs))) }
+}

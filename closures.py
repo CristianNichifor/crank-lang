@@ -119,8 +119,11 @@ def _param(token, name, ty, readonly, mutable=False):
 
 
 def _argument(token, name, mutable):
-    """A capture forwarded as an argument; a mut capture is an explicit mut borrow."""
-    value = Node("name", token, name)
+    """A capture forwarded as an argument; a mut capture is an explicit mut borrow.
+
+    The mark keeps every capture a borrow for the overlap rule, also one that
+    _by_address passes as a value: the callee must not write the place."""
+    value = Node("name", token, name, attrs={"capture": True})
     return Node("prefix", token, "mut", [value]) if mutable else value
 
 

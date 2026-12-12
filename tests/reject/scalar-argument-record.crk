@@ -1,0 +1,7 @@
+// expect: E112
+type Point { x: i32, y: i32 }
+fn put(points: mut [2]Point, point: Point) { points[1] = point }
+fn main() {
+    mut points = [2]Point { Point { x: 1, y: 2 }, Point { x: 3, y: 4 } }
+    put(mut points, points[0])
+}

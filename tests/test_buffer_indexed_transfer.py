@@ -53,9 +53,11 @@ class IndexedTransferTests(unittest.TestCase):
             ]:
                 with self.subTest(expression=expression):
                     self.rejected(f'fn f({params}) {{ {expression} }}', code)
-        for expression in ['buffer_replace(mut rows, rows.len, 7)', 'buffer_replace(mut rows, 0, rows[0])', 'buffer_swap_remove(mut rows, rows.len)']:
+        for expression in ['buffer_replace(mut rows, take(mut rows), 7)', 'buffer_replace(mut rows, 0, buffer_pop(mut rows) catch 0)',
+                           'buffer_swap_remove(mut rows, take(mut rows))']:
             with self.subTest(expression=expression):
-                self.rejected(f'fn f(rows:mut Buffer(i32)) {{ {expression} }}', 'E172')
+                self.rejected('fn take(rows:mut Buffer(i32)) -> usize { return rows.len } '
+                              f'fn f(rows:mut Buffer(i32)) {{ {expression} }}', 'E172')
         for expression in ['buffer_replace(mut rows, 0 as i32, 7)', 'buffer_swap_remove(mut rows, 0 as i32)', 'buffer_replace(mut rows, 0, true)']:
             with self.subTest(expression=expression):
                 self.rejected(f'fn f(rows:mut Buffer(i32)) {{ {expression} }}', 'E103')

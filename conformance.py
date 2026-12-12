@@ -22,6 +22,8 @@ DIRECT_REQUIRED = {
     "tests/trap/catch-binding-bounds.crk",
     "tests/pass/catch-fall-through.crk", "tests/trap/catch-fall-through-bounds.crk",
     "tests/pass/fail-statement.crk", "tests/trap/fail-statement-bounds.crk",
+    "tests/pass/scalar-argument-beside-mut.crk", "tests/trap/scalar-argument-stale-index.crk",
+    "tests/trap/scalar-argument-place-first.crk",
     "tests/pass/syntax-mix-control.crk", "tests/pass/level-report.crk",
     "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/error-bridge.crk",
     "tests/trap/error-include-bounds.crk",

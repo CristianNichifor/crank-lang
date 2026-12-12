@@ -1,0 +1,16 @@
+// expect: R004
+// The call moves the index past the end after the argument read proved it in range.
+fn step(at: mut usize, by: usize) { at += by }
+
+fn second(xs: []usize, at: mut usize) -> usize {
+    if at < xs.len {
+        step(mut at, xs[at])
+        return xs[at]
+    }
+    return 0
+}
+
+fn main() {
+    mut at: usize = 0
+    print(second([2]usize { 5, 1 }, mut at))
+}
