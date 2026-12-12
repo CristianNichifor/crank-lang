@@ -1,3 +1,4 @@
+// expect: R005
 fn main() {
     mut rest = 7
     let zero = 0
