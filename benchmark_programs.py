@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 
+from applications.log_summary import oracle as log_oracle
 from direct_wasm import DirectWasmBackend, build as build_direct
 from ir import lower
 from modules import compile_path
@@ -32,6 +33,8 @@ WORKLOADS = {**SOURCES, **STANDARD}
 # Library workloads: count-gated (bench_changed.py) against a C port only; no
 # Rust, Go or Zig port, so the competitor run leaves them out.
 LIBRARY = {'identifier-intern': 'identifier-intern'}
+# Applications measured here, with a C port only, by their directory.
+APPLICATIONS = {'log-summary': 'log_summary'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
 PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed'}
@@ -45,6 +48,8 @@ TWINS = {'typed-errors': 'main.crk', 'typed-errors-string': 'string.crk'}
 def source_path(workload: str) -> Path:
     if workload in TWINS:
         return ROOT / 'benchmarks' / 'programs' / 'typed-errors' / TWINS[workload]
+    if workload in APPLICATIONS:
+        return ROOT / 'applications' / APPLICATIONS[workload] / 'main.crk'
     if workload in PORT_SOURCES:
         return ROOT / 'benchmarks' / 'programs' / workload / 'main.crk'
     return ROOT / 'examples' / ({**WORKLOADS, **LIBRARY}[workload] + '.crk')
@@ -544,11 +549,61 @@ def fmt_mixed():
     return cases + count_failures(9, b'100000001')
 
 
+LOG_SERVICES = (b'gateway', b'billing', b'search', b'auth', b'catalogue', b'notifications', b'inventory', b'media',
+                b'profile', b'reports', b'scheduler', b'payments-eu')
+LOG_MESSAGES = (b'request served', b'payment timed out', b'cache miss for key 81f3', b'login ok',
+                b'retrying upstream after connection reset', b'GET /v1/items?page=2 200')
+LOG_MALFORMED = (b'2026-12-12T13:37:00Z INFO billing 12ms ok', b'    at Checkout.pay (checkout.js:120)',
+                 b'2026-12-12T13:37:00Z NOTICE auth 3 ok', b'2026-12-12T13:37:00Z INFO search')
+
+
+def log_lines(rng, count):
+    """One malformed line in 500; a few services take most of the traffic."""
+    lines = []
+    for i in range(count):
+        if rng.randrange(500) == 0:
+            lines.append(rng.choice(LOG_MALFORMED))
+            continue
+        second = i // 50
+        level = rng.choices((b'INFO', b'DEBUG', b'WARN', b'ERROR'), (80, 10, 6, 4))[0]
+        service = LOG_SERVICES[int((len(LOG_SERVICES) + 1) ** rng.random()) - 1]
+        lines.append(b'2026-12-12T%02d:%02d:%02dZ %s %s %d %s' % (
+            second // 3600 % 24, second // 60 % 60, second % 60, level, service,
+            int(4000 ** rng.random()), rng.choice(LOG_MESSAGES)))
+    return b''.join(line + b'\n' for line in lines)
+
+
+def log_case(name, wire):
+    return Case(name, wire, log_oracle.summary(wire))
+
+
+def log_summary():
+    good = b'2026-12-12T13:37:00Z ERROR billing 124 payment timed out\n'
+    cases = [log_case(name, log_lines(random.Random(SEED + i), count))
+             for i, (name, count) in enumerate(zip(SIZES, (500, 20000, 800000)))]
+    edges = {
+        'empty': b'', 'blank-lines': b'\n \t\r\n\n', 'one': good, 'no-final-newline': good + good[:-1],
+        'carriage-return': good.replace(b'\n', b'\r\n') * 2, 'wide-blanks': b'  ' + good.replace(b' ', b' \t '),
+        'bounds': b''.join(b'2026-12-12T13:37:00Z INFO api %s x\n' % n
+                           for n in (b'0', b'-0', b'+7', b'007', b'4294967295', b'4294967296', b'-1', b'+', b'1.5')),
+        'reasons': b''.join(line + b'\n' for line in (
+            b'2026-12-12 13:37:00 INFO api 1 x', b'2026-12-12T13:37:00Z info api 1 x',
+            b'2026-12-12T13:37:00Z INFO a\xc3\xa9 1 x', b'2026-12-12T13:37:00Z INFO api',
+            b'2026-12-12T13:37:00Z INFO api 1 \r', b'never shown', good.strip())),
+        'ties': b''.join(b'2026-12-12T13:37:00Z INFO %s 1 x\n' % n for n in (b'b', b'a', b'c', b'a', b'c')),
+        'long-name': b''.join(b'2026-12-12T13:37:00Z INFO %s 1 x\n' % (b'n' * n) for n in (64, 65)),
+        # A line must fit the 64 KiB chunk with its newline.
+        'long-lines': b''.join(good[:-1] + b'.' * (n - len(good) + 1) + b'\n' for n in (65535, 65536, 200000)) + good,
+    }
+    return cases + [log_case(name, wire) for name, wire in edges.items()]
+
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'binary-trees': binary_trees, 'word-count': word_count,
               'identifier-intern': identifier_intern, 'read-input': read_input, 'hash-mix': hash_mix,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
               'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
+              'log-summary': log_summary,
               'typed-errors': typed_errors, 'typed-errors-string': typed_errors}
 
 

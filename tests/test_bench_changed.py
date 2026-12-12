@@ -20,6 +20,7 @@ class SelectionTests(unittest.TestCase):
             ('examples/word-count.crk',): {'programs'},
             ('examples/utf8-echo.crk',): {'direct-wasm', 'clang-wasm', 'programs'},
             ('benchmarks/programs/nbody/main.crk',): {'programs'},
+            ('applications/log_summary/entry.crk',): {'programs'},
             ('frontend.py',): {'compile', 'edit-reuse', 'direct-wasm', 'clang-wasm'},
             ('docs/CI.md', 'tests/test_map.py'): set(),
         }

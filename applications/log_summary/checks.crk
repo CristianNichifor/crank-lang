@@ -1,0 +1,91 @@
+module applications.log_summary.checks
+
+import "core:bytebuf"
+import "core:text" as texts
+import "project:entry"
+import "project:lines"
+
+// Tests of entry.crk and lines.crk. They are apart because crank test refuses
+// a root file with an exported function that returns a typed error (E317).
+
+fn reason(line: []u8) -> str {
+    entry.parse_line(line) catch |why| { return error_name(why) }
+    return "none"
+}
+
+test "a good line gives its service, level and duration" {
+    let line = "2026-12-12T13:37:00Z ERROR billing 124 payment timed out"
+    let found = entry.parse_line(view(line)) catch |_e| {
+        assert(false)
+        return
+    }
+    assert(view(line)[found.service_start..found.service_end] == view("billing"))
+    assert(found.failed)
+    assert_eq(found.millis, 124)
+}
+
+test "a bad line names its reason" {
+    assert(reason(view("2026-12-12 INFO api 1 x")) == "Error.BadTime")
+    assert(reason(view("2026-12-12T13:37:00Z info api 1 x")) == "Error.BadLevel")
+    assert(reason(view("2026-12-12T13:37:00Z INFO")) == "Error.BadService")
+    assert(reason(view("2026-12-12T13:37:00Z INFO api")) == "Error.NoDuration")
+    assert(reason(view("2026-12-12T13:37:00Z INFO api 1ms x")) == "Error.BadCharacter")
+    assert(reason(view("2026-12-12T13:37:00Z INFO api 4294967296 x")) == "Error.OutOfRange")
+    assert(reason(view("2026-12-12T13:37:00Z INFO api 1 ")) == "Error.NoMessage")
+}
+
+// Hands out step bytes at a time, so a test decides where a line is cut.
+type Script { text: texts.Text, at: usize, step: usize }
+
+impl lines.Source for Script {
+    fn fill(self: mut Script, into: mut []u8) -> lines.Error!usize {
+        let from = self.at
+        let text = texts.as_bytes(self.text)
+        mut count: usize = 0
+        while count < into.len and count < self.step and from + count < text.len {
+            into[count] = text[from + count]
+            count += 1
+        }
+        self.at = from + count
+        return count
+    }
+}
+
+// Writes each line as "|" and its bytes, and a skipped one as "#".
+fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> !void {
+    mut source = Script { text: try texts.from_slice(text), at: 0, step: step }
+    mut r = lines.reader(capacity) catch |e| { return fail(error_message(e)) }
+    mut seen = try bytebuf.new()
+    while true {
+        let next = lines.next_line(mut r, mut source) catch |e| { return fail(error_message(e)) }
+        match next {
+            lines.Next.Line { start, end } {
+                try bytebuf.append_byte(mut seen, 124)
+                try bytebuf.append_slice(mut seen, r.chunk[start..end])
+            }
+            lines.Next.TooLong { try bytebuf.append_byte(mut seen, 35) }
+            lines.Next.End { break }
+        }
+    }
+    let got = bytebuf.into_bytes(move seen)
+    assert_eq(view(got), want)
+    return
+}
+
+fn cut_anywhere() -> !void {
+    mut step: usize = 1
+    while step < 14 {
+        try expect(view("one\n\nthree\nfour"), step, 6, view("|one||three|four"))
+        try expect(view("one\ntoo long\nx\n"), step, 4, view("|one#|x"))
+        try expect(view("one\ntoo long"), step, 4, view("|one#"))
+        step += 1
+    }
+    try expect(view(""), 1, 4, view(""))
+    return
+}
+
+test "a line may be cut anywhere and a long one is skipped" {
+    cut_anywhere() catch assert(false)
+    assert_eq(live_allocations(), 0)
+}
+fn main() {}
