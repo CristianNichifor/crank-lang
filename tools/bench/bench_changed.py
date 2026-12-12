@@ -101,7 +101,8 @@ CONFIG = ('tools/bench/benchmark_config_arena*.py', 'tools/bench/config_arena_co
           'examples/config-arena*')
 PROGRAMS = ('crank_lang/backends/direct_wasm/direct_wasm*.py', 'crank_lang/backends/c/backend.py',
             'crank_lang/backends/shared/backend_*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
-            'applications/log_summary/*.crk', 'tools/bench/benchmark_programs*', 'tools/profiling/wasm_instruction_profile.py',
+            'applications/log_summary/*.crk', 'applications/config_check/*.crk',
+            'tools/bench/benchmark_programs*', 'tools/profiling/wasm_instruction_profile.py',
             'crank_lang/tooling/native_instruction_profile.py', 'tools/icount.c', 'tools/isample.c')
 
 
@@ -311,7 +312,7 @@ def probe_clang_wasm(tree, work):
 
 
 PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed',
-                     'typed-errors', 'typed-errors-string', 'log-summary')
+                     'typed-errors', 'typed-errors-string', 'log-summary', 'config-check')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct', '--release'), 'clang': ('--release',)}
 

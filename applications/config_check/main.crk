@@ -1,0 +1,609 @@
+module applications.config_check.main
+
+import "base:mem"
+import "core:bytebuf"
+import "core:format"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+import "core:option"
+import "core:set"
+import "project:syntax"
+
+// Checks a JSON document against the schema below and prints each problem as
+// "line:column: message", in source order. The document is read from the file
+// named on the command line or from standard input. The status is 0 when there
+// is nothing to report, 1 when there are problems and 2 when the input cannot
+// be read.
+//
+// {
+//   "name":    string of 1 to 64 characters, required
+//   "port":    integer from 1 to 65535, required
+//   "workers": integer from 1 to 256
+//   "debug":   true or false
+//   "tags":    up to 8 strings of 1 to 32 characters
+//   "limits":  { "memory": integer from 1 to 1048576, required
+//                "timeout": integer from 0 to 3600 }, required
+// }
+
+const CHUNK_BYTES: usize = 65536
+const INPUT_LIMIT: usize = 4194304
+const MAX_DEPTH: u64 = 16
+const MAX_PROBLEMS: usize = 100
+const ROW_BYTES: usize = 320
+const RAW_KEY_BYTES: usize = 40
+
+// Why the program stops.
+error Failure {
+    include syntax.Error,
+    include fs.Error,
+    include io.Error,
+    include core_host.Error,
+    include format.Error,
+    Usage = "usage: config_check [FILE]",
+    TooLarge = "input is larger than 4 MiB",
+}
+
+// The names a field can have.
+enum Label { Document, Tag, Name, Port, Workers, Debug, Tags, Limits, Memory, Timeout }
+
+fn label_text(label: Label) -> str {
+    match label {
+        Label.Document { return "document" }
+        Label.Tag { return "tag" }
+        Label.Name { return "name" }
+        Label.Port { return "port" }
+        Label.Workers { return "workers" }
+        Label.Debug { return "debug" }
+        Label.Tags { return "tags" }
+        Label.Limits { return "limits" }
+        Label.Memory { return "memory" }
+        Label.Timeout { return "timeout" }
+    }
+    return ""
+}
+
+enum Kind { Text, Whole, Flag, Names, Object }
+
+// Which fields an object may have.
+enum Shape { Root, Limits, Any }
+
+type Field {
+    index: usize,
+    name: Label,
+    kind: Kind,
+    low: i64,
+    high: i64,
+    required: bool,
+    shape: Shape,
+}
+
+fn scalar(index: usize, name: Label, kind: Kind, low: i64, high: i64, required: bool) -> option.Option(Field) {
+    return option.Option(Field).Some(Field { index, name, kind, low, high, required, shape: Shape.Any })
+}
+
+fn object_field(index: usize, name: Label, shape: Shape) -> option.Option(Field) {
+    return option.Option(Field).Some(Field { index, name, kind: Kind.Object, low: 0, high: 0, required: true, shape })
+}
+
+fn field_at(shape: Shape, index: usize) -> option.Option(Field) {
+    match shape {
+        Shape.Root {
+            if index == 0 { return scalar(0, Label.Name, Kind.Text, 1, 64, true) }
+            if index == 1 { return scalar(1, Label.Port, Kind.Whole, 1, 65535, true) }
+            if index == 2 { return scalar(2, Label.Workers, Kind.Whole, 1, 256, false) }
+            if index == 3 { return scalar(3, Label.Debug, Kind.Flag, 0, 0, false) }
+            if index == 4 { return scalar(4, Label.Tags, Kind.Names, 0, 8, false) }
+            if index == 5 { return object_field(5, Label.Limits, Shape.Limits) }
+        }
+        Shape.Limits {
+            if index == 0 { return scalar(0, Label.Memory, Kind.Whole, 1, 1048576, true) }
+            if index == 1 { return scalar(1, Label.Timeout, Kind.Whole, 0, 3600, false) }
+        }
+        Shape.Any {}
+    }
+    return option.Option(Field).None
+}
+
+fn find_field(shape: Shape, key: []u8) -> option.Option(Field) {
+    mut index: usize = 0
+    while true {
+        match field_at(shape, index) {
+            option.Option.Some(field) {
+                if view(label_text(field.name)) == key { return option.Option(Field).Some(field) }
+            }
+            option.Option.None { return option.Option(Field).None }
+        }
+        index += 1
+    }
+    return option.Option(Field).None
+}
+
+// The document and each element of tags.
+fn document() -> Field { return Field { index: 0, name: Label.Document, kind: Kind.Object, low: 0, high: 0, required: true, shape: Shape.Root } }
+
+fn tag() -> Field { return Field { index: 0, name: Label.Tag, kind: Kind.Text, low: 1, high: 32, required: true, shape: Shape.Any } }
+
+// Spans are the quoted keys in the source.
+enum Problem {
+    WrongType { field: Field },
+    OutOfRange { field: Field },
+    BadLength { field: Field },
+    TooMany { field: Field },
+    Missing { field: Field },
+    Unknown { start: usize, end: usize },
+    Duplicate { start: usize, end: usize },
+    KeyTooLong,
+    TooManyProblems,
+    // The syntax error that ended the check.
+    Broken { why: syntax.Error },
+}
+
+type Report { line: u64, column: u64, problem: Problem }
+
+fn record(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, problem: Problem) -> syntax.Error!void {
+    if found.len == MAX_PROBLEMS {
+        let report = Report { line: c.line, column: syntax.column(c, at), problem: Problem.TooManyProblems }
+        try buffer_push(mut found, report)
+        c.stopped = true
+        fail syntax.Error.Stopped
+    }
+    let report = Report { line: c.line, column: syntax.column(c, at), problem }
+    try buffer_push(mut found, report)
+}
+
+fn wrong(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, field: Field) -> syntax.Error!void {
+    try record(mut c, mut found, at, Problem.WrongType { field })
+}
+
+// Takes the schema's view of a string, number or word that has just been read.
+fn want_text(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, spec: option.Option(Field)) -> syntax.Error!void {
+    match spec {
+        option.Option.Some(field) {
+            match field.kind {
+                Kind.Text {
+                    let size = c.chars as i64
+                    if size < field.low or size > field.high { try record(mut c, mut found, at, Problem.BadLength { field }) }
+                }
+                _ { try wrong(mut c, mut found, at, field) }
+            }
+        }
+        option.Option.None {}
+    }
+}
+
+fn want_number(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, spec: option.Option(Field), number: syntax.Number) -> syntax.Error!void {
+    match spec {
+        option.Option.Some(field) {
+            match field.kind {
+                Kind.Whole {
+                    match number {
+                        syntax.Number.Whole { amount } {
+                            if amount < field.low or amount > field.high { try record(mut c, mut found, at, Problem.OutOfRange { field }) }
+                        }
+                        syntax.Number.Fractional { try wrong(mut c, mut found, at, field) }
+                    }
+                }
+                _ { try wrong(mut c, mut found, at, field) }
+            }
+        }
+        option.Option.None {}
+    }
+}
+
+fn want_flag(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, spec: option.Option(Field), flag: bool) -> syntax.Error!void {
+    match spec {
+        option.Option.Some(field) {
+            match field.kind {
+                Kind.Flag {}
+                _ { try wrong(mut c, mut found, at, field) }
+            }
+        }
+        option.Option.None {}
+    }
+}
+
+fn enter(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, depth: u64) -> syntax.Error!void {
+    if depth > MAX_DEPTH {
+        c.fault = at
+        fail syntax.Error.TooDeep
+    }
+}
+
+fn array(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Field), depth: u64) -> syntax.Error!void {
+    let at = c.pos
+    try enter(mut c, mut found, at, depth)
+    mut item = option.Option(Field).None
+    mut limit: usize = 0
+    match spec {
+        option.Option.Some(field) {
+            match field.kind {
+                Kind.Names {
+                    item = option.Option(Field).Some(tag())
+                    limit = field.high as usize
+                }
+                _ { try wrong(mut c, mut found, at, field) }
+            }
+        }
+        option.Option.None {}
+    }
+    c.pos += 1
+    syntax.skip_space(mut c)
+    if c.pos < c.data.len and c.data[c.pos] == ']' {
+        c.pos += 1
+        return
+    }
+    mut count: usize = 0
+    while true {
+        syntax.skip_space(mut c)
+        if count == limit and limit > 0 {
+            match spec {
+                option.Option.Some(field) { try record(mut c, mut found, c.pos, Problem.TooMany { field }) }
+                option.Option.None {}
+            }
+        }
+        try value(mut c, mut found, item, depth)
+        count += 1
+        syntax.skip_space(mut c)
+        if c.pos >= c.data.len {
+            c.fault = c.pos
+            fail syntax.Error.EndOfInput
+        }
+        let byte = c.data[c.pos]
+        c.pos += 1
+        if byte == ']' { break }
+        if byte != ',' {
+            c.fault = c.pos - 1
+            fail syntax.Error.ExpectedCommaOrBracket
+        }
+    }
+}
+
+fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: u64) -> syntax.Error!void {
+    try enter(mut c, mut found, c.pos, depth)
+    c.pos += 1
+    syntax.skip_space(mut c)
+    mut seen = try set.create(16)
+    mut present: u32 = 0
+    if c.pos >= c.data.len {
+        c.fault = c.pos
+        fail syntax.Error.EndOfInput
+    }
+    mut more = c.data[c.pos] != '}'
+    while more {
+        syntax.skip_space(mut c)
+        let start = c.pos
+        if start >= c.data.len {
+            c.fault = start
+            fail syntax.Error.EndOfInput
+        }
+        if c.data[start] != '"' {
+            c.fault = start
+            fail syntax.Error.ExpectedKey
+        }
+        try syntax.scan_string(mut c)
+        let end = c.pos
+        mut spec = option.Option(Field).None
+        if c.key_overflow {
+            try record(mut c, mut found, start, Problem.KeyTooLong)
+        } else {
+            let fresh = try set.insert(mut seen, c.key[0..c.key_len])
+            if !fresh {
+                try record(mut c, mut found, start, Problem.Duplicate { start, end })
+            } else {
+                match find_field(shape, c.key[0..c.key_len]) {
+                    option.Option.Some(field) {
+                        present = present | (1 as u32) << (field.index as u32)
+                        spec = option.Option(Field).Some(field)
+                    }
+                    option.Option.None { try record(mut c, mut found, start, Problem.Unknown { start, end }) }
+        } } } syntax.skip_space(mut c)
+        if c.pos >= c.data.len {
+            c.fault = c.pos
+            fail syntax.Error.EndOfInput
+        }
+        if c.data[c.pos] != ':' {
+            c.fault = c.pos
+            fail syntax.Error.ExpectedColon
+        }
+        c.pos += 1
+        try value(mut c, mut found, spec, depth)
+        syntax.skip_space(mut c)
+        if c.pos >= c.data.len { c.fault = c.pos
+            fail syntax.Error.EndOfInput
+        }
+        let byte = c.data[c.pos]
+        if byte == ',' {
+            c.pos += 1
+        } else if byte == '}' {
+            more = false
+        } else {
+            c.fault = c.pos
+            fail syntax.Error.ExpectedCommaOrBrace
+        }
+    }
+    mut index: usize = 0
+    while true {
+        match field_at(shape, index) {
+            option.Option.Some(field) {
+                if field.required and (present & (1 as u32) << (index as u32)) == 0 {
+                    try record(mut c, mut found, c.pos, Problem.Missing { field })
+                }
+            }
+            option.Option.None { break }
+        }
+        index += 1
+    }
+    c.pos += 1
+}
+
+fn value(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Field), depth: u64) -> syntax.Error!void {
+    syntax.skip_space(mut c)
+    let at = c.pos
+    if at >= c.data.len {
+        c.fault = at
+        fail syntax.Error.EndOfInput
+    }
+    let byte = c.data[at]
+    if byte == '{' {
+        mut shape = Shape.Any
+        match spec {
+            option.Option.Some(field) {
+                match field.kind {
+                    Kind.Object { shape = field.shape }
+                    _ { try wrong(mut c, mut found, at, field) }
+                }
+            }
+            option.Option.None {}
+        }
+        try object(mut c, mut found, shape, depth + 1)
+    } else if byte == '[' {
+        try array(mut c, mut found, spec, depth + 1)
+    } else if byte == '"' {
+        try syntax.scan_string(mut c)
+        try want_text(mut c, mut found, at, spec)
+    } else if byte == '-' or (byte >= '0' and byte <= '9') {
+        let number = try syntax.scan_number(mut c)
+        try want_number(mut c, mut found, at, spec, number)
+    } else if byte == 't' {
+        try syntax.scan_word(mut c, "true")
+        try want_flag(mut c, mut found, at, spec, true)
+    } else if byte == 'f' {
+        try syntax.scan_word(mut c, "false")
+        try want_flag(mut c, mut found, at, spec, false)
+    } else if byte == 'n' {
+        try syntax.scan_word(mut c, "null")
+        match spec {
+            option.Option.Some(field) { try wrong(mut c, mut found, at, field) }
+            option.Option.None {}
+        }
+    } else {
+        c.fault = at
+        fail syntax.Error.Unexpected
+    }
+}
+
+fn whole_document(c: mut syntax.Cursor, found: mut Buffer(Report)) -> syntax.Error!void {
+    try value(mut c, mut found, option.Option(Field).Some(document()), 0)
+    syntax.skip_space(mut c)
+    if c.pos < c.data.len {
+        c.fault = c.pos
+        fail syntax.Error.Trailing
+    }
+}
+
+// Every problem of the document, then the syntax error that ended the check if
+// there was one. A failure that is not about the text is passed on.
+fn check(data: []u8) -> syntax.Error!Buffer(Report) {
+    mut c = try syntax.cursor(data)
+    mut found = try buffer_reserve(Report, MAX_PROBLEMS + 2)
+    whole_document(mut c, mut found) catch |why| {
+        if !c.stopped {
+            if c.fault == syntax.NO_FAULT { fail why }
+            let report = Report { line: c.line, column: syntax.column(c, c.fault), problem: Problem.Broken { why } }
+            try buffer_push(mut found, report)
+        }
+    }
+    return move found
+}
+
+fn kind_text(kind: Kind) -> str {
+    match kind {
+        Kind.Text { return "a string" }
+        Kind.Whole { return "an integer" }
+        Kind.Flag { return "true or false" }
+        Kind.Names { return "a list of strings" }
+        Kind.Object { return "an object" }
+    }
+    return ""
+}
+
+fn put_field(out: mut format.Writer, field: Field) -> format.Error!void {
+    try format.text(mut out, label_text(field.name))
+}
+
+fn plain(text: []u8) -> bool {
+    for byte in text { if byte >= 128 { return false } }
+    return true
+}
+
+// The key as written in the source, when it is short and plain ASCII.
+fn put_key(out: mut format.Writer, data: []u8, start: usize, end: usize) -> format.Error!void {
+    if end - start <= RAW_KEY_BYTES and plain(data[start..end]) {
+        try format.text(mut out, " ")
+        try format.bytes(mut out, data[start..end])
+    }
+}
+
+fn describe(out: mut format.Writer, data: []u8, report: Report) -> format.Error!void {
+    try format.decimal_u64(mut out, report.line)
+    try format.text(mut out, ":")
+    try format.decimal_u64(mut out, report.column)
+    try format.text(mut out, ": ")
+    match report.problem {
+        Problem.WrongType { field } {
+            try put_field(mut out, field)
+            try format.text(mut out, " must be ")
+            try format.text(mut out, kind_text(field.kind))
+        }
+        Problem.OutOfRange { field } {
+            try put_field(mut out, field)
+            try format.text(mut out, " must be between ")
+            try format.decimal_i64(mut out, field.low)
+            try format.text(mut out, " and ")
+            try format.decimal_i64(mut out, field.high)
+        }
+        Problem.BadLength { field } {
+            try put_field(mut out, field)
+            try format.text(mut out, " must have ")
+            try format.decimal_i64(mut out, field.low)
+            try format.text(mut out, " to ")
+            try format.decimal_i64(mut out, field.high)
+            try format.text(mut out, " characters")
+        }
+        Problem.TooMany { field } {
+            try put_field(mut out, field)
+            try format.text(mut out, " may have at most ")
+            try format.decimal_i64(mut out, field.high)
+            try format.text(mut out, " items")
+        }
+        Problem.Missing { field } {
+            try format.text(mut out, "missing required field \"")
+            try put_field(mut out, field)
+            try format.text(mut out, "\"")
+        }
+        Problem.Unknown { start, end } {
+            try format.text(mut out, "unknown field")
+            try put_key(mut out, data, start, end)
+        }
+        Problem.Duplicate { start, end } {
+            try format.text(mut out, "duplicate field")
+            try put_key(mut out, data, start, end)
+        }
+        Problem.KeyTooLong { try format.text(mut out, "key is longer than 256 bytes") }
+        Problem.TooManyProblems { try format.text(mut out, "too many problems, giving up") }
+        Problem.Broken { why } { try format.text(mut out, error_message(why)) }
+    }
+    try format.byte(mut out, '\n')
+}
+
+fn row_of(row: mut []u8, data: []u8, report: Report) -> format.Error!usize {
+    mut out = format.Writer { out: row, used: 0 }
+    try describe(mut out, data, report)
+    return out.used
+}
+
+fn print_reports(output: ref core_host.Stream, data: []u8, reports: ref Buffer(Report)) -> Failure!void {
+    mut row = try buffer_fill(ROW_BYTES, 0 as u8)
+    for report in reports {
+        let used = try row_of(mut row, data, report)
+        try io.write_stream(output, row[0..used])
+    }
+}
+
+pub trait Source {
+    // Reads at most into.len bytes; 0 means the end.
+    fn fill(self: mut Self, into: mut []u8) -> Failure!usize
+}
+
+impl Source for core_host.Stream {
+    fn fill(self: mut core_host.Stream, into: mut []u8) -> Failure!usize { return try io.read(self, mut into) }
+}
+
+impl Source for core_host.File {
+    fn fill(self: mut core_host.File, into: mut []u8) -> Failure!usize { return try fs.read(mut self, mut into) }
+}
+
+fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuf where S: Source {
+    mut all = try bytebuf.new()
+    mut chunk = try buffer_fill(CHUNK_BYTES, 0 as u8)
+    while true {
+        let got = try Source.fill(mut source, mut chunk[0..chunk.len])
+        if got == 0 { break }
+        if bytebuf.len(mut all) + got > INPUT_LIMIT { fail Failure.TooLarge }
+        try bytebuf.append_slice(mut all, chunk[0..got])
+    }
+    return move all
+}
+
+fn read_file(files: ref core_host.Files, path: []u8) -> Failure!ByteBuf {
+    mut file = try fs.open_read(files, path)
+    defer fs.discard(move file)
+    return read_all(mut file)
+}
+
+// The length of the only argument, 0 when there is none. Each argument ends
+// with a NUL.
+fn path_length(arguments: []u8) -> Failure!usize {
+    mut at: usize = 0
+    while at < arguments.len and arguments[at] != 0 { at += 1 }
+    if at + 1 < arguments.len { fail Failure.Usage }
+    return at
+}
+
+fn finish(host: mut core_host.Host, all: ByteBuf) -> Failure!i32 {
+    let bytes = bytebuf.into_bytes(move all)
+    let data = view(bytes)
+    let checked = try check(data)
+    try print_reports(host.stdout, data, checked)
+    if checked.len == 0 { return 0 }
+    return 1
+}
+
+fn run(host: mut core_host.Host) -> Failure!i32 {
+    mut space = system_allocator()
+    let arguments = try os.args(host, mut space)
+    let length = try path_length(arguments)
+    if length == 0 {
+        let all = try read_all(mut host.stdin)
+        return finish(mut host, move all)
+    }
+    let all = try read_file(host.files, arguments[0..length])
+    return finish(mut host, move all)
+}
+
+fn explain(output: ref core_host.Stream, why: Failure) -> Failure!void {
+    try io.write_stream(output, "config_check: ")
+    try io.write_stream(output, view(error_message(why)))
+    try io.write_stream(output, "\n")
+}
+
+fn main(host: core_host.Host) -> Failure!i32 {
+    mut own = move host
+    let status = run(mut own) catch |why| {
+        // The Wasm hosts here have no standard error; the status says enough.
+        explain(own.stderr, why) catch |_e| {}
+        return 2
+    }
+    return status
+}
+
+fn problems_of(text: []u8) -> syntax.Error!usize {
+    let found = try check(text)
+    return found.len
+}
+
+test "a good document has no problems" {
+    let count = problems_of("{\"name\": \"a\", \"port\": 1, \"limits\": {\"memory\": 1}}") catch 99
+    assert_eq(count, 0)
+    assert_eq(live_allocations(), 0)
+}
+
+test "each problem is counted and a syntax error ends the check" {
+    assert_eq(problems_of("{}") catch 99, 3)
+    assert_eq(problems_of("{\"name\": 1, \"name\": 2,") catch 99, 3)
+    assert_eq(problems_of("") catch 99, 1)
+    assert_eq(live_allocations(), 0)
+}
+
+test "columns count characters and lines count line feeds" {
+    let text = "{\"name\": \"é\", \"x\": 1,\n \"y\": 2}"
+    let found = check(view(text)) catch |_e| {
+        assert(false)
+        return
+    }
+    assert_eq(found[0].line, 1)
+    assert_eq(found[0].column, 15)
+    assert_eq(found[1].line, 2)
+    assert_eq(found[1].column, 2)
+}

@@ -1,0 +1,323 @@
+module applications.config_check.syntax
+
+import "base:mem"
+import "core:map"
+
+// The text of a JSON document, one token at a time. A failure here is the end of
+// the check: cursor.fault says where, and the error says what.
+
+const KEY_BYTES: usize = 256
+pub const NO_FAULT: usize = 18446744073709551615
+
+pub error Error {
+    include mem.Error,
+    include map.Error,
+    EndOfInput = "unexpected end of input",
+    Unexpected = "unexpected character",
+    ExpectedKey = "expected a string key",
+    ExpectedColon = "expected ':' after the key",
+    ExpectedCommaOrBrace = "expected ',' or '}'",
+    ExpectedCommaOrBracket = "expected ',' or ']'",
+    BadEscape = "invalid escape",
+    BadUnicode = "invalid \\u escape",
+    LoneSurrogate = "unpaired surrogate escape",
+    ControlCharacter = "control character in string",
+    BadNumber = "invalid number",
+    TooDeep = "nesting is deeper than 16 levels",
+    Trailing = "unexpected content after the document",
+    // Too many problems were found; there is nothing more to say.
+    Stopped = "stopped",
+}
+
+// What a number is. A whole number saturates far above any range of a schema.
+pub enum Number {
+    Whole { amount: i64 },
+    Fractional,
+}
+
+pub type Cursor {
+    data: []u8,
+    pos: usize,
+    // Lines start after each LF, and only blanks contain one, so these follow pos.
+    line: u64,
+    line_start: usize,
+    fault: usize,
+    stopped: bool,
+    // The last string read: its first KEY_BYTES bytes decoded, and its length in characters.
+    key: Buffer(u8),
+    key_len: usize,
+    key_overflow: bool,
+    chars: usize,
+}
+
+pub fn cursor(data: []u8) -> mem.Error!Cursor {
+    let key = try buffer_fill(KEY_BYTES, 0 as u8)
+    return Cursor {
+        data, pos: 0, line: 1, line_start: 0, fault: NO_FAULT, stopped: false,
+        key: move key, key_len: 0, key_overflow: false, chars: 0,
+    }
+}
+
+// The 1-based column of a byte of the current line, in characters.
+pub fn column(c: ref Cursor, at: usize) -> u64 {
+    mut count: u64 = 1
+    mut pos = c.line_start
+    while pos < at {
+        if (c.data[pos] & 192) != 128 { count += 1 }
+        pos += 1
+    }
+    return count
+}
+
+pub fn skip_space(c: mut Cursor) {
+    mut pos = c.pos
+    while pos < c.data.len {
+        let byte = c.data[pos]
+        if byte == '\n' {
+            c.line += 1
+            c.line_start = pos + 1
+        } else if byte != ' ' and byte != '\t' and byte != '\r' {
+            break
+        }
+        pos += 1
+    }
+    c.pos = pos
+}
+
+fn digit(byte: u8) -> bool { return byte >= '0' and byte <= '9' }
+
+fn put(c: mut Cursor, byte: u8) {
+    if c.key_len < c.key.len {
+        c.key[c.key_len] = byte
+        c.key_len += 1
+    } else {
+        c.key_overflow = true
+    }
+}
+
+// The length of the UTF-8 sequence that starts at pos, 0 if it is not valid.
+fn sequence_width(data: []u8, pos: usize) -> usize {
+    let lead = data[pos]
+    if lead < 194 or lead > 244 { return 0 }
+    mut width: usize = 2
+    if lead >= 240 { width = 4 } else if lead >= 224 { width = 3 }
+    if width > data.len - pos { return 0 }
+    let second = data[pos + 1]
+    if second < 128 or second > 191 { return 0 }
+    if (lead == 224 and second < 160) or (lead == 237 and second > 159)
+    or (lead == 240 and second < 144) or (lead == 244 and second > 143) {
+        return 0
+    }
+    for i in 2..width {
+        if data[pos + i] < 128 or data[pos + i] > 191 { return 0 }
+    }
+    return width
+}
+
+fn hex_digit(byte: u8) -> u32 {
+    if byte >= '0' and byte <= '9' { return (byte - '0') as u32 }
+    if byte >= 'a' and byte <= 'f' { return (byte - 'a') as u32 + 10 }
+    if byte >= 'A' and byte <= 'F' { return (byte - 'A') as u32 + 10 }
+    return 16
+}
+
+// Four hex digits from from; a bad one is an error at the backslash at.
+fn hex4(c: mut Cursor, at: usize, from: usize) -> Error!u32 {
+    mut code: u32 = 0
+    for i in 0..4 {
+        let p = from + i
+        if p >= c.data.len {
+            c.fault = c.data.len
+            fail Error.EndOfInput
+        }
+        let nibble = hex_digit(c.data[p])
+        if nibble == 16 {
+            c.fault = at
+            fail Error.BadUnicode
+        }
+        code = code * 16 + nibble
+    }
+    return code
+}
+
+fn put_code_point(c: mut Cursor, code: u32) {
+    c.chars += 1
+    if code < 128 {
+        put(mut c, code as u8)
+    } else if code < 2048 {
+        put(mut c, (192 | (code >> 6)) as u8)
+        put(mut c, (128 | (code & 63)) as u8)
+    } else if code < 65536 {
+        put(mut c, (224 | (code >> 12)) as u8)
+        put(mut c, (128 | ((code >> 6) & 63)) as u8)
+        put(mut c, (128 | (code & 63)) as u8)
+    } else {
+        put(mut c, (240 | (code >> 18)) as u8)
+        put(mut c, (128 | ((code >> 12) & 63)) as u8)
+        put(mut c, (128 | ((code >> 6) & 63)) as u8)
+        put(mut c, (128 | (code & 63)) as u8)
+    }
+}
+
+// At a backslash followed by u: the position after the escape.
+fn unicode(c: mut Cursor, at: usize) -> Error!usize {
+    let high = try hex4(mut c, at, at + 2)
+    let next = at + 6
+    if high >= 56320 and high <= 57343 {
+        c.fault = at
+        fail Error.LoneSurrogate
+    }
+    if high < 55296 or high > 56319 {
+        put_code_point(mut c, high)
+        return next
+    }
+    if next + 1 >= c.data.len or c.data[next] != '\\' or c.data[next + 1] != 'u' {
+        c.fault = at
+        fail Error.LoneSurrogate
+    }
+    let low = try hex4(mut c, next, next + 2)
+    if low < 56320 or low > 57343 {
+        c.fault = at
+        fail Error.LoneSurrogate
+    }
+    put_code_point(mut c, 65536 + ((high - 55296) << 10) + (low - 56320))
+    return next + 6
+}
+
+// At a backslash: the position after the escape.
+fn escape(c: mut Cursor, at: usize) -> Error!usize {
+    if at + 1 >= c.data.len {
+        c.fault = c.data.len
+        fail Error.EndOfInput
+    }
+    let byte = c.data[at + 1]
+    mut decoded: u8 = 0
+    if byte == '"' or byte == '\\' or byte == '/' {
+        decoded = byte
+    } else if byte == 'b' {
+        decoded = 8
+    } else if byte == 'f' {
+        decoded = 12
+    } else if byte == 'n' {
+        decoded = 10
+    } else if byte == 'r' {
+        decoded = 13
+    } else if byte == 't' {
+        decoded = 9
+    } else if byte == 'u' {
+        return try unicode(mut c, at)
+    } else {
+        c.fault = at
+        fail Error.BadEscape
+    }
+    put(mut c, decoded)
+    c.chars += 1
+    return at + 2
+}
+
+// At the opening quote. The decoded text goes to c.key, its length in characters to c.chars.
+pub fn scan_string(c: mut Cursor) -> Error!void {
+    mut pos = c.pos + 1
+    c.key_len = 0
+    c.key_overflow = false
+    c.chars = 0
+    while true {
+        if pos >= c.data.len {
+            c.fault = pos
+            fail Error.EndOfInput
+        }
+        let byte = c.data[pos]
+        if byte == '"' { break }
+        if byte < ' ' {
+            c.fault = pos
+            fail Error.ControlCharacter
+        }
+        if byte == '\\' {
+            pos = try escape(mut c, pos)
+        } else if byte < 128 {
+            put(mut c, byte)
+            c.chars += 1
+            pos += 1
+        } else {
+            let width = sequence_width(c.data, pos)
+            if width == 0 {
+                c.fault = pos
+                fail Error.InvalidUtf8
+            }
+            for i in 0..width { put(mut c, c.data[pos + i]) }
+            c.chars += 1
+            pos += width
+        }
+    }
+    c.pos = pos + 1
+}
+
+// At least one digit from pos: the position after them.
+fn digits(c: mut Cursor, from: usize) -> Error!usize {
+    mut pos = from
+    if pos >= c.data.len {
+        c.fault = pos
+        fail Error.EndOfInput
+    }
+    if !digit(c.data[pos]) {
+        c.fault = pos
+        fail Error.BadNumber
+    }
+    while pos < c.data.len and digit(c.data[pos]) { pos += 1 }
+    return pos
+}
+
+// At a minus sign or a digit.
+pub fn scan_number(c: mut Cursor) -> Error!Number {
+    mut pos = c.pos
+    let negative = c.data[pos] == '-'
+    if negative { pos += 1 }
+    if pos >= c.data.len {
+        c.fault = pos
+        fail Error.EndOfInput
+    }
+    mut magnitude: u64 = 0
+    if c.data[pos] == '0' {
+        pos += 1
+    } else if digit(c.data[pos]) {
+        while pos < c.data.len and digit(c.data[pos]) {
+            if magnitude < 100000000000000000 { magnitude = magnitude * 10 + ((c.data[pos] - '0') as u64) }
+            pos += 1
+        }
+    } else {
+        c.fault = pos
+        fail Error.BadNumber
+    }
+    mut whole = true
+    if pos < c.data.len and c.data[pos] == '.' {
+        whole = false
+        pos = try digits(mut c, pos + 1)
+    }
+    if pos < c.data.len and (c.data[pos] == 'e' or c.data[pos] == 'E') {
+        whole = false
+        pos += 1
+        if pos < c.data.len and (c.data[pos] == '+' or c.data[pos] == '-') { pos += 1 }
+        pos = try digits(mut c, pos)
+    }
+    c.pos = pos
+    if !whole { return Number.Fractional }
+    let value = magnitude as i64
+    if negative { return Number.Whole { amount: 0 - value } }
+    return Number.Whole { amount: value }
+}
+
+// At the first byte of true, false or null.
+pub fn scan_word(c: mut Cursor, word: []u8) -> Error!void {
+    for i in 0..word.len {
+        let p = c.pos + i
+        if p >= c.data.len {
+            c.fault = c.data.len
+            fail Error.EndOfInput
+        }
+        if c.data[p] != word[i] {
+            c.fault = p
+            fail Error.Unexpected
+        }
+    }
+    c.pos += word.len
+}
