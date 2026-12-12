@@ -1,6 +1,7 @@
 """Kernel slice K0: native freestanding objects and the no-trap rule."""
 import ctypes
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,14 @@ from tools.checks import kernel_k0_checks
 ROOT = Path(__file__).resolve().parents[1]
 MIX = ROOT / "examples" / "freestanding-mix-checksum.crk"
 SHIFTING = ROOT / "examples" / "freestanding-kernel.crk"
+
+
+# Builtins the C backend may name without a guard: GCC 13 documents each, or it is the __builtin_ form of a C function.
+# A trailing part such as ll or a width is added where the C is emitted.
+GCC_BUILTINS = frozenset("""add_overflow alloca_with_align bswap clz ctz memcpy memmove offsetof popcount sqrt sqrtf
+    trap trunc unreachable""".split())
+# Named only behind __has_builtin or __wasm__.
+GUARDED_BUILTINS = frozenset("assume elementwise_sqrt rotate wasm_memory_grow wasm_memory_size".split())
 
 
 def build(source, output, *extra, target="native"):
@@ -361,6 +370,35 @@ export fn rotr32(x: u32) -> u32 { return int.rotate_right(x, 1) }
             self.evidence(self.LITERAL, Path(directory))
             got = test_direct_wasm.DirectWasmTests.execute(self, Path(directory), cases)
         self.assertEqual(got, [{"value": str(value)} for value in expected])
+
+
+class PortableBuiltinTests(unittest.TestCase):
+    def test_every_builtin_of_the_emitted_c_is_known_to_gcc_or_guarded(self):
+        named = set()
+        for source in (*(ROOT / "crank_lang/backends/c").glob("*.py"), *(ROOT / "runtime/c").glob("*.h")):
+            named |= set(re.findall(r"__builtin_([a-z_]*[a-z])", source.read_text()))
+        self.assertEqual(named - GCC_BUILTINS - GUARDED_BUILTINS, set(), "GCC has no such builtin, or its name is missing here")
+        for name in ("assume", "elementwise_sqrt", "rotate"):
+            self.assertNotIn(name, GCC_BUILTINS)
+
+    def test_a_compiler_without_the_clang_builtins_gets_plain_c(self):
+        compiler = shutil.which("clang")
+        self.assertIsNotNone(compiler)
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            source = ROOT / "tests/pass/rotate-widths.crk"
+            self.assertEqual(kernel_k0_checks.emit_c(ROOT, source, folder).returncode, 0)
+            text = (folder / "module.c").read_text()
+            hidden = text.replace("__has_builtin", "no_such_test")
+            for name in ("__builtin_rotate", "__builtin_elementwise"):
+                self.assertIn(name, text)
+            outputs = []
+            for label, code in (("builtin", text), ("plain", hidden)):
+                (folder / f"{label}.c").write_text(code)
+                subprocess.run([compiler, "-std=c11", "-O1", "-fsanitize=undefined", "-fno-sanitize-recover=undefined", "-w",
+                                folder / f"{label}.c", "-o", folder / label, "-lm"], check=True, capture_output=True, timeout=120)
+                outputs.append(subprocess.run([folder / label], check=True, capture_output=True, timeout=60).stdout)
+            self.assertEqual(outputs, [b"145 32768\n"] * 2)
 
 
 if __name__ == "__main__":
