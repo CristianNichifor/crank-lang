@@ -1,0 +1,71 @@
+// Short closure literals with the other short forms in their bodies: a returned void call,
+// byte escapes, small integers, a catch without a binding and a filled in type argument.
+import "core:bytes"
+import "core:option"
+
+fn each(items: []i8, f: ref fn(i8)) { for item in items { f(item) } }
+
+fn map(items: []i16, f: ref fn(i16) -> option.Option(i16)) -> i32 {
+    mut sum: i32 = 0
+    for item in items { sum += option.unwrap_or(i16, f(item), 100) as i32 }
+    return sum
+}
+
+fn count(text: []u8, keep: ref fn(u8) -> bool) -> usize {
+    mut found: usize = 0
+    for byte in text { if keep(byte) { found += 1 } }
+    return found
+}
+
+fn pick(index: u16, f: ref fn(u16) -> str) -> str { return f(index) }
+
+fn add(total: mut i32, value: i8) { total += value as i32 }
+
+fn check(value: i8) -> !i8 {
+    if value < 0 { fail "negative" }
+    return value
+}
+
+fn show(value: i8) { return print("show", value) }
+
+test "a literal returns a void call" {
+    mut total = 0
+    each([3]i8 { -128, 127, 3 }, fn [mut total](x) { return add(mut total, x) })
+    assert_eq(total, 2)
+}
+
+test "byte escapes" {
+    assert_eq(count("a\x00b\xc3\xa9", fn (byte) { return byte == '\xc3' or byte == '\x00' }), 2)
+    assert_eq(pick(1, fn (index) {
+                if index == 1 { return "\xe2\x82\xac" }
+                return ""
+        }).len, 3)
+}
+
+test "a catch block and an open constructor" {
+    mut kept = 0
+    each([3]i8 { 4, -4, 5 }, fn [mut kept](x) {
+            let value = check(x) catch { return }
+            kept += value as i32
+    })
+    assert_eq(kept, 9)
+    let limit: i16 = 10
+    assert_eq(map([3]i16 { 1, -32768, 20 }, fn [copy limit](x) {
+                if x > limit { return option.Option.None }
+                return option.Option.Some(x)
+        }), -32667)
+}
+
+test "integer functions" {
+    mut low = 0
+    each([2]i8 { -1, 64 }, fn [mut low](x) { low += int.truncate(u16, x as i32) as i32 })
+    assert_eq(low, 65599)
+    assert_eq(pick(513, fn (index) {
+                mut word = [2]u8 { 0, 0 }
+                bytes.write_be(u16, mut word, 0, index)
+                if word[0] == 2 and bytes.read_le(u16, word, 0) == 258 { return "both" }
+                return ""
+        }).len, 4)
+}
+
+fn main() { each([2]i8 { -1, 2 }, fn (x) { return show(x) }) }
