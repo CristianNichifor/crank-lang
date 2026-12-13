@@ -1,8 +1,11 @@
 // expect: E150
+
+error Error { Failure = "failure" }
+
 type Item { number: i32 }
-fn risky() -> !i32 { fail "failure" }
+fn risky() -> Error!i32 { fail Error.Failure }
 fn use(item: Item) {}
-fn main() -> !void {
+fn main() -> Error!void {
     defer use(Item { number: try risky() })
     return
 }

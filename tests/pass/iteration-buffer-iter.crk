@@ -1,11 +1,13 @@
 module main
 import "base:iter"
+import "base:mem"
+
 fn count(comptime C: Type, c: ref C) -> u64 where C: iter.Iter {
     mut n: u64 = 0
     for x in c { n += 1 }
     return n
 }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut items = try buffer_reserve(i32, 3)
     try buffer_push(mut items, 4)
     try buffer_push(mut items, 5)

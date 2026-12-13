@@ -1,3 +1,5 @@
+error Error { Large = "large" }
+
 type Point { x: i32, y: i32 }
 
 fn each(comptime T: Type, items: []T, f: ref fn(ref T)) {
@@ -22,7 +24,7 @@ fn twice(comptime T: Type, f: ref fn(T) -> T, g: ref fn(T) -> T, value: T) -> T 
 
 fn count(n: i32, f: ref fn(i32)) { for i in 0..n { f(i) } }
 
-fn total(items: []i32, f: ref fn(i32) -> !i32) -> !i32 {
+fn total(items: []i32, f: ref fn(i32) -> Error!i32) -> Error!i32 {
     mut sum: i32 = 0
     for x in items { sum += try f(x) }
     return sum
@@ -47,7 +49,7 @@ fn same(comptime T: Type, start: T) -> T { return literal_first(fn (v) { return 
 
 fn double(n: i64) -> i64 { return n * 2 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     mut points = [3]Point { Point { x: 2, y: 1 }, Point { x: 1, y: 2 }, Point { x: 3, y: 3 } }
     put_least_first(mut points[0..3], fn (a, b) { return a.x < b.x })
     each(points[0..3], fn (point) { print(point.x, point.y) })
@@ -68,11 +70,11 @@ fn main() -> !void {
     print(sum)
     let numbers = [3]i32 { 1, 2, 3 }
     print(try total(numbers[0..3], fn [copy limit](n) {
-                if n > limit { fail "large" }
+                if n > limit { fail Error.Large }
                 return n * limit
     }))
     let checked = total(numbers[0..3], fn (n) {
-            if n > 2 { fail "large" }
+            if n > 2 { fail Error.Large }
             return n
     }) catch 0 - 1
     print(checked)

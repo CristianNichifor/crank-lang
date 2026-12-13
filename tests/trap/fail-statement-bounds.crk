@@ -1,6 +1,9 @@
 // expect: R004
-fn read(index: usize) -> !usize {
-    if index > 2 { fail "past the end" }
+
+error Error { PastTheEnd = "past the end" }
+
+fn read(index: usize) -> Error!usize {
+    if index > 2 { fail Error.PastTheEnd }
     return index
 }
 

@@ -1,3 +1,4 @@
 // expect: E206
 import "core:text"
-fn main() -> !void { let s = [1]u8 {65} mut t = try text.from_slice(s) print(t.bytes.len) return }
+
+fn main() -> text.Error!void { let s = [1]u8 {65} mut t = try text.from_slice(s) print(t.bytes.len) return }

@@ -1,4 +1,7 @@
 // fail, leaving catches and range loops beside the short forms, also in tests that use try.
+
+error Error { NotAnEvenNumber = "not an even number", PassedTheEnd = "passed the end" }
+
 error Fault { Odd = "odd", Digit, Limit = "limit" }
 enum Mark { Open, Letter(u8) }
 type Seen { name: []u8, marks: [4]Mark, count: usize }
@@ -18,8 +21,8 @@ fn number(text: []u8) -> Fault!u32 {
     return value
 }
 
-fn plain(text: []u8) -> !u32 {
-    let value = number(text) catch fail "not an even number"
+fn plain(text: []u8) -> Error!u32 {
+    let value = number(text) catch fail Error.NotAnEvenNumber
     return value
 }
 
@@ -27,11 +30,11 @@ fn small(limit: u32) -> Fault!void {
     for i in 0..limit { if i == 5 { fail Fault.Limit } }
 }
 
-fn until(stop: u8) -> !u8 {
+fn until(stop: u8) -> Error!u8 {
     mut at: u8 = 'a'
     while true {
         if at == stop { return at }
-        if at == 'z' { fail "passed the end" }
+        if at == 'z' { fail Error.PassedTheEnd }
         at += 1
     }
 }
@@ -58,7 +61,7 @@ fn seen(name: []u8, letter: u8) -> Seen {
 test "errors of fail statements" {
     assert_eq(try number("42"), 42)
     assert_eq(number("41") catch 1, 1)
-    assert_eq(plain("4x") catch |why| view(why).len as u32, 18)
+    assert_eq(plain("4x") catch |why| view(error_message(why)).len as u32, 18)
     try small(5)
     small(6) catch |e| {
         match e { Fault.Limit { print(error_name(e)) } _ { assert(false) } }

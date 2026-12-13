@@ -1,24 +1,28 @@
 // An arena lives until the last use of a closure in it, however the closure
 // travels, and a reset is free once no closure made before it is used again.
+import "base:mem"
+
+error Error { include task.Error, include mem.ArenaError }
+
 type Holder { f: own fn(i32) -> i32 }
 type Reader { f: own fn([]u8) -> usize }
 
 fn keep(f: own fn(i32) -> i32) -> own fn(i32) -> i32 { return move f }
 fn keep_reader(f: own fn([]u8) -> usize) -> own fn([]u8) -> usize { return move f }
 fn peek(f: ref own fn(i32) -> i32) -> i32 { return f(2) }
-fn add(all: mut Buffer(Holder), f: own fn(i32) -> i32) -> !void { try buffer_push(mut all, Holder { f: move f }) }
+fn add(all: mut Buffer(Holder), f: own fn(i32) -> i32) -> Error!void { try buffer_push(mut all, Holder { f: move f }) }
 
-fn scaled(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
+fn scaled(space: mut Arena, k: i32) -> Error!own fn(i32) -> i32 {
     return try closure_in(mut space, fn [copy k](x) { return x * k })
 }
 
 // Takes the memory an arena released too early would leave behind.
-fn overwrite() -> !void {
+fn overwrite() -> Error!void {
     let bytes = try buffer_fill(512, 9 as u8)
     print("bytes", bytes.len)
 }
 
-fn last_use() -> !void {
+fn last_use() -> Error!void {
     mut space = try arena(128)
     let f = keep(try scaled(mut space, 3))
     let g = keep_reader(try closure_in(mut space, fn (text) { return text.len + 1 }))
@@ -26,7 +30,7 @@ fn last_use() -> !void {
     print("moved", f(2), g("ab"))
 }
 
-fn captured() -> !void {
+fn captured() -> Error!void {
     mut inner = try arena(64)
     mut outer = try arena(128)
     let f = try scaled(mut inner, 4)
@@ -35,7 +39,7 @@ fn captured() -> !void {
     print("captured", g(1))
 }
 
-fn stored() -> !void {
+fn stored() -> Error!void {
     mut space = try arena(64)
     mut all = try buffer_reserve(Holder, 1)
     try add(mut all, try scaled(mut space, 5))
@@ -43,7 +47,7 @@ fn stored() -> !void {
     print("stored", peek(ref all[0].f))
 }
 
-fn refilled() -> !void {
+fn refilled() -> Error!void {
     mut space = try arena(64)
     let first = try scaled(mut space, 6)
     print("first", first(2))
@@ -57,7 +61,7 @@ fn refilled() -> !void {
     }
 }
 
-fn reset_on_the_way_out(early: bool) -> !void {
+fn reset_on_the_way_out(early: bool) -> Error!void {
     mut space = try arena(64)
     let f = try scaled(mut space, 8)
     if early {
@@ -68,7 +72,7 @@ fn reset_on_the_way_out(early: bool) -> !void {
     print("late", f(2))
 }
 
-fn other_arena() -> !void {
+fn other_arena() -> Error!void {
     mut space = try arena(64)
     mut scratch = try arena(64)
     let f = try scaled(mut space, 9)
@@ -78,14 +82,14 @@ fn other_arena() -> !void {
     print("space", f(2))
 }
 
-fn over_an_array() -> !void {
+fn over_an_array() -> Error!void {
     mut bytes = [128]u8 { repeat 0 }
     mut space = try arena_from_slice(mut bytes)
     let f = keep(try scaled(mut space, 10))
     print("array", f(2))
 }
 
-fn spawned() -> !void {
+fn spawned() -> Error!void {
     mut space = try arena(64)
     let f = try scaled(mut space, 11)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
@@ -95,7 +99,7 @@ fn spawned() -> !void {
     }
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     try last_use()
     try captured()
     try stored()

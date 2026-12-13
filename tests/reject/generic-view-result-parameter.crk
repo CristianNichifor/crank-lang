@@ -1,4 +1,7 @@
 // expect: E713
+
+error Error { Failed }
+
 type Cursor(comptime T: Type) { items: []T, at: usize }
-fn hold(comptime T: Type, b: !Cursor(T)) {}
+fn hold(comptime T: Type, b: Error!Cursor(T)) {}
 fn main() {}

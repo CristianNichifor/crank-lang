@@ -1,5 +1,7 @@
 // expect: E130
-fn main() -> !void {
+import "base:mem"
+
+fn main() -> mem.ArenaError!void {
     mut space = try arena(256)
     mut all = try buffer_reserve(own fn(i32) -> i32, 2)
 }

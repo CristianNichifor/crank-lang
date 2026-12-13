@@ -2,11 +2,14 @@
 // builtins and user functions reached that way go to the pool under
 // --threads N, a qualified call to an effect keeps its spawn on the caller,
 // and a loop behind a qualified call counts in the inline cutoff.
+
+error Error { Failed }
+
 fn mix(x: u64, y: u64) -> u64 {
     return int.wrapping_add(int.wrapping_mul(x, 2654435761), y)
 }
 
-fn hash_run(count: u64, seed: u64) -> !u64 {
+fn hash_run(count: u64, seed: u64) -> Error!u64 {
     mut acc: u64 = seed
     for i in 0..count {
         acc = int.wrapping_add(int.wrapping_mul(acc, 31), i)
@@ -14,7 +17,7 @@ fn hash_run(count: u64, seed: u64) -> !u64 {
     return acc
 }
 
-fn mixed_run(count: u64, seed: u64) -> !u64 {
+fn mixed_run(count: u64, seed: u64) -> Error!u64 {
     mut acc: u64 = seed
     for i in 0..count {
         acc = mix(acc, i)
@@ -22,7 +25,7 @@ fn mixed_run(count: u64, seed: u64) -> !u64 {
     return acc
 }
 
-fn root_sum(count: i64) -> !f64 {
+fn root_sum(count: i64) -> Error!f64 {
     mut sum: f64 = 0.0
     for i in 0..count {
         sum += sqrt((i as f64))
@@ -30,7 +33,7 @@ fn root_sum(count: i64) -> !f64 {
     return sum
 }
 
-fn fan(count: u64) -> !u64 {
+fn fan(count: u64) -> Error!u64 {
     mut total: u64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, hash_run(count, 1)
@@ -46,11 +49,11 @@ fn shout(x: u64) -> u64 {
     return x
 }
 
-fn loud(x: u64) -> !u64 {
+fn loud(x: u64) -> Error!u64 {
     return shout(x)
 }
 
-fn effects(base: u64) -> !u64 {
+fn effects(base: u64) -> Error!u64 {
     mut total: u64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, loud(base)
@@ -68,11 +71,11 @@ fn spin_to(x: u64) -> u64 {
     return acc
 }
 
-fn reach(x: u64) -> !u64 {
+fn reach(x: u64) -> Error!u64 {
     return spin_to(x)
 }
 
-fn reached(count: u64) -> !u64 {
+fn reached(count: u64) -> Error!u64 {
     mut total: u64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, reach(count)

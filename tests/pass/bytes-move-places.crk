@@ -1,9 +1,11 @@
 // bytes_move borrows its place: a Buffer keeps its storage and frees it once.
+import "base:mem"
+
 type Row { data: Buffer(u8), tail: [4]u8 }
 
 fn shift(data: mut []u8) { bytes_move(mut data, 0, data.len - 1, 1) }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut owned = try clone(view("abcdef"))
     bytes_move(mut owned, 2, 6, 0)
     print(owned[0], owned[3], owned[5], owned.len)

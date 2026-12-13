@@ -1,26 +1,29 @@
 // Next stage: Buffer(Buffer(...)) storage through core.owned_list, zero-prefix
 // reservations, failed offers, growth failure and propagated construction errors.
 import "core:owned_list"
+import "base:mem"
+
+error Error { include mem.Error, include mem.PopError, SecondItem = "second item" }
 
 type Item { n: i32, bytes: Buffer(u8) }
 type Grid { cells: owned_list.List(Buffer(u8)), groups: owned_list.List(Buffer(Item)) }
 
-fn full() -> !void { fail "buffer full" }
-fn oom() -> !void { fail "allocation failed" }
-fn cell(mark: u8, size: usize) -> !Buffer(u8) {
+fn full() -> mem.Error!void { fail mem.Error.BufferFull }
+fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
+fn cell(mark: u8, size: usize) -> Error!Buffer(u8) {
     mut b = try buffer(u8, size)
     b[0] = mark
     return move b
 }
-fn group(n: i32, fail_second: bool) -> !Buffer(Item) {
+fn group(n: i32, fail_second: bool) -> Error!Buffer(Item) {
     mut items = try buffer_reserve(Item, 2)
     try buffer_push(mut items, Item {n, bytes: try cell(1, 1)})
-    if fail_second { fail "second item" }
+    if fail_second { fail Error.SecondItem }
     try buffer_push(mut items, Item {n: n + 1, bytes: try cell(2, 2)})
     return move items
 }
 
-fn work() -> !i32 {
+fn work() -> Error!i32 {
     mut grid = Grid {cells: try owned_list.new(Buffer(u8)), groups: try owned_list.with_capacity(Buffer(Item), 0)}
     assert_eq(live_allocations(), 0)
     try owned_list.push(mut grid.cells, try cell(5, 3))
@@ -52,11 +55,11 @@ fn work() -> !i32 {
     return popped_group[0].n + (popped_cell[0] as i32) + (owned_list.len(mut grid.cells) as i32)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let total = try work()
     assert_eq(live_allocations(), 0)
     print(total)
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> Error!void { }
 test "storage nested buffers main succeeds" { assert(main() == succeeded()) }

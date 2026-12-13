@@ -1,6 +1,9 @@
 // expect: R002
-fn f(n: u8) -> !u8 {
-    if n == 0 { fail "zero" }
+
+error Error { Zero = "zero" }
+
+fn f(n: u8) -> Error!u8 {
+    if n == 0 { fail Error.Zero }
     return n
 }
 fn main() {

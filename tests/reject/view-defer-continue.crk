@@ -1,8 +1,10 @@
 // expect: E172
 // continue runs the defer, and the next step reads found.
+import "base:mem"
+
 fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     let found = view(xs)
     mut i = 0

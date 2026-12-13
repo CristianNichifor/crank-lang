@@ -1,4 +1,7 @@
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, Zero = "zero" }
 
 // The success of a catch |e| that owns storage or has a Drop impl: released
 // once, on every way out, also when the handler leaves a loop.
@@ -16,8 +19,8 @@ fn filled(n: i32) -> Refused!Buffer(i32) {
     return move items
 }
 
-fn texted(n: i32) -> !Buffer(i32) {
-    if n == 0 { fail "zero" }
+fn texted(n: i32) -> Error!Buffer(i32) {
+    if n == 0 { fail Error.Zero }
     mut items = try buffer_reserve(i32, 4)
     try buffer_push(mut items, n)
     return move items
@@ -48,7 +51,7 @@ fn summed(limit: i32) -> i32 {
     while n < limit {
         n += 1
         mut items = texted(n) catch |message| {
-            print("skip", message)
+            print("skip", error_message(message))
             continue
         }
         let other = filled(n) catch break

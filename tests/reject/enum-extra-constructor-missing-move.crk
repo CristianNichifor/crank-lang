@@ -1,3 +1,5 @@
 // expect: E160
+import "base:mem"
+
 enum E { Data(Buffer(u8)) }
-fn main() -> !void { let bytes = try buffer(u8, 2) let value = E.Data(bytes) print(value) return }
+fn main() -> mem.Error!void { let bytes = try buffer(u8, 2) let value = E.Data(bytes) print(value) return }

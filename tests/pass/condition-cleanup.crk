@@ -1,5 +1,9 @@
+import "base:mem"
+
+error Error { include mem.Error, ConditionFailed = "condition failed" }
+
 fn consume_false(data: Buffer(u8)) -> bool { return false }
-fn condition_error() -> !i32 { fail "condition failed" }
+fn condition_error() -> Error!i32 { fail Error.ConditionFailed }
 fn pending_condition(data: Buffer(u8), value: i32) -> bool {
     assert(false)
     return false
@@ -15,13 +19,13 @@ fn inspect_pending_deferred(data: []u8) {
     assert(data[0] == 7)
 }
 
-fn false_condition() -> !i32 {
+fn false_condition() -> Error!i32 {
     while consume_false(try buffer(u8, 1)) { assert(false) }
     assert(live_allocations() == 0)
     return 1
 }
 
-fn repeated_conditions() -> !i32 {
+fn repeated_conditions() -> Error!i32 {
     mut count = 0
     while (try buffer(u8, 3)).len > count as usize {
         assert(live_allocations() == 0)
@@ -42,7 +46,7 @@ fn repeated_conditions() -> !i32 {
     return 1
 }
 
-fn deferred_outer_condition() -> !i32 {
+fn deferred_outer_condition() -> Error!i32 {
     mut outer = try buffer(u8, 2)
     outer[0] = 7
     defer inspect_deferred(outer)
@@ -58,7 +62,7 @@ fn deferred_outer_condition() -> !i32 {
     return 1
 }
 
-fn failing_condition() -> !i32 {
+fn failing_condition() -> Error!i32 {
     mut outer = try buffer(u8, 2)
     outer[0] = 7
     defer inspect_pending_deferred(outer)
@@ -68,7 +72,7 @@ fn failing_condition() -> !i32 {
     return 1
 }
 
-fn failing_call() -> !i32 {
+fn failing_call() -> Error!i32 {
     mut outer = try buffer(u8, 2)
     outer[0] = 7
     defer inspect_pending_deferred(outer)

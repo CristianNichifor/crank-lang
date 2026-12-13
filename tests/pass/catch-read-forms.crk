@@ -1,5 +1,8 @@
 // Each handler reads the caught error through one form only, so the binding
 // must stay. A form that the search for uses misses would leave e undeclared.
+
+error Error { Zero = "zero", One = "one!!" }
+
 error Fault { Low = "low", High = "high" }
 
 type Report { line: i32, e: Fault }
@@ -11,9 +14,9 @@ fn checked(n: i32) -> Fault!i32 {
     return n
 }
 
-fn texted(n: i32) -> !i32 {
-    if n == 0 { fail "zero" }
-    if n == 1 { fail "one!!" }
+fn texted(n: i32) -> Error!i32 {
+    if n == 0 { fail Error.Zero }
+    if n == 1 { fail Error.One }
     return n
 }
 
@@ -29,7 +32,7 @@ fn applied(f: ref fn(i32) -> i32) -> i32 { return f(10) }
 
 fn printed(n: i32) {
     texted(n) catch |e| {
-        print(e)
+        print(error_message(e))
         return
     }
 }
@@ -57,7 +60,7 @@ fn matched(n: i32) -> i32 {
 
 fn counted(n: i32) -> i32 {
     return texted(n) catch |e| {
-        match e.len {
+        match error_message(e).len {
             4 { return 40 }
             _ { return 50 }
         }
@@ -104,7 +107,7 @@ fn nested_fallback(n: i32) -> i32 {
 // Only the inner e is read: it is the inner error, not the outer one.
 fn shadowed(n: i32) -> i32 {
     return checked(n) catch |e| {
-        return texted(1) catch |e| { return e.len as i32 }
+        return texted(1) catch |e| { return error_message(e).len as i32 }
     }
 }
 

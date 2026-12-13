@@ -1,22 +1,26 @@
+import "base:mem"
+
+pub error Error { include mem.Error, Negative = "negative", Limit = "limit", Large = "large" }
+
 error Refused { Negative, Large }
 type Counter { hits: i32 }
 
 trait Sink {
-    fn put(self: mut Self, value: i32) -> !void
-    fn put_twice(self: mut Self, value: i32) -> !void {
+    fn put(self: mut Self, value: i32) -> Error!void
+    fn put_twice(self: mut Self, value: i32) -> Error!void {
         try Sink.put(mut self, value)
         try Sink.put(mut self, value)
     }
 }
 
 impl Sink for Counter {
-    fn put(self: mut Counter, value: i32) -> !void {
-        if value < 0 { fail "negative" }
+    fn put(self: mut Counter, value: i32) -> Error!void {
+        if value < 0 { fail Error.Negative }
         self.hits += value
     }
 }
 
-fn nothing() -> !void {
+fn nothing() -> Error!void {
 }
 
 fn check(value: i32) -> Refused!void {
@@ -24,20 +28,20 @@ fn check(value: i32) -> Refused!void {
     if value > 100 { fail Refused.Large } else { print(value) }
 }
 
-fn branches(value: i32, seen: mut i32) -> !void {
+fn branches(value: i32, seen: mut i32) -> Error!void {
     match value {
         0 { return }
         1 { seen += 1 }
         _ {
             while value > seen {
                 seen += 1
-                if seen == 50 { fail "limit" }
+                if seen == 50 { fail Error.Limit }
             }
         }
     }
 }
 
-fn owner(size: usize, seen: mut i32) -> !void {
+fn owner(size: usize, seen: mut i32) -> Error!void {
     let bytes = try buffer(u8, size)
     defer note(mut seen)
     seen += bytes.len as i32
@@ -45,11 +49,11 @@ fn owner(size: usize, seen: mut i32) -> !void {
 
 fn note(seen: mut i32) { seen = seen * 2 }
 
-fn store(comptime T: Type, space: mut Buffer(T), value: T) -> !void {
+fn store(comptime T: Type, space: mut Buffer(T), value: T) -> Error!void {
     try buffer_push(mut space, value)
 }
 
-fn apply(f: ref fn(i32) -> !void, value: i32) -> !void {
+fn apply(f: ref fn(i32) -> Error!void, value: i32) -> Error!void {
     try f(value)
 }
 
@@ -67,7 +71,7 @@ export extern "C" fn total(value: i32) -> i32 {
     return seen
 }
 
-fn collect() -> !i32 {
+fn collect() -> Error!i32 {
     mut items = try buffer_reserve(i32, 2)
     try store(mut items, 7)
     try store(mut items, 8)
@@ -75,7 +79,7 @@ fn collect() -> !i32 {
     try Sink.put_twice(mut counter, 4)
     let limit = 5
     try apply(fn [copy limit](value) {
-            if value > limit { fail "large" }
+            if value > limit { fail Error.Large }
         }, 3)
     return items[0] + items[1] + counter.hits
 }
@@ -90,7 +94,7 @@ test "the end of a body without a result is success" {
     assert_eq(collect() catch -1, 23)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     print(total(4))
     let value = try collect()
     print(value)

@@ -1,9 +1,19 @@
+import "base:mem"
+
+pub error Error {
+    include mem.Error,
+    include mem.PopError,
+    LateOperand = "late operand",
+    IndexOperand = "index operand",
+    ItemOperand = "item operand",
+}
+
 type Parcel { id: i32, parts: [2]Buffer(u8) }
 type Pair { values: [2]i32 }
 enum Choice { None, Number(i64) }
 enum Owned { None, Value(Parcel) }
 
-fn parcel(id: i32) -> !Parcel {
+fn parcel(id: i32) -> Error!Parcel {
     mut first = try buffer(u8, 1)
     mut second = try buffer(u8, 1)
     first[0] = id as u8
@@ -16,7 +26,7 @@ fn exchange(comptime T: Type, rows: mut Buffer(T), i: usize, value: T) -> T {
 fn extract(comptime T: Type, rows: mut Buffer(T), i: usize) -> T {
     return buffer_swap_remove(mut rows, i)
 }
-fn owning() -> !i32 {
+fn owning() -> Error!i32 {
     mut rows = try buffer_reserve(Parcel, 3)
     try buffer_push(mut rows, try parcel(1))
     try buffer_push(mut rows, try parcel(2))
@@ -31,7 +41,7 @@ fn owning() -> !i32 {
     assert_eq(removed.parts[0][0], 1)
     return old.id * 100 + removed.id * 10 + rows[0].id * 10 + rows[1].id
 }
-fn scalars() -> !i64 {
+fn scalars() -> Error!i64 {
     mut rows = try buffer_reserve(i64, 3)
     try buffer_push(mut rows, 40)
     try buffer_push(mut rows, 50)
@@ -47,7 +57,7 @@ fn scalars() -> !i64 {
     assert_eq(try buffer_pop(mut rows), 7)
     return old + first + last + single
 }
-fn copies() -> !void {
+fn copies() -> Error!void {
     mut rows = try buffer_fill(2, Pair {values: [2]i32 {1, 2}})
     mut replacement = Pair {values: [2]i32 {3, 4}}
     let old = buffer_replace(mut rows, 0, replacement)
@@ -66,15 +76,15 @@ fn copies() -> !void {
     assert(buffer_swap_remove(mut choices, 0) == Choice.None)
     assert(buffer_swap_remove(mut choices, 0) == Choice.Number(71))
 }
-fn missing() -> !usize { fail "late operand" }
+fn missing() -> Error!usize { fail Error.LateOperand }
 fn consume(item: Parcel, count: usize) -> usize { return (item.id as usize) + count }
-fn replace_late(rows: mut Buffer(Parcel)) -> !usize {
+fn replace_late(rows: mut Buffer(Parcel)) -> Error!usize {
     return consume(buffer_replace(mut rows, 0, try parcel(7)), try missing())
 }
-fn remove_late(rows: mut Buffer(Parcel)) -> !usize {
+fn remove_late(rows: mut Buffer(Parcel)) -> Error!usize {
     return consume(buffer_swap_remove(mut rows, 0), try missing())
 }
-fn unwind() -> !void {
+fn unwind() -> Error!void {
     mut rows = try buffer_reserve(Parcel, 2)
     try buffer_push(mut rows, try parcel(4))
     try buffer_push(mut rows, try parcel(5))
@@ -90,7 +100,7 @@ fn unwind() -> !void {
     try buffer_push(mut rows, try parcel(9))
     assert_eq((try buffer_pop(mut rows)).id, 9)
 }
-fn owning_enum() -> !void {
+fn owning_enum() -> Error!void {
     mut rows = try buffer_reserve(Owned, 2)
     try buffer_push(mut rows, Owned.Value(try parcel(12)))
     try buffer_push(mut rows, Owned.None)
@@ -106,23 +116,23 @@ fn owning_enum() -> !void {
     assert_eq(rows.len, 0)
 }
 fn destination(trace: mut i32) -> usize { trace = trace * 10 + 1 return 1 }
-fn position(trace: mut i32, bad: bool) -> !usize {
+fn position(trace: mut i32, bad: bool) -> Error!usize {
     trace = trace * 10 + 2
-    if bad { fail "index operand" }
+    if bad { fail Error.IndexOperand }
     return 0
 }
-fn offered(trace: mut i32, bad: bool) -> !Parcel {
+fn offered(trace: mut i32, bad: bool) -> Error!Parcel {
     trace = trace * 10 + 3
     let value = try parcel(8)
-    if bad { fail "item operand" }
+    if bad { fail Error.ItemOperand }
     return move value
 }
-fn index_error() -> !void { fail "index operand" }
-fn item_error() -> !void { fail "item operand" }
-fn attempt(slots: mut [2]Buffer(Parcel), trace: mut i32, bad_index: bool, bad_item: bool) -> !void {
+fn index_error() -> Error!void { fail Error.IndexOperand }
+fn item_error() -> Error!void { fail Error.ItemOperand }
+fn attempt(slots: mut [2]Buffer(Parcel), trace: mut i32, bad_index: bool, bad_item: bool) -> Error!void {
     buffer_replace(mut slots[destination(mut trace)], try position(mut trace, bad_index), try offered(mut trace, bad_item))
 }
-fn operand_order() -> !void {
+fn operand_order() -> Error!void {
     mut slots = [2]Buffer(Parcel) {try buffer_reserve(Parcel, 0), try buffer_reserve(Parcel, 1)}
     try buffer_push(mut slots[1], try parcel(4))
     mut trace = 0
@@ -147,7 +157,7 @@ fn operand_order() -> !void {
     assert_eq(slots[1].len, 0)
     assert_eq(buffer_capacity(slots[1]), 1)
 }
-fn work() -> !i32 {
+fn work() -> Error!i32 {
     assert_eq(try owning(), 249)
     assert_eq(live_allocations(), 0)
     assert_eq(try scalars(), 650)

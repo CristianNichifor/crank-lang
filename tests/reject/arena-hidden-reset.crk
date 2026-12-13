@@ -1,6 +1,8 @@
 // expect: E172
+import "base:mem"
+
 fn reset(space: mut Arena) { arena_reset(mut space) }
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut space = try arena(64)
     reset(mut space)
     return

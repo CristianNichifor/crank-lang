@@ -1,7 +1,10 @@
 // expect: E245
+
+error Error { Failed }
+
 type Cursor(comptime T: Type) { items: []T, at: usize }
-fn make(comptime T: Type, items: []T) -> !Cursor(T) { return Cursor(T) { items: items, at: 0 } }
-fn swap(comptime T: Type, a: []T, b: []T) -> !void {
+fn make(comptime T: Type, items: []T) -> Error!Cursor(T) { return Cursor(T) { items: items, at: 0 } }
+fn swap(comptime T: Type, a: []T, b: []T) -> Error!void {
     mut r = try make(T, a)
     r = try make(T, b)
 }

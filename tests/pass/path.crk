@@ -1,14 +1,14 @@
 import "core:path"
 
-fn check(raw: []u8) -> !void {
+fn check(raw: []u8) -> path.Error!void {
     mut space = system_allocator()
     let parsed = try path.parse(mut space, raw)
     assert(path.as_bytes(parsed) == raw)
 }
-fn escapes() -> !void { fail "path escapes directory" }
-fn invalid() -> !void { fail "invalid path segment" }
+fn escapes() -> path.Error!void { fail path.Error.PathEscapes }
+fn invalid() -> path.Error!void { fail path.Error.InvalidSegment }
 
-fn main() -> !void {
+fn main() -> path.Error!void {
     mut space = system_allocator()
     let file = try path.parse(mut space, "logs/2026/day.txt")
     let names = path.segments(file)

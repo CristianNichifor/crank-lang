@@ -1,11 +1,14 @@
 // expect: R004
+
+error Error { Empty = "empty" }
+
 type Entry {
     service: []u8,
     number: u64,
 }
 
-fn entry(line: []u8) -> !Entry {
-    if line.len == 0 { fail "empty" }
+fn entry(line: []u8) -> Error!Entry {
+    if line.len == 0 { fail Error.Empty }
     return Entry { service: line[0..2], number: 1 }
 }
 

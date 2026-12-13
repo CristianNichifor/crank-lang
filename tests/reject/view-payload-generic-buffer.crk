@@ -1,4 +1,6 @@
 // expect: E713
+import "base:mem"
+
 type Entry { service: []u8, n: u64 }
 
 enum Next {
@@ -15,13 +17,13 @@ fn next(text: []u8) -> Next {
     return Next.Line(text)
 }
 
-fn keep(comptime T: Type, value: T) -> !Buffer(T) {
+fn keep(comptime T: Type, value: T) -> mem.Error!Buffer(T) {
     mut kept = try buffer_reserve(T, 1)
     try buffer_push(mut kept, value)
     return kept
 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     let a = [1]u8 { 1 }
     let kept = try keep(Next, next(a[0..]))
     print(kept.len)

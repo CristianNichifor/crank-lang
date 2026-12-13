@@ -1,3 +1,5 @@
+import "base:mem"
+
 enum Packet { Empty, Bytes(Buffer(u8)), Count(i32) }
 
 fn size(packet: Packet) -> i32 {
@@ -13,7 +15,7 @@ fn only_rest(value: i32) -> i32 {
     }
 }
 
-fn owned() -> !i32 {
+fn owned() -> mem.Error!i32 {
     let bytes = try buffer_fill(2, 7 as u8)
     return size(Packet.Bytes(move bytes))
 }

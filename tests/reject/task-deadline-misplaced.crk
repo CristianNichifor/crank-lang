@@ -1,8 +1,11 @@
 // expect: E309
+
+error Error { Failed }
+
 fn plain(n: i64) -> i64 {
     return n + 1
 }
-fn run(clock: time.Clock) -> !i64 {
+fn run(clock: time.Clock) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         if total == 0 {
@@ -13,7 +16,7 @@ fn run(clock: time.Clock) -> !i64 {
     }
     return total
 }
-fn main() -> !void {
+fn main() -> Error!void {
     print(try run(time.test_clock()))
     return
 }

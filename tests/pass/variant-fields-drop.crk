@@ -1,12 +1,14 @@
 // Named fields with owners that have a Drop impl, and with a caught error as a field value.
 import "base:drop"
+import "base:mem"
+
 type File { id: i32, data: Buffer(i32) }
 impl drop.Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
 error Bad { Low, High }
 enum Slot { Free, Held { file: File, n: i32 } }
 enum Shape { Dot, Rect { w: i32, h: i32 } }
 fn size(v: i32) -> Bad!i32 { if v < 0 { fail Bad.Low } return v }
-fn open(v: i32) -> !File { return File { id: v, data: try buffer(i32, 1) } }
+fn open(v: i32) -> mem.Error!File { return File { id: v, data: try buffer(i32, 1) } }
 fn pick(v: i32) -> Bad!Shape { if v == 0 { fail Bad.High } return Shape.Rect { w: v, h: v + 1 } }
 fn code(e: Bad) -> i32 { match e { Bad.Low { return 1 } Bad.High { return 2 } } }
 fn area(v: i32) -> i32 {
@@ -18,14 +20,14 @@ fn first(v: i32) -> i32 {
     let s = Shape.Rect { w: size(v) catch |e| { return 100 + code(e) }, h: 3 }
     match s { Shape.Rect { w, h: _ } { return w } Shape.Dot { return 0 } }
 }
-fn held(id: i32) -> !i32 {
+fn held(id: i32) -> mem.Error!i32 {
     let slot = Slot.Held { file: try open(id), n: 4 }
     match move slot {
         Slot.Held { file, n } { return file.id + n }
         Slot.Free { return 0 }
     }
 }
-fn skip(id: i32) -> !i32 {
+fn skip(id: i32) -> mem.Error!i32 {
     let slot = Slot.Held { file: try open(id), n: 4 }
     match move slot {
         Slot.Held { file: _, n } { print("in") return n }

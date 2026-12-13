@@ -27,7 +27,7 @@ fn same(left: []u8, right: []u8, count: usize) -> bool {
     return true
 }
 
-fn check(value: u64) -> !u64 {
+fn check(value: u64) -> format_digits.Error!u64 {
     mut got = [64]u8 { repeat 0 }
     mut want = [64]u8 { repeat 0 }
     mut sum: u64 = 0
@@ -50,7 +50,7 @@ fn check(value: u64) -> !u64 {
     return sum + (d + h + o + b) as u64
 }
 
-fn sweep_edges() -> !u64 {
+fn sweep_edges() -> format_digits.Error!u64 {
     mut total: u64 = 0
     total += try check(0)
     total += try check(9)
@@ -62,7 +62,7 @@ fn sweep_edges() -> !u64 {
 }
 
 // Every decimal digit-count boundary 10^k - 1 and 10^k for k in [first, last).
-fn sweep_powers(first: usize, last: usize) -> !u64 {
+fn sweep_powers(first: usize, last: usize) -> format_digits.Error!u64 {
     mut total: u64 = 0
     mut power: u64 = 1
     for step in 0..last {
@@ -76,7 +76,7 @@ fn sweep_powers(first: usize, last: usize) -> !u64 {
 }
 
 // xorshift values for rounds [first, last); earlier rounds only advance the state.
-fn sweep_random(first: usize, last: usize) -> !u64 {
+fn sweep_random(first: usize, last: usize) -> format_digits.Error!u64 {
     mut total: u64 = 0
     mut state: u64 = 88172645463325252
     for round in 0..last {
@@ -88,7 +88,7 @@ fn sweep_random(first: usize, last: usize) -> !u64 {
     return total
 }
 
-fn signed_limits() -> !usize {
+fn signed_limits() -> format_digits.Error!usize {
     mut out = [24]u8 { repeat 0 }
     let low: i64 = -9223372036854775807
     let n = try format_digits.decimal_i64(mut out, 0, low - 1)
@@ -106,7 +106,7 @@ fn signed_limits() -> !usize {
     return n + m + k
 }
 
-fn full_buffer_writes_nothing() -> !usize {
+fn full_buffer_writes_nothing() -> format_digits.Error!usize {
     mut small = [4]u8 { repeat 7 }
     let failed = format_digits.decimal_u64(mut small, 0, 12345) catch 99
     assert_eq(failed, 99)
@@ -129,7 +129,7 @@ fn full_buffer_writes_nothing() -> !usize {
     return fits + format_digits.u64_decimal_max() + format_digits.u64_binary_max()
 }
 
-fn scalars() -> !usize {
+fn scalars() -> format_digits.Error!usize {
     mut out = [4]u8 { repeat 0 }
     assert_eq(try format_digits.scalar_utf8(mut out, 0, 65), 1)
     assert_eq(out[0], 65)

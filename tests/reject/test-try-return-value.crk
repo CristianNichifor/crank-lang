@@ -1,5 +1,8 @@
 // expect: E103
-fn checked() -> !void { return }
+
+error Error { Failed }
+
+fn checked() -> Error!void { return }
 test "a test returns nothing" {
     try checked()
     return checked()

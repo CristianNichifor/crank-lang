@@ -1,9 +1,13 @@
 // return f() of a void call runs the call and leaves: in a void function, an
 // error function, a closure, a generic and a catch.
+import "base:mem"
+
+error Error { include mem.Error, Zero = "zero" }
+
 fn add(log: mut i32, n: i32) { log = log * 10 + n }
 
-fn check(n: i32) -> !void {
-    if n == 0 { fail "zero" }
+fn check(n: i32) -> Error!void {
+    if n == 0 { fail Error.Zero }
 }
 
 fn plain(log: mut i32, n: i32) {
@@ -12,7 +16,7 @@ fn plain(log: mut i32, n: i32) {
     add(mut log, 3)
 }
 
-fn fallible(log: mut i32, n: i32) -> !void {
+fn fallible(log: mut i32, n: i32) -> Error!void {
     if n > 0 { return add(mut log, 4) }
     return try check(n)
 }
@@ -26,7 +30,7 @@ fn handler(log: mut i32, n: i32) {
 
 fn shown(comptime T: Type, value: T) { return print(value) }
 
-fn same(comptime T: Type, a: T, b: T) -> !void { return assert_eq(a, b) }
+fn same(comptime T: Type, a: T, b: T) -> Error!void { return assert_eq(a, b) }
 
 fn run(f: ref fn(i32)) { return f(3) }
 
@@ -37,7 +41,7 @@ fn show(n: i32) { return print("show", n) }
 fn drain(bytes: Buffer(u8)) { return assert_eq(bytes.len, 3) }
 
 // The argument moves, then the deferred call runs, then the other owner is released.
-fn owned() -> !void {
+fn owned() -> Error!void {
     let kept = try buffer(u8, 2)
     let sent = try buffer(u8, 3)
     defer show(kept.len as i32)

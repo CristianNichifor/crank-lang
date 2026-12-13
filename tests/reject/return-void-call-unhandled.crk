@@ -1,4 +1,7 @@
 // expect: E103
-fn check(n: i32) -> !void { if n == 0 { fail "zero" } }
+
+error Error { Zero = "zero" }
+
+fn check(n: i32) -> Error!void { if n == 0 { fail Error.Zero } }
 fn plain() { return check(1) }
 fn main() { plain() }

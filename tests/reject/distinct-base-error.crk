@@ -1,4 +1,7 @@
 // expect: E402
-distinct type Result = !u64
+
+error Error { Failed }
+
+distinct type Result = Error!u64
 
 fn main() { print(1) }

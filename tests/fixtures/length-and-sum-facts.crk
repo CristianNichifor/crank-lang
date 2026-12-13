@@ -1,4 +1,6 @@
 // Length facts and bounded sums: each test traps, or not, on every backend alike.
+import "base:mem"
+
 fn axpy(out: mut []i64, left: []i64, right: []i64) {
     assert(left.len == out.len)
     assert(out.len <= right.len)
@@ -55,7 +57,7 @@ fn rebound(a: []i64, b: []i64) -> i64 {
     }
     return sum
 }
-fn numbers(n: usize) -> !Buffer(i64) {
+fn numbers(n: usize) -> mem.Error!Buffer(i64) {
     mut all = try buffer(i64, n)
     for i in 0..n { all[i] = i as i64 + 1 }
     return move all
@@ -85,7 +87,7 @@ fn bytes(xs: []u8, start: i32) -> i32 {
     for x in xs { total += x as i32 }
     return total
 }
-fn filled(n: usize, value: i32) -> !Buffer(i32) {
+fn filled(n: usize, value: i32) -> mem.Error!Buffer(i32) {
     mut all = try buffer(i32, n)
     for mut v in all { v = value }
     return move all

@@ -1,5 +1,14 @@
 import "core:config_arena"
-fn inspect(space: mut Arena, input: []u8) -> !usize {
+import "core:map"
+import "base:mem"
+
+pub error Error {
+    include map.Error,
+    include mem.ArenaError,
+    UnexpectedDiagnostic = "unexpected diagnostic",
+}
+
+fn inspect(space: mut Arena, input: []u8) -> Error!usize {
     let parsed = try config_arena.parse(mut space, input)
     match move parsed {
         config_arena.ParseResult.Parsed(rows) {
@@ -9,10 +18,10 @@ fn inspect(space: mut Arena, input: []u8) -> !usize {
             assert_eq(rows.storage[1].value[1], 10 as u8)
             return rows.storage.len
         }
-        config_arena.ParseResult.Invalid(problem) { fail "unexpected diagnostic" }
+        config_arena.ParseResult.Invalid(problem) { fail Error.UnexpectedDiagnostic }
     }
 }
-fn work() -> !i32 {
+fn work() -> Error!i32 {
     mut space = try arena(8192)
     assert_eq(try inspect(mut space, view([20]u8 {91, 115, 93, 10, 97, 61, 34, 111, 110, 101, 34, 10, 98, 61, 34, 116, 92, 110, 34, 10})), 2)
     assert_eq(live_allocations(), 1)
