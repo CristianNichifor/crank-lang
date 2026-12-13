@@ -2684,7 +2684,8 @@ class CBackend(NativeBoundsFacts):
             main_call = self.internal_call("main", self.function_symbols["main"] + "()")
             if ret == VOID: entry=main_call + "; return 0;"
             elif ret.name=="error":
-                messages = error_messages(self.ir.records, ret)
+                # A freestanding program has no output, and its records leave out an enum that nothing reads.
+                messages = None if self.profile == "freestanding" else error_messages(self.ir.records, ret)
                 if self.profile == "freestanding": report = ""
                 elif messages is None: report = f" uni_write(r.error); uni_write({self.text(chr(10))});"
                 else:
