@@ -69,7 +69,7 @@ class BorrowingWorkloadTests(unittest.TestCase):
                 for key in ('body', 'else'):
                     nodes.extend(node.attrs.get(key, ()))
         # Key hashing adds only pure integer intrinsics; nothing may allocate.
-        self.assertEqual(intrinsics, {'view', 'fail', 'load_u32_le', 'load_u64_le',
+        self.assertEqual(intrinsics, {'view', 'fail', 'load_le',
                                       'wrapping_add', 'wrapping_mul'})
         self.assertGreater(len(seen), 5)
 

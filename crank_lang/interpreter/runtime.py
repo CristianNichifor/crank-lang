@@ -1602,12 +1602,6 @@ class Interpreter:
         if name in {"f64_to_bits", "f32_to_bits"}:
             fmt = "<d" if name == "f64_to_bits" else "<f"
             return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
-        if name in {"load_u64_le", "load_u32_le"}:
-            source, at = [self.expr(arg) for arg in args]
-            width = 8 if name == "load_u64_le" else 4
-            if not 0 <= at <= len(source) - width:
-                raise Fault("R004", f"Word at {at} is outside {len(source)} bytes", n.token)
-            return int.from_bytes(bytes(source[at + i] for i in range(width)), "little")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":

@@ -385,14 +385,11 @@ read-only `str` parameter.
 
 ### Hash primitives
 
-Four intrinsics exist for hashing. `wrapping_add(a: T, b: T) -> T` takes any
+Three intrinsics exist for hashing. `wrapping_add(a: T, b: T) -> T` takes any
 integer type and keeps the low bits of the sum at its width;
 `wrapping_mul(a: u64, b: u64) -> u64` computes modulo 2^64.
-`load_u64_le(bytes: []u8, at: usize) -> u64` reads eight bytes at any
-alignment as a little-endian word and traps unless `at + 8 <= bytes.len`.
-`load_u32_le(bytes: []u8, at: usize) -> u32` reads four bytes the same way
-and traps unless `at + 4 <= bytes.len`.
-The other operands are exactly `u64`, `[]u8` and `usize`; all four backends
+`load_le(bytes: []u8, T, at: usize) -> T` is the read behind `bytes.read_le`
+below. The other operands are exactly `u64`, `[]u8` and `usize`; all four backends
 agree on every result and trap.
 
 ### Byte search and moves

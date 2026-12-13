@@ -345,10 +345,10 @@ NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INT
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "load_le", "f64_to_bits", "f32_to_bits",
+    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_le", "f64_to_bits", "f32_to_bits",
 }
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
+                                 "wrapping_add", "wrapping_mul", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -4786,13 +4786,6 @@ class Checker(ViewTypes):
                 self.expect_type(want, self.value_expr(arg), arg)
                 if lent is not None: self.mark_settled_read(arg, want, lent)
             return VOID if name == "store_le" else Ty(target)
-        if name in {"load_u64_le", "load_u32_le"}:
-            # An unaligned little-endian read; traps unless at + width <= bytes.len.
-            if len(args) != 2: self.fail("E108", f"{name} expects a []u8 slice and a usize offset", n)
-            if self.value_expr(args[0]) != Ty("slice", Ty("u8")):
-                self.fail("E108", f"{name} expects a []u8 slice", args[0])
-            self.expect_type(Ty("usize"), self.value_expr(args[1]), args[1])
-            return Ty("u64" if name == "load_u64_le" else "u32")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             types = []
             for a in args:

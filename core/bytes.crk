@@ -44,7 +44,7 @@ fn scan(data: []u8, byte: u8, from: usize) -> usize {
         let last = count - 8
         let pattern = byte as u64 * LOW_BITS
         while at <= last {
-            let word = load_u64_le(data, at) ^ pattern
+            let word = load_le(data, u64, at) ^ pattern
             let hits = int.wrapping_sub(word, LOW_BITS) & (word ^ int.max_value(u64)) & HIGH_BITS
             if hits != 0 { return at + (int.trailing_zeros(hits) >> 3) as usize }
             at += 8

@@ -371,7 +371,7 @@ class DirectWasmBackend:
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
+        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
                      "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
@@ -1172,12 +1172,11 @@ class FunctionEmitter:
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
-            if name in {"load_u64_le", "load_u32_le", "load_le"}:
+            if name == "load_le":
                 row = INTEGER_TYPES[ty.name]
                 width = row.bits // 8
-                if name == "load_le": args = [args[0], args[2]]
                 layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
-                code, (source, at) = self.eager_slots(args)
+                code, (source, at) = self.eager_slots([args[0], args[2]])
                 length = local_get(source) + memory_op("i64.load", offset=layout.offset("len"))
                 # A length never reaches 2**63, so len - width wraps only below width.
                 code += length + const(width, "i64") + OP["i64.lt_u"]

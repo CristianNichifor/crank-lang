@@ -100,13 +100,13 @@ export fn hash_bytes_unstable(data: []u8) -> u64 {
         // i < last <= n - 8, so the wrapping step cannot wrap.
         mut i: u64 = 0
         while i < last as u64 {
-            h = mix(h, load_u64_le(data, i as usize))
+            h = mix(h, load_le(data, u64, i as usize))
             i = wrapping_add(i, 8)
         }
-        word = load_u64_le(data, last)
+        word = load_le(data, u64, last)
     } else {
         if n >= 4 {
-            word = (load_u32_le(data, n - 4) as u64 << 32) | load_u32_le(data, 0) as u64
+            word = (load_le(data, u32, n - 4) as u64 << 32) | load_le(data, u32, 0) as u64
         } else {
             if n > 0 { word = (data[0] as u64 << 16) | (data[n / 2] as u64 << 8) | data[n - 1] as u64 }
         }

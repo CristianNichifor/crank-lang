@@ -13,13 +13,13 @@ fn all_ascii(bytes: []u8) -> bool {
     if n >= 8 {
         mut i: usize = 0
         while i < n - 8 {
-            if (load_u64_le(bytes, i) & 9259542123273814144) != 0 { return false }
+            if (load_le(bytes, u64, i) & 9259542123273814144) != 0 { return false }
             i += 8
         }
-        return (load_u64_le(bytes, n - 8) & 9259542123273814144) == 0
+        return (load_le(bytes, u64, n - 8) & 9259542123273814144) == 0
     }
     if n >= 4 {
-        return ((load_u32_le(bytes, 0) | load_u32_le(bytes, n - 4)) & 2155905152) == 0
+        return ((load_le(bytes, u32, 0) | load_le(bytes, u32, n - 4)) & 2155905152) == 0
     }
     for i in 0..n {
         if bytes[i] >= 128 { return false }
