@@ -930,8 +930,8 @@ class MemoryEmitter(FunctionEmitter):
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
             part, last = self.capture(self.index_value(end), Ty("i64")); code += part
             failed = self.range_trap(node)
-            code += trap_if(local_get(first) + const(0, "i64") + OP["i64.lt_s"], failed)
-            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_s"], failed)
+            # Unsigned: a negative start is past every end that fits the length.
+            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
             code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"], failed)
             part, data = self.capture(self.element(local_get(base), source_type, local_get(first)), Ty("u32"))
             code += part
@@ -2079,8 +2079,8 @@ class MemoryEmitter(FunctionEmitter):
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
             part, last = self.capture(self.index_value(end), Ty("i64")); code += part
             failed = self.range_trap(n)
-            code += trap_if(local_get(first) + const(0, "i64") + OP["i64.lt_s"], failed)
-            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_s"], failed)
+            # Unsigned: a negative start is past every end that fits the length.
+            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
             code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"], failed)
             result = self.slot(ty)
             code += result + self.element(local_get(base), source_type, local_get(first)) + memory_op("i32.store")
