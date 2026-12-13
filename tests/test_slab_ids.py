@@ -254,7 +254,7 @@ class SlabTests(unittest.TestCase):
                 ('let b:Id(u32)=1 return 0', 'E103'),
                 ('return id_index(a+a)', 'E249'),
                 ('try buffer_push(mut s,1 as u32) return 0', 'E247'),
-                ('let o=try slab_reserve(str,1) return 0', 'E246'),
+                ('let o=try slab_reserve(ByteBuf,1) return 0', 'E246'),
                 ('mut b=try buffer_reserve(u32,1) slab_clear(mut b) return 0', 'E247'),
                 ('return id_index(1 as u32)', 'E248'),
                 ('print(a) return 0', 'E249'),

@@ -1,0 +1,7 @@
+// expect: E110
+// A constant is read-only data.
+type Field { name: []u8, code: u8 }
+
+const FIELDS: [1]Field = [1]Field { Field { name: "ab", code: 1 } }
+
+fn main() { FIELDS[0].code = 2 }

@@ -11,8 +11,20 @@ def owns(ty, records):
     if ty.name in {"ref", "slice"} or ty.size == "id": return False  # An Id names its element type without holding one.
     if ty.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
     if ty.elem: return owns(ty.elem,records)
-    if ty.name in records:
-        return bool(records[ty.name].attrs.get("drop")) or any(owns(f.attrs["type"],records) for f in records[ty.name].children)
+    if ty.name not in records: return False
+    # Its own stack: declaration chains nest deeper than the host's calls.
+    seen, pending = {ty.name}, [ty.name]
+    while pending:
+        record = records[pending.pop()]
+        if record.attrs.get("drop"): return True
+        for field in record.children:
+            held = field.attrs["type"]
+            while held.elem and held.name not in {"ref", "slice", "buffer"} and held.size != "id": held = held.elem
+            if held.name in {"ref", "slice"} or held.size == "id": continue
+            if held.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
+            if held.name in records and held.name not in seen:
+                seen.add(held.name)
+                pending.append(held.name)
     return False
 
 def affine(ty, records):

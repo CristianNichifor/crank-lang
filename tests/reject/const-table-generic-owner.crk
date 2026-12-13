@@ -1,0 +1,7 @@
+// expect: E708
+// Also when no value is written.
+import "core:option"
+
+const NONE: option.Option(Buffer(u8)) = option.Option(Buffer(u8)).None
+
+fn main() {}

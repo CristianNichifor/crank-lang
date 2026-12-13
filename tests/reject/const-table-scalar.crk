@@ -1,0 +1,8 @@
+// expect: E705
+// A record is no integer.
+type Field { code: u8 }
+
+const FIELD: Field = Field { code: 1 }
+const CODE: u8 = FIELD
+
+fn main() {}

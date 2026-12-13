@@ -1,0 +1,11 @@
+// expect: E713
+// A view of a mut parameter does not leave the function inside a record.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+fn lent(text: mut []u8) -> Out { return Out { entry: Entry { name: text[0..], count: 1 }, tag: 1 } }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {}

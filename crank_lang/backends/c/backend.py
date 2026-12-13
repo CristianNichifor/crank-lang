@@ -756,10 +756,28 @@ class CBackend(NativeBoundsFacts):
         roots = [*self.ir.functions.values(), *self.ir.tests]
         lines = []
         for table in static_tables(roots):
+            if table.key is not None:
+                lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {self.static_value(table.values, table.ty)};")
+                continue
             elem = table.ty.elem
             items = ", ".join(str(int(v)) if elem == BOOL else self.numeric_literal(v, elem) for v in table.values)
             lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {{.data={{{items}}}}};")
         return "\n".join(lines) + ("\n" if lines else "")
+    def static_value(self, value, ty):
+        """A folded constant (constant_values.py) as a C static initialiser."""
+        if ty.name == "array": return "{.data={" + ", ".join(self.static_value(v, ty.elem) for v in value) + "}}"
+        if ty.name in {"str", "slice"}:
+            return self.text(value).removeprefix("(uni_str)") if ty.name == "str" else "{(uni_u8 *)" + self.text(value).removeprefix("(uni_str){")
+        if ty == BOOL: return str(int(value))
+        if ty.name not in self.ir.records: return self.numeric_literal(value, ty)
+        record = self.ir.records[ty.name]
+        if record.kind == "type":
+            return "{" + ", ".join(f".f_{f.value}={self.static_value(v, f.attrs['type'])}" for f, v in zip(record.children, value)) + "}"
+        tag, payload = value
+        niche = niche_tag(record)
+        if niche: return f"{{.payload.v_{niche}={NICHE_EMPTY}u}}"  # an Id is never a constant
+        held = "" if payload is None else f", .payload.v_{tag}={self.static_value(payload, record.children[tag - 1].attrs['type'])}"
+        return f"{{.tag={tag}{held}}}"
     def numeric_literal(self,value,ty):
         if ty.name.startswith("f"): text=repr(float(value))
         elif value == -(1<<63): text="(-9223372036854775807LL - 1LL)"

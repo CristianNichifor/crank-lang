@@ -340,13 +340,15 @@ class OwningBufferTests(unittest.TestCase):
             fn via() -> !Buffer(Via) { return buffer_reserve(Via, 3) }
             type Outer { b: Buffer(Item) }
             fn outer() -> !Buffer(Outer) { return buffer_reserve(Outer, 3) }
+            type Named { name: str, items: Buffer(Item) }
+            fn named() -> !Buffer(Named) { return buffer_reserve(Named, 3) }
         """)
         for declarations, ty in [
             ('context C { flag: bool }', 'C'),
             ('context C { flag: bool } type Plain { c: C }', 'Plain'),
             ('context C { flag: bool } type Wrap { cs: [2]C }', 'Wrap'),
             ('context C { flag: bool } enum Holds { None, Ctx(C) }', 'Holds'),
-            ('type Text { item: Item, words: [0]str }', 'Text'),
+            ('type Text { item: Item, words: [0]ByteBuf }', 'Text'),
             ('type ErrorField { item: Item, code: !bool }', 'ErrorField'),
             ('context C { flag: bool } type Bad { item: Item, c: C }', 'Bad'),
         ]:

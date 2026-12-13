@@ -1,5 +1,0 @@
-// expect: E713
-type Cursor(comptime T: Type) { items: []T, at: usize }
-type Box(comptime V: Type) { value: V }
-fn at(comptime T: Type, box: Box(Cursor(T))) -> usize { return box.value.at }
-fn main() {}

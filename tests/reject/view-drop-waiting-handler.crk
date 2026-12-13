@@ -1,0 +1,30 @@
+// expect: E715
+// continue in a handler destroys guard after the deferred call.
+import base.drop.{Drop}
+
+type Guard { name: []u8, n: u64 }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
+
+fn take(guard: Guard, count: u64) -> u64 { return guard.n + count }
+
+fn number(good: bool) -> !u64 {
+    if good { return 2 }
+    fail "no"
+}
+
+fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
+
+fn main() {
+    mut bytes = [2]u8 { 1, 2 }
+    for i in 0..2 {
+        defer poke(mut bytes)
+        let guard = guard_of(bytes[0..])
+        let count = number(false) catch |_e| { continue }
+        print(i, take(move guard, count))
+    }
+}

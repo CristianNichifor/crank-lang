@@ -1,0 +1,13 @@
+// expect: E713
+// An uncalled generic is checked too: Pool stores its argument in a Buffer.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+type Cursor(comptime T: Type) { items: []T }
+type Pool(comptime V: Type) { one: V, all: Buffer(V) }
+type Outer(comptime T: Type) { pool: Pool(Cursor(T)) }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {}

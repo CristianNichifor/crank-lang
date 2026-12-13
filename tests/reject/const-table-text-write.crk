@@ -1,0 +1,7 @@
+// expect: E245
+// So are the bytes it names.
+type Field { name: []u8, code: u8 }
+
+const FIELDS: [1]Field = [1]Field { Field { name: "ab", code: 1 } }
+
+fn main() { FIELDS[0].name[0] = 2 }

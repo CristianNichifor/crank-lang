@@ -1,0 +1,17 @@
+// expect: E171
+// So does a payload that an arm takes out of the copy.
+enum Pick { Pair([2]u8), None }
+
+const PICKS: [1]Pick = [1]Pick { Pick.Pair([2]u8 { 1, 2 }) }
+
+fn pair() -> []u8 {
+    for pick in PICKS {
+        match pick {
+            Pick.Pair(bytes) { return bytes[0..] }
+            Pick.None {}
+        }
+    }
+    return "x"
+}
+
+fn main() { print(pair()[0]) }

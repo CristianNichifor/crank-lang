@@ -26,6 +26,15 @@ class GenericDataTests(unittest.TestCase):
     checked = scalar.DirectWasmTests.checked
     execute = scalar.DirectWasmTests.execute
 
+    def test_a_chain_of_records_may_be_deeper_than_the_host_stack(self):
+        for leaf in ("u64", "[]u8"):
+            chain = "\n".join(f"type R{i} {{ x: {leaf if i == 1499 else f'R{i + 1}'} }}" for i in range(1500))
+            _, _, checker, diagnostics = compile_source(chain + "\nfn f(a: R0) {}\nfn main() {}\n")
+            self.assertEqual(diagnostics, [])
+            lines = []
+            Interpreter(lower(checker), lines.append).run()
+            self.assertEqual(lines, [])
+
     def diagnostic(self, source):
         _, _, checker, diagnostics = compile_source(source)
         if diagnostics:
@@ -142,8 +151,8 @@ class GenericDataTests(unittest.TestCase):
 
     def test_storable_type_rules_apply_after_substitution_and_through_buffer(self):
         for source, code in [
-            ('type Pool(comptime T:Type){rows:Buffer(T)} fn f(x:Pool(str)){}', 'E122'),
-            ('type Shell(comptime T:Type){} fn f(x:Shell(Buffer(str))){}', 'E122'),
+            ('type Pool(comptime T:Type){rows:Buffer(T)} fn f(x:Pool([]u8)){}', 'E122'),
+            ('type Shell(comptime T:Type){} fn f(x:Shell(Buffer([]u8))){}', 'E120'),
             ('enum Bad(comptime T:Type){V([2][]T)}', 'E120'),
             ('fn f(x:Buffer(i32(bool))){}', 'E130'),
             ('type A { x:i32 } fn f(x:Buffer(A(i32))){}', 'E130'),

@@ -1,0 +1,15 @@
+// expect: E245
+// An entry cannot view the buffer beside it.
+type Entry { name: []u8, count: u64 }
+
+type Part { entry: Entry, data: Buffer(u8) }
+
+type Job { part: Part, scratch: [4]u8 }
+
+fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
+
+fn main() -> !void {
+    mut job = Job { part: Part { entry: entry_of("s"), data: try clone(view("d")) }, scratch: [4]u8 { 1, 2, 3, 4 } }
+    job.part.entry = entry_of(view(job.part.data))
+    print(job.part.entry.name[0])
+}

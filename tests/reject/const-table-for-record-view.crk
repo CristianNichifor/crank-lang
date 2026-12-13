@@ -1,0 +1,12 @@
+// expect: E171
+// An array inside the copied record lives in the copy too.
+type Row { number: i32, cells: [2]i32 }
+
+const ROWS: [2]Row = [2]Row { Row { number: 3, cells: [2]i32 { 5, 5 } }, Row { number: 4, cells: [2]i32 { 6, 7 } } }
+
+fn find() -> []i32 {
+    for row in ROWS { if row.number == 4 { return row.cells[0..2] } }
+    return ROWS[0].cells[0..2]
+}
+
+fn main() { print(find()[0]) }

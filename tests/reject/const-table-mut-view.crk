@@ -1,0 +1,7 @@
+// expect: E713
+// Nothing may write the bytes of a literal.
+type Writer { out: mut []u8 }
+
+const WRITER: Writer = Writer { out: "ab" }
+
+fn main() {}

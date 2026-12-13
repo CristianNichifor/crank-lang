@@ -1,0 +1,12 @@
+// expect: E171
+// The text of the row is static, its digits live in the copy.
+type Word { digits: [2]u8, text: []u8 }
+
+const WORDS: [1]Word = [1]Word { Word { digits: [2]u8 { 1, 2 }, text: "ab" } }
+
+fn digits() -> []u8 {
+    for word in WORDS { return word.digits[0..] }
+    return "x"
+}
+
+fn main() { print(digits()[0]) }

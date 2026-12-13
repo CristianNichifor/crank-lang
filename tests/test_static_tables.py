@@ -1,6 +1,11 @@
 import subprocess, sys, tempfile, unittest
 from pathlib import Path
 
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.modules import compile_path
+from crank_lang.ir.ir import lower
+
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = ("interpreter", "native", "wasm", "direct-wasm")
 
@@ -91,6 +96,48 @@ class StaticTableTests(unittest.TestCase):
     def test_table_is_not_an_integer_constant(self):
         result = check("const T: [2]u8 = [2]u8 { 1, 2 }\nconst N: u8 = T\nfn main() -> i32 { return 0 }\n")
         self.assertIn("E705", result.stdout + result.stderr)
+
+    def test_reading_a_row_builds_nothing(self):
+        # One load per read, whatever the number of rows: the rows are data, not code.
+        source = ("enum Kind { A(u64), B }\ntype Field { name: str, text: []u8, high: u64, kind: Kind }\n"
+                  "const FIELDS: [ROWS]Field = [ROWS]Field { VALUES }\n"
+                  "export fn high(i: usize) -> u64 { return FIELDS[i].high }\nfn main() { print(high(1)) }\n")
+        row, code = 'Field { name: "port", text: "bytes", high: 7, kind: Kind.A(3) }', {}
+        for rows in (2, 60):
+            _, checker, diagnostics, _ = self.compiled(
+                source.replace("ROWS", str(rows)).replace("VALUES", ", ".join([row] * rows)))
+            self.assertEqual(diagnostics, [])
+            emitted = CBackend(lower(checker)).generate()[0]
+            self.assertEqual(emitted.count("static const uni_type_" ), emitted.count(" uni_table_FIELDS_") )
+            body = emitted[emitted.index("uni_table_FIELDS_"):].split("\n", 1)[1]
+            self.assertIn("uni_table_FIELDS_", body)
+            self.assertNotIn('"bytes"', body)
+            with tempfile.TemporaryDirectory() as folder:
+                build_direct(lower(checker), folder)
+                wasm = next(Path(folder).glob("*.wasm")).read_bytes()
+            code[rows] = self.sections(wasm)[10]
+        # Only the bound of the index differs.
+        self.assertEqual(len(code[2]), len(code[60]))
+
+    @staticmethod
+    def compiled(source):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "main.crk")
+            path.write_text(source)
+            return compile_path(path)
+
+    @staticmethod
+    def sections(wasm):
+        found, at = {}, 8
+        while at < len(wasm):
+            kind, at, size, shift = wasm[at], at + 1, 0, 0
+            while True:
+                byte, at = wasm[at], at + 1
+                size |= (byte & 127) << shift
+                shift += 7
+                if byte < 128: break
+            found[kind], at = wasm[at:at + size], at + size
+        return found
 
     def test_element_overflow_is_rejected(self):
         result = check("const T: [2]u8 = [2]u8 { 1, 256 }\nfn main() -> i32 { return 0 }\n")

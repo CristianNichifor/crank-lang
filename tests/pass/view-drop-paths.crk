@@ -1,0 +1,80 @@
+// A value whose Drop reads a view keeps the storage behind it until it is destroyed, on
+// every path and no longer (docs/reference/stored-views.md, slice 7).
+import base.drop.{Drop}
+
+type Entry { name: []u8, count: u64 }
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }
+
+fn eat(bytes: Buffer(u8)) { print(bytes.len) }
+
+fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
+
+fn take(guard: Guard) { print("take", guard.entry.count) }
+
+fn both(early: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    let guard = guard_of(view(bytes))
+    if early { take(move guard) } else { take(move guard) }
+    eat(move bytes)
+}
+
+fn inner(early: bool) -> !void {
+    let bytes = try clone(view("bcd"))
+    if early {
+        let guard = guard_of(view(bytes))
+        print(guard.entry.count)
+    }
+    eat(move bytes)
+}
+
+fn static_source(early: bool) -> !void {
+    let bytes = try clone(view("cde"))
+    let guard = guard_of("static")
+    if early {
+        eat(move bytes)
+        return
+    }
+    print(guard.entry.count)
+}
+
+fn deferred(early: bool) {
+    mut bytes = [2]u8 { 1, 2 }
+    defer poke(mut bytes)
+    if early {
+        let guard = guard_of(bytes[0..])
+        if guard.entry.count > 0 { return }
+        print(guard.entry.count)
+    }
+    print(bytes[0])
+}
+
+fn rounds() {
+    mut bytes = [2]u8 { 1, 2 }
+    while guard_of(bytes[0..]).entry.count > 0 {
+        bytes[0] = 5
+        break
+    }
+    for i in 0..2 {
+        let guard = guard_of(bytes[0..])
+        print(i, guard.entry.count)
+        bytes[0] = 7
+    }
+}
+
+fn main() -> !void {
+    try both(true)
+    try both(false)
+    try inner(true)
+    try static_source(true)
+    try static_source(false)
+    deferred(true)
+    deferred(false)
+    rounds()
+}

@@ -1,0 +1,26 @@
+// A part that owns storage may take a view from another part: the copy borrows what that
+// part borrows, not the part's own storage (docs/reference/stored-views.md, slice 7).
+type Entry { name: []u8, count: u64 }
+
+type Part { left: Entry, right: Entry, data: Buffer(u8) }
+
+type Job { part: Part, last: Entry }
+
+fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
+
+fn main() -> !void {
+    let text = [3]u8 { 5, 6, 7 }
+    mut job = Job {
+        part: Part { left: entry_of(text[0..]), right: entry_of(text[1..]), data: try clone(view("d")) },
+        last: entry_of(text[2..])
+    }
+    job.part.left = job.part.right
+    job.part.right = job.last
+    job.last = job.part.left
+    print(job.part.left.name[0], job.part.right.name[0], job.last.name[0])
+    job.part.left = entry_of(text[0..])
+    job.part.right = entry_of("static")
+    print(job.part.left.name[0], job.part.right.name[0], job.part.data.len)
+    job.part.left = entry_of(job.part.left.name[1..])
+    print(job.part.left.name[0], job.part.left.name.len)
+}

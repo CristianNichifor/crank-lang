@@ -69,7 +69,9 @@ class Differential:
         except Fault as fault:
             diagnostic = fault.diagnostic
             return fault, ('fault', diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
-        info = sorted((identity, sorted(entry.items(), key=lambda item: item[0]))
+        # A copied set may list equal members in another order.
+        info = sorted((identity, sorted(((key, sorted(value) if isinstance(value, set) else value)
+                                         for key, value in entry.items()), key=lambda item: item[0]))
                       for identity, entry in ir.binding_info.items())
         return None, ('ok', json.dumps(ir.dump(), sort_keys=True, default=str), repr(info))
 

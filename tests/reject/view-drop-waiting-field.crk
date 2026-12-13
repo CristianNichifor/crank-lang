@@ -1,0 +1,29 @@
+// expect: E172
+// A field of a literal waits for the later fields.
+import base.drop.{Drop}
+
+type Guard { name: []u8, n: u64 }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
+
+fn number(good: bool) -> !u64 {
+    if good { return 2 }
+    fail "no"
+}
+
+fn grow(bytes: mut Buffer(u8)) { buffer_grow(mut bytes, 4096) catch |_e| {} }
+
+type Held { guard: Guard, n: u64 }
+
+fn work() -> !void {
+    mut bytes = try clone(view("abc"))
+    defer grow(mut bytes)
+    let held = Held { guard: guard_of(view(bytes)), n: try number(false) }
+    print(held.n)
+}
+
+fn main() -> !void { work() catch |e| { print(e) } }

@@ -374,6 +374,8 @@ class Lowerer:
                 d = error.diagnostic
                 raise Fault(d.code, d.message, self.active_instantiation,
                             f"While specializing key policy at {n.token.file}:{n.token.line}") from None
+        if n.kind == "static_table" and n.attrs["static_table"].key is not None:
+            n.attrs["static_table"].ty = n.attrs["resolved"]  # with the instance names of generic types
         if "bindings" in n.attrs and n.kind in {"destructure", "arm"}:
             for binding in n.attrs["bindings"]: binding.attrs = self.subst(binding.attrs, mapping)
         if n.kind == "record" and "instance_type" in n.attrs:

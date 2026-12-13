@@ -373,7 +373,8 @@ parameter, like a number (E360).
 
 `str` bytes are immutable on every backend. A `str` comes only from a literal
 or a runtime failure message that is itself a literal; no operation builds a
-`str` from runtime bytes. Native and Clang Wasm emit C string literals, Direct
+`str` from runtime bytes, and none may be added: storing a `str` in an element
+relies on it. Native and Clang Wasm emit C string literals, Direct
 Wasm interns them in its static string pool, and the interpreter keeps an
 immutable string whose views are copies. Every write route through `view(s)` or
 `bytes(s)` is rejected: indexed assignment and `mut` arguments, foreign
@@ -434,13 +435,14 @@ agree on every result and trap.
 
 ## Ownership
 
-Copyable `Buffer(T)` storage admits numeric scalars, bool,
+Copyable `Buffer(T)` storage admits numeric scalars, bool, `str`,
 fixed arrays, ordinary records and copyable enums recursively containing only these types.
-Strings, slices, errors, contexts, unresolved generic types and owning
+A `str` is stored like a number: its bytes are static, so the copy borrows nothing.
+Slices, errors, contexts, unresolved generic types and owning
 elements are excluded from this copyable subset, including inside zero-length arrays.
 Reserved buffers admit finite compositions of these scalar types, fixed arrays,
 ordinary records, enums and nested `Buffer` elements, including owning enum payloads
-and buffers of buffers. Strings, views, error unions, contexts, ByteBuf and recursive
+and buffers of buffers. Views, error unions, contexts, ByteBuf and recursive
 nominal types remain excluded from element storage. Fixed arrays, records and enums
 containing buffers are owners too. Plain values copy; owners move. A transfer of a named
 owner requires `move name`; freshly constructed owning values transfer directly.
@@ -587,7 +589,7 @@ cleanup. See [operational contract](docs/reference/operational-contract.md).
 ## Constants and type aliases
 
 `const NAME: T = expression` declares an immutable module constant. `T` is an
-integer type or `bool`; the initialiser uses literals, other constants and
+integer type or `bool` (text, records and arrays follow below); the initialiser uses literals, other constants and
 arithmetic, folded by the compiler with checked semantics, so a constant never
 fails at run time and emits no initialiser code. A reference reads as a literal
 of that value with the declared type `T` (so `let x = BIG` has type `T`, and
@@ -623,6 +625,24 @@ it traps when `i` is out of range and needs no check when the index is proven
 in range. A table can be copied into a local, passed as a read-only `[]T` view
 and exported; writing through it is E110, and using it where an integer
 constant is required (an array length, another constant's initialiser) is E705.
+
+A constant may be a `str` or a `[]u8` written as a string literal, and reads as
+that literal: `const TITLE: str = "limits"`.
+
+A constant may also be a record, an enum value, or a fixed-length array of these,
+of text or of arrays: `const FIELDS: [2]Field = [2]Field { Field { name: "port",
+low: 1, high: 65535 }, HOST }`. The initialiser has the types and errors of the same
+expression in a function (E102, E103); each leaf is an integer, `bool` or string
+literal, constant arithmetic or another constant, else E705. It is read-only static
+data as above: `FIELDS[i].low` is a load, and no code builds a row. `FIELDS[i]`, a
+`for` element and a whole constant copied into a local are ordinary values. The bytes
+of a `[]u8` in it are static, so a view of them may be returned. So may
+`FIELDS[i].cells[0..2]`, which points into the table, but not a view of an array in a
+`for` element or another copy (E171); an array whose
+elements hold views is read only through `FIELDS[i]`, `FIELDS.len` or a `for` loop
+(E713). No `mut` access reaches a constant (E110, E122, E245). A type that owns
+storage, implements `Drop`, or is a context or capability is E708 at any depth:
+every read would make another owner.
 
 `type Name = Existing` is a transparent alias: it introduces no new type
 identity and is substituted wherever it is named. A cyclic alias is E709.
@@ -745,8 +765,22 @@ record whose view fields are all read-only. The enum borrows what the payload it
 was built with borrows, and the names an arm binds borrow the same: while one of
 them is live the storage is not written, moved or released (E172, E715), and it
 is returned only when it borrows read-only slice or `ref` parameters (E171). Such
-an enum owns nothing and is not stored in another value (E713); a `mut` local of
-it is not rebound to other storage (E245) (docs/reference/stored-views.md, slice 5).
+an enum owns nothing (E713); a `mut` local of it is not rebound to other storage
+(E245) (docs/reference/stored-views.md, slice 5).
+
+A field or a payload may hold any record or enum whose views are all read-only, at
+any depth. The outer value borrows what its parts were built from, and every rule
+for a view-carrying record holds for it. Such a field may be assigned a value that
+borrows nothing but static bytes and storage the outer value borrows already; if the
+value is reached through a `mut` parameter, or borrows one, only static bytes (E245).
+The value's own storage, its inline arrays and the buffers of its parts, is never among
+what it borrows (E245). A value whose `Drop` can read a view uses that view until it is
+destroyed, on every path and after the deferred calls of its block: the storage is not
+written, moved or released before (E715), nor before the end of the statement for a
+temporary, nor by a deferred call while the value waits for a later part of its
+expression that fails (E172). A mutable alias keeps the value it points into alive until its last use.
+It is stored in no array, buffer, context or closure, and a record with a `mut []T`
+field in no other value (E713, E122) (docs/reference/stored-views.md, slice 7).
 
 `match borrow PLACE` requires a stable local/parameter or scoped alias, with
 optional field/index projections. Its address and indices evaluate once. Calls,
@@ -838,13 +872,14 @@ A plain value may be copied out of a borrowed place: a `ref` parameter or
 local, a place projected from one (`r.field`, `r[i]`, `r[id]` for a
 `ref Slab(T)`), or a read-only alias. A type is plain when the storage
 classifier (`buffer_element_kind`) gives it kind copy and the ownership
-predicate (`owns_value`) is false: a numeric scalar, bool, `Id(T)`, or a fixed
+predicate (`owns_value`) is false: a numeric scalar, bool, `str`, `Id(T)`, or a fixed
 array, record or enum built only from plain types. The definition is closed, so
 a plain value reaches no `Buffer`, `Slab`, `ByteBuf`, arena or allocator, no
-view or reference, no `str`, error union or context. The copy is sound for two
+view or reference, no error union or context. The copy is sound for two
 reasons. No ownership is duplicated: a plain value holds no owner, so the copy
 acquires no destruction obligation and the borrowed place keeps every one it
-had. No borrow escapes: a plain value holds no view or reference, so the copy
+had. No borrow escapes: a plain value holds no view or reference, and a `str`
+only points at static bytes, so the copy
 has independent value semantics, carries no root of the borrowed place and may
 be mutated, stored or returned without reaching it. An `Id(T)` copied this way
 is a number with a type, not a pointer; indexing with it is checked unless the
@@ -865,8 +900,8 @@ are also rejected, and so is a view of an owned or inline field of a temporary r
 whatever the record's own views borrow. A view is stored in a record only as a view field borrowed from a named
 slice or array binding, pinned while the record is live, including view fields of generic
 records (docs/reference/stored-views.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
-ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, an enum
-payload and the value of an error union; it is stored in no record, array, buffer or view (E713).
+ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, a field, an
+enum payload and the value of an error union; it is stored in no array, buffer or view (E713).
 A view value passed to a call, the left operand of any operator, or a view field of a literal keeps
 its storage borrowed while the later arguments, the right operand or the later fields run (E172). A `mut []T` parameter may be
 assigned other storage (`out = out[1..]`). It stays writable only when that storage is reached

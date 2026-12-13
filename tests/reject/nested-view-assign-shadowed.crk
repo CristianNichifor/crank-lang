@@ -1,0 +1,17 @@
+// expect: E245
+// The inner text is other storage, though it has the same name.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {
+    let text = [2]u8 { 1, 2 }
+    mut out = wrap(text[0..])
+    if true {
+        let text = [2]u8 { 3, 4 }
+        out.entry = Entry { name: text[0..], count: 2 }
+    }
+    print(out.entry.name[0])
+}
