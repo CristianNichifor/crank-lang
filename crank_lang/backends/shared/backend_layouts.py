@@ -124,7 +124,6 @@ SCALARS = {name: Scalar(name, ctype, size, size or 1) for name, ctype, size in (
     ('bool', 'uni_u8', 1), ('f32', 'float', 4), ('f64', 'double', 8),
     ('void', 'void', 0), ('Arena', 'uni_u64', 8), ('NativeAllocator', 'uni_u64', 8), ('Allocator', 'uni_u64', 8), ('SystemAllocator', 'uni_u64', 8),
 )}
-C_INT = Scalar('c_int', 'int', 4, 4)
 STRING = Struct((Field('data', Pointer(Ty('char'), const=True)),
                  Field('len', SCALARS['u64'])))
 

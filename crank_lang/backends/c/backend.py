@@ -2654,11 +2654,10 @@ class CBackend(NativeBoundsFacts):
             if ret == VOID: entry=main_call + "; return 0;"
             elif ret.name=="error":
                 # A freestanding program has no output, and its records leave out an enum that nothing reads.
-                messages = None if self.profile == "freestanding" else error_messages(self.ir.records, ret)
                 if self.profile == "freestanding": report = ""
                 else:
-                    # The only reader of the messages: the table exists for a typed main alone.
-                    table = ", ".join(self.text(message) for message in messages)
+                    # The only reader of the messages: the table exists for a fallible main alone.
+                    table = ", ".join(self.text(message) for message in error_messages(self.ir.records, ret))
                     report = (f" static const uni_str messages[] = {{{table}}};"
                               f" uni_write(messages[r.failed - 1]); uni_write({self.text(chr(10))});")
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
