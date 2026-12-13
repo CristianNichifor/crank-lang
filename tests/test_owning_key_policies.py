@@ -61,6 +61,8 @@ fn allocation_error()->keyed.Error!void {fail keyed.Error.OutOfMemory}
             return 23
         '''.replace('BACKING',raw),'''import "core:key_map"
 import "core:arena_text"
+import "base:mem"
+error ProgramError { include key_map.Error, include text.Error, include mem.ArenaError }
 '''),23)
 
     def test_local_key_arena_cannot_escape_through_returned_map(self):

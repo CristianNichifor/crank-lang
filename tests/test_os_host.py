@@ -16,7 +16,7 @@ from check_wasi import wasi_command  # noqa: E402
 PROGRAM = """import "core:host" as core_host
 import "base:mem"
 import "core:io"
-error Error { include core_host.Error, include mem.ArenaError, include io.Error }
+error Error { include Failure, include mem.ArenaError, include io.Error }
 fn unset() -> core_host.Error!Buffer(u8) { fail core_host.Error.VariableNotSet }
 fn show(host: ref core_host.Host) -> Error!void using IO {
     mut system = system_allocator()
@@ -92,7 +92,7 @@ fn show(host: ref core_host.Host) -> Failure!void using IO {
     print("")
     return
 }
-fn main(host: core_host.Host) -> Error!void {
+fn main(host: core_host.Host) -> Failure!void {
     with IO = core_host.stdio(host) {
         if show(host) == failed() { print("host query failed") }
     }

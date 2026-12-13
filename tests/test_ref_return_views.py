@@ -30,7 +30,8 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_private_ref_helper_chains_shared_borrows_and_branch_union(self):
         self.compare('''
-            error Error { Failed }
+            import "base:mem"
+            error Error { include mem.ArenaError }
             import packets.{Packet,make,bytes}
             fn relay(packet:ref Packet)->[]u8 {return bytes(packet)}
             fn choose(a:ref Packet,b:ref Packet,left:bool)->[]u8 {
@@ -51,7 +52,8 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_arena_field_backing_and_post_last_use_reset(self):
         self.compare('''
-            error Error { Failed }
+            import "base:mem"
+            error Error { include mem.ArenaError }
             import packets.{Packet,make,bytes}
             fn work()->Error!i32 {
                 mut space=try arena(96)
@@ -70,7 +72,8 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_ref_view_defers_try_and_owning_iteration_pin_original_roots(self):
         self.compare('''
-            error Error { Expected = "expected" }
+            import "base:mem"
+            error Error { include mem.Error, Expected = "expected" }
             import packets.{Packet,make,bytes}
             fn relay(packet:ref Packet)->[]u8 {return bytes(packet)}
             fn fail_now()->Error!void {fail Error.Expected}
@@ -181,7 +184,8 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
             '''+middle+' return}')
 
     def test_returned_view_cannot_borrow_implicit_adaptation_storage(self):
-        self.reject('''fn lend(data:ref [2]!u8)->[]!u8{return view(data)}
+        self.reject('''error Error { Failed }
+            fn lend(data:ref [2]Error!u8)->[]Error!u8{return view(data)}
             fn main(){let source=[2]u8{4,5} let view=lend(source) assert_eq(view.len,2)}
         ''',('E103','E171','E172'))
 
@@ -238,6 +242,8 @@ type Plain{data:[2]u8}
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
             import packets.{Packet,make,bytes}
+            import "base:mem"
+            error Error { include mem.ArenaError }
             fn work()->Error!i32 {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
                 mut storage=try arena_reserve(mut space,u8,1)

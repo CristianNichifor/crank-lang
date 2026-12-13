@@ -118,7 +118,7 @@ class WasmErrorTests(unittest.TestCase):
         source = '''
         error Error { Bad = "bad" }
         type Box { result: Error!i32 }
-        enum Choice { Empty, Value(!i32) }
+        enum Choice { Empty, Value(Error!i32) }
         fn accept(value: Error!i32) -> i32 { return value catch 99 }
         fn returned() -> Error!i32 { return 7 }
         fn rejected() -> Error!i32 { fail Error.Bad }
@@ -126,7 +126,7 @@ class WasmErrorTests(unittest.TestCase):
             let bound: Error!i32 = 1
             mut assigned: Error!i32 = rejected()
             assigned = 2
-            let array = [2]!i32 {3, rejected()}
+            let array = [2]Error!i32 {3, rejected()}
             let box = Box {result: 4}
             let choice = Choice.Value(5)
             mut selected = 0
@@ -282,7 +282,7 @@ class WasmErrorTests(unittest.TestCase):
         type Pair { byte: u8, real: f64 }
         fn success(number: f64) -> Error!Pair { return Pair {byte: 7, real: number} }
         export extern "C" fn same(number: f64) -> bool { return success(number) == success(number) }
-        fn failure(error: Error) -> Error!Pair { fail error }
+        fn failure(cause: Error) -> Error!Pair { fail cause }
         export extern "C" fn failed(number: f64) -> bool {
             mut left: Error!Pair = success(number)
             left = failure(Error.Accented)
@@ -330,7 +330,9 @@ class WasmErrorTests(unittest.TestCase):
                 checker = self.checked(source)
                 result = Interpreter(lower(checker)).run()
                 self.assertIsInstance(result, Result)
-                self.assertEqual(result.error, ''.join(output[:-1]) if output else None)
+                texts = [v.attrs['message'] for v in checker.records['Error'].children] if 'Error' in checker.records else None
+                error = result.error if result.error is None or texts is None else texts[result.error.tag - 1]
+                self.assertEqual(error, ''.join(output[:-1]) if output else None)
                 for fresh in (False, True):
                     actual = self.differential(checker, [('__run', [])] * 4, fresh)
                     self.assertEqual(actual, [{'value': status, 'output': output}] * 4)
@@ -374,6 +376,7 @@ class WasmErrorTests(unittest.TestCase):
         message = 'x' * 70000 + 'é\0🙂'
         encoded = json.dumps(message, ensure_ascii=False)
         source = f'''
+        error Error {{ Long = {encoded} }}
         fn text() -> str {{ return {encoded} }}
         fn use_frame() -> i32 {{ let a = [8]i32 {{1,2,3,4,5,6,7,8}} return a[7] }}
         export extern "C" fn value() -> usize {{
@@ -383,7 +386,7 @@ class WasmErrorTests(unittest.TestCase):
             assert(before == text())
             return before.len
         }}
-        fn main() -> !void {{ fail text() }}
+        fn main() -> Error!void {{ fail Error.Long }}
         '''
         checker = self.checked(source)
         self.assertEqual(Interpreter(lower(checker)).run('value'), len(message.encode('utf-8')))
