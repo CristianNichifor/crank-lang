@@ -1,5 +1,7 @@
 // A part that owns storage may take a view from another part: the copy borrows what that
 // part borrows, not the part's own storage (docs/reference/stored-views.md, slice 7).
+import "base:mem"
+
 type Entry { name: []u8, count: u64 }
 
 type Part { left: Entry, right: Entry, data: Buffer(u8) }
@@ -8,7 +10,7 @@ type Job { part: Part, last: Entry }
 
 fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let text = [3]u8 { 5, 6, 7 }
     mut job = Job {
         part: Part { left: entry_of(text[0..]), right: entry_of(text[1..]), data: try clone(view("d")) },

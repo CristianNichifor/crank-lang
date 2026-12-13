@@ -1,6 +1,10 @@
-fn error_value() -> !i32 { fail "expected" }
+import "base:mem"
+
+error Error { include mem.Error, Expected = "expected" }
+
+fn error_value() -> Error!i32 { fail Error.Expected }
 fn consume(data: Buffer(u8), value: i32) {}
-fn early_exit() -> !void {
+fn early_exit() -> Error!void {
     let data = try buffer(u8, 3)
     consume(move data, try error_value())
 }

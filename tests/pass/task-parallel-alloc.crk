@@ -1,6 +1,8 @@
 // Spawns that allocate, return owned values and take closures: a native
 // build with --threads N runs them on the pool; every build prints the same.
-fn filled(count: usize, seed: u8) -> !Buffer(u8) {
+import "base:mem"
+
+fn filled(count: usize, seed: u8) -> mem.Error!Buffer(u8) {
     mut bytes = try buffer(u8, count)
     for i in 0..count {
         bytes[i] = seed + (i % 7) as u8
@@ -8,13 +10,13 @@ fn filled(count: usize, seed: u8) -> !Buffer(u8) {
     return move bytes
 }
 
-fn total(data: Buffer(u8)) -> !i64 {
+fn total(data: Buffer(u8)) -> mem.Error!i64 {
     mut sum: i64 = 0
     for byte in data[0..data.len] { sum += byte as i64 }
     return sum
 }
 
-fn fold(count: i64, step: ref fn(i64, i64) -> i64) -> !i64 {
+fn fold(count: i64, step: ref fn(i64, i64) -> i64) -> mem.Error!i64 {
     mut acc: i64 = 0
     for i in 0..count {
         acc = step(acc, i)
@@ -22,7 +24,7 @@ fn fold(count: i64, step: ref fn(i64, i64) -> i64) -> !i64 {
     return acc
 }
 
-fn owned_results(count: usize) -> !i64 {
+fn owned_results(count: usize) -> mem.Error!i64 {
     mut sum: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, filled(count, 1 as u8)
@@ -36,7 +38,7 @@ fn owned_results(count: usize) -> !i64 {
     return sum
 }
 
-fn moved_arguments(count: usize) -> !i64 {
+fn moved_arguments(count: usize) -> mem.Error!i64 {
     let first = try filled(count, 4 as u8)
     let second = try filled(count, 5 as u8)
     mut sum: i64 = 0
@@ -48,7 +50,7 @@ fn moved_arguments(count: usize) -> !i64 {
     return sum
 }
 
-fn closures(count: i64) -> !i64 {
+fn closures(count: i64) -> mem.Error!i64 {
     let scale: i64 = 3
     mut sum: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {

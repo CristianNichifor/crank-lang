@@ -1,9 +1,11 @@
 // expect: E230
+import "base:mem"
+
 type Holder { f: own fn(i32) -> i32 }
 fn peek(f: ref own fn(i32) -> i32) -> i32 { return f(2) }
 fn put(h: mut Holder, f: own fn(i32) -> i32) { h.f = move f }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     let k: i32 = 3
     mut other = try arena(64)
     mut h = Holder { f: try closure_in(mut other, fn [copy k](x: i32) -> i32 { return x * k }) }

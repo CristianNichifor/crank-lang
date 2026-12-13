@@ -1,18 +1,21 @@
 // Legacy-constructed buffers expose capacity == len, then follow the same
 // pop/push/grow transitions as reserved storage.
 import "core:bytebuf"
+import "base:mem"
+
+error Error { include mem.Error, include mem.PopError }
 
 type Pair { a: u8, b: i32 }
-fn full() -> !void { fail "buffer full" }
-fn empty_u8() -> !u8 { fail "buffer empty" }
-fn oom() -> !void { fail "allocation failed" }
+fn full() -> mem.Error!void { fail mem.Error.BufferFull }
+fn empty_u8() -> mem.PopError!u8 { fail mem.PopError.BufferEmpty }
+fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn sum(values: []u8) -> i32 {
     mut total = 0
     for value in values { total += value as i32 }
     return total
 }
 
-fn finished() -> !i32 {
+fn finished() -> Error!i32 {
     // The builder reserves spare capacity; the finished buffer exposes only len.
     mut builder = try bytebuf.with_capacity(8)
     try bytebuf.append_byte(mut builder, 1)
@@ -42,7 +45,7 @@ fn finished() -> !i32 {
     return sum(view(bytes))
 }
 
-fn empty_legacy() -> !i32 {
+fn empty_legacy() -> Error!i32 {
     mut none = try buffer(u8, 0)
     assert(buffer_pop(mut none) == empty_u8())
     assert_eq(buffer_capacity(none), 0)
@@ -55,7 +58,7 @@ fn empty_legacy() -> !i32 {
     return none[0] as i32
 }
 
-fn filled_and_cloned() -> !i32 {
+fn filled_and_cloned() -> Error!i32 {
     mut rows = try buffer_fill(2, Pair {a: 1, b: 20})
     mut copy = try clone(rows)
     let last = try buffer_pop(mut rows)
@@ -71,11 +74,11 @@ fn filled_and_cloned() -> !i32 {
     return last.b + rows[0].b + rows[1].b + cloned_last.b + copy[0].b
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let total = (try finished()) + (try empty_legacy()) + (try filled_and_cloned())
     assert_eq(live_allocations(), 0)
     print(total)
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> Error!void { }
 test "storage legacy transitions main succeeds" { assert(main() == succeeded()) }

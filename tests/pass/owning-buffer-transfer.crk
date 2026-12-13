@@ -1,12 +1,14 @@
+import "base:mem"
+
 type Item { id: i32, bytes: Buffer(u8) }
 type Table { rows: Buffer(Item) }
-enum Delivery { Empty, Ready(!Table) }
+enum Delivery { Empty, Ready(mem.Error!Table) }
 
-fn dirty() -> !void {
+fn dirty() -> mem.Error!void {
     mut bytes = try buffer(u8, 256)
     for mut b in bytes { b = 255 }
 }
-fn make_table(n: usize) -> !Table {
+fn make_table(n: usize) -> mem.Error!Table {
     mut rows = try buffer_reserve(Item, 6)
     for i in 0..n {
         mut bytes = try buffer(u8, 3)
@@ -21,14 +23,14 @@ fn consume(table: Table) -> i32 {
     let last = table.rows.len - 1
     return table.rows[last].id * 100 + (table.rows[last].bytes[2] as i32)
 }
-fn counted_table(n: usize, calls: mut i32) -> !Table {
+fn counted_table(n: usize, calls: mut i32) -> mem.Error!Table {
     calls += 1
     return make_table(n)
 }
-fn from_temporary(n: usize, calls: mut i32) -> !i32 {
+fn from_temporary(n: usize, calls: mut i32) -> mem.Error!i32 {
     return (try counted_table(n, mut calls)).rows[n - 1].bytes[2] as i32
 }
-fn deliver(d: Delivery) -> !i32 {
+fn deliver(d: Delivery) -> mem.Error!i32 {
     match move d {
         Delivery.Empty { return 0 }
         Delivery.Ready(result) {

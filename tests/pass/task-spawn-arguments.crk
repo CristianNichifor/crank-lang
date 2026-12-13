@@ -1,24 +1,28 @@
 // Spawn arguments: owned (moved), read-only view, ref and mut lend.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error, NegativeGate = "negative gate" }
+
 type Point { x: i64, y: i64 }
 
-fn consume(data: Buffer(u8)) -> !i64 {
+fn consume(data: Buffer(u8)) -> Error!i64 {
     return (data[0] as i64) + (data[1] as i64)
 }
-fn view_sum(data: []u8) -> !i64 {
+fn view_sum(data: []u8) -> Error!i64 {
     return (data[0] as i64) * 10
 }
-fn point_sum(point: ref Point) -> !i64 {
+fn point_sum(point: ref Point) -> Error!i64 {
     return point.x + point.y
 }
-fn bump(total: mut i64, n: i64) -> !void {
+fn bump(total: mut i64, n: i64) -> Error!void {
     total += n
 }
-fn gate(n: i64) -> !i64 {
-    if n < 0 { fail "negative gate" }
+fn gate(n: i64) -> Error!i64 {
+    if n < 0 { fail Error.NegativeGate }
     return n
 }
 
-fn spawned(start: i64) -> !i64 {
+fn spawned(start: i64) -> Error!i64 {
     mut owned = try buffer_fill(2, 3 as u8)
     owned[1] = 4 as u8
     let viewed = try buffer_fill(1, 5 as u8)

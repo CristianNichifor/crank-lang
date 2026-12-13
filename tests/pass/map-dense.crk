@@ -1,5 +1,8 @@
 import "core:map"
 import "core:set"
+import "base:mem"
+
+error Error { include map.Error, include mem.ArenaError }
 
 // Key n as "k" and its digits, so keys have different lengths.
 fn key(out: mut [12]u8, n: usize) -> usize {
@@ -79,7 +82,7 @@ test "iteration is insertion order until a removal" {
 }
 
 // The key buffer of a fixed set of keys stops growing: compaction reuses it.
-fn bounded() -> !bool {
+fn bounded() -> Error!bool {
     mut space = try arena(512)
     mut m = try map.new_in(u8, mut space, 8)
     for round in 0..12 {
@@ -98,7 +101,7 @@ test "removed keys give their bytes back" {
 }
 
 // An empty key has no bytes to move, so compaction must not leave it behind.
-fn empty_key() -> !bool {
+fn empty_key() -> Error!bool {
     mut m = try map.new(u8, 4)
     try map.add(mut m, "a key that leaves", 1)
     try map.add(mut m, "", 2)

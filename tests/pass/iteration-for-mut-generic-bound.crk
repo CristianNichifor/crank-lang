@@ -1,6 +1,7 @@
 module main
 import "base:iter"
 import "core:map" as core_map
+
 type Stack(comptime T: Type) { items: Buffer(T), len: usize }
 impl(comptime T: Type) iter.IterMut for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
@@ -12,7 +13,7 @@ impl(comptime T: Type) iter.IterMut for Stack(T) {
 fn fill(comptime C: Type, c: mut C, z: C.Item) where C: iter.IterMut {
     for mut x in c { x = z }
 }
-fn main() -> !void {
+fn main() -> core_map.Error!void {
     mut items = try buffer_reserve(i64, 2)
     try buffer_push(mut items, 1)
     try buffer_push(mut items, 2)

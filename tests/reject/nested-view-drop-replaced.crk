@@ -1,6 +1,7 @@
 // expect: E715
 // Replacing the field destroys the old Guard, whose Drop reads the moved bytes.
 import "base:drop"
+import "base:mem"
 
 type Entry { name: []u8, count: u64 }
 
@@ -15,7 +16,7 @@ fn eat(bytes: Buffer(u8)) -> usize { return bytes.len }
 
 fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let bytes = try clone(view("xyz"))
     let all = view(bytes)
     mut job = Job { guard: Guard { entry: Entry { name: all, count: 1 } }, n: 3 }

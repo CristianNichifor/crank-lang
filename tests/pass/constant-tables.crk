@@ -1,6 +1,7 @@
 // A constant may be text, a record, an enum value, or an array of them: read-only data,
 // built by the compiler (SPEC.md, Constants and type aliases).
 import "core:option"
+import "base:mem"
 
 const NAME: str = "port"
 const RAW: []u8 = "raw"
@@ -52,7 +53,7 @@ fn shadow(FIELDS: u64) -> u64 { return FIELDS + 1 }
 
 fn reset(holder: mut Holder) { holder.word = WORDS[1] }
 
-fn second() -> !u8 {
+fn second() -> mem.ArenaError!u8 {
     mut space = try arena(256)
     let i = 1 as usize
     let read = try closure_in(mut space, fn [copy i]() -> u8 { return WORDS[i].text[2] })

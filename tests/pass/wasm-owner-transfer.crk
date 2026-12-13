@@ -1,7 +1,9 @@
-type Parcel { items: [2]Buffer(u8), marker: i32 }
-enum Attempt { Empty, Value(!Parcel) }
+import "base:mem"
 
-fn make(size: usize) -> !Parcel {
+type Parcel { items: [2]Buffer(u8), marker: i32 }
+enum Attempt { Empty, Value(mem.Error!Parcel) }
+
+fn make(size: usize) -> mem.Error!Parcel {
     mut first = try buffer(u8, 2)
     first[0] = 37
     // A failing second element must clean the first moved element.
@@ -12,7 +14,7 @@ fn read(parcel: Parcel) -> i32 {
     assert(live_allocations() == 2)
     return parcel.marker + (parcel.items[0][0] as i32)
 }
-fn unwrap(choice: Attempt) -> !i32 {
+fn unwrap(choice: Attempt) -> mem.Error!i32 {
     match move choice {
         Attempt.Empty { return 0 }
         Attempt.Value(result) {

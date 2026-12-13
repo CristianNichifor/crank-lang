@@ -1,3 +1,5 @@
+import "base:mem"
+
 type Box(comptime T: Type) { value: T }
 enum Choice(comptime T: Type) { Empty, Value(T) }
 
@@ -10,7 +12,7 @@ fn score(x: i32) -> i32 {
     return n + 1
 }
 
-fn owner(seed: i32) -> !i32 {
+fn owner(seed: i32) -> mem.Error!i32 {
     let bytes = try buffer_fill(2, seed as u8)
     let value = Choice(Box(Buffer(u8))).Value(
         Box(Buffer(u8)) { value: move bytes })
@@ -22,6 +24,6 @@ fn owner(seed: i32) -> !i32 {
     }
 }
 
-fn main() -> !i32 {
+fn main() -> mem.Error!i32 {
     return try owner(7)
 }

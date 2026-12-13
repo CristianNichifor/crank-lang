@@ -1,6 +1,7 @@
 // expect: E715
 // guard is moved on the other path only, so this one destroys it.
 import "base:drop"
+import "base:mem"
 
 type Entry { name: []u8, count: u64 }
 
@@ -16,7 +17,7 @@ fn eat(bytes: Buffer(u8)) { print(bytes.len) }
 
 fn take(guard: Guard) { print(guard.entry.count) }
 
-fn work(early: bool) -> !void {
+fn work(early: bool) -> mem.Error!void {
     let bytes = try clone(view("abc"))
     let guard = guard_of(view(bytes))
     if early {
@@ -26,4 +27,4 @@ fn work(early: bool) -> !void {
     take(move guard)
 }
 
-fn main() -> !void { try work(true) }
+fn main() -> mem.Error!void { try work(true) }

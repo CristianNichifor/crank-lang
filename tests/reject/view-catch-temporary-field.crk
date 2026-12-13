@@ -1,10 +1,14 @@
 // expect: E171
 // The fallback's own temporary ends with the fallback, before the value is read.
+import "base:mem"
+
+error Error { include mem.Error, None = "none" }
+
 type Own { data: Buffer(u8) }
 
-fn own(b: u8) -> !Own { return Own { data: try buffer_fill(40, b) } }
+fn own(b: u8) -> Error!Own { return Own { data: try buffer_fill(40, b) } }
 
-fn find(t: []u8) -> ![]u8 { if t[0] == 4 { return t } fail "none" }
+fn find(t: []u8) -> Error![]u8 { if t[0] == 4 { return t } fail Error.None }
 
 fn pass(t: []u8) -> []u8 { return t }
 
@@ -14,7 +18,7 @@ fn sum(t: []u8) -> u64 {
     return s
 }
 
-fn work() -> !void {
+fn work() -> Error!void {
     let k = try buffer_fill(40, 2 as u8)
     print(sum(find(view(k)) catch view((try own(1)).data)))
 }

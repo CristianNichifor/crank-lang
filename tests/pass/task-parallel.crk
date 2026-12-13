@@ -1,5 +1,8 @@
 // Effect-free scalar spawns: a native build with --threads N runs them on a
 // pool; every other build runs them at the spawn. Results are identical.
+
+error Error { include task.Error, NegativeSeed = "negative seed" }
+
 fn mix(seed: i64, rounds: i64) -> i64 {
     mut x: i64 = seed
     mut acc: i64 = 0
@@ -10,12 +13,12 @@ fn mix(seed: i64, rounds: i64) -> i64 {
     return acc
 }
 
-fn checked(seed: i64, rounds: i64) -> !i64 {
-    if seed < 0 { fail "negative seed" }
+fn checked(seed: i64, rounds: i64) -> Error!i64 {
+    if seed < 0 { fail Error.NegativeSeed }
     return mix(seed, rounds)
 }
 
-fn fan(rounds: i64) -> !i64 {
+fn fan(rounds: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, mix(1, rounds)
@@ -39,7 +42,7 @@ fn fan(rounds: i64) -> !i64 {
 }
 
 // The lowest failing spawn index is selected after the closing brace.
-fn failing(rounds: i64) -> !i64 {
+fn failing(rounds: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, checked(1, rounds)

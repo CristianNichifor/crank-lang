@@ -1,22 +1,25 @@
 import "core:host" as core_host
 import "core:fs"
 import "core:io"
+import "base:mem"
+
+error Error { include fs.Error, include io.Error, include mem.ArenaError }
 
 // stdin holds a path. Both reads land in an arena and charge exactly one
 // block each; a file that does not fit leaves its arena untouched.
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     mut space = try arena(4096)
     mut small = try arena(64)
     let before = arena_remaining(mut space)
-    let path = io.read_stream(host.stdin, mut space) catch |e| { fail error_message(e) }
+    let path = try io.read_stream(host.stdin, mut space)
     print(before - arena_remaining(mut space), path.len, live_allocations())
     let room = arena_remaining(mut space)
-    let bytes = fs.read_file(host.files, mut space, path) catch |e| { fail error_message(e) }
+    let bytes = try fs.read_file(host.files, mut space, path)
     print(room - arena_remaining(mut space), bytes.len)
-    io.write_stream(host.stdout, bytes) catch |e| { fail error_message(e) }
+    try io.write_stream(host.stdout, bytes)
     let small_room = arena_remaining(mut small)
     let missed = fs.read_file(host.files, mut small, path) catch try buffer(u8, 0)
     print(missed.len, small_room - arena_remaining(mut small), live_allocations())
-    let exact = fs.read_file(host.files, mut small, path) catch |e| { fail error_message(e) }
+    let exact = try fs.read_file(host.files, mut small, path)
     return
 }

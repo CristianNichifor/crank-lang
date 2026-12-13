@@ -1,12 +1,14 @@
 // Cloning needs the source and the copy live together: 3008 + 3008 bytes
 // (16-byte rounding).
-fn duplicate() -> !i32 {
+import "base:mem"
+
+fn duplicate() -> mem.Error!i32 {
     let original = try buffer_fill(3000, 5 as u8)
     let copy = try clone(original)
     return (original[0] + copy[2999]) as i32
 }
 
-fn allocation_failed() -> !i32 { fail "allocation failed" }
+fn allocation_failed() -> mem.Error!i32 { fail mem.Error.OutOfMemory }
 
 fn main() {
     let result = duplicate()

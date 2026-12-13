@@ -1,6 +1,8 @@
 // expect: E172
+import "base:mem"
+
 type Point { x: usize }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut points = try buffer_reserve(Point, 1)
     try buffer_push(mut points, Point { x: points.len })
     return

@@ -1,6 +1,9 @@
 module support.trait_shapes
+
+pub error Error { NoArea = "no area" }
+
 pub trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
-pub trait Area { fn area(self: ref Self) -> !i32 }
+pub trait Area { fn area(self: ref Self) -> Error!i32 }
 pub type Tag { raw: u8 }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
 impl Eq for Tag { fn eq(self: ref Tag, other: ref Tag) -> bool { return self.raw == other.raw } }

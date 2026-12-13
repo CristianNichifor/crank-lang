@@ -4,6 +4,8 @@ import "base:drop"
 // the one written without the name, and cleanup is the same.
 error Refused { Zero = "zero", Full = "full" }
 
+error Plain { include Refused, No = "no ", Ignored = "ignored" }
+
 type Guard { id: i32 }
 impl drop.Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
 
@@ -19,8 +21,8 @@ fn guarded(id: i32) -> Refused!Guard {
     return Guard { id }
 }
 
-fn texted(n: i32) -> !i32 {
-    if n == 0 { fail "no " }
+fn texted(n: i32) -> Plain!i32 {
+    if n == 0 { fail Plain.No }
     return n
 }
 
@@ -34,8 +36,8 @@ fn owned(n: i32) -> i32 {
     return items[0] + guard.id
 }
 
-// A try in the handler turns its typed error into text.
-fn bridged(n: i32) -> !i32 {
+// A try in the handler fails with an error that the function includes.
+fn bridged(n: i32) -> Plain!i32 {
     let value = texted(n) catch |_e| {
         let items = try filled(n)
         return items[0]
@@ -48,7 +50,7 @@ fn sized(size: ref fn(usize) -> usize) -> usize { return size(4) }
 // A closure that names the error keeps it.
 fn captured(n: i32) -> i32 {
     let value = texted(n) catch |e| {
-        return sized(fn [copy e](more: usize) -> usize { return e.len + more }) as i32
+        return sized(fn [copy e](more: usize) -> usize { return error_message(e).len + more }) as i32
     }
     return value
 }
@@ -57,13 +59,13 @@ fn captured(n: i32) -> i32 {
 fn renamed(n: i32) -> i32 {
     let value = texted(n) catch |e| {
         let inner = texted(n + 1) catch |_| { return -1 }
-        return inner + (e.len as i32)
+        return inner + (error_message(e).len as i32)
     }
     return value
 }
 
-fn ignored(n: i32) -> !void {
-    if n == 0 { fail "ignored" }
+fn ignored(n: i32) -> Plain!void {
+    if n == 0 { fail Plain.Ignored }
 }
 
 fn check() {

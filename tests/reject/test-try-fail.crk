@@ -1,7 +1,10 @@
 // expect: E151
-fn checked() -> !void { return }
+
+error Error { UseAssert = "use assert" }
+
+fn checked() -> Error!void { return }
 test "fail is not for tests" {
     try checked()
-    fail "use assert"
+    fail Error.UseAssert
 }
 fn main() {}

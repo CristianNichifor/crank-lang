@@ -1,7 +1,10 @@
 // expect: E314
-fn limit(ok: bool) -> !usize {
+
+error Error { NoLimit = "no limit" }
+
+fn limit(ok: bool) -> Error!usize {
     if ok { return 3 }
-    fail "no limit"
+    fail Error.NoLimit
 }
 fn rounds(start: usize) {
     for i in start..limit(true) catch return { print(i) }

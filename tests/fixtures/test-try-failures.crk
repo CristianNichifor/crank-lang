@@ -1,5 +1,6 @@
 // Every test but the last two fails on purpose, by an error that reaches the test.
 error Fault { Broken = "it broke", Late }
+error Other { NoLuck, TwoLines }
 
 type Noisy { id: i32 }
 
@@ -9,14 +10,14 @@ fn typed(id: i32) -> Fault!i32 {
     return id
 }
 
-fn text(ok: bool) -> !i32 {
+fn text(ok: bool) -> Other!i32 {
     if ok { return 7 }
-    fail "no luck"
+    fail Other.NoLuck
 }
 
-fn held(ok: bool) -> !Buffer(u8) {
-    if ok { return buffer(u8, 2) }
-    fail "two\nlines"
+fn held(ok: bool) -> Other!Buffer(u8) {
+    if ok { return buffer(u8, 2) catch fail Other.NoLuck }
+    fail Other.TwoLines
 }
 
 test "typed" {
@@ -28,7 +29,7 @@ test "typed" {
     print("never", lost)
 }
 
-test "string in a loop" {
+test "try in a loop" {
     mut i: i32 = 0
     while i < 3 {
         print(i, 1 + try text(i < 1))

@@ -1,3 +1,5 @@
+import "base:mem"
+
 type Wrapper(comptime T: Type) { value: T }
 type Uid { raw: u32 }
 trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
@@ -13,7 +15,7 @@ impl(comptime T: Type) Verify for Buffer(T) {
 fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
 fn wrapped_same(comptime T: Type, a: ref Wrapper(T), b: ref Wrapper(T)) -> bool where T: Eq { return Eq.eq(a, b) }
 fn checked(comptime T: Type, a: ref T) -> bool where T: Verify { return Verify.verify(a) }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let a = Wrapper(i32) { value: 4 }
     let b = Wrapper(i32) { value: 5 }
     let c = Wrapper(Uid) { value: Uid { raw: 7 } }

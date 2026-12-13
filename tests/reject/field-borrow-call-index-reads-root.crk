@@ -1,8 +1,10 @@
 // expect: E112
+import "base:mem"
+
 type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 fn add(total: mut i32, by: i32) { total += by }
 fn next(p: mut Pair) -> usize { p.count += 1 return 0 }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 }
     add(mut p.count, p.left[next(mut p)])
     return

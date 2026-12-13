@@ -2,12 +2,12 @@
 // fixed region through a raw pointer while it holds an owner. The interpreter
 // traps at that write (R035); the compiled backends lose the owner.
 import "base:ptr"
-
+import "base:mem"
+error Error { include mem.ArenaError, Refused = "refused" }
 type Row { data: Buffer(u8) }
+fn refused() -> Error!void { fail Error.Refused }
 
-fn refused() -> !void { fail "refused" }
-
-fn lose(size: usize) -> !void {
+fn lose(size: usize) -> Error!void {
     mut backing = [64]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     unsafe {
         let start = ptr.of_mut(mut backing)

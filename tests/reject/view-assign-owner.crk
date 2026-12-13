@@ -1,11 +1,13 @@
 // expect: E172
 // The value lends the whole record that owns the buffer.
+import "base:mem"
+
 type Plain { n: i32, m: i32 }
 type Box { b: Buffer(u8), ys: Buffer(u8), p: Plain, n: i32 }
 fn boxed(b: mut Box) -> u8 { buffer_grow(mut b.b, 1000) catch print("full") return 9 }
-fn box() -> !Box { return Box { b: try buffer_fill(2, 1 as u8), ys: try buffer_fill(2, 1 as u8), p: Plain { n: 1, m: 2 }, n: 0 } }
+fn box() -> mem.Error!Box { return Box { b: try buffer_fill(2, 1 as u8), ys: try buffer_fill(2, 1 as u8), p: Plain { n: 1, m: 2 }, n: 0 } }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     mut b = try box()
     b.b[0] = boxed(mut b)

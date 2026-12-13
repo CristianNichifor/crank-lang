@@ -1,3 +1,5 @@
+import "base:mem"
+
 type Padded { tag: u8, value: u32 }
 
 fn same(left: []u8, right: []u8) -> bool { return left == right }
@@ -15,7 +17,7 @@ fn redirect_and_check(data: mut []u8, expected: []u8) -> bool {
     return data == expected
 }
 
-fn bytes() -> !void {
+fn bytes() -> mem.Error!void {
     let empty = try buffer(u8, 0)
     mut a = try buffer(u8, 256)
     mut b = try buffer(u8, 256)
@@ -69,7 +71,7 @@ fn check_elements() {
     assert(record_same(first, second))
 }
 
-fn exercise() -> !i32 {
+fn exercise() -> mem.Error!i32 {
     try bytes()
     assert(live_allocations() == 0)
     check_elements()

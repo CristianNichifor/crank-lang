@@ -1,3 +1,6 @@
 // expect: E106
-fn f() -> !void { fail "no" }
+
+error Error { No = "no" }
+
+fn f() -> Error!void { fail Error.No }
 fn main() { f() catch break }

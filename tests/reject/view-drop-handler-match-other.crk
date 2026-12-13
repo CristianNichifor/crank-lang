@@ -1,6 +1,7 @@
 // expect: E715
 // The failed call made no value, but an arm destroys first when it returns.
 import "base:drop"
+import "base:mem"
 
 error Reason { Closed, Busy }
 
@@ -17,7 +18,7 @@ fn open(text: []u8, good: bool) -> Reason!Guard {
 
 fn eat(bytes: Buffer(u8)) { print("eat", bytes.len) }
 
-fn work(good: bool) -> !void {
+fn work(good: bool) -> mem.Error!void {
     let bytes = try clone(view("abc"))
     let all = view(bytes)
     let first = Guard { name: all, n: 2 }
@@ -33,4 +34,4 @@ fn work(good: bool) -> !void {
     print(guard.n, first.n)
 }
 
-fn main() -> !void { try work(false) }
+fn main() -> mem.Error!void { try work(false) }

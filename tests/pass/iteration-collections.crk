@@ -2,6 +2,9 @@ module main
 import "base:iter"
 import "core:text" as core_text
 import "core:map" as core_map
+
+error Error { include core_map.Error, include core_text.Error }
+
 type Stack(comptime T: Type) { items: Buffer(T) }
 impl(comptime T: Type) iter.Iter for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
@@ -9,7 +12,7 @@ impl(comptime T: Type) iter.Iter for Stack(T) {
     fn item(self: ref Stack(T), cursor: usize) -> ref T { return ref self.items[cursor] }
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
-fn main() -> !void {
+fn main() -> Error!void {
     let word = [5]u8 {104, 101, 108, 108, 111}
     mut items = try buffer_reserve(core_text.Text, 3)
     try buffer_push(mut items, try core_text.from_slice(view(word)))

@@ -569,8 +569,7 @@ decision.
 
 ### 3.15 Error handling: errno and ERR_PTR as typed errors
 
-- **Today.** `!T` carries a UTF-8 string error (SPEC.md:504).
-- **In flight.** Error enums are a `u32` code, 0 is success, "variants are
+- **Today.** Error enums are a `u32` code, 0 is success, "variants are
   numbered from 1 in declaration order"; `E!T` is `{ code, value }` and
   returns in two registers on native (docs/design/typed-errors-design.md:226-239).
   "Errors still do not cross the C boundary" (E317,
@@ -580,7 +579,7 @@ decision.
 - **Gap.** R24: every kernel entry point returns a negative errno or an
   error encoded in a pointer. Converting through a lookup at each boundary
   costs instructions on the failure path and, worse, invites a mapping
-  bug. Strings as errors are unusable in a kernel.
+  bug.
 - **Severity.** Major (typed errors themselves are a prerequisite; the
   errno mapping is small once they exist).
 - **Decision.**
@@ -593,9 +592,6 @@ decision.
     encoding through the kernel's own `IS_ERR`/`PTR_ERR`/`ERR_PTR` inline
     functions (3.11). E317 gets this one exception, for enums marked as
     C status enums.
-  - String errors (`!T` without an enum) are rejected in a no-trap
-    freestanding build with the existing typed-error diagnostics, since
-    there is no allocator-free way to carry them usefully.
 
 ### 3.16 MMIO, volatile and DMA
 

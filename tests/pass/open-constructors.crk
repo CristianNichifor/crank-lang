@@ -1,4 +1,7 @@
 import "core:option"
+import "base:mem"
+
+error Error { include mem.Error, TooLarge = "too large" }
 
 type Pair(comptime T: Type) { first: T, second: option.Option(T) }
 enum Slot(comptime T: Type) { Empty, Full { value: T, count: u32 }, Nested(option.Option(T)) }
@@ -11,8 +14,8 @@ fn find(values: []i32, wanted: i32) -> option.Option(usize) {
     return option.Option.None
 }
 
-fn half(value: u32) -> !option.Option(u32) {
-    if value > 100 { fail "too large" }
+fn half(value: u32) -> Error!option.Option(u32) {
+    if value > 100 { fail Error.TooLarge }
     if value % 2 == 1 { return option.Option.None }
     return option.Option.Some(value / 2)
 }
@@ -28,13 +31,13 @@ fn or_else(comptime T: Type, found: option.Option(T), fallback: T) -> T {
     }
 }
 
-fn filled() -> !Buffer(u8) {
+fn filled() -> Error!Buffer(u8) {
     mut bytes = try buffer_reserve(u8, 2)
     try buffer_push(mut bytes, 7)
     return move bytes
 }
 
-fn owned(full: bool) -> !option.Option(Buffer(u8)) {
+fn owned(full: bool) -> Error!option.Option(Buffer(u8)) {
     if !full { return option.Option.None }
     let bytes = try filled()
     return option.Option.Some(move bytes)

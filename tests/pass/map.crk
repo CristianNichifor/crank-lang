@@ -8,7 +8,7 @@ fn key(i: u32) -> [3]u8 {
     return [3]u8 {107, (48 + i / 10 % 10) as u8, (48 + i % 10) as u8}
 }
 
-fn main() -> !void {
+fn main() -> map.Error!void {
     mut counts = try map.new(i32, 0)
     mut i: u32 = 0
     while i < 20 {
@@ -31,5 +31,5 @@ fn main() -> !void {
     print(live_allocations())
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> map.Error!void { }
 test "map main succeeds" { assert(main() == succeeded()) }

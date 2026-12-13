@@ -1,3 +1,5 @@
+error Error { Zero = "zero" }
+
 error ParseError {
     Empty = "empty input",
     BadDigit,
@@ -29,8 +31,8 @@ fn checked(a: i32) -> ParseError!void {
     if d > 9 { fail ParseError.BadDigit }
 }
 
-fn legacy(a: i32) -> !i32 {
-    if a == 0 { fail "zero" }
+fn legacy(a: i32) -> Error!i32 {
+    if a == 0 { fail Error.Zero }
     return a
 }
 

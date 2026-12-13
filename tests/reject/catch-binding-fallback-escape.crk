@@ -1,6 +1,9 @@
 // expect: E314
-fn f() -> !i32 { fail "no" }
+
+error Error { No = "no" }
+
+fn f() -> Error!i32 { fail Error.No }
 fn main() {
-    let x = f() catch |e| e.len as i32
+    let x = f() catch |e| error_message(e).len as i32
     print(e, x)
 }

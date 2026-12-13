@@ -1,7 +1,9 @@
 // expect: E112
+import "base:mem"
+
 fn set(comptime T: Type, a: mut T, b: T) { a = b }
 fn first(comptime T: Type, xs: mut Buffer(T)) { set(T, mut xs[0], xs[1]) }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut xs = try buffer_fill(2, 1)
     first(i32, mut xs)
     return

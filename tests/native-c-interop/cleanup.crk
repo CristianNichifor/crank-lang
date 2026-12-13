@@ -1,11 +1,15 @@
+import "base:mem"
+
+error Error { include mem.Error, Expected = "expected" }
+
 extern "C" fn record_event(value: i32) -> void;
 extern "C" fn event_state() -> i32;
 extern "C" fn fill_bytes(bytes: mut []u8) -> void;
 extern "C" fn sum_bytes(bytes: []u8) -> u64;
 
-fn fail_now() -> !void {fail "expected"}
+fn fail_now() -> Error!void {fail Error.Expected}
 
-fn normal() -> !i32 {
+fn normal() -> Error!i32 {
     let outer = try buffer(u8, 2)
     defer assert_eq(outer.len, 2)
     unsafe {
@@ -21,7 +25,7 @@ fn normal() -> !i32 {
     }
 }
 
-fn ordinary_error() -> !void {
+fn ordinary_error() -> Error!void {
     let outer = try buffer(u8, 2)
     defer assert_eq(outer.len, 2)
     unsafe {

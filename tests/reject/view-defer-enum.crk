@@ -1,11 +1,13 @@
 // expect: E715
 // An enum with a view is read after the block whose defer moves its storage.
+import "base:mem"
+
 type Rec { text: []u8, n: i32 }
 enum Next { Line([]u8), Full(Rec), End }
 fn next(t: []u8) -> Next { if t.len == 0 { return Next.End } return Next.Line(t) }
 fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     let found = next(view(xs))
     if xs.len == 3 { defer enlarge(mut xs) }

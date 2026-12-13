@@ -1,7 +1,9 @@
 // expect: E230
+import "base:mem"
+
 fn keep(f: own fn(i32) -> i32) -> own fn(i32) -> i32 { return move f }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     let k: i32 = 3
     mut space = try arena(64)
     let f = keep(try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k }))

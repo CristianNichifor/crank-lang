@@ -1,6 +1,7 @@
 module main
 import "base:iter"
 import "core:text" as core_text
+
 type Ring { data: [8]i32, len: u64 }
 impl iter.Iter for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
@@ -19,7 +20,7 @@ fn words(text: ref core_text.Text) -> u64 {
     }
     return count
 }
-fn main() -> !void {
+fn main() -> core_text.Error!void {
     mut r = Ring { data: [8]i32 {1, 2, 3, 4, 5, 6, 7, 8}, len: 4 }
     mut total: u64 = 0
     for x in r { total += r.len + peek(r) + (x as u64) + (r.data[0] as u64) }

@@ -108,9 +108,9 @@ fn open(path: []u8, host: fs.Host) -> fs.Error!File
 ```
 
 - `E!T` is "a T or an E". E must be an error enum (E313).
-- The enum is always written: there is no untyped form `!T`.
+- The enum is always written: the untyped form `!T` is E316.
 - In a function returning `E!T`, `fail` takes a value of E:
-  `fail fs.Error.NotFound`. A string there is E312.
+  `fail fs.Error.NotFound`. A string there is E316.
 - A success value converts implicitly, and unions may nest.
 
 ### 4.3 Propagation: `try` needs the same type
@@ -297,8 +297,8 @@ The registry row is still to be added on `docs/design-order`.
 | E313 | `E!T` where E is not an error enum |
 | E314 | `catch |e| { ... }` block can fall through, or the binding escapes |
 | E315 | `via` target is not a named infallible `fn(E1) -> E2` without `using` |
-| E316, W310 | Never used: `!T` left the language instead |
-| W311 | Goes with the migration bridge it reports (section 10) |
+| E316 | `!T`, or `fail` with a string: an error is a value of an enum |
+| W310, W311 | Not used: W311 went with the migration bridge it reported (section 10) |
 
 E151 (unhandled error union), E192 (non-exhaustive match) and E193 keep
 their meaning and apply to typed errors unchanged.
@@ -346,7 +346,7 @@ status to their own enum inside the wrapper (D5 `!give`).
    branches land: declare `Error`, change signatures to `Error!T`, replace
    `fail("...")`. W310 counts what is left.
 4. **End state.** `!T` is gone everywhere, `main`, tests and examples
-   included, and so are the bridge, E316, W310 and W311. A small program
+   included, and so are the bridge, W310 and W311; E316 rejects the old forms. A small program
    declares its error in one line: `error Bad { Input = "bad input" }`. The
    text of an error is `error_message(e)`.
 

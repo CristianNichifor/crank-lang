@@ -1,9 +1,11 @@
 // expect: E172
 // The call that moves the buffer is one operand of the value.
+import "base:mem"
+
 fn byte(xs: mut Buffer(u8)) -> u8 { buffer_grow(mut xs, 1000) catch print("full") return 9 }
 fn first(t: []u8) -> u8 { return t[0] + 1 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     xs[0] = 1 + first("a") + byte(mut xs)
     print(xs[0])

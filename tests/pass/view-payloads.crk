@@ -1,5 +1,7 @@
 // Enum payloads that are read-only views, or records of them: the enum borrows
 // what its payload does, and an arm hands the view on.
+import "base:mem"
+
 error Bad { TooLong }
 
 type Entry { service: []u8, number: u64 }
@@ -134,7 +136,7 @@ test "wider elements" {
     }
 }
 
-fn owned() -> !u64 {
+fn owned() -> mem.Error!u64 {
     mut data = try buffer_fill(3, 7 as u8)
     mut score: u64 = 0
     match next(view(data)) {

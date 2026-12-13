@@ -1,12 +1,14 @@
 // expect: E172
 // The reset ends the bytes that the nested view borrows.
+import "base:mem"
+
 type Entry { name: []u8, count: u64 }
 
 type Out { entry: Entry, tag: u64 }
 
 fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut space = try arena(256)
     mut bytes = try arena_reserve(mut space, u8, 4)
     try buffer_push(mut bytes, 7)

@@ -1,4 +1,6 @@
-fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
+import "base:mem"
+
+fn make_adder(space: mut Arena, k: i32) -> mem.ArenaError!own fn(i32) -> i32 {
     return try closure_in(mut space, fn [copy k](x) { return x + k })
 }
 
@@ -6,7 +8,7 @@ fn use(f: own fn(i32, i32) -> i32) -> i32 { return f(3, 4) }
 
 fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut space = try arena(512)
     let k: i32 = 5
     let add = try make_adder(mut space, 10)

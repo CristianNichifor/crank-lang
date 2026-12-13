@@ -2,6 +2,7 @@
 // depth. The whole value borrows what its parts borrow (docs/reference/stored-views.md, slice 7).
 import "core:option"
 import "base:drop"
+import "base:mem"
 
 error Bad { Empty }
 
@@ -114,7 +115,7 @@ impl drop.Drop for Guard {
 
 type Job { guard: Guard, bytes: Buffer(u8), n: u64 }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let text = try clone(view("abc"))
     let all = view(text)
     mut job = Job { guard: Guard { entry: Entry { name: all, count: 1 } }, bytes: try clone(all[1..]), n: 3 }

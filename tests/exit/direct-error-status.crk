@@ -1,4 +1,7 @@
 // exit: 7
 // output: ""
-fn value() -> !i32 { return 7 }
-fn main() -> !i32 { return try value() }
+
+error Error { Failed }
+
+fn value() -> Error!i32 { return 7 }
+fn main() -> Error!i32 { return try value() }

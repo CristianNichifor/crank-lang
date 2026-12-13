@@ -1,4 +1,4 @@
-// expect: E312
+// expect: E316
 error A { X }
 fn f() -> A!i32 { fail "x" }
 fn main() -> i32 { return f() catch 0 }

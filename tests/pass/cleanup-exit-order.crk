@@ -1,3 +1,5 @@
+error Error { No = "no" }
+
 fn note(n: i32) { print(n) }
 fn fall() {
     defer note(1)
@@ -20,11 +22,11 @@ fn loops() {
         if i == 2 { break }
     }
 }
-fn risky(n: i32) -> !i32 {
-    if n > 0 { fail "no" }
+fn risky(n: i32) -> Error!i32 {
+    if n > 0 { fail Error.No }
     return n
 }
-fn propagate(n: i32) -> !i32 {
+fn propagate(n: i32) -> Error!i32 {
     defer note(5)
     let v = try risky(n)
     defer note(6)

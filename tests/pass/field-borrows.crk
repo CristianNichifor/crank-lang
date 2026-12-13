@@ -1,12 +1,14 @@
 // Disjoint fields of one value: one is mutably iterated while another is
 // read, written or mutably borrowed. The paths differ at their first field.
+import "base:mem"
+
 type Entry { key: i32, hits: i32 }
 type Bucket { items: Buffer(Entry), seen: i32 }
 type Map { buckets: Buffer(Bucket), keys: Buffer(i32), total: i32 }
 
 fn bump(total: mut i32, by: i32) { total += by }
 
-fn make() -> !Map {
+fn make() -> mem.Error!Map {
     mut buckets = try buffer_reserve(Bucket, 2)
     mut b = 0
     while b < 2 {
@@ -26,7 +28,7 @@ fn make() -> !Map {
     return Map { buckets: move buckets, keys: move keys, total: 0 }
 }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut map = try make()
     mut b: usize = 0
     while b < map.buckets.len {

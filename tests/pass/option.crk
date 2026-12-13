@@ -9,7 +9,7 @@ fn describe(value: option.Option(i32)) -> i32 {
         option.Option.Some(v) { return v }
     }
 }
-fn lookups() -> !i32 {
+fn lookups() -> map.Error!i32 {
     mut table = try map.new(i32, 1)
     try map.set(mut table, key(97), 7)
     try map.set(mut table, key(98), 8)
@@ -21,7 +21,7 @@ fn lookups() -> !i32 {
     assert(option.is_some(map.find(i32, table, key(99))) == false)
     return option.unwrap_or(i32, hit, 1) + option.unwrap_or(map.find(table, key(99)), 1)
 }
-fn owned() -> !usize {
+fn owned() -> map.Error!usize {
     let some = option.Option(Buffer(u8)).Some(try buffer(u8, 2))
     let none = option.Option(Buffer(u8)).None
     assert(option.is_some(some))

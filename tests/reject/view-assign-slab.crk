@@ -1,9 +1,13 @@
 // expect: E172
 // A slab entry is an element as well.
+import "base:mem"
+
+error Error { include mem.Error, include mem.SlabError }
+
 type Plain { n: i32, m: i32 }
 fn pushed(s: mut Slab(Plain)) -> i32 { return 3 }
 
-fn work() -> !void {
+fn work() -> Error!void {
     mut xs = try buffer_fill(3, 'a')
     mut s = try slab_reserve(Plain, 4)
     let id = try slab_push(mut s, Plain { n: 1, m: 2 })

@@ -1,8 +1,10 @@
 // expect: E172
 // The defer runs when the else block ends, while found is read after it.
+import "base:mem"
+
 fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     let found = view(xs)
     if xs.len == 4 { print(1) } else { defer enlarge(mut xs) }

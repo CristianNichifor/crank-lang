@@ -1,3 +1,5 @@
+import "base:mem"
+
 type Box(comptime T: Type) { value: T }
 enum Reply(comptime T: Type) { Empty, Ready(T) }
 
@@ -6,7 +8,7 @@ fn sum(input: []u8) -> i32 {
     for byte in input { value += byte as i32 }
     return value
 }
-fn owned(n: usize, capacity: usize) -> !i32 {
+fn owned(n: usize, capacity: usize) -> mem.Error!i32 {
     mut values = try buffer_reserve(Box(Buffer(u8)), capacity)
     for i in 0..n {
         let bytes = try buffer_fill(2, (i + 1) as u8)
@@ -26,7 +28,7 @@ fn owned(n: usize, capacity: usize) -> !i32 {
         Reply(Buffer(Box(Buffer(u8)))).Ready(rows) { return score * 10 + (rows.len as i32) }
     }
 }
-fn full() -> !i32 { fail "buffer full" }
+fn full() -> mem.Error!i32 { fail mem.Error.BufferFull }
 export extern "C" fn check(n: usize, capacity: usize) -> i32 {
     let result = owned(n, capacity)
     if n > capacity { assert(result == full()) }

@@ -1,9 +1,13 @@
+import "base:mem"
+
+pub error Error { include mem.Error, StopVisitor = "stop visitor" }
+
 type Row { id: i32, data: Buffer(u8) }
 enum Batch { Empty, Rows(Buffer(Row)) }
 enum Packet { None, Present(Batch) }
 type Seen { id: i32 }
 
-fn make_packet(n: usize) -> !Packet {
+fn make_packet(n: usize) -> Error!Packet {
     mut rows = try buffer_reserve(Row, 5)
     for i in 0..n {
         let id = (i as i32) + 1
@@ -19,8 +23,8 @@ fn observe(trace: mut i32, data: []u8, seen: Seen) {
     digit(mut trace, seen.id)
 }
 fn forward(data: []u8) -> []u8 { return data }
-fn stop() -> !i32 { fail "stop visitor" }
-fn visit(packet: mut Packet, mode: i32, trace: mut i32) -> !i32 {
+fn stop() -> Error!i32 { fail Error.StopVisitor }
+fn visit(packet: mut Packet, mode: i32, trace: mut i32) -> Error!i32 {
     mut total = 0
     match borrow packet {
         Packet.None { return -9 }
@@ -58,7 +62,7 @@ fn consume(packet: Packet) -> i32 {
         }
     }
 }
-fn check(mode: i32, n: usize) -> !i32 {
+fn check(mode: i32, n: usize) -> Error!i32 {
     mut packet = try make_packet(n)
     mut trace = 0
     let first = visit(mut packet, mode, mut trace) catch -1

@@ -1,5 +1,7 @@
 // expect: E375
-fn remaining(base: usize) -> !usize {
+import "base:mem"
+
+fn remaining(base: usize) -> mem.ArenaError!usize {
     mut region = try arena_from_address(base, 64)
     return arena_remaining(mut region)
 }
