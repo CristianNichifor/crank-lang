@@ -23,9 +23,9 @@ class HostUsesTests(unittest.TestCase):
 
     def test_drop_task_and_generic_code(self):
         uses = self.uses('''
-            import base.drop.{Drop}
+            import "base:drop"
             type Noisy {id:i32}
-            impl Drop for Noisy {fn drop(self:mut Self) {print(self.id)}}
+            impl drop.Drop for Noisy {fn drop(self:mut Self) {print(self.id)}}
             type Box(comptime T:Type) {value:T}
             fn leaf()->i32 {let b=Box(Noisy) {value:Noisy {id:1}} return b.value.id}
             fn spawns()->!void {
@@ -39,7 +39,7 @@ class HostUsesTests(unittest.TestCase):
             fn chooses()->i32 {return shown(i32,4)}
             fn pure(x:i32)->i32 {return x+1}
         ''')
-        drop = ['Drop__Noisy__drop', 'print']
+        drop = ['drop__Drop__Noisy__drop', 'print']
         self.assertEqual(uses['leaf'], {'output': ['leaf', *drop]})
         self.assertEqual(uses['spawns'], {'output': ['spawns', '__task_spawn_plain_leaf', 'leaf', *drop]})
         self.assertEqual(uses['chooses']['output'][0], 'chooses')

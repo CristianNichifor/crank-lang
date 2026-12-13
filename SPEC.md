@@ -382,18 +382,6 @@ immutable string whose views are copies. Every write route through `view(s)` or
 declared `const uint8_t *`. A function may therefore return a view of a
 read-only `str` parameter.
 
-### Hash primitives
-
-Four intrinsics exist for hashing. `wrapping_add(a: T, b: T) -> T` takes any
-integer type and keeps the low bits of the sum at its width;
-`wrapping_mul(a: u64, b: u64) -> u64` computes modulo 2^64.
-`load_u64_le(bytes: []u8, at: usize) -> u64` reads eight bytes at any
-alignment as a little-endian word and traps unless `at + 8 <= bytes.len`.
-`load_u32_le(bytes: []u8, at: usize) -> u32` reads four bytes the same way
-and traps unless `at + 4 <= bytes.len`.
-The other operands are exactly `u64`, `[]u8` and `usize`; all four backends
-agree on every result and trap.
-
 ### Byte search and moves
 
 `core:bytes` works on `[]u8` without allocating:
@@ -662,7 +650,7 @@ qualified by the type name:
 - `Name.base(ref x)` borrows `x` read-only as `ref Base`.
 
 They are private to the declaring module unless an exported declaration
-lists them: `export distinct type Name = Base { wrap, unwrap, base }`.
+lists them: `pub distinct type Name = Base { wrap, unwrap, base }`.
 Listing `unwrap` also exports `base`. A call of an operation the module
 does not export is E401. A list on a declaration that is not exported, an
 unknown name in it, or `base_mut` is E403. The base may not be a view or
@@ -704,8 +692,8 @@ fn size(message: Message) -> usize {
 
 Constructors are `Message.Empty` and `Message.Bytes(value)`. A variant without a
 payload is written without parentheses in declarations and patterns and when it is
-built; `Message.Empty()` is the same constructor call. Naming a variant that has a
-payload or named fields without them is E190 and says what is missing.
+built; `Message.Empty()` is E190, and `print` writes `Message.Empty`. Naming a
+variant that has a payload or named fields without them is E190 and says what is missing.
 
 **Named fields.** `Rect { w: i32, h: i32 }` declares a variant with named
 fields and `Shape.Rect { w: 3, h: 4 }` constructs it, naming every field once
@@ -820,7 +808,7 @@ exports remain scalar-only.
 ## Read-only views and origins
 
 `[]T` is a non-owning descriptor. Read-only slice parameters borrow caller storage
-without copying its elements. `view(data)` (also `data.view()`) borrows an array,
+without copying its elements. `view(data)` borrows an array,
 buffer, or slice. `data[start..end]` borrows a half-open range; both bounds are
 required and must satisfy `0 <= start <= end <= data.len`, including empty ranges.
 Invalid bounds trap. Local views use immutable `let` bindings.
@@ -972,23 +960,23 @@ four backends.
 
 ### Values that must be consumed
 
-`base/drop.crk` declares the marker `trait MustConsume {}`, imported as
-`import base.drop.{MustConsume}`. Cleanup that can fail is an ordinary consuming
+`base/drop.crk` declares the marker `trait MustConsume {}`, written
+`drop.MustConsume` after `import "base:drop"`. Cleanup that can fail is an ordinary consuming
 function, `fn close(file: File) -> fs.Error!void`, called as `try close(move f)`; it
-ends the value by destructuring it. For a type with `impl MustConsume for T {}`,
+ends the value by destructuring it. For a type with `impl drop.MustConsume for T {}`,
 or a record or enum that contains one, an implicit destruction on a normal exit
 is E331: reaching the end of its scope or function, `return`, `break`,
 `continue`, an ignored result, an assignment over it, or a move on only one
 path to a join. The value must be moved: into its consuming function, to the
-caller or into a container. On a `try` propagation path, and on `return
-fail(...)`, it is destroyed by its ordinary plan and no second error is
+caller or into a container. On a `try` propagation path, and on `fail ...`,
+it is destroyed by its ordinary plan and no second error is
 produced. The check is static and emits no code. A marker on a type that is
 neither an owner nor a host token is E334, because such a value is copied and
 the move analysis does not track it.
 
 A marked host token (`core.host.File`, `core.host.DirCap`), and any value that
 holds one, has no destruction plan that would release its handle, so the rule
-covers the error path too: a `try` that may propagate, or a `return fail(...)`,
+covers the error path too: a `try` that may propagate, or a `fail ...`,
 while one is live and unconsumed is E331. So is a `try` in a later operand of a
 call or constructor that already took one. The obligation moves with the value:
 into a record or enum payload, a callee, a task or the caller. A consuming
@@ -1259,8 +1247,8 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
 `!T` is either a T or an immutable UTF-8 string error. The statement `fail "reason"`
 leaves the enclosing error-returning function with that error, after the same
 cleanup as a `return`; in an `E!T` function it takes a value of `E`. The value
-starts on the line of `fail` (E002). `return fail(x)` is the older spelling of
-`fail x` and means the same. `fail` is a reserved word. `try` propagates; `catch`
+starts on the line of `fail` (E002), and `return fail(x)` is E002: the
+statement has one spelling. `fail` is a reserved word. `try` propagates; `catch`
 handles with a lazily evaluated fallback. Ignoring an error-valued expression is
 rejected. Error values may be stored explicitly.
 A function or closure that returns `!void` or `E!void` succeeds when its body ends,
@@ -1369,7 +1357,7 @@ same cause gives the same variant on all four backends:
 include all three. `core:dir` has no enum of its own.
 
 A function that still returns `!T` writes
-`catch |e| { return fail(error_message(e)) }`; a bare `try` there is W311.
+`catch |e| { fail error_message(e) }`; a bare `try` there is W311.
 Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`.
 
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
@@ -1521,7 +1509,7 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
 
 - **One root.** `fn main(host: Host)` (or an entry-module C export, below)
   receives the only `Host`. The entry adapter rewrites it during module resolution to `fn main()` with a local
-  minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
+  minted by `core.host.mint`, which is `pub(package)` (E204 elsewhere). Every
   backend therefore sees an ordinary record value and behaves identically.
   `main` takes `()` or `(host: Host)`; any other parameter list is E143.
 - **Test Hosts.** A root `test "name" (host: Host) { ... }` block receives its
@@ -1533,8 +1521,7 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   host enters exports as it enters `main` and test blocks, so the same adapter
   mints it and removes it from the C signature.
 - **Prelude.** `Host` and `stdio` are in scope in every non-core module
-  without an import (an explicit `import core.host.{Host, stdio}` still
-  works). `core.host` is loaded only when a module names one of them, so
+  without an import. `core.host` is loaded only when a module names one of them, so
   import-less sources, including the playground and `compile_source`, can
   declare `fn main(host: Host)`.
 - **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
@@ -1667,7 +1654,7 @@ used by two enums, so one error enum may include all of them together with
 `fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
 Migration bridge: `try x` of an `E!U` in a `!T` function means
-`x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
+`x catch |e| { fail error_message(e) }`, in any position a `try` may
 take, and is reported as warning W311. It is meant for code moving from string
 errors to error enums and will be removed. A bridge inside a bundled module is
 not reported, since the program that uses the module cannot change it. There is
@@ -1680,7 +1667,7 @@ let size = parse_size(text) catch |e| size_for(e)
 let file = open(path) catch |e| {
     match e {
         OpenError.Missing { return default_config() }
-        OpenError.Denied { return fail(ConfigError.Unreadable()) }
+        OpenError.Denied { fail ConfigError.Unreadable }
     }
 }
 ```
@@ -1747,11 +1734,11 @@ error takes for a C or Wasm caller.
 Crank is compiled ahead of time. There is no runtime `eval`, and no API, intrinsic or
 host import that compiles or loads source or code at run time.
 
-Selective imports resolve relative to the importer, with bundled `core.*` fallback.
-Only exported functions/types/enums/contexts are importable. A function declared
-`export(core) fn` in a bundled `core.*` module is importable only by other bundled
-core modules (E204 elsewhere); the scope is rejected on other declarations and
-outside the bundled library (E002). Private names are qualified
+Selective imports (`import shapes.{area}`) name project files and resolve relative
+to the importer. A bundled module is imported as a whole, `import "core:text"` or
+`import "base:drop"`; selecting from one is E203. Only exported functions/types/enums/contexts are importable. A function declared
+`pub(package) fn` in a bundled `core.*` module is importable only by other bundled
+core modules (E204 elsewhere). Private names are qualified
 by module identity. Cycles, missing exports, conflicts, and local/module-name
 shadowing are rejected. Imports are resolved before type checking.
 
@@ -1764,29 +1751,24 @@ Collection imports are qualified: `import "core:text"` binds the namespace
 and types written `text.Text`. `core:` and `base:` resolve only in the bundled
 library, never beside the importer; `base:` admits only the freestanding
 modules. Every build, under every profile, checks that no function of
-`base:views`, `base:atomic`, `base:iter` or `base:wrapping` reaches an
+`base:views`, `base:atomic` or `base:iter` reaches an
 intrinsic backed by the OS, libc or the system heap; a violation is E740 with
 the call chain (`CHECKED_BASE_MODULES` in `crank_lang/backends/shared/resource_profile.py`). `base:pool` and
 `base:fixed_buffers` still allocate from the system heap and join the check
-once they take an allocator parameter. Both import forms may appear in one file and name the same module.
+once they take an allocator parameter.
 Malformed imports are E290, unknown collections E291, non-base modules E292,
 namespace conflicts and shadowing E293, and a namespace used as a value or an
 unbound namespace E294. Further roots are named with `--collection name=dir` or
 the `[collections]` table of `crank.toml`; an invalid table is E296 (the
 `[permissions]` table beside it is in "Permissions per library"). Enum
 variants, match arms, record literals and type operands are qualified the same
-way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
-`pub(package)` are accepted as synonyms of `export` and `export(core)`;
-`pub(package)` limits importers to the declaring file's directory, for a
-constant, type alias or trait too (E204). A selective
-import of a bundled `core.*` module is deprecated (warning E806, shown with
-`--deprecations`). See [collections](docs/reference/collections.md) for the design,
+way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` makes
+a declaration importable; `export` is accepted for functions and allocator
+descriptors only (E002). `pub(package)` limits importers to the declaring file's directory, for a
+constant, type alias or trait too (E204). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
-Source files end in `.crk`. An import resolves `name.crk` first and falls
-back to an existing `name.crk` for a grace period; every source still named
-`.crk`, the entry file included, warns E818 (silenced by `--no-deprecations`).
-Rename such files with `git mv`; the fallback will be removed.
+Source files end in `.crk`, and an import of `name` resolves `name.crk` only.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol
@@ -2851,8 +2833,8 @@ first parameter of every method is `Self` in one of the existing modes (`ref`,
 for a named record, enum or built-in type, with `Self` or the type spelled out.
 `trait` and `impl` are keywords. A trait method is called through its trait:
 `Name.m(x, y)` resolves on the static type of `x`. There is no `x.m(y)` trait
-call form (E228, which names the qualified spelling); `x.f(y)` stays UFCS for an
-ordinary function `f`.
+call form (E228, which names the qualified spelling), and an ordinary function `f`
+is called as `f(x, y)`: `x.f(y)` is E295.
 
 A `where` entry `T: A + B` bounds a compile-time type parameter; other entries
 stay affine constraints. Inside the function a bounded `T` has only the methods
@@ -2877,7 +2859,7 @@ it before IR emission (bounded calls when the generic function is specialised),
 so the interpreter and the three compiled backends see only functions and
 direct calls.
 
-Traits are module symbols: `export trait` makes one importable, and a trait is
+Traits are module symbols: `pub trait` makes one importable, and a trait is
 identified by its declaration, not its spelling, so two modules may each declare
 a trait of the same name. An impl, a bound or a supertrait names a trait that its
 module declares or selects, or one through its module's namespace:

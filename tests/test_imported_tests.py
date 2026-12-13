@@ -84,7 +84,7 @@ class ImportedTestsTests(unittest.TestCase):
         self.assertEqual(len(project.lowered(include_tests=True).tests), 1)
 
     def test_a_root_build_carries_no_reporter_of_a_test_with_try(self):
-        library = ('error Bad { Odd }\nfn half(n: i32) -> Bad!i32 { if n % 2 == 1 { return fail(Bad.Odd()) } return n / 2 }\n')
+        library = ('error Bad { Odd }\nfn half(n: i32) -> Bad!i32 { if n % 2 == 1 { fail Bad.Odd } return n / 2 }\n')
         with_try = Project(self, library + 'test "halves" { assert_eq(try half(4), 2) }\n')
         without = Project(self, library)
         names = [sorted(p.lowered(p.library, include_tests=False).functions) for p in (with_try, without)]

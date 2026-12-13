@@ -31,7 +31,7 @@ def diagnostic_code(source):
         return diagnostics[0].code if diagnostics else None
 
 
-PRELUDE = "import base.atomic.{Cell,Order,cell,load,store,compare_exchange}\n"
+PRELUDE = 'import "base:atomic"\n'
 
 
 class NativeLoweringTest(unittest.TestCase):
@@ -126,57 +126,57 @@ class OrderingCheckTest(unittest.TestCase):
         return diagnostic_code(PRELUDE + "fn main() -> i32 {\n" + body + "\n}\n")
 
     def test_safe_orderings_pass(self):
-        self.assertIsNone(self.check("mut c = cell(u32, 1)\nstore(u32, mut c, 2, Order.relaxed())\n"
-                                     "return load(u32, c, Order.seq_cst()) as i32"))
+        self.assertIsNone(self.check("mut c = atomic.cell(u32, 1)\natomic.store(u32, mut c, 2, atomic.Order.relaxed)\n"
+                                     "return atomic.load(u32, c, atomic.Order.seq_cst) as i32"))
 
     def test_cell_of_float_is_e760(self):
-        self.assertEqual(self.check("let c = cell(f32, 1.0)\nreturn 0"), "E760")
+        self.assertEqual(self.check("let c = atomic.cell(f32, 1.0)\nreturn 0"), "E760")
 
     def test_field_annotation_of_float_cell_is_e760(self):
-        self.assertEqual(diagnostic_code(PRELUDE + "type Gauge { level: Cell(f32) }\nfn main() -> i32 { return 0 }\n"),
+        self.assertEqual(diagnostic_code(PRELUDE + "type Gauge { level: atomic.Cell(f32) }\nfn main() -> i32 { return 0 }\n"),
                          "E760")
 
     def test_local_annotation_of_record_cell_is_e760(self):
         self.assertEqual(diagnostic_code(PRELUDE + "type Point { x: i32 }\nfn main() -> i32 {\n"
-                                         "let c: Cell(Point) = cell(Point, Point { x: 1 })\nreturn 0\n}\n"), "E760")
+                                         "let c: atomic.Cell(Point) = atomic.cell(Point, Point { x: 1 })\nreturn 0\n}\n"), "E760")
 
     def test_annotated_float_cell_reports_e760_once(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "main.crk"
-            path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: Cell(f64) = cell(f64, 1.0)\nreturn 0\n}\n")
+            path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: atomic.Cell(f64) = atomic.cell(f64, 1.0)\nreturn 0\n}\n")
             _, _, diagnostics, _ = compile_path(path)
         self.assertEqual([d.code for d in diagnostics], ["E760"])
 
     def test_parameter_annotation_of_float_cell_is_e760(self):
-        self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref Cell(f64)) -> i32 { return 0 }\n"
+        self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref atomic.Cell(f64)) -> i32 { return 0 }\n"
                                          "fn main() -> i32 { return 0 }\n"), "E760")
 
     def test_generic_field_cell_waits_for_its_argument(self):
-        self.assertIsNone(diagnostic_code(PRELUDE + "type Holder(comptime T: Type) { c: Cell(T) }\n"
+        self.assertIsNone(diagnostic_code(PRELUDE + "type Holder(comptime T: Type) { c: atomic.Cell(T) }\n"
                                           "fn main() -> i32 { return 0 }\n"))
 
     def test_integer_cell_annotations_pass(self):
-        self.assertIsNone(diagnostic_code(PRELUDE + "type Gauge { level: Cell(u64) }\n"
-                                          "fn read(c: ref Cell(i64)) -> i32 { return 0 }\nfn main() -> i32 { return 0 }\n"))
+        self.assertIsNone(diagnostic_code(PRELUDE + "type Gauge { level: atomic.Cell(u64) }\n"
+                                          "fn read(c: ref atomic.Cell(i64)) -> i32 { return 0 }\nfn main() -> i32 { return 0 }\n"))
 
     def test_ordering_from_a_binding_is_e762(self):
-        self.assertEqual(self.check("let o = Order.seq_cst()\nlet c = cell(u32, 1)\n"
-                                    "return load(u32, c, o) as i32"), "E762")
+        self.assertEqual(self.check("let o = atomic.Order.seq_cst\nlet c = atomic.cell(u32, 1)\n"
+                                    "return atomic.load(u32, c, o) as i32"), "E762")
 
     def test_acquire_outside_unsafe_is_e763(self):
-        self.assertEqual(self.check("let c = cell(u32, 1)\nreturn load(u32, c, Order.acquire()) as i32"), "E763")
+        self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nreturn atomic.load(u32, c, atomic.Order.acquire) as i32"), "E763")
 
     def test_acquire_load_inside_unsafe_passes(self):
-        self.assertIsNone(self.check("let c = cell(u32, 1)\nunsafe {\n"
-                                     "return load(u32, c, Order.acquire()) as i32\n}"))
+        self.assertIsNone(self.check("let c = atomic.cell(u32, 1)\nunsafe {\n"
+                                     "return atomic.load(u32, c, atomic.Order.acquire) as i32\n}"))
 
     def test_store_acquire_is_e763(self):
-        self.assertEqual(self.check("mut c = cell(u32, 1)\nunsafe {\n"
-                                    "store(u32, mut c, 2, Order.acquire())\n}\nreturn 0"), "E763")
+        self.assertEqual(self.check("mut c = atomic.cell(u32, 1)\nunsafe {\n"
+                                    "atomic.store(u32, mut c, 2, atomic.Order.acquire)\n}\nreturn 0"), "E763")
 
     def test_compare_exchange_release_failure_is_e763(self):
-        self.assertEqual(self.check("mut c = cell(u32, 1)\nunsafe {\n"
-                                    "let r = compare_exchange(u32, mut c, 1, 2, Order.seq_cst(), Order.release())\n}\n"
+        self.assertEqual(self.check("mut c = atomic.cell(u32, 1)\nunsafe {\n"
+                                    "let r = atomic.compare_exchange(u32, mut c, 1, 2, atomic.Order.seq_cst, atomic.Order.release)\n}\n"
                                     "return 0"), "E763")
 
 

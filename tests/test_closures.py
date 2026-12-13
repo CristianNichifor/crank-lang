@@ -121,7 +121,7 @@ class ClosureTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'lib.crk').write_text('export type Cell { n: i32 }\n'
+            (root / 'lib.crk').write_text('pub type Cell { n: i32 }\n'
                                           'export fn each(f: ref fn(ref Cell) -> i32) -> i32 { let cells = [1]Cell { Cell { n: 4 } } return f(ref cells[0]) }\n')
             (root / 'main.crk').write_text('import lib.{each}\nfn main() { print(each(fn (cell) { return cell.n + 1 })) }\n')
             result = subprocess.run([sys.executable, 'crank', 'run', str(root / 'main.crk')],
@@ -159,7 +159,7 @@ class ClosureTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'shapes.crk').write_text('export type Point {\n    x: i32\n    y: i32\n}\n')
+            (root / 'shapes.crk').write_text('pub type Point {\n    x: i32\n    y: i32\n}\n')
             (root / 'lib.crk').write_text(
                 'import shapes.{Point}\ntype Pair {\n    a: i32\n    b: i32\n}\n'
                 'fn first(ps: []Pair, f: ref fn(Pair) -> Point) -> i32 {\n    mut s: i32 = 0\n'

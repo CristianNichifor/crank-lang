@@ -34,7 +34,7 @@ class ErrorResultTests(unittest.TestCase):
         for ty, value, bits, fallback, fallback_bits in vectors:
             source.append(f'''
                 fn get_{ty}(reject: bool) -> !{ty} {{
-                    if reject {{ return fail("bad") }}
+                    if reject {{ fail "bad" }}
                     return {value}
                 }}
                 export extern "C" fn read_{ty}(reject: bool) -> {ty} {{
@@ -62,7 +62,7 @@ class ErrorResultTests(unittest.TestCase):
                 defer inc(mut n)
                 if mode == 0 { return }
                 if mode == 1 { return inc(mut n) }
-                return fail("bad")
+                fail "bad"
             }
             fn amount(c: Counter) -> i32 { return c.value }
             fn finish(n: mut i32) using Counter { context.value = 90 n = 80 }
@@ -70,11 +70,11 @@ class ErrorResultTests(unittest.TestCase):
                 defer finish(mut n)
                 return n + amount(context)
             }
-            fn inner() -> !i32 { return fail("inner") }
+            fn inner() -> !i32 { fail "inner" }
             fn nested(mode: i32) -> !!i32 {
                 if mode == 0 { return 7 }
                 if mode == 1 { return inner() }
-                return fail("outer")
+                fail "outer"
             }
             export extern "C" fn check() -> i32 {
                 mut n = 0
@@ -99,7 +99,7 @@ class ErrorResultTests(unittest.TestCase):
     def test_recursive_propagation_preserves_error_bytes_through_cleanup(self):
         message = 'é' * 170 + '\0🦊'
         checker = self.checked(r'''
-            fn distract() -> !usize { return fail("other") }
+            fn distract() -> !usize { fail "other" }
             fn cleanup(trace: mut i32) {
                 let v = distract() catch 3
                 trace += v as i32
@@ -107,7 +107,7 @@ class ErrorResultTests(unittest.TestCase):
             fn text(trace: mut i32) -> str { trace += 1 return "MESSAGE" }
             fn descend(depth: i32, trace: mut i32) -> !i64 {
                 defer cleanup(mut trace)
-                if depth == 0 { return fail(text(mut trace)) }
+                if depth == 0 { fail text(mut trace) }
                 return try descend(depth - 1, mut trace)
             }
             fn forward(trace: mut i32) -> !i64 { return descend(4, mut trace) }
@@ -133,7 +133,7 @@ class ErrorResultTests(unittest.TestCase):
         # Cleanup calls functions that publish their own value and message.
         checker = self.checked(r'''
             fn noisy(reject: bool) -> !i32 {
-                if reject { return fail("noise") }
+                if reject { fail "noise" }
                 return 99
             }
             fn finish(visits: mut i32) {
@@ -144,7 +144,7 @@ class ErrorResultTests(unittest.TestCase):
             }
             fn inner(flag: bool, visits: mut i32) -> !i32 {
                 defer finish(mut visits)
-                if flag { return fail("real") }
+                if flag { fail "real" }
                 return 7
             }
             fn outer(flag: bool, visits: mut i32) -> !i32 {
@@ -153,7 +153,7 @@ class ErrorResultTests(unittest.TestCase):
                 return v + 1
             }
             fn expected(flag: bool) -> !i32 {
-                if flag { return fail("real") }
+                if flag { fail "real" }
                 return 8
             }
             export extern "C" fn probe(flag: bool) -> i32 {
@@ -173,17 +173,17 @@ class ErrorResultTests(unittest.TestCase):
         checker = self.checked(r'''
             fn message(reject: bool, visits: mut i32) -> !str {
                 visits += 1
-                if reject { return fail("inner\u0000é") }
+                if reject { fail "inner\u0000é" }
                 return "outer\u0000é"
             }
             fn finish(visits: mut i32) { visits += 10 }
             fn reject_value(flag: bool, visits: mut i32) -> !i32 {
                 defer finish(mut visits)
-                return fail(try message(flag, mut visits))
+                fail try message(flag, mut visits)
             }
             fn expected(flag: bool) -> !i32 {
-                if flag { return fail("inner\u0000é") }
-                return fail("outer\u0000é")
+                if flag { fail "inner\u0000é" }
+                fail "outer\u0000é"
             }
             export extern "C" fn probe(flag: bool) -> i32 {
                 mut visits = 0
@@ -213,7 +213,7 @@ class ErrorResultTests(unittest.TestCase):
                     n += 1
                     if n == 1 { continue }
                     if mode == 0 { break }
-                    if mode == 1 { return fail("branch") }
+                    if mode == 1 { fail "branch" }
                     return a[0] as i32
                 }
                 return n

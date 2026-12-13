@@ -1,6 +1,6 @@
 module main
-import base.iter.{Iter}
-fn count(comptime C: Type, c: ref C) -> u64 where C: Iter {
+import "base:iter"
+fn count(comptime C: Type, c: ref C) -> u64 where C: iter.Iter {
     mut n: u64 = 0
     for x in c { n += 1 }
     return n

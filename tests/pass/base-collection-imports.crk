@@ -2,7 +2,6 @@
 import "base:atomic"
 import "base:drop"
 import "base:iter"
-import "base:wrapping" as wrap
 
 type Countdown { from: u32 }
 
@@ -25,7 +24,7 @@ fn main() {
     mut counter: atomic.Cell(u32) = atomic.cell(u32, 1)
     print(atomic.wrapping_add(mut counter, 2, atomic.Order.seq_cst))
     print(read(counter))
-    print(wrap.sum(u8, 255, 3))
+    print(int.wrapping_add(255 as u8, 3))
     let countdown = Countdown { from: 2 }
     for n in countdown { print(n) }
     let guard = Guard { id: 7 }

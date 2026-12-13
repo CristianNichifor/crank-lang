@@ -433,7 +433,7 @@ def convert_try(checker, node, ty):
         # Who builds the program cannot move a bundled module to typed errors.
         if not _bundled_module(node.token):
             checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
-                                           f"Return {ty.size}!T, or write catch |e| {{ return fail(error_message(e)) }}."))
+                                           f"Return {ty.size}!T, or write catch |e| {{ fail error_message(e) }}."))
         return
     elif (failure := _builtin_failure(node.children[0])) is not None:
         module, title, variants = failure

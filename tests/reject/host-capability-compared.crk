@@ -1,3 +1,3 @@
 // expect: E141
-import core.host.{Host}
-fn main(host: Host) { assert(host.stdin == host.stdout) }
+import "core:host" as core_host
+fn main(host: core_host.Host) { assert(host.stdin == host.stdout) }

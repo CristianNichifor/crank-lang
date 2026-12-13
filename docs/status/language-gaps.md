@@ -34,7 +34,7 @@ A gap is listed only if closing it serves one of Crank's goals:
   it can fail; nothing fails later or stickily (owner decision; evidence
   cited by the owner: `perf/slab-reserve-proof` d70cb4f).
 - **Qualified calls**: `module.function(value)`, never `value.method()`
-  (E295 is reserved for the rejected form, docs/design/design-order.md section 3).
+  (E295 is the error for the rejected form, docs/design/design-order.md section 3).
 - **No hidden intent in naming**.
 
 Non-goals: features whose only argument is that another language has them

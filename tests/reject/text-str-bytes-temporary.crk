@@ -1,5 +1,5 @@
 // expect: E171
-import core.text.{bytes}
+import "core:text"
 
 fn pick(flag: bool) -> str {
     if flag { return "ab" }
@@ -7,6 +7,6 @@ fn pick(flag: bool) -> str {
 }
 
 fn main() {
-    let b = bytes(pick(true))
+    let b = text.bytes(pick(true))
     print(b.len)
 }

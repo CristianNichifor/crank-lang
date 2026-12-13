@@ -43,7 +43,7 @@ fn note(trace:mut i32,bytes:[]u8){trace+=bytes.len as i32}
 fn early(bytes:[]u8,trace:mut i32,bad:bool)->!i32 {
     defer note(mut trace,bytes)
     let view=bytes
-    if bad {return fail("bad")}
+    if bad {fail "bad"}
     return total(view)
 }
 export extern "C" fn probe()->i32 {
@@ -177,7 +177,7 @@ class StableViewTests(unittest.TestCase):
                 export fn probe()->!i32 {
                     mut owner=try buffer(u8,2)
                     try buffer_push(mut owner,3 as u8)
-                    let view=owner.view()
+                    let view=view(owner)
                     return observe(view,try grow(mut owner))
                 }
             ''')

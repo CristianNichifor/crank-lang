@@ -1,12 +1,12 @@
 // A generic record that holds views follows the rules of an ordinary one:
 // read by ref, walked through Iter, returned with its parameters' origins.
-import base.iter.{Iter}
+import "base:iter"
 
 type Chunks(comptime T: Type) { data: []T, size: usize }
 type Pair(comptime A: Type, comptime B: Type) { left: []A, right: []B, skip: usize }
 type Sink(comptime T: Type) { out: mut []T, at: usize }
 
-impl(comptime T: Type) Iter for Chunks(T) {
+impl(comptime T: Type) iter.Iter for Chunks(T) {
     fn start(self: ref Chunks(T)) -> usize { return 0 }
     fn has_item(self: ref Chunks(T), cursor: usize) -> bool { return cursor < self.data.len }
     fn item(self: ref Chunks(T), cursor: usize) -> []T {
@@ -29,7 +29,7 @@ fn count(comptime T: Type, c: ref Chunks(T)) -> usize {
     return n
 }
 
-fn walk(comptime C: Type, c: ref C) -> usize where C: Iter {
+fn walk(comptime C: Type, c: ref C) -> usize where C: iter.Iter {
     mut n: usize = 0
     for part in c { n += 1 }
     return n

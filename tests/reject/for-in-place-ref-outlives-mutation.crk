@@ -4,7 +4,7 @@ fn value_ref(rows: ref Buffer(Pair), key: u32) -> !ref u32 {
     for row in rows {
         if row.key == key { return ref row.value }
     }
-    return fail("missing")
+    fail "missing"
 }
 fn main() -> !i32 {
     mut rows = try buffer_reserve(Pair, 4)

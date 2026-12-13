@@ -49,7 +49,7 @@ class StorageSliceTests(unittest.TestCase):
         # the same instance return to zero live allocations.
         ir = self.module("""
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn fill()->!i32 {
                 mut list=try owned_list.with_capacity(i64,4100)
                 mut i:i64=0

@@ -1,9 +1,9 @@
 // exit: 0
 // output: "50\n0\n100\n101\n1\n52\n2\n102\n103\n3\n9\n50\n0\n100\n101\n1\n102\n2\n-1\n"
-import base.drop.{Drop}
+import "base:drop"
 
 type Handle { fd: i32 }
-impl Drop for Handle {
+impl drop.Drop for Handle {
     fn drop(self: mut Self) { print(self.fd) }
 }
 

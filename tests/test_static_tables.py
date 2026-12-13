@@ -80,7 +80,7 @@ class StaticTableTests(unittest.TestCase):
 
     def test_imported_table_reads_on_every_backend(self):
         with tempfile.TemporaryDirectory() as directory:
-            Path(directory, "table.crk").write_text("module table\nexport const PRIMES: [4]u32 = [4]u32 { 2, 3, 5, 7 }\n")
+            Path(directory, "table.crk").write_text("module table\npub const PRIMES: [4]u32 = [4]u32 { 2, 3, 5, 7 }\n")
             main = Path(directory, "main.crk")
             main.write_text("import table.{PRIMES}\nfn main() -> i32 {\n    if PRIMES[3] != 7 { return 1 }\n    return 0\n}\n")
             for backend in BACKENDS:

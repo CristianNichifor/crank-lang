@@ -1,7 +1,7 @@
 // expect: E331
-import base.drop.{MustConsume}
+import "base:drop"
 type Token { bytes: Buffer(u8) }
-impl MustConsume for Token {}
+impl drop.MustConsume for Token {}
 fn hold(limit: u32) -> !u32 {
     let token = Token { bytes: try buffer(u8, 1) }
     mut i: u32 = 0

@@ -16,7 +16,7 @@ fn load(ok: bool) -> !Row {
     let Pair {b: hi, a: lo} = make()
     print(hi - lo)
     print("body")
-    if !ok { return fail("no row") }
+    if !ok { fail "no row" }
     return Row {cells: try buffer(u8, 1), id: 6}
 }
 fn use(ok: bool) -> !i32 {

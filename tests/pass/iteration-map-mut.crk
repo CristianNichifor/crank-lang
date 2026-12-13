@@ -1,5 +1,5 @@
 module main
-import base.iter.{Iter, IterMut}
+import "base:iter"
 import "core:map" as core_map
 fn main() -> !void {
     let word = [5]u8 {104, 101, 108, 108, 111}

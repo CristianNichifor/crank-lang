@@ -6,7 +6,7 @@ import "core:text"
 // Set of valid UTF-8 keys, stored as owned Text inside a private
 // Map(bool). Inherits the Map's bounds, hash and cost (O(chain) per call, no
 // worst-case or adversarial guarantee).
-export type Set {
+pub type Set {
     private members: map.Map(bool)
 }
 

@@ -23,7 +23,7 @@ fn twice(pos: mut usize) {
 }
 
 fn down(pos: mut usize, depth: i64) -> !i64 {
-    if depth > 20 { return fail("deep") }
+    if depth > 20 { fail "deep" }
     if depth <= 0 { return pos as i64 }
     pos += 3
     twice(mut pos)

@@ -8,7 +8,7 @@ fn gather() -> !i32 {
     return (first[999] + last[1999]) as i32 + bytebuf_capacity(builder) as i32 + rows.len as i32
 }
 
-fn allocation_failed() -> !i32 { return fail("allocation failed") }
+fn allocation_failed() -> !i32 { fail "allocation failed" }
 
 fn main() {
     let result = gather()

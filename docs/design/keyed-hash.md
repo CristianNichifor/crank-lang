@@ -26,7 +26,7 @@ Replace the fold with a keyed hash and give every table its own key.
    keyed PRF: without the key, an attacker cannot predict buckets, so
    crafted collisions degrade to chance. It needs only u64 add, xor and
    rotate, all of which exist in every backend. Wrapping arithmetic is
-   required, so it needs `core`-only wrapping helpers (`export(core)`,
+   required, so it needs `core`-only wrapping helpers (`pub(package)`,
    like the non-validating slice copies) rather than the checked operators.
 2. **Key source.** One process key, drawn once from the host: `getrandom`
    on native, `crypto.getRandomValues` through a new `env.random` import

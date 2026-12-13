@@ -17,7 +17,7 @@ BOM and noncharacters are valid and failures are exactly `invalid UTF-8`.
 | `into_bytes(text: Text) -> Buffer(u8)` | Consumes the text and returns its buffer by atomic record destructuring. |
 
 `copy_valid` and `copy_valid_in` copy a slice into a Text without validating it.
-They are `export(core) fn`: only bundled `core.*` modules can import them, and
+They are `pub(package) fn`: only bundled `core.*` modules can import them, and
 Map, Set and `core.arena_text` call them only after validating the same slice,
 so each key is validated once. User modules get E204.
 
@@ -40,7 +40,7 @@ owning record:
 
 ```text
 type Entry { bytes: Buffer(u8) }
-fn payload(entry: ref Entry) -> []u8 { return entry.bytes.view() }
+fn payload(entry: ref Entry) -> []u8 { return view(entry.bytes) }
 ```
 
 The compiler ties the result to the actual Entry and its storage domain. This
@@ -78,9 +78,9 @@ constructor and out-of-range read, then at the one returned buffer after
 `hash_unstable(text: mut Text) -> u64` and `hash_bytes_unstable(bytes: []u8) -> u64`
 exist so library tables (see [docs/reference/map.md](map.md)) can hash keys they cannot read.
 They use a seeded multiply-mix built on the wrapping `u64` intrinsics: a key
-under eight bytes takes no loop (two `load_u32_le` reads that may overlap for
+under eight bytes takes no loop (two four-byte `load_le` reads that may overlap for
 four to seven bytes, the first, middle and last byte below that), a longer key takes
-eight bytes per step with `load_u64_le` and ends on its last eight bytes. The seed is a fixed default; a host-provided seed is a follow-up
+eight bytes per step with `load_le` and ends on its last eight bytes. The seed is a fixed default; a host-provided seed is a follow-up
 ([docs/design/keyed-hash.md](../design/keyed-hash.md)). A `Text` and an equal byte slice
 hash alike. The result is **unstable**: no compatibility, distribution, ordering
 or security guarantee, not part of any ABI or serialization format; do not

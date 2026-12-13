@@ -6,7 +6,7 @@ PRELUDE='''
 fn reserve(comptime T:Type,capacity:usize)->!Buffer(T){return buffer_reserve(T,capacity)}
 fn reserve_in(comptime T:Type,source:mut Allocator,capacity:usize)->!Buffer(T){return allocator_reserve(mut source,T,capacity)}
 fn first(comptime T:Type,values:[]T)->!ref T {
-    if values.len==0 {return fail("empty")}
+    if values.len==0 {fail "empty"}
     return ref values[0]
 }
 '''
@@ -45,7 +45,7 @@ class OwningSliceTests(unittest.TestCase):
                 mut items=try reserve(Buffer(u8),2)
                 let a=try buffer_fill(1,7 as u8) let b=try buffer_fill(2,9 as u8)
                 try buffer_push(mut items,move a) try buffer_push(mut items,move b)
-                let view=items.view() let copy=move view let tail=relay(Buffer(u8),copy)[1..2]
+                let view=view(items) let copy=move view let tail=relay(Buffer(u8),copy)[1..2]
                 let found=try first(Buffer(u8),tail)
                 assert_eq(live_allocations(),3)
                 assert_eq(view[0][0],7 as u8) assert_eq(inspect(found),2)
@@ -73,7 +73,7 @@ class OwningSliceTests(unittest.TestCase):
 
     def test_computed_returned_slice_traversal_evaluates_descriptor_source_once(self):
         self.compare('''
-            fn produce(source:ref Buffer(Buffer(u8)),calls:mut i32)->[]Buffer(u8){calls+=1 return source.view()}
+            fn produce(source:ref Buffer(Buffer(u8)),calls:mut i32)->[]Buffer(u8){calls+=1 return view(source)}
             fn work()->!i32 {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
@@ -97,8 +97,8 @@ class OwningSliceTests(unittest.TestCase):
                 mut items=try arena_reserve(mut outer,Packet,1)
                 mut bytes=try arena_reserve(mut inner,u8,1) try buffer_push(mut bytes,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes,number:9})
-                let view=relay(items.view()) let element=try first(Packet,view)
-                let data=element.bytes.view()
+                let view=relay(view(items)) let element=try first(Packet,view)
+                let data=view(element.bytes)
                 assert_eq(live_allocations(),4) assert_eq(data[0],7 as u8)
                 arena_reset(mut outer) arena_reset(mut inner)
                 assert_eq(arena_remaining(mut outer),256) assert_eq(arena_remaining(mut inner),64)
@@ -116,7 +116,7 @@ class OwningSliceTests(unittest.TestCase):
                 mut items=try arena_reserve(mut region,Packet,1)
                 let bytes=try buffer_fill(1,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes})
-                let view=items.view() let found=try first(Packet,view)
+                let view=view(items) let found=try first(Packet,view)
                 assert_eq(found.bytes[0],7 as u8)
                 arena_reset(mut region) assert_eq(arena_remaining(mut region),128)
                 assert_eq(raw[0],0 as u8) assert_eq(raw[127],85 as u8)
@@ -128,7 +128,7 @@ class OwningSliceTests(unittest.TestCase):
     def test_deferred_slice_and_try_exit_keep_original_owners_alive(self):
         self.compare('''
             fn inspect(values:[]Buffer(u8)){assert_eq(values[0][0],7 as u8)}
-            fn stop()->!void{return fail("expected")}
+            fn stop()->!void{fail "expected"}
             fn visit(values:[]Buffer(u8),calls:mut i32)->!void {
                 defer inspect(values) defer assert_eq(live_allocations(),2)
                 calls+=1 try stop() return
@@ -136,7 +136,7 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->!i32 {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
-                mut calls=0 visit(items.view(),mut calls) catch assert(true)
+                mut calls=0 visit(view(items),mut calls) catch assert(true)
                 assert_eq(calls,1) return 67
             }
             export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
@@ -147,7 +147,7 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->!void {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
-                let view=items.view()
+                let view=view(items)
         '''
         for action in ('try buffer_grow(mut items,2)','consume(move items)','let removed=try buffer_pop(mut items)'):
             with self.subTest(action=action):
@@ -159,7 +159,7 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->!void {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
-                let view=items.view()
+                let view=view(items)
         '''
         for action in ('let copy=view[0]','consume(move view[0])','view[0][0]=0 as u8',
                        'try buffer_grow(mut view[0],2)','try clone(view)','try clone(items)'):
@@ -177,7 +177,7 @@ class OwningSliceTests(unittest.TestCase):
 
     def test_fresh_owner_temporary_cannot_back_an_escaping_view(self):
         self.reject('''fn fresh()->!Buffer(Buffer(u8)){return reserve(Buffer(u8),1)}
-            fn work()->!void {let view=(try fresh()).view() assert_eq(view.len,0) return}''')
+            fn work()->!void {let view=view((try fresh())) assert_eq(view.len,0) return}''')
 
     def test_owning_enum_array_and_parameter_views_are_admitted_without_owner_copies(self):
         self.compare('''
@@ -191,7 +191,7 @@ class OwningSliceTests(unittest.TestCase):
             }
             fn work()->!i32 {
                 let bytes=try buffer_fill(1,7 as u8)
-                let array=[2]E{E.Empty(),E.Bytes(move bytes)}
+                let array=[2]E{E.Empty,E.Bytes(move bytes)}
                 let view=view(array)
                 for item in array {
                     match borrow item {E.Empty{} E.Bytes(data){assert_eq(data[0],7 as u8)}}
@@ -224,7 +224,7 @@ class OwningSliceTests(unittest.TestCase):
         self.reject('''fn work()->!void {
             mut items=try reserve(Buffer(u8),1)
             let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
-            let view=items.view() let moved=move view
+            let view=view(items) let moved=move view
             try buffer_grow(mut items,2) assert_eq(moved[0][0],7 as u8) return
         }''')
 
@@ -256,8 +256,8 @@ class OwningSliceTests(unittest.TestCase):
                 mut items=try arena_reserve(mut outer,Packet,1)
                 mut bytes=try arena_reserve(mut inner,u8,1) try buffer_push(mut bytes,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes,number:9})
-                let view=relay(items.view())
+                let view=relay(view(items))
         '''
         self.reject(prefix+'arena_reset(mut inner) assert_eq(view[0].number,9) return}')
-        self.reject(prefix+'let data=view[0].bytes.view() arena_reset(mut inner) assert_eq(data[0],7 as u8) return}')
+        self.reject(prefix+'let data=view(view[0].bytes) arena_reset(mut inner) assert_eq(data[0],7 as u8) return}')
         self.reject(prefix+'let found=try first(Packet,view) arena_reset(mut inner) assert_eq(found.bytes[0],7 as u8) return}')

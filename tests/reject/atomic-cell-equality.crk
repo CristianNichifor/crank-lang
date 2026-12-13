@@ -1,8 +1,8 @@
 // expect: E764
-import base.atomic.{Cell, cell}
+import "base:atomic"
 fn main() -> i32 {
-    let c = cell(u64, 1)
-    let d = cell(u64, 1)
+    let c = atomic.cell(u64, 1)
+    let d = atomic.cell(u64, 1)
     if c == d { return 1 }
     return 0
 }

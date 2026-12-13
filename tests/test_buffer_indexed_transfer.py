@@ -49,7 +49,7 @@ class IndexedTransferTests(unittest.TestCase):
                 ('rows:mut Buffer(i32)', f'{operation}(rows{tail})', 'E111'),
                 ('rows:Buffer(i32)', f'{operation}(mut rows{tail})', 'E110'),
                 ('rows:mut [2]i32', f'{operation}(mut rows{tail})', 'E122'),
-                ('rows:mut Buffer(i32)', f'let view = rows.view() {operation}(mut rows{tail}) print(view.len)', 'E172'),
+                ('rows:mut Buffer(i32)', f'let view = view(rows) {operation}(mut rows{tail}) print(view.len)', 'E172'),
             ]:
                 with self.subTest(expression=expression):
                     self.rejected(f'fn f({params}) {{ {expression} }}', code)
@@ -68,8 +68,8 @@ class IndexedTransferTests(unittest.TestCase):
     def test_fallible_offer_precedes_even_invalid_index(self):
         checker = self.checked('''
             type Item { bytes:Buffer(u8) }
-            fn offer() -> !Item { return fail("offer failed") }
-            fn expected() -> !void { return fail("offer failed") }
+            fn offer() -> !Item { fail "offer failed" }
+            fn expected() -> !void { fail "offer failed" }
             fn attempt(rows:mut Buffer(Item), index:usize) -> !void {
                 buffer_replace(mut rows, index, try offer())
                 return

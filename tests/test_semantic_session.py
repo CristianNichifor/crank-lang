@@ -307,17 +307,17 @@ class SemanticSessionTests(unittest.TestCase):
                 _, checker, diagnostics, _ = compile_path(entry)
                 assert not diagnostics
                 return canonical_ir_sha256(lower(checker))
-            library.write_text('export const BASE: i32 = 4')
+            library.write_text('pub const BASE: i32 = 4')
             first = canonical_ir_sha256(session.compile(entry))
             assert canonical_ir_sha256(session.compile(entry)) == first == fresh() and session.hits == 1
-            library.write_text('export const BASE: i32 = 5')
+            library.write_text('pub const BASE: i32 = 5')
             second = canonical_ir_sha256(session.compile(entry))
             assert second != first and second == fresh() and session.misses == 2
-            library.write_text('export const BASE: i32 = 2147483647')
+            library.write_text('pub const BASE: i32 = 2147483647')
             try: session.compile(entry)
             except Fault as error: assert error.diagnostic.code == 'E706', error.diagnostic.code
             else: raise AssertionError('overflow through an edited constant accepted')
-            library.write_text('export const BASE: i32 = 5')
+            library.write_text('pub const BASE: i32 = 5')
             assert canonical_ir_sha256(session.compile(entry)) == second
         ''')
 
@@ -355,22 +355,14 @@ class SemanticSessionTests(unittest.TestCase):
             else: raise AssertionError('privacy failure skipped')
         ''')
 
-    def test_new_core_shadow_and_entry_symlink_retarget_miss(self):
+    def test_entry_symlink_retarget_misses(self):
         self.client('''
             session = SemanticSession()
-            entry = root / 'main.crk'
-            entry.write_text('import core.text.{Text}\\nfn main(){}')
-            session.compile(entry); session.compile(entry)
-            shadow = root / 'core/text.crk'; shadow.parent.mkdir()
-            shadow.write_text('export type Text {value:i32}')
-            ir = session.compile(entry)
-            assert str(shadow) in ir.source_inputs
-            assert session.misses == 2
             a = root / 'a.crk'; b = root / 'b.crk'; link = root / 'link.crk'
             a.write_text('fn main(){}'); b.write_text(a.read_text())
             link.symlink_to(a); session.compile(link)
             link.unlink(); link.symlink_to(b); session.compile(link)
-            assert session.misses == 4
+            assert session.misses == 2
         ''')
 
     def test_ordinary_import_and_preloaded_compiler_are_rejected(self):

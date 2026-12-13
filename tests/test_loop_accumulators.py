@@ -28,7 +28,7 @@ fn digits(data: []u8) -> !i64 {
         pos += 1
     } else {
         while pos < data.len and digit(data[pos]) {
-            if pos - start == 18 { return fail("too long") }
+            if pos - start == 18 { fail "too long" }
             n = n * 10 + ((data[pos] - 48) as i64)
             pos += 1
         }
@@ -43,7 +43,7 @@ fn nineteen(data: []u8) -> !i64 {
     let start = pos
     mut n: i64 = 0
     while pos < data.len and digit(data[pos]) {
-        if pos - start == 19 { return fail("too long") }
+        if pos - start == 19 { fail "too long" }
         n = n * 10 + ((data[pos] - 48) as i64)
         pos += 1
     }
@@ -134,7 +134,7 @@ class LoopAccumulatorAnalysisTests(unittest.TestCase):
 
     def test_a_guard_past_the_type_keeps_the_checks(self):
         # 18 steps of n * 10 + 9 end at 10^18 - 1; one more step leaves i64.
-        ir = lowered(SOURCE.replace('== 18 { return fail', '== 19 { return fail'))
+        ir = lowered(SOURCE.replace('== 18 { fail', '== 19 { fail'))
         self.assertFalse(bounded_accumulator_operations(ir.functions['digits'], ir.functions, ir.call_parts))
 
     def test_a_predicate_is_its_resolved_callee(self):

@@ -3,8 +3,8 @@
 // Two !T results are held in let bindings before either is tried, so the
 // second call's failure must not overwrite the first one's message.
 fn pick(n: u64) -> !u64 {
-    if n == 1 { return fail("first failed") }
-    if n == 2 { return fail("second failed") }
+    if n == 1 { fail "first failed" }
+    if n == 2 { fail "second failed" }
     return n + 4
 }
 fn main() -> !void {

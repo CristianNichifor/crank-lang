@@ -15,7 +15,7 @@ def backing(size):
 
 
 def source(size, body, used, answer):
-    return '''fn allocation_error()->!void {return fail("allocation failed")}
+    return '''fn allocation_error()->!void {fail "allocation failed"}
 fn reserve(a:mut Allocator,n:usize)->!void {
     let b=try allocator_reserve(mut a,u8,n) assert_eq(b.len,0) return
 }

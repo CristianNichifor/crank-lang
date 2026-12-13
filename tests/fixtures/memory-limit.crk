@@ -1,5 +1,5 @@
 // Two live heap blocks: 4080 + 16 bytes, so exactly 4096 live bytes.
-fn allocation_failed() -> !i32 { return fail("allocation failed") }
+fn allocation_failed() -> !i32 { fail "allocation failed" }
 
 fn attempt() -> !i32 {
     let first = try buffer_fill(4080, 7 as u8)

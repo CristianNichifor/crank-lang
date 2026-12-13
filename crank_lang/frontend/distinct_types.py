@@ -52,7 +52,7 @@ def check_operation_lists(nodes, diagnostics):
         if node.kind == "type" and "distinct_exports" in node.attrs and not node.attrs.get("export"):
             diagnostics.append(Diagnostic(
                 "E403", f"{node.value} lists exported operations but is not exported",
-                node.attrs["distinct_list_token"], "Write export distinct type, or drop the list."))
+                node.attrs["distinct_list_token"], "Write pub distinct type, or drop the list."))
 
 
 def base_type(declaration):

@@ -1,5 +1,5 @@
 module main
-import base.iter.{IterMut}
+import "base:iter"
 import "core:map" as core_map
 // Importing IterMut alone keeps read-only for over an Iter type working.
 fn main() -> !void {

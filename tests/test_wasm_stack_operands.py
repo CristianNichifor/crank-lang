@@ -186,7 +186,7 @@ class StackOperandTests(unittest.TestCase):
 
     def test_early_exit_with_operands_pending(self):
         self.agree('''
-        fn fails(trace: mut i32) -> !i32 { trace = trace * 10 + 9 return fail("no") }
+        fn fails(trace: mut i32) -> !i32 { trace = trace * 10 + 9 fail "no" }
         fn passes(trace: mut i32) -> !i32 { trace = trace * 10 + 8 return 5 }
         fn inner(trace: mut i32, ok: bool) -> !i32 {
             defer mark(mut trace, 7)
@@ -225,11 +225,11 @@ class StackOperandTests(unittest.TestCase):
         fn length(bytes: Buffer(u8), extra: i32) -> i32 { return (bytes.len as i32) * 10 + extra }
         fn measure(fail_second: bool) -> !i32 {
             mut first = try buffer_fill(3, 2 as u8)
-            if fail_second { return three(sum(first.view()), try fails(), 1) }
-            let value = three(sum(first.view()), length(try filled(4, 1 as u8), 2), sum(first.view()))
+            if fail_second { return three(sum(view(first)), try fails(), 1) }
+            let value = three(sum(view(first)), length(try filled(4, 1 as u8), 2), sum(view(first)))
             return value + length(move first, 5)
         }
-        fn fails() -> !i32 { return fail("no") }
+        fn fails() -> !i32 { fail "no" }
         export extern "C" fn owners() -> i32 {
             let value = measure(false) catch -1
             assert(live_allocations() == 0)

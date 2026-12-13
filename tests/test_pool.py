@@ -160,7 +160,7 @@ fn main() {}
     def test_replace_preserves_handle_and_invalid_replace_drops_offered_owner(self):
         source = '''
 import "core:pool" as core_pool
-fn missing() -> !void { return fail("invalid handle") }
+fn missing() -> !void { fail "invalid handle" }
 fn bytes(value: u8) -> !Buffer(u8) {
     mut result = try buffer(u8, 1)
     result[0] = value

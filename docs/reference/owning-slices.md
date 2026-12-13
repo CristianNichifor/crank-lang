@@ -2,7 +2,7 @@
 
 Implemented and integration-validated.
 
-`[]T` is a nonowning descriptor even when T owns storage. `Buffer(T).view()`,
+`[]T` is a nonowning descriptor even when T owns storage. `view(Buffer(T))`,
 array ranges and `core.owned_list.as_slice(T,list: ref List(T))` expose the
 initialized elements without allocating or transferring ownership. Spare
 capacity is never part of the view. A slice descriptor may be copied or ranged;

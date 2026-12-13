@@ -55,8 +55,8 @@ EDITS = {
         ("report.crk", "weigh(move outcome)", "weigh(move outcome, 7)"),
         ("main.crk", "weigh(move first)", "weigh(move first, 7)")),
     "layout": (
-        ("report.crk", "export type Sample { id: u64, weight: u64 }",
-         "export type Sample { id: u64, weight: u64, scale: u64 }"),
+        ("report.crk", "pub type Sample { id: u64, weight: u64 }",
+         "pub type Sample { id: u64, weight: u64, scale: u64 }"),
         ("report.crk", "Sample { id: value, weight: value % 7 }",
          "Sample { id: value, weight: value % 7, scale: 2 }"),
         ("report.crk", "sample.weight * 3", "sample.weight * 3 * sample.scale")),

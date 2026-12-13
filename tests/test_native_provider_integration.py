@@ -258,7 +258,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def test_growth_refusal_preserves_owner_then_retries_exact_minimum(self):
         source = DECL + CONTROL + '''
         import "core:owned_list"
-        fn oom()->!void {return fail("allocation failed")}
+        fn oom()->!void {fail "allocation failed"}
         fn work()->!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             mut list=try owned_list.with_capacity_in(u8,mut p,17)
@@ -289,7 +289,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def test_map_growth_failure_releases_offered_child_and_preserves_entries(self):
         source = DECL + CONTROL + '''
         import "core:map"
-        fn oom()->map.Error!void {return fail(map.Error.OutOfMemory())}
+        fn oom()->map.Error!void {fail map.Error.OutOfMemory}
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
             return map.add_in(Buffer(u8),mut p,mut m,[1]u8{113},move value)
         }
@@ -352,8 +352,8 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_error_and_loop_cleanup_under_native_sanitizers(self):
         source = DECL + CONTROL + '''
-        fn stop()->!Buffer(u8) {return fail("stop")}
-        fn expected()->!void {return fail("stop")}
+        fn stop()->!Buffer(u8) {fail "stop"}
+        fn expected()->!void {fail "stop"}
         fn consume(a:Buffer(u8),b:Buffer(u8)) {}
         fn early()->!void {unsafe {
             mut p=try native_allocator(custom_storage)

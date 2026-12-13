@@ -4,7 +4,7 @@ import "base:mem"
 
 // The list specializes for any storable element: scalars, bool, fixed arrays,
 // ordinary records, enums and Buffer of storable elements, nested at most 64 levels.
-export type List(comptime T: Type) {
+pub type List(comptime T: Type) {
     storage: Buffer(T)
 }
 
@@ -71,5 +71,5 @@ export fn with_capacity_in(comptime T: Type, a: mut Allocator, capacity: usize) 
 
 // Read-only descriptor over the initialized prefix; elements are never copied.
 export fn as_slice(comptime T: Type, list: ref List(T)) -> []T {
-    return list.storage.view()
+    return view(list.storage)
 }

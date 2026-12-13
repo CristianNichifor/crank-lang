@@ -69,7 +69,7 @@ class ArenaDomainTests(unittest.TestCase):
             mut a = try arena(128)
             mut b = try arena_reserve(mut a, u8, 2)
             try buffer_push(mut b, 7 as u8)
-            let v = b.view()
+            let v = view(b)
             arena_reset(mut a)
             assert_eq(v[0], 7 as u8)
             return
@@ -143,7 +143,7 @@ class ArenaDomainTests(unittest.TestCase):
 
     def test_oom_preserves_prefix_and_bump(self):
         self.compare('''
-            fn allocation_error()->!void { return fail("allocation failed") }
+            fn allocation_error()->!void { fail "allocation failed" }
             fn work()->!i32 {
                 mut a=try arena(64)
                 mut b=try arena_reserve(mut a,u8,8)
@@ -238,8 +238,8 @@ class ArenaDomainTests(unittest.TestCase):
         uses='\n'.join(f'assert_eq(arena_remaining(mut a{i}),64)' for i in range(8))
         self.compare('''
             fn attempt(n:usize)->!void { mut a=try arena(n) assert_eq(arena_remaining(mut a),n) return }
-            fn invalid()->!void { return fail("invalid arena size") }
-            fn oom()->!void { return fail("allocation failed") }
+            fn invalid()->!void { fail "invalid arena size" }
+            fn oom()->!void { fail "allocation failed" }
             fn work()->!i32 {
                 assert(attempt(0)==invalid())
                 assert(attempt(67108865)==oom())
@@ -300,7 +300,7 @@ class ArenaDomainTests(unittest.TestCase):
             fn make(a:mut Arena)->!Buffer(u8) { return arena_reserve(mut a,u8,0) }
             fn stop()->!void {
                 mut a=try arena(64)
-                if (try make(mut a)).len==0 { return fail("stop") }
+                if (try make(mut a)).len==0 { fail "stop" }
                 return
             }
             fn work()->!i32 {

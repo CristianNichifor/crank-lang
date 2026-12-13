@@ -1594,20 +1594,9 @@ class Interpreter:
                 low = self.expr(args[1]) & ((1 << row.bits) - 1)
                 return low - (1 << row.bits) if low > row.high else low
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
-        if name in {"wrapping_add", "wrapping_mul"}:
-            a, b = [self.expr(arg) for arg in args]
-            row = INTEGER_TYPES[self.resolve(n.attrs["resolved"]).name]
-            value = (a + b if name == "wrapping_add" else a * b) & ((1 << row.bits) - 1)
-            return value - (1 << row.bits) if value > row.high else value
         if name in {"f64_to_bits", "f32_to_bits"}:
             fmt = "<d" if name == "f64_to_bits" else "<f"
             return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
-        if name in {"load_u64_le", "load_u32_le"}:
-            source, at = [self.expr(arg) for arg in args]
-            width = 8 if name == "load_u64_le" else 4
-            if not 0 <= at <= len(source) - width:
-                raise Fault("R004", f"Word at {at} is outside {len(source)} bytes", n.token)
-            return int.from_bytes(bytes(source[at + i] for i in range(width)), "little")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":
@@ -1664,8 +1653,8 @@ class Interpreter:
         if ty.name in self.checker.records and self.checker.records[ty.name].kind == "enum":
             declaration = self.checker.records[ty.name]
             variant = declaration.children[value.tag-1]
-            payload = "" if variant.attrs["type"] == VOID else self.format(value.value,variant.attrs["type"])
-            return declaration.attrs.get("display_name", ty.name) + "." + variant.value + "(" + payload + ")"
+            payload = "" if variant.attrs["type"] == VOID else "(" + self.format(value.value,variant.attrs["type"]) + ")"
+            return declaration.attrs.get("display_name", ty.name) + "." + variant.value + payload
         if ty.name in self.checker.records:
             declaration = self.checker.records[ty.name]
             return declaration.attrs.get("display_name", ty.name)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"

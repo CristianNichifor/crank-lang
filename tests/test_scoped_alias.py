@@ -196,7 +196,7 @@ fn bump(p: mut Point, stop: bool) -> !void {
     let a = mut p.x
     defer inc(mut a)
     a += 1
-    if stop { return fail("stop") }
+    if stop { fail "stop" }
     a += 10
     return
 }
@@ -206,7 +206,7 @@ fn main() {
     print(bump(mut p, false) == ok())
     print(p.x)
 }
-fn fail_now() -> !void { return fail("stop") }
+fn fail_now() -> !void { fail "stop" }
 fn ok() -> !void { return }
 """)
         # LIFO: the alias defer writes first, then the earlier defer reads the root.
@@ -237,8 +237,8 @@ fn main() -> !void {
             with self.subTest(body=body):
                 self.rejected(helper.format('c[0..1]', body), ('E172',))
         # A read-only view gains no write permission by being sliced or redirected.
-        self.rejected(helper.format('c.view()', 's[0] = 3'), ('E170', 'E171', 'E172'))
-        self.rejected(helper.format('c.view()[0..1]', 's[0] = 3'), ('E170', 'E171', 'E172'))
+        self.rejected(helper.format('view(c)', 's[0] = 3'), ('E170', 'E171', 'E172'))
+        self.rejected(helper.format('view(c)[0..1]', 's[0] = 3'), ('E170', 'E171', 'E172'))
         # A redirect on only one branch keeps the root conservatively after the join.
         joined = ('fn fill(s: mut []u8, r: mut Row, pick: bool) {\n    if pick {\n        let c = mut r.cells\n'
                   '        s = c[0..1]\n    }\n    print(r.n)\n    s[0] = 3\n}\nfn main() {}\n')
@@ -320,9 +320,9 @@ fn main() -> !void {
         self.assertEqual((lines, live), (['2'], 0))
 
     def test_read_only_views_block_writes_through_aliases(self):
-        self.rejected('fn main() -> !void { mut r = try row(1) let v = r.cells.view() '
+        self.rejected('fn main() -> !void { mut r = try row(1) let v = view(r.cells) '
                       'if true { let a = mut r.cells a[0] = 1 } print(v.len) return }\n')
-        self.rejected('fn main() -> !void { mut r = try row(1) let a = mut r.cells let v = a.view() '
+        self.rejected('fn main() -> !void { mut r = try row(1) let a = mut r.cells let v = view(a) '
                       'try buffer_push(mut a, 1) print(v.len) return }\n')
 
     def test_alias_place_rules(self):

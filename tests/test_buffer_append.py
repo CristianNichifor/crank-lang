@@ -25,7 +25,7 @@ ARENA = "fn work() -> !i32 {\n    mut a = try arena(4096)\n    mut b = try arena
 
 # Growing 40000 bytes by 40000 more cannot fit three pages; the prefix stays intact.
 BOUNDED = """
-    fn oom() -> !void { return fail("allocation failed") }
+    fn oom() -> !void { fail "allocation failed" }
     fn work() -> !i32 {
         mut b = try buffer_fill(40000, 3 as u8)
         let more = try buffer_fill(40000, 5 as u8)
@@ -49,7 +49,7 @@ BOUNDED = """
 
 # The appended length exceeds the 64 MiB allocation limit.
 LIMIT = """
-    fn oom() -> !void { return fail("allocation failed") }
+    fn oom() -> !void { fail "allocation failed" }
     fn work() -> !i32 {
         mut b = try buffer_fill(40000000, 3 as u8)
         let more = try buffer_fill(30000000, 5 as u8)

@@ -110,7 +110,7 @@ class ByteBufTests(unittest.TestCase):
     def test_bounded_growth_fallback_rollback_and_unmoved_finish(self):
         ir = self.program("""
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->!i32 {
                 mut b=try bytebuf.with_capacity(24000)
                 let chunk=try buffer_fill(1000,7 as u8)

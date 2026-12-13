@@ -463,10 +463,8 @@ compare; that is the point of Crank's runner.
 1. Each rule is a named, mechanical, meaning-preserving rewrite tied to one
    deprecation warning. `crank fix --list` prints rule, warning code and
    the version that removes the old form.
-2. Rules at the start: `imports` (selective `core.*` imports to qualified
-   collection imports; today `fix-imports`, `feat/collections:crank.py:261`,
-   warning E806), `visibility` (`export` to `pub`, E807), `method-calls`
-   (`value.method()` to a qualified call, E808), `sort-imports`.
+2. The first rules, `imports` (selective `core.*` imports) and
+   `method-calls` (`value.method()`), went away with the forms they rewrote.
 3. A rule that cannot prove the rewrite keeps meaning at some site leaves
    that site alone and reports E816 there with the reason; it never guesses.
 4. `crank fix` output is formatted. `crank fmt` never applies a fix.
@@ -483,9 +481,7 @@ Additions to the design above:
 
 | Rule | Rewrites |
 | --- | --- |
-| `fail` | `return fail(X)` to `fail X` |
 | `catch-exit` | `A catch \|e\| { fail X }` to `A catch fail X` when `e` is unused; also `return`, `break`, `continue` |
-| `unit-variants` | `Level.Info()` to `Level.Info` |
 | `field-shorthand` | `Entry { level: level }` to `Entry { level }` |
 | `final-return` | the bare `return` that ends a `!void` function goes |
 | `byte-strings` | `view("INFO")` to `"INFO"` where `[]u8` is expected |
@@ -495,7 +491,8 @@ Additions to the design above:
 | `type-arguments` | `map.len(i32, mut m)` to `map.len(mut m)` where the arguments give the types |
 | `closure-types` | `fn [](a: i32) -> bool { ... }` to `fn (a) { ... }` where the callee's function type gives the types |
 
-These rules tie to no warning yet: the old spellings stay valid. Numbers are
+These rules tie to no warning: what they rewrite stays valid. A spelling that the
+language dropped has no rule, as the compiler names the new one. Numbers are
 never turned into byte literals, as the tool cannot know that 48 means `'0'`.
 
 **Proof.** The rewritten file is compiled in memory and compared with the
@@ -586,7 +583,7 @@ Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
    lock as `crank build`. A lock mismatch is shown as E802 on the import
    line; the server still analyses the file on disk.
 4. Formatting calls `crank fmt`'s function in process. Code actions offer
-   `crank fix` rules for E806 to E808 at the warning's span.
+   `crank fix` rules at a warning's span.
 5. Stage 2, after the checker is ported, is the same server built on
    `core:crank`, compiled natively and to Wasm for editors that host Wasm.
 
@@ -650,9 +647,9 @@ them when it adopts this table.
 | E803 | released: collection-name conflicts are E293/E296 | was "dependency name collision"; released to the free pool |
 | E804 | released: two versions cannot be expressed | was "two versions of a package"; released to the free pool |
 | E805 | `unsafe` or `extern` in a pinned root not listed in `allow-unsafe` | allocated, same meaning |
-| E806 | warning: legacy selective import of a bundled `core.*` module; `crank fix imports` | free; was E297 on `feat/collections` |
-| E807 | warning: `export` or `export(core)`; `crank fix visibility` | free; was E298 on `feat/collections` |
-| E808 | warning: `value.method()` call; `crank fix method-calls` | free; was E299 on `feat/collections` |
+| E806 | retired: a selective import of a bundled module is E203 | free; was E297 on `feat/collections` |
+| E807 | retired: `export` on anything but a function or allocator is E002 | free; was E298 on `feat/collections` |
+| E808 | retired: `value.method()` is E295 | free; was E299 on `feat/collections` |
 | E809 | invalid profile, target name, or profile and backend combination | free |
 | E810 | `bounded` without a memory limit; limit without units; `--memory-limit` and `--wasm-memory-pages` disagree | free |
 | E811 | `vendor.toml` invalid, a listed file's digest differs, or an unlisted file is read | free |
@@ -662,7 +659,6 @@ them when it adopts this table.
 | E815 | `core:testing` reachable from a non-test entry point | free |
 | E816 | `crank fix` left a site unchanged because the rewrite is not provably meaning-preserving | printed by `crank fix` |
 | E817 | `--reproduce-check` found differing artifacts | free |
-| E818 | warning: a source file still named `.uni`; rename it to `.crk` (on by default; `--no-deprecations` silences it) | taken by the CLI and extension rename |
 | E819 | unassigned | free |
 
 ## Slice plan

@@ -1,16 +1,16 @@
 module limits
 import "core:option"
-export const TOP: u64 = 4096
-export const TITLE: str = "limits"
-export const RAW: []u8 = "bytes"
-export type Field { name: str, low: u64, high: u64 }
-export enum Kind { Port, Size(Field), Text([]u8) }
+pub const TOP: u64 = 4096
+pub const TITLE: str = "limits"
+pub const RAW: []u8 = "bytes"
+pub type Field { name: str, low: u64, high: u64 }
+pub enum Kind { Port, Size(Field), Text([]u8) }
 type Inner { n: u64 }
-export type Wrap { field: Field, at: usize }
+pub type Wrap { field: Field, at: usize }
 const HIDDEN: Field = Field { name: "hidden", low: 1, high: 2 }
 const SECRET: Inner = Inner { n: 3 }
-export const FIELDS: [2]Field = [2]Field { HIDDEN, Field { name: TITLE, low: 0, high: TOP } }
-export const KINDS: [3]Kind = [3]Kind { Kind.Port, Kind.Size(HIDDEN), Kind.Text("abc") }
-export const MAYBE: option.Option(Field) = option.Option(Field).Some(HIDDEN)
+pub const FIELDS: [2]Field = [2]Field { HIDDEN, Field { name: TITLE, low: 0, high: TOP } }
+pub const KINDS: [3]Kind = [3]Kind { Kind.Port, Kind.Size(HIDDEN), Kind.Text("abc") }
+pub const MAYBE: option.Option(Field) = option.Option(Field).Some(HIDDEN)
 export fn secret() -> u64 { return SECRET.n }
 export fn at(i: usize) -> Field { return FIELDS[i] }

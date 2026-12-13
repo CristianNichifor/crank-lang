@@ -44,22 +44,22 @@ class CollectionRemovalTests(unittest.TestCase):
         keys = congruent_keys(32)
         declarations = ''.join(f'fn key{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n'
                                for i, k in enumerate(keys))
-        body = ''.join(f'try add(i32, mut table, key{i}().view(), {i})\n' for i in range(len(keys)))
+        body = ''.join(f'try map.add(i32, mut table, view(key{i}()), {i})\n' for i in range(len(keys)))
         for i in range(len(keys)):
             if i % 2:
-                body += f'assert(remove(i32, mut table, key{i}().view()))\n'
+                body += f'assert(map.remove(i32, mut table, view(key{i}())))\n'
             else:
-                body += f'assert_eq(try update(i32, mut table, key{i}().view(), {i+1000}), {i})\n'
-        body += 'assert_eq(len(i32, mut table), 16)\n'
+                body += f'assert_eq(try map.update(i32, mut table, view(key{i}()), {i+1000}), {i})\n'
+        body += 'assert_eq(map.len(i32, mut table), 16)\n'
         for i in reversed(range(len(keys))):
             if i % 2:
-                body += f'assert(!contains(i32, mut table, key{i}().view()))\n'
+                body += f'assert(!map.contains(i32, mut table, view(key{i}())))\n'
             else:
-                body += f'assert_eq(try take(i32, mut table, key{i}().view()), {i+1000})\n'
-        body += 'assert_eq(len(i32, mut table), 0)\nreturn 31\n'
-        source = 'import core.map.{new,add,update,take,remove,contains,len}\n' + declarations + '''
+                body += f'assert_eq(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
+        body += 'assert_eq(map.len(i32, mut table), 0)\nreturn 31\n'
+        source = 'import "core:map"\n' + declarations + '''
 fn work() -> !i32 {
-    mut table = try new(i32, 1)
+    mut table = try map.new(i32, 1)
 ''' + body + '''}
 export extern "C" fn probe() -> i32 {
     let answer = work() catch -1
@@ -76,11 +76,11 @@ fn main() {}
     def test_mutations_succeed_with_exhausted_guest_heap(self):
         # Reserve owners and filler slots first. A failed minimum-size allocation
         # proves each operation starts with no usable guest heap allocation.
-        source = """import core.map.{Map,new,add,take,update,remove,contains,len}
-import core.set.{Set,create,insert,has,size}
+        source = """import "core:map"
+import "core:set"
 import set_removal.{erase}
 type Hog { bytes: Buffer(u8) }
-fn oom() -> !void { return fail("allocation failed") }
+fn oom() -> !void { fail "allocation failed" }
 fn grab(hogs: mut Buffer(Hog), count: usize) -> !void {
     let chunk = try buffer(u8, count)
     try buffer_push(mut hogs, Hog {bytes: move chunk})
@@ -92,17 +92,17 @@ fn exhaust(hogs: mut Buffer(Hog)) -> !void {
         if result == oom() { return }
         try result
     }
-    return fail("filler full")
+    fail "filler full"
 }
 fn run() -> !i32 {
     mut hogs = try buffer_reserve(Hog, 1024)
-    mut table = try new(Buffer(u8), 1)
-    try add(Buffer(u8), mut table, [1]u8 {97}.view(), try buffer_fill(2, 7 as u8))
-    try add(Buffer(u8), mut table, [1]u8 {98}.view(), try buffer_fill(2, 8 as u8))
-    try add(Buffer(u8), mut table, [1]u8 {99}.view(), try buffer_fill(2, 9 as u8))
-    mut words = try create(1)
-    assert(try insert(mut words, [1]u8 {97}.view()))
-    assert(try insert(mut words, [1]u8 {98}.view()))
+    mut table = try map.new(Buffer(u8), 1)
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(2, 8 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer_fill(2, 9 as u8))
+    mut words = try set.create(1)
+    assert(try set.insert(mut words, view([1]u8 {97})))
+    assert(try set.insert(mut words, view([1]u8 {98})))
     let offered = try buffer_fill(2, 42 as u8)
     while hogs.len < 256 {
         let result = grab(mut hogs, 1024)
@@ -111,34 +111,34 @@ fn run() -> !i32 {
     }
     try exhaust(mut hogs)
     let live = live_allocations()
-    assert(!remove(Buffer(u8), mut table, [1]u8 {255}.view()))
-    assert(!erase(mut words, [1]u8 {255}.view()))
-    assert(!erase(mut words, [1]u8 {100}.view()))
-    assert_eq(len(Buffer(u8), mut table), 3)
-    assert_eq(size(mut words), 2)
+    assert(!map.remove(Buffer(u8), mut table, view([1]u8 {255})))
+    assert(!erase(mut words, view([1]u8 {255})))
+    assert(!erase(mut words, view([1]u8 {100})))
+    assert_eq(map.len(Buffer(u8), mut table), 3)
+    assert_eq(set.size(mut words), 2)
     assert_eq(live_allocations(), live)
-    let old = try update(Buffer(u8), mut table, [1]u8 {97}.view(), move offered)
+    let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move offered)
     assert_eq(live_allocations(), live)
     assert_eq(old.len, 2)
     assert_eq(old[0], 7)
     assert_eq(old[1], 7)
-    assert_eq(len(Buffer(u8), mut table), 3)
+    assert_eq(map.len(Buffer(u8), mut table), 3)
     try exhaust(mut hogs)
-    let moved = try take(Buffer(u8), mut table, [1]u8 {97}.view())
+    let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
     assert_eq(moved.len, 2)
     assert_eq(moved[0], 42)
     assert_eq(moved[1], 42)
-    assert(!contains(Buffer(u8), mut table, [1]u8 {97}.view()))
-    assert_eq(len(Buffer(u8), mut table), 2)
+    assert(!map.contains(Buffer(u8), mut table, view([1]u8 {97})))
+    assert_eq(map.len(Buffer(u8), mut table), 2)
     try exhaust(mut hogs)
-    assert(remove(Buffer(u8), mut table, [1]u8 {98}.view()))
-    assert_eq(len(Buffer(u8), mut table), 1)
-    assert(contains(Buffer(u8), mut table, [1]u8 {99}.view()))
+    assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
+    assert_eq(map.len(Buffer(u8), mut table), 1)
+    assert(map.contains(Buffer(u8), mut table, view([1]u8 {99})))
     try exhaust(mut hogs)
-    assert(erase(mut words, [1]u8 {97}.view()))
-    assert_eq(size(mut words), 1)
-    assert(has(mut words, [1]u8 {98}.view()))
-    assert(!has(mut words, [1]u8 {97}.view()))
+    assert(erase(mut words, view([1]u8 {97})))
+    assert_eq(set.size(mut words), 1)
+    assert(set.has(mut words, view([1]u8 {98})))
+    assert(!set.has(mut words, view([1]u8 {97})))
     return 42
 }
 export extern "C" fn probe() -> i32 {
@@ -150,9 +150,10 @@ fn main() {}
 """
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / 'set_removal.crk').write_text(
-                'import core.set.{Set,remove}\n'
-                'export fn erase(words: mut Set, key: []u8) -> bool {\n'
-                '    return remove(mut words, key)\n}\n')
+                'import "core:set"\n'
+                'export fn erase(words: mut set.Set, key: []u8) -> bool {\n'
+                '    return set.remove(mut words, key)\n'
+                '}\n')
             path = Path(folder) / 'exhausted.crk'
             path.write_text(source)
             ir = checked(path)
@@ -172,24 +173,24 @@ fn main() {}
 
     def test_successful_mutations_do_not_request_allocation(self):
         # Prepare both the table and offered owner before installing the guard.
-        source = '''import core.map.{Map,new,add,take,update,remove,len}
-fn make() -> !Map(Buffer(u8)) {
-    mut table = try new(Buffer(u8), 1)
-    try add(Buffer(u8), mut table, [1]u8 {97}.view(), try buffer_fill(2, 7 as u8))
-    try add(Buffer(u8), mut table, [1]u8 {98}.view(), try buffer_fill(2, 8 as u8))
+        source = '''import "core:map"
+fn make() -> !map.Map(Buffer(u8)) {
+    mut table = try map.new(Buffer(u8), 1)
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(2, 8 as u8))
     return move table
 }
 fn offer() -> !Buffer(u8) { return buffer_fill(2, 9 as u8) }
-fn edit(table:mut Map(Buffer(u8)), value:Buffer(u8)) -> !i32 {
-    let old = try update(Buffer(u8), mut table, [1]u8 {97}.view(), move value)
+fn edit(table:mut map.Map(Buffer(u8)), value:Buffer(u8)) -> !i32 {
+    let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move value)
     assert_eq(old[0], 7)
-    let moved = try take(Buffer(u8), mut table, [1]u8 {97}.view())
+    let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
     assert_eq(moved[0], 9)
-    assert(remove(Buffer(u8), mut table, [1]u8 {98}.view()))
-    assert_eq(len(Buffer(u8), mut table), 0)
+    assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
+    assert_eq(map.len(Buffer(u8), mut table), 0)
     return 17
 }
-fn discard(table:Map(Buffer(u8))) {}
+fn discard(table:map.Map(Buffer(u8))) {}
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as folder:

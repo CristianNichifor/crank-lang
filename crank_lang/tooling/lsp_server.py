@@ -33,7 +33,7 @@ import sys
 from urllib.parse import unquote, urlparse
 
 from crank_lang.frontend.frontend import Fault
-from crank_lang.frontend.modules import LEGACY_SUFFIX, SOURCE_SUFFIX, ModuleLoader, ParseCache, source_file
+from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
@@ -179,12 +179,12 @@ def _outline(declaration):
 
 
 def _project_files(root):
-    """The first _WORKSPACE_FILE_LIMIT .crk (or legacy .uni) files under root in path order, pruning hidden directories."""
+    """The first _WORKSPACE_FILE_LIMIT .crk files under root in path order, pruning hidden directories."""
     import os
     files = []
     for folder, directories, names in os.walk(root):
         directories[:] = sorted(d for d in directories if not d.startswith("."))
-        files.extend(Path(folder) / name for name in sorted(names) if name.endswith((SOURCE_SUFFIX, LEGACY_SUFFIX)))
+        files.extend(Path(folder) / name for name in sorted(names) if name.endswith(SOURCE_SUFFIX))
         if len(files) >= _WORKSPACE_FILE_LIMIT:
             break
     return files[:_WORKSPACE_FILE_LIMIT]
@@ -244,7 +244,7 @@ def _collection_module(importer, collection, module_path):
     else:
         roots = {"base": modules.BUNDLED_CORE, "core": modules.BUNDLED_CORE}
     root = modules.bundled_root(collection, module_path) or roots.get(collection)
-    return None if root is None else source_file(Path(root).joinpath(*module_path.split("/")))[0]
+    return None if root is None else Path(root).joinpath(*module_path.split("/")).with_suffix(SOURCE_SUFFIX)
 
 
 class SymbolIndex:
@@ -918,7 +918,7 @@ class Server:
             if node.kind not in _DECLARATION_KINDS or not node.value or not node.attrs.get("export"):
                 continue
             if (node.attrs.get("export_core") or node.attrs.get("pub_package")) and not same_package:
-                continue   # exported only to its own package (export(core), pub(package))
+                continue   # exported only to its own package (pub(package))
             items[node.value] = {"label": node.value, "kind": _COMPLETION_KINDS[node.kind],
                                  "detail": signature(node) if node.kind == "fn" else _outline(node)}
         return items

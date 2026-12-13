@@ -1,14 +1,14 @@
-import base.drop.{Drop}
+import "base:drop"
 
 // A pooled task may destroy a value, so its Drop body must have no effect another task can see.
 type Noisy { id: i64 }
-impl Drop for Noisy {
+impl drop.Drop for Noisy {
     fn drop(self: mut Self) { report(self.id) }
 }
 fn report(id: i64) { print("drop", id) }
 
 type Quiet { id: i64 }
-impl Drop for Quiet {
+impl drop.Drop for Quiet {
     fn drop(self: mut Self) { self.id = 0 }
 }
 

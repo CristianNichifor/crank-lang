@@ -269,17 +269,6 @@ def profile(args):
     else: print("\n\n".join(render(report) for report in reports))
     return 0
 
-def print_deprecations(sink, entry):
-    """Print the warnings the command's own compile collected; they never fail it."""
-    from crank_lang.frontend import modules
-    modules.DEPRECATION_SINK = None
-    source = None
-    for diagnostic in sink.warnings():
-        if source is None and not diagnostic.token.file:
-            source = Path(entry).read_text()
-        print("warning: " + diagnostic.render(source or "", entry), file=sys.stderr)
-
-
 class DeferredColorHelpFormatter(argparse.HelpFormatter):
     """Resolve the help colour theme only when help or an error is rendered.
 
@@ -299,11 +288,6 @@ class DeferredColorHelpFormatter(argparse.HelpFormatter):
 def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
-    parser.add_argument("--deprecations", action="store_true",
-                        help="Also warn about export and export(core) (E807); legacy selective core.* "
-                             "imports (E806) and value.method() calls (E808) always warn")
-    parser.add_argument("--no-deprecations", action="store_true",
-                        help="Silence every deprecation warning (E806, E807, E808, E818)")
 
 def main():
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
@@ -388,11 +372,6 @@ def main():
     s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
     s.add_argument("--json", action="store_true")
     s.add_argument("--steps", type=int, default=50_000_000)
-    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
-    s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
-    s.add_argument("--calls", action="store_true",
-                   help="Also rewrite every value.method(...) call (E808) into method(value, ...)")
     s = sub.add_parser("fix", help="Rewrite old spellings by a named rule, only where the emitted code stays the same", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("rule", nargs="?", help="A rule of --list, or syntax for all the new syntax forms")
     s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
@@ -409,7 +388,6 @@ def main():
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
     args = p.parse_args()
-    sink = None
     try:
         if args.command == "fmt":
             from crank_lang.tooling.source_formatter import format_file
@@ -425,9 +403,6 @@ def main():
             from tools.checks.conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "profile": return profile(args)
-        if args.command == "fix-imports":
-            from crank_lang.tooling.fix_imports import fix_imports
-            return fix_imports(args.paths, check=args.check, calls=args.calls)
         if args.command == "fix":
             from crank_lang.tooling.source_fixes import fix, list_rules
             if args.list: return list_rules()
@@ -435,10 +410,6 @@ def main():
             if args.rule == "permissions":
                 from crank_lang.tooling.fix_permissions import fix_permissions
                 return fix_permissions(args.paths, check=args.check, diff=args.diff)
-            if args.rule in {"imports", "method-calls"}:
-                if args.diff: p.error(f"the {args.rule} rule has no --diff; use --check")
-                from crank_lang.tooling.fix_imports import fix_imports
-                return fix_imports(args.paths, check=args.check, calls=args.rule == "method-calls")
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
@@ -472,9 +443,6 @@ def main():
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
         source = Path(args.file).read_text()
-        if not args.no_deprecations:
-            from crank_lang.frontend import modules
-            sink = modules.DEPRECATION_SINK = modules.DeprecationSink(exports=args.deprecations)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
@@ -602,9 +570,6 @@ def main():
         print(f"error: {e}", file=sys.stderr); return 1
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
-    finally:
-        if sink is not None:
-            print_deprecations(sink, args.file)
 
 def run():
     """Run the command line and exit with its status (the crank entry script calls this)."""

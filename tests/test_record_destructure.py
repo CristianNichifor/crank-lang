@@ -101,7 +101,7 @@ fn main() -> !void {
 fn work(mode: i32) -> !i32 {
     defer print("exit")
     let Row {cells: c, id: n, tags: t} = try row(mode)
-    if mode == 0 { return fail("stop") }
+    if mode == 0 { fail "stop" }
     if mode == 1 { return n }
     mut k = 0
     mut total = 0
@@ -143,8 +143,8 @@ fn main() {
 
     def test_privacy_outside_and_inside_the_defining_module(self):
         lib = """module lib
-export type Secret { private key: i32, shown: i32 }
-export type Open { shown: i32 }
+pub type Secret { private key: i32, shown: i32 }
+pub type Open { shown: i32 }
 export fn make() -> Secret { return Secret {key: 1, shown: 2} }
 export fn reveal(s: Secret) -> i32 { let Secret {shown: v, key: k} = move s return k + v }
 export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: k, shown: v} = move s return k }
@@ -174,7 +174,7 @@ export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: 
                           'fn main() {\n'
                           '    let data = [3]u8 {49, 10, 65}\n'
                           '    let bytes.Statistics {bytes: n, lines: l, digits: d, checksum: c} = bytes.inspect(data)\n'
-                          '    let diag = config.Diagnostic {kind: config.DiagnosticKind.Syntax(), start: 1, end: 4}\n'
+                          '    let diag = config.Diagnostic {kind: config.DiagnosticKind.Syntax, start: 1, end: 4}\n'
                           '    let config.Diagnostic {kind: k, start: a, end: b} = diag\n'
                           '    print(n + d)\n'
                           '    print(kind(k))\n'

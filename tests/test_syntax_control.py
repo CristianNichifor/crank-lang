@@ -59,8 +59,8 @@ export extern "C" fn total(n: i32) -> i32 {
 }
 fn main() {}
 """
-NEW = {"FAIL_BAD": "fail Fault.Bad()", "FAIL_E": "fail e", "CONTINUE": "continue rows", "BREAK": "break", "RETURN": "return -1"}
-OLD = {"FAIL_BAD": "return fail(Fault.Bad())", "FAIL_E": "{ return fail(e) }", "CONTINUE": "{ continue rows }",
+NEW = {"FAIL_BAD": "fail Fault.Bad", "FAIL_E": "fail e", "CONTINUE": "continue rows", "BREAK": "break", "RETURN": "return -1"}
+OLD = {"FAIL_BAD": "fail Fault.Bad", "FAIL_E": "{ fail e }", "CONTINUE": "{ continue rows }",
        "BREAK": "{ break }", "RETURN": "{ return -1 }"}
 
 

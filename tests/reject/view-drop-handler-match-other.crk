@@ -1,12 +1,12 @@
 // expect: E715
 // The failed call made no value, but an arm destroys first when it returns.
-import base.drop.{Drop}
+import "base:drop"
 
 error Reason { Closed, Busy }
 
 type Guard { name: []u8, n: u64 }
 
-impl Drop for Guard {
+impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.name[0]) }
 }
 

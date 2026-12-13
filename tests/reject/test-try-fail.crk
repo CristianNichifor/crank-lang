@@ -2,6 +2,6 @@
 fn checked() -> !void { return }
 test "fail is not for tests" {
     try checked()
-    return fail("use assert")
+    fail "use assert"
 }
 fn main() {}

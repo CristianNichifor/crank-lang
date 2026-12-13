@@ -38,7 +38,7 @@ def split_table():
 
 def constant_array(name, values):
     body = ",\n    ".join(", ".join(str(x) for x in values[k:k + 4]) for k in range(0, len(values), 4))
-    return f"export const {name}: [{len(values)}]u64 = [{len(values)}]u64 {{\n    {body}\n}}\n"
+    return f"pub const {name}: [{len(values)}]u64 = [{len(values)}]u64 {{\n    {body}\n}}\n"
 
 
 def table(name, values):

@@ -81,7 +81,7 @@ class WasmOwnershipTests(unittest.TestCase):
     def test_loop_and_try_unwind_without_heap(self):
         checker = self.checked("""
             fn digit(x: mut i32, d: i32) { x = x * 10 + d }
-            fn stop() -> !i32 { return fail("expected") }
+            fn stop() -> !i32 { fail "expected" }
             fn inner(x: mut i32, fail_last: bool) -> !i32 {
                 defer digit(mut x, 9)
                 mut n = 0
@@ -125,7 +125,7 @@ class WasmOwnershipTests(unittest.TestCase):
                 let fresh = try clone(data)
                 return fresh[0] as i32
             }
-            fn expected_error() -> !i32 { return fail("allocation failed") }
+            fn expected_error() -> !i32 { fail "allocation failed" }
             fn probe(length: usize) -> !i32 {
                 mut data = try buffer(u8, length)
                 data[0] = 23

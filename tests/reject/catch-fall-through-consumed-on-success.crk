@@ -1,7 +1,7 @@
 // expect: E331
-import base.drop.{MustConsume}
+import "base:drop"
 type Token { data: ByteBuf }
-impl MustConsume for Token {}
+impl drop.MustConsume for Token {}
 fn token() -> !Token { return Token { data: try bytebuf_with_capacity(8) } }
 fn spend(t: Token) { let Token { data: data } = move t print(bytebuf_len(data)) }
 fn f() -> !void { fail "no" }

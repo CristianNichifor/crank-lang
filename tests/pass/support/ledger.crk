@@ -1,14 +1,14 @@
 module support.ledger
 
 // Private fields are reachable only from code defined in this module.
-export enum Kind { Open, Frozen(i32) }
-export type Account {
+pub enum Kind { Open, Frozen(i32) }
+pub type Account {
     owner: i32,
     private balance: i32,
     private history: Buffer(u8),
     private kind: Kind
 }
-export type Stamp { private serial: u32 }
+pub type Stamp { private serial: u32 }
 
 fn checked_amount(value: i32) -> !i32 {
     if value < 0 { fail "negative amount" }

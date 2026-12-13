@@ -66,7 +66,7 @@ class BufferFoundationTests(unittest.TestCase):
     def test_symbolic_buffer_signatures_recheck_specialized_element(self):
         source = """
             fn consume(comptime T:Type, b:Buffer(T)) {}
-            fn empty(comptime T:Type)->!Buffer(T) { return fail("empty") }
+            fn empty(comptime T:Type)->!Buffer(T) { fail "empty" }
             fn use(comptime T:Type)->!void {
                 let b = try empty(T)
                 consume(T, move b)

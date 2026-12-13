@@ -1,21 +1,19 @@
 module base.atomic
 
-import base.wrapping.{sum}
-
 // Single-threaded S1 surface of docs/ATOMICS-DESIGN.md section 3. With no
 // threads, every ordering is equivalent to a plain access, so these bodies
 // are the reference semantics for all four backends.
 
 // acquire, release and acq_rel need unsafe (E763). Natively each member
 // lowers by name to the C11 memory order of the same name.
-export enum Order { relaxed, seq_cst, acquire, release, acq_rel }
+pub enum Order { relaxed, seq_cst, acquire, release, acq_rel }
 
 // The value is private: only this module's operations may touch it (E764).
-export type Cell(comptime T: Type) {
+pub type Cell(comptime T: Type) {
     private value: T
 }
 
-export type Exchanged(comptime T: Type) {
+pub type Exchanged(comptime T: Type) {
     swapped: bool,
     observed: T
 }
@@ -50,6 +48,6 @@ export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, d
 
 export fn wrapping_add(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {
     let previous = target.value
-    target.value = sum(previous, value)
+    target.value = int.wrapping_add(previous, value)
     return previous
 }

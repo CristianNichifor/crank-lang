@@ -3,7 +3,7 @@ module core.sort
 // Maps onto base:sort: no allocation, no OS, no hidden scratch.
 
 // Strict weak ordering: less(a, b) is true when a sorts before b.
-export trait Ord { fn less(self: ref Self, other: ref Self) -> bool }
+pub trait Ord { fn less(self: ref Self, other: ref Self) -> bool }
 
 impl Ord for u8 { fn less(self: ref u8, other: ref u8) -> bool { return self < other } }
 impl Ord for u16 { fn less(self: ref u16, other: ref u16) -> bool { return self < other } }
@@ -16,7 +16,7 @@ impl Ord for i32 { fn less(self: ref i32, other: ref i32) -> bool { return self 
 impl Ord for i64 { fn less(self: ref i64, other: ref i64) -> bool { return self < other } }
 
 // Where a key is, or where it would be inserted to keep the order.
-export type Search { found: bool, index: usize }
+pub type Search { found: bool, index: usize }
 
 // Ranges of at most 16 elements are finished by insertion sort; above 128
 // the pivot is a median of three medians; partial insertion sort gives up

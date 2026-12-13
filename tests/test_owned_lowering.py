@@ -237,7 +237,7 @@ class OwnedLoweringTests(unittest.TestCase):
         source = '''
             fn main()->i32 { return checked(7) catch 99 }
             fn checked(value:i32)->!i32 {
-                if value < 0 { return fail("negative") }
+                if value < 0 { fail "negative" }
                 return try recursive(value,2)
             }
             fn recursive(value:i32, depth:usize)->!i32 {

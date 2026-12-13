@@ -6,10 +6,13 @@ proves the others by compiling the rewritten file.
 from dataclasses import dataclass
 
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.tooling.fix_imports import Refusal
-from crank_lang.frontend.frontend import LEAVING, VOID, Node, Parser, Ty, enum_path
+from crank_lang.frontend.frontend import LEAVING, VOID, Node, Parser, Ty
 
 CLOSE = {"(": ")", "[": "]", "{": "}"}
+
+
+class Refusal(Exception):
+    """A file crank fix will not rewrite; the message says why."""
 
 
 @dataclass
@@ -130,23 +133,6 @@ class SpanParser(Parser):
         return start, end, ""
 
 
-def fail_statements(p):
-    """return fail(X) -> fail X"""
-    for i, t in enumerate(p.tokens[:-2]):
-        if t.text != "return" or p.tokens[i + 1].text != "fail" or p.tokens[i + 2].text != "(": continue
-        close = p.match[i + 2]
-        inside = p.tokens[i + 3]
-        place = Place("fail", t.line, [(t.start, inside.start, "fail "), (p.tokens[close].start, p.tokens[close].end, "")])
-        if inside.line != t.line or p.tokens[close - 1].line != p.tokens[close].line:
-            # fail takes its error from its own line.
-            place.edits = [(t.start, inside.start, "fail "), (p.tokens[close - 1].end, p.tokens[close].end, "")]
-        if p.tokens[close - 1].text == ",": place.refused = "the argument ends with a comma"
-        elif p.commented(t.start, inside.start) or p.commented(p.tokens[close - 1].end, p.tokens[close].end):
-            place.refused = "a comment would be lost"
-        elif not p.ends_statement(close): place.refused = "the next line could continue the expression"
-        yield place
-
-
 def leaving_handlers(p):
     """A catch |e| { fail X } -> A catch fail X, when e is unused"""
     for first, last, statements in p.blocks:
@@ -164,18 +150,6 @@ def leaving_handlers(p):
             place.refused = "a comment would be lost"
         elif not (p.ends_statement(last) or after.text == "{"):
             place.refused = "the handler is not the end of the expression"
-        yield place
-
-
-def unit_variants(p):
-    """Enum.Variant() -> Enum.Variant"""
-    for node in p.calls:
-        callee = node.children[0]
-        if len(node.children) != 1 or callee.kind != "member" or not callee.value[:1].isupper() or not enum_path(callee.children[0]): continue
-        index = p.at.get(node.token.start)
-        if index is None or p.tokens[index].text != "(" or p.tokens[index + 1].text != ")": continue
-        place = Place("unit-variants", node.token.line, [(node.token.start, p.tokens[index + 1].end, "")])
-        if p.commented(node.token.start, p.tokens[index + 1].end): place.refused = "a comment would be lost"
         yield place
 
 
@@ -320,9 +294,8 @@ def closure_types(p):
 
 
 # In the order they run: no rule makes a new place for one before it.
-SYNTAX_RULES = {"fail": fail_statements, "catch-exit": leaving_handlers, "unit-variants": unit_variants,
-                "field-shorthand": field_shorthand, "final-return": final_returns, "byte-strings": byte_strings,
-                "repeat": repeated_values, "range-loops": range_loops}
+SYNTAX_RULES = {"catch-exit": leaving_handlers, "field-shorthand": field_shorthand,
+                "final-return": final_returns, "byte-strings": byte_strings, "repeat": repeated_values, "range-loops": range_loops}
 RULES = {**SYNTAX_RULES, "type-arguments": type_arguments, "closure-types": closure_types}
 # Whether a place qualifies is the checker's answer, so one it rejects was never a place.
 TYPED_RULES = frozenset({"byte-strings", "type-arguments", "closure-types"})

@@ -6,9 +6,9 @@ export extern "C" fn mix_checksum(seed: u64, rounds: u64) -> u64 {
     mut state = seed ^ 1469598103934665603
     mut i: u64 = 0
     while i != rounds {
-        state = wrapping_mul(state ^ (i & 255), 1099511628211)
+        state = int.wrapping_mul(state ^ (i & 255), 1099511628211)
         state = state ^ (state >> 29)
-        i = wrapping_add(i, 1)
+        i = int.wrapping_add(i, 1)
     }
     return state
 }

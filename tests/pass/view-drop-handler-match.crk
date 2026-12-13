@@ -1,11 +1,11 @@
 // A handler may move the storage in an arm of a match on the error: the failed call made no value.
-import base.drop.{Drop}
+import "base:drop"
 
 error Reason { Closed, Busy }
 
 type Guard { name: []u8, n: u64 }
 
-impl Drop for Guard {
+impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.name[0]) }
 }
 

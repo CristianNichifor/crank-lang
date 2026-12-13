@@ -133,14 +133,14 @@ class ArenaConfigTests(unittest.TestCase):
         # owned-key insert the index uses validates its moved buffer.
         source = '''import "core:config_arena"
 import "core:map"
-fn invalid_utf8()->map.Error!void {return fail(map.Error.InvalidUtf8())}
-fn duplicate()->map.Error!void {return fail(map.Error.DuplicateKey())}
+fn invalid_utf8()->map.Error!void {fail map.Error.InvalidUtf8}
+fn duplicate()->map.Error!void {fail map.Error.DuplicateKey}
 fn rejected(space:mut Arena,input:[]u8)->!usize {
     let parsed=try config_arena.parse(mut space,input)
     match move parsed {
-        config_arena.ParseResult.Parsed(rows) { return fail("accepted invalid UTF-8") }
+        config_arena.ParseResult.Parsed(rows) { fail "accepted invalid UTF-8" }
         config_arena.ParseResult.Invalid(problem) {
-            assert_eq(problem.kind,config_arena.DiagnosticKind.InvalidUtf8())
+            assert_eq(problem.kind,config_arena.DiagnosticKind.InvalidUtf8)
             assert_eq(problem.start,0)
             assert_eq(problem.end,input.len)
             return 1
@@ -156,14 +156,14 @@ fn owned(space:mut Arena,first:u8,second:u8,count:usize)->!Buffer(u8) {
 fn work()->!i32 {
     mut space=try arena(8192)
     mut total:usize=0
-    total+=try rejected(mut space,[1]u8 {255}.view())
-    total+=try rejected(mut space,[7]u8 {97,61,34,192,128,34,10}.view())
-    total+=try rejected(mut space,[12]u8 {91,115,93,10,237,160,128,61,34,120,34,10}.view())
-    total+=try rejected(mut space,[10]u8 {97,61,34,49,34,10,35,32,226,130}.view())
-    total+=try rejected(mut space,[16]u8 {97,61,34,49,34,10,97,61,34,50,34,10,244,144,128,128}.view())
+    total+=try rejected(mut space,view([1]u8 {255}))
+    total+=try rejected(mut space,view([7]u8 {97,61,34,192,128,34,10}))
+    total+=try rejected(mut space,view([12]u8 {91,115,93,10,237,160,128,61,34,120,34,10}))
+    total+=try rejected(mut space,view([10]u8 {97,61,34,49,34,10,35,32,226,130}))
+    total+=try rejected(mut space,view([16]u8 {97,61,34,49,34,10,97,61,34,50,34,10,244,144,128,128}))
     mut index=try map.new_in(usize,mut space,1)
-    assert(map.add_in(usize,mut space,mut index,[2]u8 {195,40}.view(),1)==invalid_utf8())
-    assert(map.set_in(usize,mut space,mut index,[1]u8 {128}.view(),2)==invalid_utf8())
+    assert(map.add_in(usize,mut space,mut index,view([2]u8 {195,40}),1)==invalid_utf8())
+    assert(map.set_in(usize,mut space,mut index,view([1]u8 {128}),2)==invalid_utf8())
     let bad=try owned(mut space,195,40,2)
     assert(map.add_bytes_in(usize,mut space,mut index,move bad,3)==invalid_utf8())
     assert_eq(map.len(usize,mut index),0)
@@ -171,9 +171,9 @@ fn work()->!i32 {
     try map.add_bytes_in(usize,mut space,mut index,move first,7)
     let again=try owned(mut space,97,0,1)
     assert(map.add_bytes_in(usize,mut space,mut index,move again,8)==duplicate())
-    assert(map.add_in(usize,mut space,mut index,[1]u8 {97}.view(),9)==duplicate())
+    assert(map.add_in(usize,mut space,mut index,view([1]u8 {97}),9)==duplicate())
     assert_eq(map.len(usize,mut index),1)
-    assert_eq(try map.get(usize,mut index,[1]u8 {97}.view()),7)
+    assert_eq(try map.get(usize,mut index,view([1]u8 {97})),7)
     return total as i32
 }
 export extern "C" fn probe()->i32 {

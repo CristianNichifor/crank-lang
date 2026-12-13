@@ -2,7 +2,7 @@ module core.pool
 
 import "base:mem"
 
-export error Error {
+pub error Error {
     include mem.Error,
     // The limit of the entry count.
     PoolFull = "pool full",
@@ -14,13 +14,13 @@ type Item(comptime T: Type) { slot: usize, value: T }
 type Slot { dense: usize, generation: u64, next_free: usize, occupied: bool, retired: bool }
 
 // Handles are values, but callers cannot manufacture or alter their fields.
-export type Handle {
+pub type Handle {
     private pool_id: u64,
     private slot: usize,
     private generation: u64
 }
 
-export type Pool(comptime T: Type) {
+pub type Pool(comptime T: Type) {
     private pool_id: u64,
     private items: Buffer(Item(T)),
     private slots: Buffer(Slot),

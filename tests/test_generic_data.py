@@ -48,7 +48,11 @@ class GenericDataTests(unittest.TestCase):
             ('examples/generic-data.crk', ['Choice(Box(i32)).Value(Box(i32) {value: 7})',
                                            'borrowed sum 15', 'consumed bytes 3']),
             ('tests/pass/generic-data-values.crk', ['Pair(str, Plain) {first: ok, last: Plain {first: 3}}',
-                                                    'Message(i32).Idle()', 'Plain {first: 5}']),
+                                                    'Message(i32).Idle', 'Plain {first: 5}']),
+            ('tests/pass/print-enum-names.crk', ['Level.Info Broken.Empty', '[Level.Debug, Level.Info]',
+                                                 'Shape(i32).Dot Shape(i32).Size(3)',
+                                                 'Shape(i32).At(Point {x: 1}) Shape(i32).Rect(Rect(i32) {w: 2, h: 4})',
+                                                 'Entry {level: Level.Debug, shape: Shape(Level).Size(Level.Info)}']),
         ]:
             with self.subTest(path=relative):
                 _, checker, ds, _ = compile_path(ROOT / relative)
@@ -201,7 +205,7 @@ class GenericDataTests(unittest.TestCase):
 
     def test_module_identity_and_diamond_reuse(self):
         modules = {
-            'shared': 'export ' + BOX,
+            'shared': 'pub ' + BOX,
             'left': '''import shared.{Box}
                 type Mark { id:i32 }
                 type Wrapper(comptime T:Type){field:T}
@@ -283,18 +287,18 @@ class GenericDataTests(unittest.TestCase):
 
     def test_template_fields_and_arguments_resolve_in_the_source_module(self):
         cases = [
-            ('export type Wrapped(comptime A:Type){x:Secret(A)}',
+            ('pub type Wrapped(comptime A:Type){x:Secret(A)}',
              'type Secret(comptime A:Type){y:A}'),
-            ('export type Wrapped(comptime A:Type){x:Secret}', 'type Secret{y:i32}'),
-            ('export type Wrapped(comptime A:Type){x:A}\nfn hidden(v:Wrapped(Secret)){}',
+            ('pub type Wrapped(comptime A:Type){x:Secret}', 'type Secret{y:i32}'),
+            ('pub type Wrapped(comptime A:Type){x:A}\nfn hidden(v:Wrapped(Secret)){}',
              'type Secret{y:i32}'),
-            ('export type Wrapped(comptime A:Type){x:A}\n'
+            ('pub type Wrapped(comptime A:Type){x:A}\n'
              'fn bad(){let b=Wrapped(Secret){x:Secret{y:4}}}', 'type Secret{y:i32}'),
-            ('export enum Wrapped(comptime A:Type){Empty,Data(A)}\n'
-             'fn bad(){let x=Wrapped(Secret).Empty()}', 'type Secret{y:i32}'),
-            ('export enum Wrapped(comptime A:Type){Empty}\n'
+            ('pub enum Wrapped(comptime A:Type){Empty,Data(A)}\n'
+             'fn bad(){let x=Wrapped(Secret).Empty}', 'type Secret{y:i32}'),
+            ('pub enum Wrapped(comptime A:Type){Empty}\n'
              'fn bad(e:Wrapped(Secret)){match e { Wrapped(Secret).Empty {} }}', 'type Secret{y:i32}'),
-            ('export type Wrapped(comptime A:Type){x:A}\n'
+            ('pub type Wrapped(comptime A:Type){x:A}\n'
              'fn bad()->!void {let rows=try buffer_reserve(Wrapped(Secret),1) return}',
              'type Secret{bytes:Buffer(u8)}'),
         ]
@@ -308,7 +312,7 @@ class GenericDataTests(unittest.TestCase):
                 self.assertIn(ds[0].code, ('E102', 'E130', 'E204'))
                 # Supply the dependency from an explicit import, exposing it in
                 # lib's exported wrapper. The identically spelled entry type is separate.
-                checker, ds = self.load_modules(path, {'dep': 'export ' + secret,
+                checker, ds = self.load_modules(path, {'dep': 'pub ' + secret,
                     'lib': 'import dep.{Secret}\n' + lib, 'main': main})
                 self.assertEqual(ds, [])
                 lower(checker)

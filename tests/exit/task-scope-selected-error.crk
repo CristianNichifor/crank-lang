@@ -3,11 +3,11 @@
 // fail_fast cancels only the tasks spawned after the failure, so the third
 // task ends with "task cancelled" and the lowest failing spawn index wins.
 fn value(n: i64) -> !i64 {
-    if n == 3 { return fail("value three failed") }
+    if n == 3 { fail "value three failed" }
     return n * 10
 }
 fn step(n: i64) -> !void {
-    if n == 2 { return fail("step two failed") }
+    if n == 2 { fail "step two failed" }
     return
 }
 fn main() -> !void {

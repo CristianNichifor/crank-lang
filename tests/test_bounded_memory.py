@@ -35,7 +35,7 @@ PUSH = """
         })
         return
     }
-    fn oom() -> !void { return fail("allocation failed") }
+    fn oom() -> !void { fail "allocation failed" }
     fn work() -> !i32 {
         let data = try buffer_fill(40000, 13 as u8)
         mut rows = try buffer_reserve(Row, 2)

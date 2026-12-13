@@ -19,8 +19,8 @@ from crank_lang.ir.ir import lower
 from crank_lang.semantics import host_uses
 
 ROOT = Path(__file__).resolve().parents[1]
-DROP = 'import base.drop.{Drop}\n'
-NOISY = 'pub type N { n: i32 }\nimpl Drop for N { fn drop(self: mut Self) { print(self.n) } }\n'
+DROP = 'import "base:drop"\n'
+NOISY = 'pub type N { n: i32 }\nimpl drop.Drop for N { fn drop(self: mut Self) { print(self.n) } }\n'
 SHOW = ('pub trait Show { fn show(self: Self) -> i32 }\n'
         'pub fn shown(comptime T: Type, value: T) -> i32 where T: Show { return Show.show(value) }\n')
 EACH = 'pub fn each(x: i32, step: ref fn(i32) -> i32) -> i32 { return step(x) }\n'
@@ -30,8 +30,8 @@ CALL = 'fn main() { lib.act() }\n'
 IDLE = 'pub fn idle() {}\n'
 # One per name: (lib, main, the library that uses it). A library module has no os.args, os.env or time.cancel_after.
 NAMES = {
-    'files': ('import "core:fs"\nimport core.host.{Files}\npub fn act(files: ref Files) -> fs.Error!void {\ntry fs.write_file(files, "x", "y")\n}\n',
-              'import "core:fs"\nimport core.host.{take_files}\nfn main(host: Host) -> fs.Error!void {\nlet files = take_files(move host)\ntry lib.act(ref files)\n}\n', 'lib'),
+    'files': ('import "core:fs"\nimport "core:host"\npub fn act(files: ref host.Files) -> fs.Error!void {\ntry fs.write_file(files, "x", "y")\n}\n',
+              'import "core:fs"\nimport "core:host" as core_host\nfn main(host: Host) -> fs.Error!void {\nlet files = core_host.take_files(move host)\ntry lib.act(ref files)\n}\n', 'lib'),
     'input': ('pub fn act() -> !void using IO {\nlet t = try read_stdin()\n}\n',
               'fn main(host: Host) -> !void {\nwith IO = stdio(host) { try lib.act() }\n}\n', 'lib'),
     'output': ('pub fn act() { print(1) }\n', CALL, 'lib'),
@@ -62,10 +62,18 @@ ROWS = {
                                  DROP + NOISY + 'fn main() { lib.swallow(N, N { n: 1 }) }', 'project', 'lib'),
     'task': ('pub fn work' + LOUD + '\npub fn act() -> !void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n'
              'let a = try spawn tasks, work(1)\n}\n}\n', 'fn main() -> !void { try lib.act() }', 'lib', None),
-    'token in a record': ('import "core:fs"\nimport core.host.{Files}\npub type Config { files: Files }\n'
-                          'pub fn act(config: ref Config) -> fs.Error!void {\ntry fs.write_file(ref config.files, "x", "y")\n}\n',
-                          'import "core:fs"\nimport core.host.{take_files}\nfn main(host: Host) -> fs.Error!void {\n'
-                          'let config = lib.Config { files: take_files(move host) }\ntry lib.act(ref config)\n}', 'lib', None),
+    'token in a record': ('import "core:fs"\n'
+                          'import "core:host"\n'
+                          'pub type Config { files: host.Files }\n'
+                          'pub fn act(config: ref Config) -> fs.Error!void {\n'
+                          'try fs.write_file(ref config.files, "x", "y")\n'
+                          '}\n',
+                          'import "core:fs"\n'
+                          'import "core:host" as core_host\n'
+                          'fn main(host: Host) -> fs.Error!void {\n'
+                          'let config = lib.Config { files: core_host.take_files(move host) }\n'
+                          'try lib.act(ref config)\n'
+                          '}', 'lib', None),
 }
 
 

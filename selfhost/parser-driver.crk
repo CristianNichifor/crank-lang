@@ -2,22 +2,22 @@ module selfhost.parser_driver
 
 import parser.{Node, ParseResult, parse}
 import lexer.{Token, lex}
-import core.owned_list.{len, as_slice}
-import core.host.{Host, stdio}
+import "core:owned_list"
+import "core:host" as core_host
 
 fn drive() -> !void using IO {
     let source = try read_stdin()
-    mut result = try parse(source.view())
+    mut result = try parse(view(source))
     if result.ok {
         let root = result.root
-        let node_count = len(Node, mut result.nodes)
-        let edge_count = len(usize, mut result.edges)
+        let node_count = owned_list.len(Node, mut result.nodes)
+        let edge_count = owned_list.len(usize, mut result.edges)
         print("OK", root, node_count, edge_count)
-        for node in as_slice(Node, result.nodes) {
+        for node in owned_list.as_slice(Node, result.nodes) {
             print("N", node.kind, node.token_index, node.aux_token_index, node.value_code,
                 node.type_code, node.first_child, node.child_count)
         }
-        for child in as_slice(usize, result.edges) { print("E", child) }
+        for child in owned_list.as_slice(usize, result.edges) { print("E", child) }
     } else {
         mut code_name: str = "E002"
         if result.error_code == 1 { code_name = "E001" }
@@ -28,16 +28,16 @@ fn drive() -> !void using IO {
             print("ERR", code_name, result.error_token, result.error_start, result.error_end,
                 result.error_line, result.error_col)
         } else {
-            let tokens = try lex(source.view())
-            let token = as_slice(Token, tokens)[result.error_token]
+            let tokens = try lex(view(source))
+            let token = owned_list.as_slice(Token, tokens)[result.error_token]
             print("ERR", code_name, result.error_token, token.start, token.end, token.line, token.col)
         }
     }
     return
 }
 
-fn main(host: Host) -> !i32 {
-    with IO = stdio(host) {
+fn main(host: core_host.Host) -> !i32 {
+    with IO = core_host.stdio(host) {
         let outcome = drive()
         assert_eq(live_allocations(), 0)
         try outcome

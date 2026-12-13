@@ -19,8 +19,8 @@ value once.
 For Text keys, the module provides read-only policy adapters:
 
 ```
-import core.text.{Text,hash_readonly,eq_readonly}
-keypolicy TextKey(Text) { hash: hash_readonly, equal: eq_readonly }
+import "core:text"
+keypolicy TextKey(text.Text) { hash: text.hash_readonly, equal: text.eq_readonly }
 ```
 
 A `ref K` parameter borrows stable owner storage for the call. It cannot mutate,

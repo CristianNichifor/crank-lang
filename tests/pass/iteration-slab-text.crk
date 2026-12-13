@@ -1,8 +1,8 @@
 import "core:text"
 import "core:code_points"
-import base.iter.{Iter}
+import "base:iter"
 type Node { left: u32, right: u32 }
-fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: Iter {
+fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.Iter {
     mut found: T.Item = fallback
     for x in c { found = x }
     return found

@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 CHILDREN = 'mut children = try arena(512)'
-LIST = 'mut list = try with_capacity_in(Buffer(u8), mut slabs, 0)'
+LIST = 'mut list = try owned_list.with_capacity_in(Buffer(u8), mut slabs, 0)'
 # The loop reads the list before the push that grows its provenance.
-CARRIED = '''import core.owned_list.{with_capacity_in,push}
+CARRIED = '''import "core:owned_list"
 
 fn main() -> !void {
     mut slabs = try arena(1024)
@@ -28,7 +28,7 @@ fn main() -> !void {
     while n < 2 {
         assert_eq(list.storage.len, n as usize)
         mut child = try arena_reserve(mut children, u8, 1)
-        try push(Buffer(u8), mut list, move child)
+        try owned_list.push(Buffer(u8), mut list, move child)
         n += 1
     }
     return

@@ -329,7 +329,7 @@ fn describe(message: Message) -> i32 {
 }
 ```
 
-Construct values with `Message.Empty()`, `Message.Count(42)`, or
+Construct values with `Message.Empty`, `Message.Count(42)`, or
 `Message.Bytes(move buffer_value)`. Every variant needs exactly one match arm.
 Unit patterns omit parentheses; payload patterns bind an immutable local, or use
 `Message.Bytes(_)` to discard the payload with automatic cleanup.
@@ -437,7 +437,7 @@ fn main() {
 }
 ```
 
-`data.view()` borrows the entire collection. Ranges are half-open and checked.
+`view(data)` borrows the entire collection. Ranges are half-open and checked.
 The compiler infers **all possible origins** of returned views and prevents their
 backing storage from being moved, mutated, or freed while those views are live.
 Returning a view into a local array, temporary, or consumed buffer is rejected.

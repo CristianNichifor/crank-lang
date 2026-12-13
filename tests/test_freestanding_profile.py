@@ -48,7 +48,7 @@ PURE = """
         return pair.data[1] + context.n
     }
     fn answer(x: i32) -> !i32 {
-        if x < 0 { return fail("@@") }
+        if x < 0 { fail "@@" }
         with Offset = Offset {n: 2} {
             return adjusted(Pair {data: [2]i32 {3, x}})
         }
@@ -89,9 +89,9 @@ class FreestandingProfileTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_drop_bodies_are_reachable(self):
-        source = """import base.drop.{Drop}
+        source = """import "base:drop"
 type Noisy { id: i32 }
-impl Drop for Noisy { fn drop(self: mut Self) { BODY } }
+impl drop.Drop for Noisy { fn drop(self: mut Self) { BODY } }
 type Holder { inner: Noisy }
 fn leaf() -> i32 {
     let held = Holder { inner: Noisy { id: 3 } }
@@ -112,7 +112,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
             with self.subTest(target=name):
                 with self.assertRaises(Fault) as caught: build(program('print(self.id)'), self.directory / f'loud-{name}')
                 self.assertEqual(caught.exception.diagnostic.code, 'P001')
-                self.assertIn('probe -> leaf -> Drop__Noisy__drop -> print', caught.exception.diagnostic.message)
+                self.assertIn('probe -> leaf -> drop__Drop__Noisy__drop -> print', caught.exception.diagnostic.message)
                 out = self.directory / name
                 build(program('self.id = 0'), out)
                 if name != 'native': self.assertEqual(self.inspect(out, [('probe', [])]), {'imports': [], 'values': [3]})
@@ -175,12 +175,12 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 type Row { b: Buffer(u8) }
                 enum Delivery { Empty, Value([2]Row) }
                 fn consume(d: Delivery) {}
-                fn main() { consume(Delivery.Empty()) }
+                fn main() { consume(Delivery.Empty) }
             """,
             'match arm': """
                 enum E { A, B }
                 fn get(e: E) { match e { E.A {} E.B { print(2) } } }
-                fn main() { get(E.A()) }
+                fn main() { get(E.A) }
             """,
         }
         for label, source in cases.items():

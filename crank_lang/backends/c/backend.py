@@ -1339,9 +1339,12 @@ class CBackend(NativeBoundsFacts):
             if record.kind == "enum":
                 for i,v in enumerate(record.children,1):
                     self.line(f"if ({self.tag_is(value, ty, i)}) {{"); self.indent += 1
-                    self.line(f"uni_write({self.text(name + '.' + v.value + '(')});")
-                    if v.attrs["type"] != VOID: self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
-                    self.line(f"uni_write({self.text(')')});"); self.indent -= 1; self.line("}")
+                    payload = v.attrs["type"] != VOID
+                    self.line(f"uni_write({self.text(name + '.' + v.value + '(' * payload)});")
+                    if payload:
+                        self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
+                        self.line(f"uni_write({self.text(')')});")
+                    self.indent -= 1; self.line("}")
             else:
                 self.line(f"uni_write({self.text(name + ' {')});")
                 for i,f in enumerate(record.children):
@@ -1677,10 +1680,6 @@ class CBackend(NativeBoundsFacts):
         if name == "int.truncate":
             return self.temporary(ty, f"({self.ctype(ty)})(uni_u{INTEGER_TYPES[ty.name].bits})({self.expr(args[1])})")
         if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
-        if name in {"wrapping_add", "wrapping_mul"}:
-            a, b = self.eager(args)
-            unsigned = f"uni_u{INTEGER_TYPES[ty.name].bits}"
-            return self.temporary(ty, f"({self.ctype(ty)})(({unsigned})({a}) {'+' if name == 'wrapping_add' else '*'} ({unsigned})({b}))")
         if name in {"f64_to_bits", "f32_to_bits"}:
             (value,) = self.eager(args)
             source = self.ctype(self.ty(args[0]))
@@ -1690,15 +1689,6 @@ class CBackend(NativeBoundsFacts):
         if name == "load_le":
             width = INTEGER_TYPES[ty.name].bits // 8
             source, at = self.eager([args[0], args[2]])
-            source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
-            self.word_bounds(source, at, width)
-            word = self.temporary(ty, "0")
-            self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
-            self.little_endian(word, ty)
-            return word
-        if name in {"load_u64_le", "load_u32_le"}:
-            width = 8 if name == "load_u64_le" else 4
-            source, at = self.eager(args)
             source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
             self.word_bounds(source, at, width)
             word = self.temporary(ty, "0")

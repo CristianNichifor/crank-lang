@@ -110,7 +110,7 @@ their existing ordering cannot be generalized to owning dependencies.
 
 When invalidating helpers are admitted in a later slice, call conflicts must use
 both owner provenance and view backing provenance. Otherwise a helper called with
-`arena` and `buffer.view()` can invalidate its other argument despite that slice
+`arena` and `view(buffer)` can invalidate its other argument despite that slice
 having no owner provenance. In the first slice, the corresponding check protects
 a view created before local reset and used afterwards.
 

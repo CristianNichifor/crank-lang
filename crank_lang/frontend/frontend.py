@@ -259,8 +259,7 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
-WRAPPING_INTEGERS = LANGUAGE_INTEGERS - {"u64"}  # wrapping_add checks u64 on its default path
-ATOMIC_CELL_TYPES = WRAPPING_INTEGERS | {"bool", "u64"}
+ATOMIC_CELL_TYPES = LANGUAGE_INTEGERS | {"bool"}
 ATOMIC_ORDERS = frozenset({"relaxed", "seq_cst", "acquire", "release", "acq_rel"})
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "seq_cst"})
 _ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
@@ -346,10 +345,10 @@ NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INT
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "load_le", "f64_to_bits", "f32_to_bits",
+    "buffer_capacity", "view", "sqrt", "load_le", "f64_to_bits", "f32_to_bits",
 }
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
+                                 "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -516,10 +515,18 @@ def enum_path(node):
 
 
 def construct_unit(node, is_enum):
-    """Turn Enum.Variant, a member of a name that is_enum accepts, into the constructor call Enum.Variant()."""
-    head = node.children[0]
+    """Turn Enum.Variant, a member of a name that is_enum accepts, into a constructor call without arguments.
+
+    Such a call in the source is refused: the parentheses say nothing.
+    """
+    member = node.children[0] if node.kind == "call" else node
+    if member.kind != "member": return
+    head = member.children[0]
     if head.kind == "call": head = head.children[0]
     if head.kind != "name" or not is_enum(head.value): return
+    if member is not node:
+        raise Fault("E190", f"The parentheses after {member.value} are empty", node.token,
+                    f"Write {member.value} alone, or {member.value}(value) when the variant has a payload.")
     node.children = [Node("member", node.token, node.value, node.children)]
     node.kind, node.value, node.attrs = "call", None, {}
 
@@ -530,7 +537,8 @@ def construct_units(program):
     pending = [(program, False)] if enums else []
     while pending:
         node, callee = pending.pop()
-        if node.kind == "member" and not callee: construct_unit(node, enums.__contains__)
+        if node.kind == "member" and not callee or node.kind == "call" and len(node.children) == 1:
+            construct_unit(node, enums.__contains__)
         pending.extend((child, node.kind == "call" and i == 0) for i, child in enumerate(node.children))
         for value in node.attrs.values():
             if isinstance(value, dict): value = list(value.values())
@@ -1391,15 +1399,14 @@ class Parser:
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
             return Node(t.text, t, "".join(parts))
         if t.text == "export" or (t.text == "pub" and t.kind == "id"):
-            # pub is the visibility keyword; export is its synonym for now
-            # (docs/reference/collections.md). pub(package) limits importers to the
-            # declaring file's directory; export(core) is that scope in core/.
+            # pub is the visibility keyword (docs/reference/collections.md);
+            # pub(package) limits importers to the declaring file's directory.
             pub = t.text == "pub"
             scope = None
-            if self.accept("("):
-                scope = self.ident()
-                if pub and scope.text != "package": raise Fault("E002", "The only pub scope is pub(package)", scope)
-                if not pub and scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
+            if self.t.text == "(":
+                if not pub: raise Fault("E002", "export takes no scope", t, "Write pub(package).")
+                self.take(); scope = self.ident()
+                if scope.text != "package": raise Fault("E002", "The only pub scope is pub(package)", scope)
                 self.expect(")")
             n = self.decl()
             if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "const", "type_alias", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, constants, type aliases and traits can be exported", t)
@@ -1408,11 +1415,9 @@ class Parser:
                 # With export, a body is a C entry point and an ordinary Crank function everywhere else.
                 for key in ("foreign", "foreign_abi", "callback"): del n.attrs[key]
                 n.attrs["c_export"] = n.attrs.pop("c_symbol")
+            if not pub and n.kind not in {"fn", "foreign_allocator"}: raise Fault("E002", "export is for functions and allocators", t, "Write pub.")
             n.attrs["export"] = True
-            if scope is not None:
-                if not pub and n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
-                n.attrs["export_core"] = True
-                if pub: n.attrs["pub_package"] = True
+            if scope is not None: n.attrs["export_core"] = True
             return n
         if t.text == "error":
             # An error enum: payload-free variants with optional static messages.
@@ -1759,9 +1764,10 @@ class Parser:
         bare = self.t.kind == "eof" or self.t.text in ends or self.t.line > t.line
         if t.text == "fail":
             if bare:
-                raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant() or fail \"message\".")
-            # fail X is return fail(X); no later pass sees the statement form.
+                raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant or fail \"message\".")
+            # A failing return of the call fail(X); no later pass sees the statement form.
             return Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), self.expr(record=record)])])
+        if t.text == "return" and self.t.text == "fail" and not bare: raise Fault("E002", "fail leaves the function without return", t, "Write fail X.")
         if t.text == "return": return Node("return", t, children=[] if bare else [self.expr(record=record)])
         # A label names the loop to leave; it sits on the keyword's line.
         label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line
@@ -4301,8 +4307,9 @@ class Checker(ViewTypes):
     def call_parts(self, n):
         callee, *args = n.children
         if callee.kind == "name": return callee.value, args
-        if callee.kind == "member": return callee.value, [callee.children[0], *args]
-        self.fail("E108", "Only named functions and UFCS calls are supported", n)
+        if callee.kind == "member":
+            self.fail("E295", f"{callee.value} is not called on a value", callee, f"Write {callee.value}(value, ...), with the namespace of its module if it has one.")
+        self.fail("E108", "Only a named function can be called", n)
     def substitute(self, ty, mapping):
         if ty.name in mapping: return mapping[ty.name]
         size = ty.size
@@ -4360,9 +4367,9 @@ class Checker(ViewTypes):
             callee.value = "allocator_read_stdin"
         if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
                 and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
-            # os.args / os.env are qualified host intrinsics; a local named os keeps UFCS.
+            # os.args / os.env are qualified host intrinsics.
             callee = n.children[0] = Node("name", callee.token, "os." + callee.value)
-        if callee.kind == "member" and callee.children[0].kind == "name" and not n.attrs.get("force_ufcs"):
+        if callee.kind == "member" and callee.children[0].kind == "name":
             target = callee.children[0]
             owner = target.value
             owner_type = target.attrs.get("applied_type", Ty(owner))
@@ -4749,7 +4756,7 @@ class Checker(ViewTypes):
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
             ty = self.value_expr(args[0])
             if ty.name in self.generics and name not in FLOAT_INTRINSICS:
-                # Checked again for each concrete type, as wrapping_add is.
+                # Checked again for each concrete type.
                 for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
                 return Ty("error", ty) if name in INT_CHECKED_INTRINSICS else ty
             domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else LANGUAGE_INTEGERS
@@ -4771,17 +4778,6 @@ class Checker(ViewTypes):
                     self.fail("E382", f"{name} by zero always traps", operand)
             if name in INT_CHECKED_INTRINSICS: return Ty("error", ty)
             return ty
-        if name in {"wrapping_add", "wrapping_mul"}:
-            # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
-            if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)
-            first = self.value_expr(args[0])
-            if name == "wrapping_add" and (first.name in WRAPPING_INTEGERS or first.name in self.generics):
-                # Every integer width wraps modulo its own size (atomic.wrapping_add needs i32, u8, ...).
-                self.expect_type(first, self.value_expr(args[1]), args[1])
-                return first
-            self.expect_type(Ty("u64"), first, args[0])
-            self.expect_type(Ty("u64"), self.value_expr(args[1]), args[1])
-            return Ty("u64")
         if name in {"f64_to_bits", "f32_to_bits"}:
             # The IEEE 754 bit pattern, unchanged; NaN payloads are kept.
             source, bits = ("f64", "u64") if name == "f64_to_bits" else ("f32", "u32")
@@ -4806,13 +4802,6 @@ class Checker(ViewTypes):
                 self.expect_type(want, self.value_expr(arg), arg)
                 if lent is not None: self.mark_settled_read(arg, want, lent)
             return VOID if name == "store_le" else Ty(target)
-        if name in {"load_u64_le", "load_u32_le"}:
-            # An unaligned little-endian read; traps unless at + width <= bytes.len.
-            if len(args) != 2: self.fail("E108", f"{name} expects a []u8 slice and a usize offset", n)
-            if self.value_expr(args[0]) != Ty("slice", Ty("u8")):
-                self.fail("E108", f"{name} expects a []u8 slice", args[0])
-            self.expect_type(Ty("usize"), self.value_expr(args[1]), args[1])
-            return Ty("u64" if name == "load_u64_le" else "u32")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             types = []
             for a in args:
@@ -4864,6 +4853,7 @@ class Checker(ViewTypes):
         if not fn:
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
+            if name in {"wrapping_add", "wrapping_mul"}: self.fail("E384", f"{name} is spelled int.{name}", n)
             if name == "[]": self.fail("E130", "Type values are only supported as comptime call arguments", n)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if self.index_sink is not None:
@@ -5152,7 +5142,6 @@ class Checker(ViewTypes):
         callee = n.children[0]
         if callee.kind != "name": callee = Node("name", callee.token, name)
         n.children[:] = [callee, *explicit, *args]
-        n.attrs.pop("force_ufcs", None)
         shown = ", ".join(self.type_display(v) if isinstance(v, Ty) else str(v) for v in (mapping[p.value] for p in params if p.attrs["comptime"]))
         self.inferred_calls.append((n.token, f"{self.function_display(name)}({shown}, ...)"))
     def bytebuf_call(self, name, args, node):

@@ -1,6 +1,6 @@
 module benchmarks.programs.group_by
-import core.map.{new, len, get_or_add}
-import core.owned_list.{List, with_capacity, push}
+import "core:map"
+import "core:owned_list"
 
 // Groups "key,value" rows: one core.map lookup per row maps the key to its
 // group's index in a core.owned_list, and the group's count and sum are
@@ -13,8 +13,8 @@ fn key_byte(byte: u8) -> bool {
 }
 
 fn group(data: []u8) -> !void {
-    mut slots = try new(usize, 1024)
-    mut groups = try with_capacity(Group, 1024)
+    mut slots = try map.new(usize, 1024)
+    mut groups = try owned_list.with_capacity(Group, 1024)
     mut rows: u64 = 0
     mut total: u64 = 0
     mut top: u64 = 0
@@ -37,8 +37,8 @@ fn group(data: []u8) -> !void {
         if digits == 0 or value > 4294967295 { fail "error" }
         if pos < data.len { pos += 1 }
         let fresh = groups.storage.len
-        let at = try get_or_add(mut slots, key, fresh)
-        if at == fresh { try push(mut groups, Group {count: 0, sum: 0}) }
+        let at = try map.get_or_add(mut slots, key, fresh)
+        if at == fresh { try owned_list.push(mut groups, Group {count: 0, sum: 0}) }
         groups.storage[at].count += 1
         groups.storage[at].sum += value
         let seen = groups.storage[at].count
@@ -48,7 +48,7 @@ fn group(data: []u8) -> !void {
         squares += 2 * seen - 1
         if sum > top { top = sum }
     }
-    print("rows", rows, "groups", len(mut slots), "total", total, "top", top, "squares", squares)
+    print("rows", rows, "groups", map.len(mut slots), "total", total, "top", top, "squares", squares)
 }
 
 fn run() -> !i32 using IO {

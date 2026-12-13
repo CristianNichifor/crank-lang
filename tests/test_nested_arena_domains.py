@@ -13,7 +13,7 @@ class NestedArenaDomainTests(unittest.TestCase):
     def test_fill_still_rejects_repeated_owning_elements(self):
         for declaration, value in (
             ('type Box { bytes:Buffer(u8) }', 'Box{bytes:try buffer(u8,1)}'),
-            ('enum Choice {Empty,Owned(Buffer(u8))}', 'Choice.Empty()'),
+            ('enum Choice {Empty,Owned(Buffer(u8))}', 'Choice.Empty'),
             ('', 'try buffer(u8,1)'),
         ):
             with self.subTest(value=value), self.assertRaises(Fault) as caught:
@@ -86,7 +86,7 @@ class NestedArenaDomainTests(unittest.TestCase):
         helper='''type Box { bytes:Buffer(u8) }
             fn stash(dst:mut Buffer(Box),bytes:Buffer(u8))->!void {
                 try buffer_push(mut dst,Box{bytes:move bytes})
-                return fail("after store")
+                fail "after store"
             }
         '''
         self.reject(helper+'''

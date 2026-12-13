@@ -28,7 +28,7 @@ REJECTS = {
     "ref-mut-view-record.crk": "E172",
 }
 LIBRARY = """module walk
-export trait Iter {
+pub trait Iter {
     type Item
     type Cursor
     fn start(self: ref Self) -> Cursor

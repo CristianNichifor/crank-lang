@@ -67,7 +67,7 @@ class ConstantAliasTests(unittest.TestCase):
     def test_qualified_and_selected_constants_emit_the_same_code(self):
         with tempfile.TemporaryDirectory() as temp:
             root, built = Path(temp), []
-            (root / "lim.crk").write_text("export const N: usize = 3\nexport const T: [3]u64 = [3]u64 { 7, 8, 9 }\n")
+            (root / "lim.crk").write_text("pub const N: usize = 3\npub const T: [3]u64 = [3]u64 { 7, 8, 9 }\n")
             for label, imported, prefix in (("selected", "import lim.{N, T}", ""), ("qualified", 'import "project:lim"', "lim.")):
                 source = root / "main.crk"
                 source.write_text(f"{imported}\nfn main() {{\n let a = [{prefix}N]u64 {{ 1, 2, 3 }}\n"

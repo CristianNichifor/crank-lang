@@ -1,7 +1,7 @@
 // expect: E171
 // A view record from a fallback borrows the fallback's own temporary too.
 type Rec { text: []u8, n: u64 }
-fn rec(t: []u8) -> !Rec { if t[0] == 4 { return Rec { text: t, n: 1 } } return fail("none") }
+fn rec(t: []u8) -> !Rec { if t[0] == 4 { return Rec { text: t, n: 1 } } fail "none" }
 fn make(t: []u8) -> Rec { return Rec { text: t, n: 2 } }
 fn size(r: Rec) -> usize { return r.text.len }
 

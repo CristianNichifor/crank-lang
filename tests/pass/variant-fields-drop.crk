@@ -1,7 +1,7 @@
 // Named fields with owners that have a Drop impl, and with a caught error as a field value.
-import base.drop.{Drop}
+import "base:drop"
 type File { id: i32, data: Buffer(i32) }
-impl Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
+impl drop.Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
 error Bad { Low, High }
 enum Slot { Free, Held { file: File, n: i32 } }
 enum Shape { Dot, Rect { w: i32, h: i32 } }

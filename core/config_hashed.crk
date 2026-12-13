@@ -6,21 +6,21 @@ import "core:map"
 import "core:owned_list"
 import "core:utf8"
 
-export type Entry {
+pub type Entry {
     section: Buffer(u8),
     key: Buffer(u8),
     value: Buffer(u8)
 }
 
-export enum DiagnosticKind { InvalidUtf8, Syntax, InvalidEscape, DuplicateKey }
+pub enum DiagnosticKind { InvalidUtf8, Syntax, InvalidEscape, DuplicateKey }
 
-export type Diagnostic {
+pub type Diagnostic {
     kind: DiagnosticKind,
     start: usize,
     end: usize
 }
 
-export enum ParseResult {
+pub enum ParseResult {
     Parsed(owned_list.List(Entry)),
     Invalid(Diagnostic)
 }
@@ -211,7 +211,7 @@ export fn parse(input: []u8) -> map.Error!ParseResult {
                 let section_bytes = input[section.start..section.end]
                 let key_bytes = input[pair.name.start..pair.name.end]
                 let joined = try composite(section_bytes, key_bytes)
-                let added = map.add(mut index, joined.view(), entries.storage.len)
+                let added = map.add(mut index, view(joined), entries.storage.len)
                 if added == duplicate_key() {
                     return ParseResult.Invalid(Diagnostic {
                             kind: DiagnosticKind.DuplicateKey, start: pair.name.start, end: pair.name.end

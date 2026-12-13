@@ -1,4 +1,4 @@
-import base.drop.{Drop, MustConsume}
+import "base:drop"
 
 error SaveError { Full = "disk full", Closed }
 
@@ -34,13 +34,13 @@ fn drain(b: Buffer(u8)) -> i32 { return b.len as i32 }
 
 type Handle { fd: i32 }
 
-impl Drop for Handle {
+impl drop.Drop for Handle {
     fn drop(self: mut Self) { print(self.fd) }
 }
 
 type File { data: ByteBuf, fd: i32 }
 
-impl MustConsume for File {}
+impl drop.MustConsume for File {}
 
 fn open(fd: i32) -> File {
     let data = bytebuf_with_capacity(8) catch return open(fd)

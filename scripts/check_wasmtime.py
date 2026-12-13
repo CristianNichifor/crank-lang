@@ -176,16 +176,16 @@ READONLY_INPUT = bytes(range(256)) * 3
 READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
 READONLY_INPUT_SOURCE = '''fn reserve(comptime T:Type,n:usize)->!Buffer(T){return buffer_reserve(T,n)}
 fn head(values:[]Buffer(u8))->!ref Buffer(u8){
-    if values.len==0 {return fail("empty")}
+    if values.len==0 {fail "empty"}
     return ref values[0]
 }
 fn forward(values:[]Buffer(u8))->!ref Buffer(u8){return head(values)}
-fn bytes(value:ref Buffer(u8))->[]u8{return value.view()}
+fn bytes(value:ref Buffer(u8))->[]u8{return view(value)}
 type Summary{length:usize,digest:u32}
 fn work()->!Summary using IO {
     let input=try read_stdin()
     mut items=try reserve(Buffer(u8),1) try buffer_push(mut items,move input)
-    let view=items.view() let first=try forward(view[0..1])
+    let view=view(items) let first=try forward(view[0..1])
     let borrowed=bytes(first)
     mut sum:u32=0
     for byte in borrowed {sum=(sum+byte as u32)%65521}
@@ -202,30 +202,30 @@ fn main(host:Host)->!void {
 }
 '''
 
-FIXED_NESTED_SOURCE = '''import core.map.{new_in,add_in,get}
-import core.owned_list.{with_capacity_in,push,pop}
-import core.set.{create_in,insert_in,has}
-import core.arena_text.{from_slice}
-import core.text.{into_bytes}
+FIXED_NESTED_SOURCE = '''import "core:map"
+import "core:owned_list"
+import "core:set"
+import "core:arena_text"
+import "core:text" as core_text
 fn work()->!i32 {
     mut raw=BACKING mut a=try arena_from_slice(mut raw)
-    mut table=try new_in(i32,mut a,1)
+    mut table=try map.new_in(i32,mut a,1)
     mut key:u8=0 while key<3 {
-        try add_in(i32,mut a,mut table,[1]u8{97+key}.view(),key as i32)
+        try map.add_in(i32,mut a,mut table,view([1]u8{97+key}),key as i32)
         key+=1
     }
-    assert_eq(try get(i32,mut table,[1]u8{99}.view()),2)
-    mut list=try with_capacity_in(Buffer(u8),mut a,0)
+    assert_eq(try map.get(i32,mut table,view([1]u8{99})),2)
+    mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,0)
     mut child=try allocator_reserve(mut a,u8,1) try buffer_push(mut child,11 as u8)
-    try push(Buffer(u8),mut list,move child)
-    let item=try pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
-    mut words=try create_in(mut a,1)
-    assert(try insert_in(mut a,mut words,[1]u8{120}.view()))
-    assert(has(mut words,[1]u8{120}.view()))
-    let text=try from_slice(mut a,[2]u8{65,66}.view())
-    let bytes=into_bytes(move text) assert_eq(bytes[1],66 as u8)
+    try owned_list.push(Buffer(u8),mut list,move child)
+    let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
+    mut words=try set.create_in(mut a,1)
+    assert(try set.insert_in(mut a,mut words,view([1]u8{120})))
+    assert(set.has(mut words,view([1]u8{120})))
+    let text=try arena_text.from_slice(mut a,view([2]u8{65,66}))
+    let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)
     mut bb=try allocator_bytebuf_with_capacity(mut a,0)
-    try bytebuf_append_slice(mut bb,[1]u8{42}.view())
+    try bytebuf_append_slice(mut bb,view([1]u8{42}))
     let out=bytebuf_into_bytes(move bb) let answer=out[0] as i32
     arena_reset(mut a) return answer
 }

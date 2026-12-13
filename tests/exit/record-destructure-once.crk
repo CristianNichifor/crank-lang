@@ -9,7 +9,7 @@ fn note(v: i32) -> i32 {
     return v
 }
 fn fallible(v: i32) -> !Pair {
-    if v > 4 { return fail("big") }
+    if v > 4 { fail "big" }
     return Pair {a: note(v), b: note(v + 1)}
 }
 fn rows(v: i32) -> !i32 {

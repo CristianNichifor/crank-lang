@@ -4,7 +4,7 @@ fn alpha(byte: u8) -> bool { return (byte >= 65 and byte <= 90) or (byte >= 97 a
 fn digit(byte: u8) -> bool { return byte >= 48 and byte <= 57 }
 fn id_tail(byte: u8) -> bool { return alpha(byte) or digit(byte) }
 fn horizontal(byte: u8) -> bool { return byte == 32 or byte == 9 }
-export type Syntax { valid: bool, offset: usize }
+pub type Syntax { valid: bool, offset: usize }
 
 // Allocation-free first-error scan, so malformed input has a stable byte offset.
 export fn check(data: []u8) -> Syntax {

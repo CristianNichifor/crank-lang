@@ -1,12 +1,12 @@
 // expect: E715
 // The second call made a value inside the handler of the first.
-import base.drop.{Drop}
+import "base:drop"
 
 error Reason { Closed, Busy }
 
 type Guard { name: []u8, n: u64 }
 
-impl Drop for Guard {
+impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.name[0]) }
 }
 

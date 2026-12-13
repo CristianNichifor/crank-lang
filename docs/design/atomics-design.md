@@ -436,10 +436,10 @@ the single-thread reference semantics of `cell`, `load`, `store`, `swap`,
 `compare_exchange` and `wrapping_add` (all `T`) with
 `Order { relaxed, seq_cst }`; `tests/pass/atomic-cell.crk` agrees on the
 interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
-as `import "base:atomic"` or selectively as `import base.atomic.{...}`.
+as `import "base:atomic"`.
 Differences from section 3 that the rest of S1 removes:
 mutating operations take `mut` cells (not read-only borrows), unit
-variants are written `Order.relaxed()`, and `load` takes `ref Cell(T)`
+variants are written `Order.relaxed`, and `load` takes `ref Cell(T)`
 (the existing read-only borrow). Native C lowers
 each operation to a compiler `__atomic_*` builtin on the cell's storage
 (originally C11 `stdatomic.h`; the builtins need no header, so native
@@ -467,7 +467,7 @@ outside the module are E764 (`tests/reject/atomic-cell-projection.crk`,
 holding one, from a place is E761 (`atomic-cell-copy.crk`,
 `atomic-cell-field-copy.crk`). The `wrapping_add` intrinsic now wraps at
 every integer width (`tests/pass/wrapping-add-widths.crk`), and
-`atomic.wrapping_add` reaches it through `base/wrapping.crk`. The Wasm
+`atomic.wrapping_add` reaches it as `int.wrapping_add`. The Wasm
 modules for that test decode with `llvm-objdump -d` to no atomic opcode
 and have no shared memory flag (Direct Wasm limits `01 01 01`, Clang Wasm
 `00 01`).

@@ -2,9 +2,9 @@ module core.text_intern
 
 import "base:mem"
 import "core:utf8"
-import core.text.{hash_bytes_unstable}
+import "core:text"
 
-export error Error {
+pub error Error {
     include mem.Error,
     // A symbol is valid UTF-8.
     include utf8.Error,
@@ -21,7 +21,7 @@ export error Error {
 // with linear probing over a power-of-two slot table kept at most half full.
 // The hash is unstable (see core.text.hash_bytes_unstable): ids depend only on
 // insertion order, never on the hash.
-export type Interner {
+pub type Interner {
     // All interned bytes, back to back; symbol i spans ends[i-1]..ends[i].
     private bytes: Buffer(u8),
     private ends: Buffer(usize),
@@ -101,7 +101,7 @@ fn grow(table: mut Interner) -> mem.Error!void {
 // Returns the id of name, adding it when absent. Invalid UTF-8 is an error and
 // leaves the table unchanged.
 export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
-    let h = hash_bytes_unstable(name)
+    let h = text.hash_bytes_unstable(name)
     let mask = table.slots.len - 1
     mut at = (h & mask as u64) as usize
     while table.slots[at] != 0 {
@@ -129,7 +129,7 @@ export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
 
 // Looks up without adding.
 export fn find(table: mut Interner, name: []u8) -> Error!u32 {
-    let h = hash_bytes_unstable(name)
+    let h = text.hash_bytes_unstable(name)
     let mask = table.slots.len - 1
     mut at = (h & mask as u64) as usize
     while table.slots[at] != 0 {

@@ -3,6 +3,6 @@
 // offered value is an owner-free unit variant.
 enum Packet { Empty, Bytes(Buffer(u8)) }
 fn main() -> !void {
-    let rows = try buffer_fill(1, Packet.Empty())
+    let rows = try buffer_fill(1, Packet.Empty)
     return
 }

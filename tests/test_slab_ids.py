@@ -55,7 +55,7 @@ TREE = '''
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
 fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
-    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
         let right = try build(mut nodes, depth - 1)
@@ -105,8 +105,8 @@ fn bump(items: mut Slab(Item), id: Id(Item)) { items[id].value=items[id].value+1
 fn run()->!usize {
     mut evens=try slab_reserve(Item,8)
     mut odds=try slab_reserve(Item,3)
-    mut even=Link.None()
-    mut odd=Link.None()
+    mut even=Link.None
+    mut odd=Link.None
     mut i:u32=0
     mut dropped:usize=0
     while i<10 {
@@ -120,7 +120,7 @@ fn run()->!usize {
     let cycle=evens[first].next
     mut hops:usize=0
     match cycle { Link.None {} Link.Some(id) { hops=(evens[id].value as usize) } }
-    mut late=Link.None()
+    mut late=Link.None
     mut round:usize=0
     while round<2 {
         match late { Link.None {} Link.Some(id) { hops=hops+(evens[id].value as usize)-41 } }
@@ -160,7 +160,7 @@ class SlabTests(unittest.TestCase):
                'let a=try slab_push(mut s,1 as u32) let b=try slab_push(mut t,2 as u32) ')
         link = ('enum Child { None, Some(Id(Node)) }\ntype Node { next: Child }\n'
                 'fn run()->!usize { mut s=try slab_reserve(Node,2) mut t=try slab_reserve(Node,2) '
-                'let a=try slab_push(mut s,Node{next:Child.None()}) let b=try slab_push(mut t,Node{next:Child.None()}) ')
+                'let a=try slab_push(mut s,Node{next:Child.None}) let b=try slab_push(mut t,Node{next:Child.None}) ')
         tail = '\nexport extern "C" fn probe()->usize {return run() catch 0}\n'
         cases = (
             (two + 'return t[a] as usize }', 'E240'),
@@ -274,7 +274,7 @@ enum Ring { End, To(Id(Ring)) }
 type Item { value: u32, next: Link, prev: Back }
 type Pair { a: Link, b: Back }
 fn pass(l: Link)->Link { return l }
-fn wrap(l: Link, ok: bool)->!Link { if ok { return l } return fail("no") }
+fn wrap(l: Link, ok: bool)->!Link { if ok { return l } fail "no" }
 fn score(l: Link)->usize {
     match l { Link.None { return 7 } Link.Some(id) { return id_index(id)+10 } }
 }
@@ -286,21 +286,21 @@ fn back(b: Back)->usize {
 }
 fn run()->!usize {
     mut items=try slab_reserve(Item,3)
-    let zero=try slab_push(mut items,Item{value:1,next:Link.None(),prev:Back.Absent()})
+    let zero=try slab_push(mut items,Item{value:1,next:Link.None,prev:Back.Absent})
     let one=try slab_push(mut items,Item{value:2,next:Link.Some(zero),prev:Back.At(zero)})
-    let top=try slab_push(mut items,Item{value:3,next:Link.Some(one),prev:Back.Absent()})
+    let top=try slab_push(mut items,Item{value:3,next:Link.Some(one),prev:Back.Absent})
     mut full:usize=0
-    let extra=slab_push(mut items,Item{value:4,next:Link.None(),prev:Back.Absent()}) catch zero
+    let extra=slab_push(mut items,Item{value:4,next:Link.None,prev:Back.Absent}) catch zero
     if extra==zero {full=1}
     items[zero].next=Link.Some(top)
     items[top].prev=Back.At(top)
     mut rings=try slab_reserve(Ring,2)
-    let r0=try slab_push(mut rings,Ring.End())
+    let r0=try slab_push(mut rings,Ring.End)
     let r1=try slab_push(mut rings,Ring.To(r0))
     let pair=Pair{a:items[zero].next,b:items[top].prev}
-    let arr=[3]Link{Link.Some(zero),Link.None(),pass(pair.a)}
+    let arr=[3]Link{Link.Some(zero),Link.None,pass(pair.a)}
     let kept=try wrap(arr[2],true)
-    let lost=wrap(arr[0],false) catch Link.None()
+    let lost=wrap(arr[0],false) catch Link.None
     if score(arr[1])!=7 or full!=1 or id_index(top)+1!=items.len {return 0}
     return score(items[zero].next)+score(items[top].next)*100+score(items[one].next)*10000
         +ring(rings[r0])*1000000+ring(rings[r1])*100000000+back(pair.b)*10000000000
@@ -320,8 +320,8 @@ fn run()->!usize {
     mut n:usize=0
     if Link.Some(a)==Link.Some(a) {n=n+1}
     if Link.Some(a)!=Link.Some(b) {n=n+10}
-    if Link.Some(a)!=Link.None() {n=n+100}
-    if Link.None()==Link.None() {n=n+1000}
+    if Link.Some(a)!=Link.None {n=n+100}
+    if Link.None==Link.None {n=n+1000}
     return n
 }
 export extern "C" fn probe()->usize {return run() catch 0}

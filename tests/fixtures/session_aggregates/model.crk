@@ -1,5 +1,5 @@
-export enum State { Idle, Ready(i32) }
-export type Record {
+pub enum State { Idle, Ready(i32) }
+pub type Record {
     id: i32,
     weight: i32,
     state: State
