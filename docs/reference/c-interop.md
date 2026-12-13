@@ -149,7 +149,9 @@ if (code) fprintf(stderr, "%s\n", text_ParseError_message(code));
 ```
 
 The file is `text.crk`: the C names of its error enums start with `text_`, so a
-program can use two libraries that each have a `ParseError`.
+program can use two libraries that each have a `ParseError`. Two libraries in one
+program need different names. When a root file has a common name such as `lib.crk`,
+give the library its own: `crank build lib.crk --library-name text ...`.
 
 A symbol that the C library also has, such as `write` or `index`, is refused
 (E325): the runtime and the host program would call the Crank function instead.

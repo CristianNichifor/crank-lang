@@ -252,7 +252,7 @@ def validate_header_names(functions, foreign_symbols, records, library):
         return [fault(f"{what} has the C name {name}, which {first[0]} has too", node, hint)]
     for name, enum in c_error_enums(functions, records, library).items():
         shown = declared_c_name(enum.value)
-        hint = f"The C names of an error enum start with the name of the root file, {library}: rename the file, the enum or the code."
+        hint = f"The C names of an error enum start with the library name, {library}: pass --library-name, or rename the enum or the code."
         yield from claim(tags, name, f"the error enum {shown}", enum, _c_symbol_problem, hint)
         yield from claim(symbols, f"{name}_success", f"code 0 of {shown}", enum, _c_symbol_problem, hint)
         yield from claim(symbols, f"{name}_message", f"the message function of {shown}", enum, _c_symbol_problem, hint)
@@ -366,6 +366,11 @@ def c_error_declarations(enums):
 
 def c_error_messages(enum):
     """The messages by code, and the one for a number that is no code."""
+def validate_library_name(name):
+    problem = "is not a C name" if not name[:1].isalpha() or name == "main" else _c_symbol_problem(name)
+    if problem: raise ValueError(f"E325: --library-name {name} {problem}")
+
+
     return ["success", *(variant.attrs["message"] for variant in enum.children)], "unknown error"
 
 
