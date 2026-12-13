@@ -376,7 +376,12 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 entry["future"] = future
             futures = [entry["future"] for entry in entries if entry["future"] is not None]
             if stop.is_set():
-                for future in futures:
+                # A unit before the failed one can still be pending: its worker
+                # took it but did not start it. It must run, because it decides
+                # which failure is first. Only later units are cancelled.
+                failed = next(index for index, future in enumerate(futures)
+                              if future.done() and future.exception() is not None)
+                for future in futures[failed + 1:]:
                     future.cancel()
             wait(futures)
             failure = next((index for index, entry in enumerate(entries)

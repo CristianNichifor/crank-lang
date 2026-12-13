@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import Future, wait
 from unittest.mock import patch
 
 from crank_lang.tooling.compiler_profile import CompilerProfiler
@@ -33,6 +34,53 @@ def compilation_events(profile):
 
 def output_of(command):
     return Path(command[len(command) - 1 - command[::-1].index("-o") + 1])
+
+
+class HeldPool:
+    """A pool without threads: every task runs at once, except the held ones.
+
+    A held task stays pending until the build waits for it, like a task whose
+    worker took it from the queue but did not get the processor yet.
+    """
+
+    def __init__(self, held):
+        self.held, self.pending = held, []
+
+    def __call__(self, *, max_workers, thread_name_prefix=""):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *details):
+        return False
+
+    def submit(self, function, *args):
+        future = Future()
+        if self.held(args):
+            self.pending.append((future, function, args))
+        else:
+            self.execute(future, function, args)
+        return future
+
+    @staticmethod
+    def execute(future, function, args):
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = function(*args)
+        except BaseException as error:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def wait(self, futures):
+        while self.pending:
+            self.execute(*self.pending.pop(0))
+        return wait(futures, timeout=0)
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        assert not self.pending
 
 
 class NativeJobsTests(unittest.TestCase):
@@ -144,6 +192,38 @@ class FakeCompilerTests(unittest.TestCase):
         self.assertTrue(any("beta" in text for text in sources))
         self.assertFalse(any("gamma" in text or "delta" in text for text in sources))
         self.assertFalse((self.cache / "build.json").exists())
+
+    def test_later_failure_does_not_cancel_a_pending_earlier_unit(self):
+        # Units compile in name order: alpha, beta, delta, epsilon, gamma.
+        for failing, held, reported, compiled in (
+                (("delta",), ("beta",), "delta failed", ["alpha", "beta", "delta"]),
+                (("beta", "delta"), ("beta",), "beta failed", ["alpha", "beta", "delta"]),
+                (("alpha", "beta", "delta"), ("alpha", "beta"), "alpha failed",
+                 ["alpha", "beta", "delta"])):
+            with self.subTest(failing=failing, held=held):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                started = []
+                def run(command, **kwargs):
+                    name = next((name for name in self.modules if name in source_of(command)), None)
+                    if name:
+                        started.append(name)
+                    if name in failing:
+                        raise subprocess.CalledProcessError(1, command, stderr=name + " failed")
+                    self.compile_ok(command)
+                def is_held(args):
+                    return len(args) == 3 and any(name in args[1].read_text() for name in held)
+                pool = HeldPool(is_held)
+                with patch.object(native_build, "ThreadPoolExecutor", pool), \
+                        patch.object(native_build, "wait", pool.wait), \
+                        self.assertRaises(subprocess.CalledProcessError) as raised:
+                    self.build(4, run)
+                self.assertEqual(raised.exception.stderr, reported)
+                self.assertEqual(sorted(started), compiled)
+                # Every unit before the reported one is published, nothing after it.
+                before = 1 + compiled.index(reported.split()[0])
+                self.assertEqual(len(list(self.cache.glob("*.o"))), before)
+                self.assertEqual(len(list(self.cache.glob("*.json"))), before)
+                self.assertEqual(len(list(self.cache.glob("*.c"))), before + 1)
 
     def test_failure_keeps_previous_build_receipt_and_existing_sources(self):
         self.build(4, self.compile_ok)
