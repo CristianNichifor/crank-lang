@@ -693,16 +693,23 @@ def reads_c_bools(ir):
     """Whether C may have written a bool that this program reads from memory.
 
     Such a byte can hold more than 0 and 1, so the compiled backends then read
-    every bool as "not 0". Only a field of a C record or a []bool made from a
-    C pointer gives one; any other program keeps its plain loads.
+    every bool as "not 0". That memory is a field of a C record, or any bool
+    whose address C has got; a program that calls no C keeps its plain loads.
     """
-    def holds(ty): return ty.name == "bool" or ty.name == "array" and holds(ty.elem)
+    def holds(ty, seen=()):
+        if not isinstance(ty, Ty): return False
+        if ty.name == "bool": return True
+        if any(holds(part, seen) for part in (ty.elem, *ty.args)): return True
+        record = ir.records.get(ty.name)
+        return (record is not None and ty.name not in seen
+                and any(holds(f.attrs.get("type"), (*seen, ty.name)) for f in record.children))
     if any(holds(f.attrs["type"]) for r in c_layout_records(ir.records).values() for f in r.children): return True
     if not ir.foreign_functions: return False
     pending = [*ir.functions.values(), *ir.tests]
     while pending:
         node = pending.pop()
-        if node.attrs.get("c_slice_from") and node.attrs["type"].elem.name == "bool": return True
+        if any(node.attrs.get(operation) for operation in ("c_slice_from", "c_pointer_of", "c_cast")):
+            if holds(node.attrs["type"]) or holds(node.children[0].attrs.get("resolved")): return True
         pending += expression_children(node)
         pending += [*(node.attrs.get("body") or ()), *(node.attrs.get("else") or ())]
     return False
@@ -717,6 +724,7 @@ def c_struct_definitions(c_records, array_names):
     asserts show that the layout is still the declared one.
     """
     lines, defined = [], set()
+    if any(p.attrs.get("mutable") and holds(p.attrs["type"]) for fn in ir.foreign_functions.values() for p in fn.attrs["params"]): return True
     def held(ty, name):
         # A bool is a byte, as in every other place of the backend, so its address fits there.
         if ty.name == "bool": return f"unsigned char {name}"
