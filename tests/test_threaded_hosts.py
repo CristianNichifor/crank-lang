@@ -442,12 +442,26 @@ class ThreadedHosts(unittest.TestCase):
                                 objects=[output / "module.c", provider])
             self.assertEqual(run(program), "bad 0 live 0\n")
 
+    def worn(self, output):
+        """module.c with three generations to a slot."""
+        source, limit = (output / "module.c").read_text(), "#define UNI_ARENA_GENERATION_MAX 0x7fffffU\n"
+        self.assertEqual(source.count(limit), 1)
+        (output / "worn.c").write_text(source.replace(limit, "#define UNI_ARENA_GENERATION_MAX 3U\n"))
+        return output / "worn.c"
+
+    def test_a_slot_outlives_its_generations(self):
+        output = self.build("worn", LIBRARY, "--release")
+        for sanitizer in SANITIZERS:
+            program = self.host(output, HOST, "clang", sanitizer, objects=[self.worn(output)])
+            self.assertEqual(run(program, 8, 1000), "bad 0 live 0\n", sanitizer)
+
     def test_freestanding_object(self):
         output = self.build("freestanding", FREESTANDING, "--release", "--profile", "freestanding")
         undefined = json.loads((output / "module.freestanding.json").read_text())["undefined_symbols"]
         self.assertFalse([name for name in undefined if "tls" in name], undefined)
         self.assertEqual(run(self.host(output, FREESTANDING_HOST, "clang", "plain", objects=[output / "module.o"])), "bad 0\n")
         self.assertEqual(run(self.host(output, FREESTANDING_HOST, "clang", "thread")), "bad 0\n")
+        self.assertEqual(run(self.host(output, FREESTANDING_HOST, "clang", "plain", objects=[self.worn(output)])), "bad 0\n")
 
 
 class PlainPrograms(unittest.TestCase):

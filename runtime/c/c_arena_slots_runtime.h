@@ -35,13 +35,11 @@ static __attribute__((unused)) uni_arena_slot *uni_arena_claim(void) {
     return 0;
 }
 static __attribute__((unused)) void uni_arena_unclaim(uni_arena_slot *slot) {
-    /* A slot retires rather than wrapping its generation: it keeps its claim. */
-    if ((slot->generation & UNI_ARENA_GENERATION_MAX)==UNI_ARENA_GENERATION_MAX) return;
     uni_u32 index=(uni_u32)(slot-uni_arenas);
     __atomic_fetch_and(&uni_arena_claims[index/64],~(1ULL<<index%64),__ATOMIC_RELEASE);
 }
 static __attribute__((unused)) uni_u64 uni_arena_open(uni_arena_slot *slot, unsigned char *backing, uni_u64 bytes, uni_u32 owned) {
-    uni_u32 generation=(slot->generation & UNI_ARENA_GENERATION_MAX)+1;
+    uni_u32 generation=UNI_ARENA_NEXT_GENERATION(slot);
     slot->backing=backing; slot->budget=bytes; slot->used=0; slot->live=0;
     slot->generation=generation|owned;
     return ((uni_u64)generation<<UNI_ARENA_INDEX_BITS)|(uni_u32)(slot-uni_arenas);

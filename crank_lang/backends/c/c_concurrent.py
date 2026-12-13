@@ -129,15 +129,15 @@ def concurrent_provider_runtime(text):
     """c_provider_runtime.h, native only: atomic slot claims and counts, and one call marker per thread.
 
     A slot is claimed by a bit of slot_claims, so its phase and counts stay
-    plain data of its owner. A retired slot keeps its claim."""
+    plain data of its owner."""
     name = "c_provider_runtime.h"
     text = replace_once(name, text, "    unsigned provider_active, foreign_active;\n} uni_provider_runtime;\n",
                         "    unsigned slot_claims;\n} uni_provider_runtime;\n"
                         "/* The calls this thread is inside. */\n"
                         "UNI_RUNTIME_STORAGE _Thread_local unsigned uni_provider_active UNI_RUNTIME_INIT(= 0);\n"
                         "UNI_RUNTIME_STORAGE _Thread_local unsigned uni_provider_foreign_active UNI_RUNTIME_INIT(= 0);\n"
-                        "#define UNI_PROVIDER_UNCLAIM(runtime, slot) ((void)((slot)->phase == UNI_PROVIDER_FREE && \\\n"
-                        "    __atomic_fetch_and(&(runtime)->slot_claims, ~(1u << ((slot) - (runtime)->slots)), __ATOMIC_RELEASE)))\n")
+                        "#define UNI_PROVIDER_UNCLAIM(runtime, slot) \\\n"
+                        "    ((void)__atomic_fetch_and(&(runtime)->slot_claims, ~(1u << ((slot) - (runtime)->slots)), __ATOMIC_RELEASE))\n")
     text = replace_once(name, text, "    if (runtime->provider_active || runtime->foreign_active) uni_provider_trap();\n",
                         "    (void)runtime;\n    if (uni_provider_active || uni_provider_foreign_active) uni_provider_trap();\n")
     text = text.replace("runtime->provider_active", "uni_provider_active")
@@ -147,8 +147,7 @@ def concurrent_provider_runtime(text):
                         "    if (!token || token > UINT32_C(0x7fffffff) || ((authority & UNI_PROVIDER_AUTHORITY_TAG) &&\n"
                         "        (!(token & 15) || (token & 15) > 8 || !(token >> 4)))) uni_provider_trap();\n")
     text = replace_once(name, text, "        if (slot->phase != UNI_PROVIDER_FREE) continue;\n",
-                        "        if (__atomic_fetch_or(&runtime->slot_claims, 1u << i, __ATOMIC_ACQUIRE) >> i & 1) continue;\n"
-                        "        if (slot->phase != UNI_PROVIDER_FREE) continue;\n")
+                        "        if (__atomic_fetch_or(&runtime->slot_claims, 1u << i, __ATOMIC_ACQUIRE) >> i & 1) continue;\n")
     text = replace_once(name, text, "{ uni_provider_clear(slot); return 0; }",
                         "{ uni_provider_clear(slot); UNI_PROVIDER_UNCLAIM(runtime, slot); return 0; }")
     text = replace_once(name, text, "    uni_provider_clear(slot);\n}\n",

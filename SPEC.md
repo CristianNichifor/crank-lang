@@ -2698,6 +2698,9 @@ There are eight live arena slots per instance, 256 in a native build with C expo
 backing storage and carved blocks. Releasing a carve does not restore bump space;
 reset requires no live children. Runtime tags route live blocks but do not detect
 all stale pointers after address reuse. Static provenance establishes safety.
+A slot can be used again without limit: its generation wraps, so the check of a token
+that unsafe or provider code kept past the arena's release may miss once in a full
+cycle. No safe program can keep one.
 Fixed local byte-array backing is supplied by `arena_from_slice(mut backing)`.
 Its exclusive loan lasts until actual Arena destruction; reset retains the loan.
 Reset/drop scrub the used prefix, preserving the untouched tail. Such arenas

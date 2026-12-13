@@ -1,8 +1,10 @@
 /* Explicit allocation-domain runtime. Tags route live blocks; static lifetime
    checks, not generations, establish validity after storage reuse. The live
    count uses the atomic macros of c_runtime.h, since pooled tasks allocate from
-   the system heap together; the slots need no lock, since spawns that share an
-   arena never run together (SharedAllocatorBatches in arena_provenance.py). */
+   the system heap together. The slots need no lock: a task that opens an arena
+   runs on its caller, and spawns that share an arena never run together
+   (SharedAllocatorBatches in arena_provenance.py). A program that several
+   threads of a C host may enter has c_arena_slots_runtime.h instead. */
 #define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
 #if defined(UNI_ALLOC_PROFILE) && !defined(__wasm__) && !defined(UNI_FREESTANDING)
 #define UNI_ALLOC_PROFILE_ALLOCATE(domain,bytes) uni_alloc_profile_allocate(domain,bytes)
@@ -13,6 +15,12 @@
 #endif
 #define UNI_ARENA_GENERATION_MAX 0x7ffffffU
 #define UNI_ARENA_OWNED_BACKING 0x80000000U
+/* A slot never wears out: after the last generation comes 1 again, as 0 marks
+   a slot never used. The checker proves that no token outlives its arena, so
+   the generation only backs that proof; a token that unsafe or provider code
+   kept can match again once in a full cycle. */
+#define UNI_ARENA_NEXT_GENERATION(slot) (((slot)->generation & UNI_ARENA_GENERATION_MAX)==UNI_ARENA_GENERATION_MAX ? 1 \
+    : ((slot)->generation & UNI_ARENA_GENERATION_MAX)+1)
 UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
 typedef struct { uni_u64 size; uni_u32 next; uni_u32 state; } uni_domain_block;
 _Static_assert(sizeof(uni_domain_block)==16, "domain header must occupy 16 bytes");
@@ -102,13 +110,13 @@ static __attribute__((unused)) uni_u64 uni_arena_create(uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;
     for (uni_u32 i=0; i<8; ++i) {
         uni_arena_slot *slot=&uni_arenas[i];
-        uni_u32 generation=slot->generation & UNI_ARENA_GENERATION_MAX;
-        if (slot->backing || generation==UNI_ARENA_GENERATION_MAX) continue;
+        if (slot->backing) continue;
+        uni_u32 generation=UNI_ARENA_NEXT_GENERATION(slot);
         unsigned char *backing=uni_allocate(bytes);
         if (!backing) return 0;
         slot->backing=backing; slot->budget=bytes; slot->used=0; slot->live=0;
-        slot->generation=(generation+1)|UNI_ARENA_OWNED_BACKING;
-        return ((uni_u64)(generation+1)<<4)|(i+1);
+        slot->generation=generation|UNI_ARENA_OWNED_BACKING;
+        return ((uni_u64)generation<<4)|(i+1);
     }
     return 0;
 }
@@ -117,11 +125,11 @@ static __attribute__((unused)) uni_u64 uni_arena_from_slice(unsigned char *backi
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT || !backing || ((unsigned long)backing & 15)) return 0;
     for (uni_u32 i=0; i<8; ++i) {
         uni_arena_slot *slot=&uni_arenas[i];
-        uni_u32 generation=slot->generation & UNI_ARENA_GENERATION_MAX;
-        if (slot->backing || generation==UNI_ARENA_GENERATION_MAX) continue;
+        if (slot->backing) continue;
+        uni_u32 generation=UNI_ARENA_NEXT_GENERATION(slot);
         slot->backing=backing; slot->budget=bytes; slot->used=0; slot->live=0;
-        slot->generation=generation+1;
-        return ((uni_u64)(generation+1)<<4)|(i+1);
+        slot->generation=generation;
+        return ((uni_u64)generation<<4)|(i+1);
     }
     return 0;
 }
