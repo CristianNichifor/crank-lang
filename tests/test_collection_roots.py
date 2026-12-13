@@ -30,6 +30,7 @@ pub fn area(shape: Shape) -> i32 {
 """
 MAIN = """import "geo:shapes"
 import "geo:nested/inner"
+error Error { Failed }
 fn pick(comptime T: Type, a: T, b: T) -> T { return a }
 fn side(shape: shapes.Shape) -> i32 {
     match shape {
@@ -38,7 +39,7 @@ fn side(shape: shapes.Shape) -> i32 {
         shapes.Shape.Empty { return 0 }
     }
 }
-fn main() -> !void {
+fn main() -> Error!void {
     print(shapes.area(shapes.Shape.Circle(2)))
     print(side(shapes.Shape.Square(5)))
     print(side(shapes.Shape.Empty))

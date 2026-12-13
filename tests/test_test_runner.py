@@ -142,7 +142,7 @@ class CompiledRunnerTests(unittest.TestCase):
             self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:69:11: error: Fault.Late\n", listed)
 
     def test_try_changes_only_the_test_that_uses_it(self):
-        plain = ('fn value() -> !i32 { return 1 }\nfn main() { print(value() catch 2) }\n'
+        plain = ('error Error { Failed }\n\nfn value() -> Error!i32 { return 1 }\nfn main() { print(value() catch 2) }\n'
                  'test "plain" { assert_eq(value() catch 2, 1) }\n')
         program = checked_source(plain)
         self.assertEqual([t.value for t in program.tests], ["__test_0"])
@@ -207,11 +207,14 @@ class CompiledRunnerTests(unittest.TestCase):
                 self.assertEqual("crank_watch_stack" in (folder / "module.c").read_text(), not optimize)
 
 
-LOST = '''
+LOST = '''import "base:mem"
+
+error Error { include mem.Error, Refused = "refused" }
+
 type Lost { data: Buffer(u8) }
 type Kept { data: Buffer(u8) }
-fn lost() -> !Lost { return Lost { data: try buffer(u8, 40) } }
-fn refused() -> !void { fail "refused" }
+fn lost() -> Error!Lost { return Lost { data: try buffer(u8, 40) } }
+fn refused() -> Error!void { fail Error.Refused }
 test "kept" { let a = Kept { data: try buffer(u8, 8) } }
 test "lost" { let a = try lost() print("heard") }
 test "lost in a container" {

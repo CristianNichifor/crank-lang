@@ -30,12 +30,13 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_private_ref_helper_chains_shared_borrows_and_branch_union(self):
         self.compare('''
+            error Error { Failed }
             import packets.{Packet,make,bytes}
             fn relay(packet:ref Packet)->[]u8 {return bytes(packet)}
             fn choose(a:ref Packet,b:ref Packet,left:bool)->[]u8 {
                 if left {return relay(a)} return relay(b)
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 let a0=try buffer_fill(2,7 as u8) let a=make(move a0)
                 let b0=try buffer_fill(3,9 as u8) let b=make(move b0)
                 let first=relay(a) let second=bytes(a)
@@ -50,8 +51,9 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_arena_field_backing_and_post_last_use_reset(self):
         self.compare('''
+            error Error { Failed }
             import packets.{Packet,make,bytes}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut space=try arena(96)
                 mut storage=try arena_reserve(mut space,u8,2)
                 try buffer_push(mut storage,7 as u8) try buffer_push(mut storage,8 as u8)
@@ -68,16 +70,17 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_ref_view_defers_try_and_owning_iteration_pin_original_roots(self):
         self.compare('''
+            error Error { Expected = "expected" }
             import packets.{Packet,make,bytes}
             fn relay(packet:ref Packet)->[]u8 {return bytes(packet)}
-            fn fail_now()->!void {fail "expected"}
-            fn visit(packet:ref Packet,trace:mut i32)->!void {
+            fn fail_now()->Error!void {fail Error.Expected}
+            fn visit(packet:ref Packet,trace:mut i32)->Error!void {
                 let view=relay(packet)
                 defer assert_eq(view[0],6 as u8)
                 defer assert_eq(live_allocations(),2)
                 trace+=1 try fail_now() return
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut packets=try buffer_reserve(Packet,1)
                 let data=try buffer_fill(1,6 as u8) let packet=make(move data)
                 try buffer_push(mut packets,move packet)
@@ -90,9 +93,11 @@ class RefReturnViewTests(unittest.TestCase):
         ''',53)
 
     def test_live_returned_view_blocks_owner_mutations_moves_and_resets(self):
-        prefix='''fn lend(bytes:ref Buffer(u8))->[]u8 {return view(bytes)}
+        prefix='''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn lend(bytes:ref Buffer(u8))->[]u8 {return view(bytes)}
             fn consume(bytes:Buffer(u8)){}
-            fn work()->!void {
+            fn work()->Error!void {
                 mut space=try arena(128) mut bytes=try arena_reserve(mut space,u8,2)
                 try buffer_push(mut bytes,7 as u8) let borrowed=lend(bytes)
         '''
@@ -101,10 +106,12 @@ class RefReturnViewTests(unittest.TestCase):
                 self.reject(prefix+action+' assert_eq(borrowed[0],7 as u8) return}')
 
     def test_branch_union_pins_both_possible_owner_roots(self):
-        prefix='''fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
+        prefix='''import "base:mem"
+error Error { include mem.Error }
+fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
                 if left {return view(a)} return view(b)
             }
-            fn work()->!void {
+            fn work()->Error!void {
                 mut a=try buffer_fill(1,7 as u8) mut b=try buffer_fill(1,9 as u8)
                 let borrowed=choose(a,b,true)
         '''
@@ -115,7 +122,7 @@ class RefReturnViewTests(unittest.TestCase):
     def test_owned_local_fresh_mutable_by_value_and_temporary_backing_cannot_escape(self):
         for source in (
             'fn bad()->[]u8 {let b=[1]u8{7} return view(b)}',
-            'fn bad()->![]u8 {let b=try buffer_fill(1,7 as u8) return view(b)}',
+            'import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 {let b=try buffer_fill(1,7 as u8) return view(b)}',
             'fn bad(b:Buffer(u8))->[]u8 {return view(b)}',
             'fn bad(b:mut Buffer(u8))->[]u8 {return view(b)}',
             'fn bad(b:ref [1]u8)->[]u8 {let local=b return view(local)}',
@@ -148,8 +155,10 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_returned_view_pins_fixed_backing_lease_and_rejects_reset(self):
         raw='[64]u8{'+','.join(['85']*64)+'}'
-        prefix='''fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
-            fn work()->!void {
+        prefix='''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
+            fn work()->Error!void {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
                 mut bytes=try arena_reserve(mut space,u8,1)
                 try buffer_push(mut bytes,7 as u8)
@@ -162,11 +171,13 @@ class RefReturnViewTests(unittest.TestCase):
     def test_conflicting_later_call_operand_and_deferred_view_keep_loan(self):
         for middle in ('observe(lend(bytes),change(mut bytes))',
                        'let saved=lend(bytes) defer inspect(saved) try buffer_grow(mut bytes,2)'):
-            self.reject('''fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
+            self.reject('''import "base:mem"
+error Error { include mem.Error }
+fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
                 fn inspect(view:[]u8){assert_eq(view[0],7 as u8)}
                 fn observe(view:[]u8,n:usize){assert_eq(view.len,n)}
                 fn change(bytes:mut Buffer(u8))->usize {bytes[0]=1 as u8 return bytes.len}
-                fn work()->!void {mut bytes=try buffer_fill(1,7 as u8)
+                fn work()->Error!void {mut bytes=try buffer_fill(1,7 as u8)
             '''+middle+' return}')
 
     def test_returned_view_cannot_borrow_implicit_adaptation_storage(self):
@@ -176,10 +187,12 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_core_text_readonly_bytes_shared_with_owning_list_iteration(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.Error, include core_text.Error }
             import "core:text" as core_text
             import "core:owned_list"
             fn relay(text:ref core_text.Text)->[]u8 {return core_text.as_bytes(text)}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 let a=try core_text.from_slice([2]u8{104,105})
                 let left=core_text.as_bytes(a) let right=relay(a)
                 assert_eq(left,right)
@@ -193,9 +206,11 @@ class RefReturnViewTests(unittest.TestCase):
         ''',61)
 
     def test_ref_record_element_view_keeps_arena_slab_dependency(self):
-        self.compare('''type Plain{data:[2]u8}
+        self.compare('''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+type Plain{data:[2]u8}
             fn data(record:ref Plain)->[]u8 {return view(record.data)}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut space=try arena(96)
                 mut storage=try arena_reserve(mut space,Plain,1)
                 try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
@@ -207,9 +222,11 @@ class RefReturnViewTests(unittest.TestCase):
             }
             export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',67)
-        self.reject('''type Plain{data:[2]u8}
+        self.reject('''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+type Plain{data:[2]u8}
             fn data(record:ref Plain)->[]u8 {return view(record.data)}
-            fn work()->!void {
+            fn work()->Error!void {
                 mut space=try arena(96) mut storage=try arena_reserve(mut space,Plain,1)
                 try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
                 let view=data(storage[0])
@@ -221,7 +238,7 @@ class RefReturnViewTests(unittest.TestCase):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
             import packets.{Packet,make,bytes}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
                 mut storage=try arena_reserve(mut space,u8,1)
                 try buffer_push(mut storage,7 as u8)
@@ -235,24 +252,30 @@ class RefReturnViewTests(unittest.TestCase):
         '''.replace('BACKING',raw),71)
 
     def test_returned_slice_remains_readonly_and_nonstorable(self):
-        self.reject('''fn lend(data:ref Buffer(u8))->[]u8{return view(data)}
-            fn work()->!void {let data=try buffer_fill(1,7 as u8)
+        self.reject('''import "base:mem"
+error Error { include mem.Error }
+fn lend(data:ref Buffer(u8))->[]u8{return view(data)}
+            fn work()->Error!void {let data=try buffer_fill(1,7 as u8)
                 let view=lend(data) view[0]=0 as u8 return}
         ''',('E110','E172'))
         self.reject('type Stored{view:[2][]u8}',('E120',))
-        self.reject('fn bad()->![]u8 {let b=try buffer_fill(1,7 as u8) return view(b)}',('E171',))
-        self.reject('''fn lend(data:ref Buffer(u8))->![]u8{return view(data)}
-            fn work()->!void {mut data=try buffer_fill(1,7 as u8) let view=try lend(data)
+        self.reject('import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 {let b=try buffer_fill(1,7 as u8) return view(b)}',('E171',))
+        self.reject('''import "base:mem"
+error Error { include mem.Error }
+fn lend(data:ref Buffer(u8))->Error![]u8{return view(data)}
+            fn work()->Error!void {mut data=try buffer_fill(1,7 as u8) let view=try lend(data)
                 try buffer_push(mut data,1 as u8) assert_eq(view[0],7 as u8) return}
         ''',('E172',))
 
     def test_fallible_view_result_keeps_its_parameter_origin(self):
         self.compare('''
-            fn lend(data:ref Buffer(u8),fails:bool)->![]u8 {
-                if fails {fail "no view"}
+            import "base:mem"
+            error Error { include mem.Error, NoView = "no view" }
+            fn lend(data:ref Buffer(u8),fails:bool)->Error![]u8 {
+                if fails {fail Error.NoView}
                 return view(data)
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 let data=try buffer_fill(2,7 as u8)
                 let view=try lend(data,false)
                 let fallback=lend(data,true) catch view(data)[1..2]

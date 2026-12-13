@@ -88,7 +88,7 @@ ADVERSARIAL = (
     'fn f() { let s = "unterminated }', "fn f() { let a = 1 @ 2 }", "fn f( { } fn g() { }",
     "type T { private x: i32 } enum E { A, B }", "fn f() { let fn = 1 }", "fn f() { x.. }",
     "fn f() { if a { } else if b { } else { } while c { break } for i in 0..3 { continue } }",
-    "export fn f(comptime T: Type, v: T) -> !T { return try g(mut v) catch 0 }",
+    "export fn f(comptime T: Type, v: T) -> Error!T { return try g(mut v) catch 0 }",
     "fn f() { let x = [3]i32{1, 2, 3} let y = x[0..2] let z = y as u8 }",
     "fn f() { let r = P{x: 1, x: 2} }", "fn f() { let P{a: b, c: _} = p }",
     "fn\tf()\r\n{ return } // trailing", "1 2 3", "}}}", "module a.b import c.{d, e}",

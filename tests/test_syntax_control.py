@@ -230,7 +230,7 @@ fn main() {}
         for jump in ("continue", "break"):
             for rest in ("n += v", "print(v)", "n = v"):
                 with self.subTest(jump=jump, rest=rest):
-                    source = f"fn f() -> !i32 {{ return 1 }}\nfn main() {{\nmut n = 0\nrows: for i in 0..3 {{ let v = f() catch {jump}SEP {rest} }}\n}}\n"
+                    source = f"error Error {{ Failed }}\nfn f() -> Error!i32 {{ return 1 }}\nfn main() {{\nmut n = 0\nrows: for i in 0..3 {{ let v = f() catch {jump}SEP {rest} }}\n}}\n"
                     first = faults(source.replace("SEP", ""))[0]
                     name = re.match(r"\w+", rest)[0]
                     self.assertEqual((first.code, first.message), ("E109", f"{jump} {name} names no enclosing loop"))

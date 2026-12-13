@@ -15,14 +15,16 @@ from test_arena_domains import Interpreter, build, build_direct, native_call
 import test_arena_domains as helpers
 
 SLAB = '''
+import "base:mem"
+pub error Error { include mem.Error, include mem.SlabError }
 type Node { left: u32, right: u32 }
-fn fill(nodes: mut Slab(Node), n: u32)->!Id(Node) {
+fn fill(nodes: mut Slab(Node), n: u32)->Error!Id(Node) {
     mut last=try slab_push(mut nodes,Node{left:0,right:0})
     mut i:u32=1
     while i<n { last=try slab_push(mut nodes,Node{left:i,right:i*2}) i=i+1 }
     return last
 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut nodes=try slab_reserve(Node,4)
     let last=try fill(mut nodes,3)
     nodes[last].left=7
@@ -41,7 +43,9 @@ fn run()->!usize {
 export extern "C" fn probe()->usize {return run() catch 0}
 '''
 STALE = '''
-fn run()->!usize {
+import "base:mem"
+pub error Error { include mem.Error, include mem.SlabError }
+fn run()->Error!usize {
     mut items=try slab_reserve(u32,2)
     let a=try slab_push(mut items,3 as u32)
     let b=try slab_push(mut items,4 as u32)
@@ -52,9 +56,11 @@ fn run()->!usize {
 export extern "C" fn probe()->usize {return run() catch 0}
 '''
 TREE = '''
+import "base:mem"
+pub error Error { include mem.Error, include mem.SlabError }
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
-fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
+fn build(nodes: mut Slab(Node), depth: i32) -> Error!Id(Node) {
     let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
@@ -75,7 +81,7 @@ fn check(nodes: mut Slab(Node), id: Id(Node)) -> usize {
         }
     }
 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut nodes=try slab_reserve(Node,64)
     let root=try build(mut nodes,4)
     return check(mut nodes,root)+nodes.len*1000
@@ -83,9 +89,11 @@ fn run()->!usize {
 export extern "C" fn probe()->usize {return run() catch 0}
 '''
 GRAPH = '''
+import "base:mem"
+pub error Error { include mem.Error, include mem.SlabError }
 enum Link { None, Some(Id(Item)) }
 type Item { value: u32, next: Link }
-fn prepend(items: mut Slab(Item), head: Link, value: u32)->!Link {
+fn prepend(items: mut Slab(Item), head: Link, value: u32)->Error!Link {
     let id=try slab_push(mut items,Item{value:value,next:head})
     return Link.Some(id)
 }
@@ -102,7 +110,7 @@ fn total(items: mut Slab(Item), head: Link)->usize {
     return sum
 }
 fn bump(items: mut Slab(Item), id: Id(Item)) { items[id].value=items[id].value+1 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut evens=try slab_reserve(Item,8)
     mut odds=try slab_reserve(Item,3)
     mut even=Link.None
@@ -133,7 +141,7 @@ export extern "C" fn probe()->usize {return run() catch 0}
 '''
 GRAPH_EXPECTED = (((((8 * 3 + 6) * 3 + 4) * 3 + 2) * 3 + 0) + ((5 * 3 + 3) * 3 + 1) * 1000
                   + 41 * 100000 + 2 * 10000000 + 6 * 100000000)
-PREFIX = 'fn run()->!usize { mut s=try slab_reserve(u32,2) let a=try slab_push(mut s,1 as u32) '
+PREFIX = 'import "base:mem"\nerror Error { include mem.Error, include mem.SlabError }\nfn run()->Error!usize { mut s=try slab_reserve(u32,2) let a=try slab_push(mut s,1 as u32) '
 
 
 class SlabTests(unittest.TestCase):
@@ -156,23 +164,23 @@ class SlabTests(unittest.TestCase):
         self.reject(STALE, ('E242',))
 
     def test_brand_rules_reject(self):
-        two = ('fn run()->!usize { mut s=try slab_reserve(u32,2) mut t=try slab_reserve(u32,2) '
+        two = ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn run()->Error!usize { mut s=try slab_reserve(u32,2) mut t=try slab_reserve(u32,2) '
                'let a=try slab_push(mut s,1 as u32) let b=try slab_push(mut t,2 as u32) ')
-        link = ('enum Child { None, Some(Id(Node)) }\ntype Node { next: Child }\n'
-                'fn run()->!usize { mut s=try slab_reserve(Node,2) mut t=try slab_reserve(Node,2) '
+        link = ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nenum Child { None, Some(Id(Node)) }\ntype Node { next: Child }\n'
+                'fn run()->Error!usize { mut s=try slab_reserve(Node,2) mut t=try slab_reserve(Node,2) '
                 'let a=try slab_push(mut s,Node{next:Child.None}) let b=try slab_push(mut t,Node{next:Child.None}) ')
         tail = '\nexport extern "C" fn probe()->usize {return run() catch 0}\n'
         cases = (
             (two + 'return t[a] as usize }', 'E240'),
             (two + 'mut c=a if s.len>1 {c=b} return s[c] as usize }', 'E240'),
-            ('fn pick(s: mut Slab(u32), t: mut Slab(u32), a: Id(u32))->usize { return (s[a] as usize)+(t[a] as usize) }\n'
+            ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn pick(s: mut Slab(u32), t: mut Slab(u32), a: Id(u32))->usize { return (s[a] as usize)+(t[a] as usize) }\n'
              + two + 'return pick(mut s,mut t,a) }', 'E240'),
-            ('fn get(s: mut Slab(u32), a: Id(u32))->usize { return s[a] as usize }\n' + two + 'return get(mut t,a) }', 'E240'),
+            ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn get(s: mut Slab(u32), a: Id(u32))->usize { return s[a] as usize }\n' + two + 'return get(mut t,a) }', 'E240'),
             (link + 's[a].next=Child.Some(b) return 0 }', 'E241'),
             (link + 'let c=try slab_push(mut s,Node{next:Child.Some(b)}) return 0 }', 'E241'),
-            ('fn wipe(s: mut Slab(u32)) { slab_clear(mut s) }\n' + two + 'wipe(mut s) return s[a] as usize }', 'E242'),
+            ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn wipe(s: mut Slab(u32)) { slab_clear(mut s) }\n' + two + 'wipe(mut s) return s[a] as usize }', 'E242'),
             (two + 'mut n:usize=0 while n<2 { n=n+(s[a] as usize) slab_clear(mut s) } return n }', 'E242'),
-            ('fn make()->!Id(u32) { mut s=try slab_reserve(u32,1) return try slab_push(mut s,1 as u32) }\n'
+            ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn make()->Error!Id(u32) { mut s=try slab_reserve(u32,1) return try slab_push(mut s,1 as u32) }\n'
              + two + 'let c=try make() return 0 }', 'E242'),
             (two + 'mut c=a mut n:usize=0 while n<2 { mut u=try slab_reserve(u32,1) if n==1 {n=n+(u[c] as usize)} '
              'c=try slab_push(mut u,1 as u32) n=n+1 } return n }', ('E240', 'E242')),
@@ -266,6 +274,8 @@ class SlabTests(unittest.TestCase):
                 self.assertIn(code, [d.code for d in diagnostics])
 
 NICHE = '''
+import "base:mem"
+pub error Error { include mem.Error, include mem.SlabError, No = "no" }
 enum Link { None, Some(Id(Item)) }
 enum Back { At(Id(Item)), Absent }
 enum Wide { None, Some(Id(Item)), Other }
@@ -274,7 +284,7 @@ enum Ring { End, To(Id(Ring)) }
 type Item { value: u32, next: Link, prev: Back }
 type Pair { a: Link, b: Back }
 fn pass(l: Link)->Link { return l }
-fn wrap(l: Link, ok: bool)->!Link { if ok { return l } fail "no" }
+fn wrap(l: Link, ok: bool)->Error!Link { if ok { return l } fail Error.No }
 fn score(l: Link)->usize {
     match l { Link.None { return 7 } Link.Some(id) { return id_index(id)+10 } }
 }
@@ -284,7 +294,7 @@ fn ring(r: Ring)->usize {
 fn back(b: Back)->usize {
     match b { Back.At(id) { return id_index(id)+20 } Back.Absent { return 3 } }
 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut items=try slab_reserve(Item,3)
     let zero=try slab_push(mut items,Item{value:1,next:Link.None,prev:Back.Absent})
     let one=try slab_push(mut items,Item{value:2,next:Link.Some(zero),prev:Back.At(zero)})
@@ -312,8 +322,10 @@ export extern "C" fn probe()->usize {return run() catch 0}
 NICHE_EXPECTED = (12 + 11 * 100 + 10 * 10**4 + 7 * 10**6 + 10 * 10**8 + 22 * 10**10
                   + 20 * 10**12 + 3 * 10**14 + 12 * 10**16 + 7 * 10**18)
 NICHE_EQUAL = '''
+import "base:mem"
+pub error Error { include mem.Error, include mem.SlabError }
 enum Link { None, Some(Id(u32)) }
-fn run()->!usize {
+fn run()->Error!usize {
     mut s=try slab_reserve(u32,2)
     let a=try slab_push(mut s,1 as u32)
     let b=try slab_push(mut s,2 as u32)
@@ -327,7 +339,9 @@ fn run()->!usize {
 export extern "C" fn probe()->usize {return run() catch 0}
 '''
 CAP = '''
-fn fits(n: usize)->!usize { mut s=try slab_reserve(u8,n) return s.len+1 }
+import "base:mem"
+pub error Error { include mem.Error }
+fn fits(n: usize)->Error!usize { mut s=try slab_reserve(u8,n) return s.len+1 }
 export extern "C" fn probe()->usize {
     return (fits(8) catch 0)+(fits(67108865) catch 0)*10+(fits(4294967295) catch 0)*100
         +(fits(4294967296) catch 0)*1000

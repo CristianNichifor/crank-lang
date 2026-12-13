@@ -9,7 +9,7 @@ from crank_lang.frontend.frontend import Fault, Node, Ty, compile_source, expres
 from crank_lang.ir.ir import lower
 from crank_lang.ir.ir_verify import verify_ir
 
-DECL = 'extern "C" allocator pool;\n'
+DECL = 'import "base:mem"\nerror Error { include mem.Error, include mem.PopError }\nextern "C" allocator pool;\n'
 OPEN = 'mut a=try native_allocator(pool) '
 
 
@@ -31,7 +31,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
             for child in node.attrs.get(key, ()): yield from self.walk(child)
 
     def test_descriptor_constructor_and_root_are_preserved(self):
-        ir = self.compile(DECL+'fn probe()->!usize { unsafe { '+OPEN+
+        ir = self.compile(DECL+'fn probe()->Error!usize { unsafe { '+OPEN+
                           'let b=try allocator_reserve(mut a,u8,8) return buffer_capacity(b) } }')
         self.assertEqual(ir.native_providers['pool'].kind, 'foreign_allocator')
         constructor = next(n for n in self.walk(ir.functions['probe']) if n.kind == 'call' and n.children[0].value == 'native_allocator')
@@ -44,12 +44,14 @@ class NativeProviderFrontendTests(unittest.TestCase):
 
     def test_erased_recursive_helper_and_collection_roots(self):
         ir = self.compile('''import "core:owned_list"
+            import "base:mem"
+            error Error { include mem.Error }
             extern "C" allocator pool;
-            fn allocate(a:mut Allocator,n:usize)->!Buffer(u8) {
+            fn allocate(a:mut Allocator,n:usize)->Error!Buffer(u8) {
                 if n>0 { return allocate(mut a,n-1) }
-                return allocator_reserve(mut a,u8,2)
+                return try allocator_reserve(mut a,u8,2)
             }
-            fn probe()->!usize { unsafe {
+            fn probe()->Error!usize { unsafe {
                 mut a=try native_allocator(pool)
                 let bytes=try allocate(mut a,2)
                 mut rows=try owned_list.new_in(Buffer(u8),mut a)
@@ -62,7 +64,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
 
     def test_nested_children_keep_their_own_provider_roots(self):
         ir = self.compile(DECL+'''type Row { bytes:Buffer(u8) }
-        fn probe()->!usize { unsafe {
+        fn probe()->Error!usize { unsafe {
             mut a=try native_allocator(pool)
             mut b=try native_allocator(pool)
             mut rows=try allocator_reserve(mut a,Row,1)
@@ -79,7 +81,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
 
     def test_actual_cleanup_rejects_early_provider_close(self):
         from crank_lang.semantics.arena_provenance import verify_arena_cleanup
-        ir = self.compile(DECL+'fn probe()->!usize { unsafe { '+OPEN+
+        ir = self.compile(DECL+'fn probe()->Error!usize { unsafe { '+OPEN+
                           'let bytes=try allocator_reserve(mut a,u8,1) return bytes.len } }')
         body = ir.functions['probe'].children[0].attrs['body']
         binding = next(k for k, v in ir.binding_info.items() if v['name']=='a')
@@ -89,9 +91,9 @@ class NativeProviderFrontendTests(unittest.TestCase):
         with self.assertRaises(Fault): verify_arena_cleanup(ir)
 
     def test_direct_mutable_native_parameter(self):
-        self.compile(DECL+'''fn allocate(a:mut NativeAllocator)->!Buffer(u8) {
-            return allocator_reserve(mut a,u8,1)
-        } fn probe()->!void { unsafe { '''+OPEN+'''let b=try allocate(mut a) return } }''')
+        self.compile(DECL+'''fn allocate(a:mut NativeAllocator)->Error!Buffer(u8) {
+            return try allocator_reserve(mut a,u8,1)
+        } fn probe()->Error!void { unsafe { '''+OPEN+'''let b=try allocate(mut a) return } }''')
 
     def test_authority_escape_forms_are_rejected(self):
         bodies = [
@@ -101,28 +103,28 @@ class NativeProviderFrontendTests(unittest.TestCase):
         ]
         for body in bodies:
             with self.subTest(body=body):
-                self.reject(DECL+'fn borrow(a:mut NativeAllocator) {} fn probe()->!void { unsafe { '+OPEN+body+' } }')
+                self.reject(DECL+'fn borrow(a:mut NativeAllocator) {} fn probe()->Error!void { unsafe { '+OPEN+body+' } }')
 
     def test_constructor_must_be_immediate_mutable_try_binding(self):
         for body in ['let a=try native_allocator(pool) return',
                      'mut a=native_allocator(pool) return',
                      'native_allocator(pool) return',
                      'mut a=try (native_allocator(pool) catch native_allocator(pool)) return']:
-            with self.subTest(body=body): self.reject(DECL+'fn probe()->!void { unsafe { '+body+' } }')
-        self.reject(DECL+'fn probe()->!void { '+OPEN+'return }')
+            with self.subTest(body=body): self.reject(DECL+'fn probe()->Error!void { unsafe { '+body+' } }')
+        self.reject(DECL+'fn probe()->Error!void { '+OPEN+'return }')
 
     def test_no_return_storage_embedding_or_generic_authorities(self):
-        sources = ['fn leak()->!NativeAllocator { unsafe { return native_allocator(pool) } }',
+        sources = ['fn leak()->Error!NativeAllocator { unsafe { return native_allocator(pool) } }',
                    'type Box { a:NativeAllocator }', 'fn take(a:NativeAllocator) {}',
                    'export extern "C" fn take(a:mut NativeAllocator) {}',
                    'type Box(T) { value:T } fn take(a:Box(NativeAllocator)) {}',
                    'fn generic(comptime T:Type) {} fn probe() { generic(NativeAllocator) }',
-                   'fn leak()->!Buffer(u8) { unsafe { '+OPEN+'return allocator_reserve(mut a,u8,1) } }']
+                   'fn leak()->Error!Buffer(u8) { unsafe { '+OPEN+'return try allocator_reserve(mut a,u8,1) } }']
         for source in sources:
             with self.subTest(source=source): self.reject(DECL+source)
 
     def test_hidden_store_cannot_outlive_provider(self):
-        self.reject(DECL+'''fn probe()->!void { unsafe {
+        self.reject(DECL+'''fn probe()->Error!void { unsafe {
             mut dst=try buffer_reserve(Buffer(u8),1)
             '''+OPEN+'''let b=try allocator_reserve(mut a,u8,1)
             try buffer_push(mut dst,move b) print(dst.len) return
@@ -131,14 +133,14 @@ class NativeProviderFrontendTests(unittest.TestCase):
     def test_descriptors_are_not_runtime_values(self):
         for value in ('pool', 'native_allocator(1)', 'native_allocator(unknown)'):
             with self.subTest(value=value):
-                self.reject(DECL+'fn probe()->!void { unsafe { let n='+value+' return } }')
+                self.reject(DECL+'fn probe()->Error!void { unsafe { let n='+value+' return } }')
 
     def test_module_visibility_and_exact_symbol_identity(self):
         module = 'export extern "C" allocator foreign_pool;'
-        ir = self.compile('import storage.{foreign_pool}\nfn probe()->!void { unsafe { mut a=try native_allocator(foreign_pool) return } }', {'storage.crk': module})
+        ir = self.compile('import storage.{foreign_pool}\nerror Error { Failed }\nfn probe()->Error!void { unsafe { mut a=try native_allocator(foreign_pool) return } }', {'storage.crk': module})
         self.assertEqual(next(iter(ir.native_providers.values())).attrs['c_symbol'], 'foreign_pool')
         self.reject('import storage.{foreign_pool}\nfn main() {}', {'storage.crk': module.replace('export ', '')})
-        self.reject('import storage.{open}\nfn probe()->!void { unsafe { mut a=try native_allocator(foreign_pool) return } }',
+        self.reject('import storage.{open}\nerror Error { Failed }\nfn probe()->Error!void { unsafe { mut a=try native_allocator(foreign_pool) return } }',
                     {'storage.crk': 'extern "C" allocator foreign_pool; export fn open() {}'})
 
     def test_symbol_collision_and_reserved_symbols(self):
@@ -181,7 +183,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
         reject_foreign_features(ordinary, 'wasm')
 
     def test_forged_ir_descriptor_and_constructor_rejected(self):
-        original = self.compile(DECL+'fn main()->!void { unsafe { '+OPEN+'return } }')
+        original = self.compile(DECL+'fn main()->Error!void { unsafe { '+OPEN+'return } }')
         for mutation in ('symbol', 'missing', 'unsafe', 'mutable'):
             ir = copy.deepcopy(original)
             function = ir.functions['main']

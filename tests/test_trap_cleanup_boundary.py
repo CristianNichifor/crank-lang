@@ -82,7 +82,9 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                                  ('let x:i32 = 2147483647 let y = x + 1', 'R002')]:
             with self.subTest(expression=expression):
                 self.assert_boundary('''
-                    fn work() -> !void {
+                    import "base:mem"
+          error Error { include mem.ArenaError, include mem.PopError }
+          fn work() -> Error!void {
                         let data = try buffer(u8, 1)
                         defer assert_eq(data.len, 1)
                         defer print("deferred")
@@ -97,9 +99,11 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                           'while consume(try buffer(u8, 1), halt()) {}']:
             with self.subTest(statement=statement):
                 self.assert_boundary('''
-                    fn halt() -> i32 { assert(false) return 0 }
+                    import "base:mem"
+          error Error { include mem.ArenaError, include mem.PopError }
+          fn halt() -> i32 { assert(false) return 0 }
                     fn consume(data:Buffer(u8), value:i32) -> bool { return false }
-                    fn work() -> !void {
+                    fn work() -> Error!void {
                         let data = try buffer(u8, 1)
                         defer assert_eq(data.len, 1)
                         defer print("deferred")
@@ -111,14 +115,16 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
 
     def test_nested_callee_trap_skips_every_callers_cleanup(self):
         self.assert_boundary('''
-            fn inner() -> !void {
+            import "base:mem"
+            error Error { include mem.Error }
+            fn inner() -> Error!void {
                 let data = try buffer(u8, 1)
                 defer assert_eq(data.len, 1)
                 defer print("inner")
                 assert(false)
                 return
             }
-            fn outer() -> !void {
+            fn outer() -> Error!void {
                 let data = try buffer(u8, 1)
                 defer assert_eq(data.len, 1)
                 defer print("outer")
@@ -133,13 +139,15 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
 
     def test_trapping_defer_stops_remaining_defers_and_owner_release(self):
         self.assert_boundary('''
-            fn work() -> !void {
+            import "base:mem"
+            error Error { include mem.Error, OrdinaryError = "ordinary error" }
+            fn work() -> Error!void {
                 let data = try buffer(u8, 1)
                 defer assert_eq(data.len, 1)
                 defer print("skipped")
                 defer assert(false)
                 defer print("first")
-                fail "ordinary error"
+                fail Error.OrdinaryError
             }
             export extern "C" fn probe() {
                 defer print("entry")
@@ -149,14 +157,16 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
 
     def test_ordinary_failure_keeps_lifo_cleanup_and_releases_owners(self):
         self.assert_boundary('''
-            fn inner() -> !void {
+            import "base:mem"
+            error Error { include mem.Error, OrdinaryError = "ordinary error" }
+            fn inner() -> Error!void {
                 let data = try buffer(u8, 1)
                 defer assert_eq(data.len, 1)
                 defer print("inner first")
                 defer print("inner second")
-                fail "ordinary error"
+                fail Error.OrdinaryError
             }
-            fn outer() -> !void {
+            fn outer() -> Error!void {
                 let data = try buffer(u8, 1)
                 defer assert_eq(data.len, 1)
                 defer print("outer")
@@ -171,7 +181,9 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
 
     def test_host_abort_skips_guest_cleanup_and_restores_bookkeeping(self):
         ir = lower(self.checked('''
-            fn work() -> !void {
+            import "base:mem"
+            error Error { include mem.Error }
+            fn work() -> Error!void {
                 let data = try buffer(u8, 1)
                 defer assert_eq(data.len, 1)
                 defer print("deferred")

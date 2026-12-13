@@ -15,6 +15,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 PRELUDE = '''import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, include mem.PopError, Bad = "bad" }
+
 type H { id: i32 }
 impl drop.Drop for H { fn drop(self: mut H) { print("-", self.id) } }
 type O { id: i32, data: Buffer(i32) }
@@ -31,33 +35,33 @@ type REH { a: EH, b: H, n: i32 }
 enum ERH { None, Some(RH) }
 type RA { xs: [2]H, n: i32 }
 type RB { xs: Buffer(H), n: i32 }
-fn reserve(comptime K: Type, n: usize) -> !Buffer(K) { return buffer_reserve(K, n) }
-fn bad(v: i32) -> !i32 { if v > 0 { fail "bad" } return v }
-fn mk_h(v: i32) -> !H { print("+", v) return H { id: v } }
-fn mk_o(v: i32) -> !O { let d = try buffer(i32, 1) print("+", v) return O { id: v, data: move d } }
-fn mk_v(v: i32) -> !V { print("+", v) return V.Full(v) }
-fn mk_l(v: i32) -> !L { print("+", v) return L { id: v, inner: try mk_h(v + 1), more: try mk_o(v + 2) } }
-fn mk_rh(v: i32) -> !RH { return RH { h: try mk_h(v), n: v } }
-fn mk_ro(v: i32) -> !RO { return RO { n: v, h: try mk_o(v), g: try mk_h(v + 1) } }
-fn mk_eh(v: i32) -> !EH { return EH.Some(try mk_h(v)) }
-fn mk_eo(v: i32) -> !EO { return EO.Some(try mk_o(v)) }
-fn mk_reh(v: i32) -> !REH { return REH { a: try mk_eh(v), b: try mk_h(v + 1), n: v } }
-fn mk_erh(v: i32) -> !ERH { return ERH.Some(try mk_rh(v)) }
-fn mk_ah(v: i32) -> ![2]H { return [2]H {try mk_h(v), try mk_h(v + 1)} }
-fn mk_ao(v: i32) -> ![2]O { let a = try mk_o(v) return [2]O {move a, try mk_o(v + 1)} }
-fn mk_ra(v: i32) -> !RA { return RA { xs: try mk_ah(v), n: v } }
-fn mk_bh(v: i32) -> !Buffer(H) {
+fn reserve(comptime K: Type, n: usize) -> Error!Buffer(K) { return try buffer_reserve(K, n) }
+fn bad(v: i32) -> Error!i32 { if v > 0 { fail Error.Bad } return v }
+fn mk_h(v: i32) -> Error!H { print("+", v) return H { id: v } }
+fn mk_o(v: i32) -> Error!O { let d = try buffer(i32, 1) print("+", v) return O { id: v, data: move d } }
+fn mk_v(v: i32) -> Error!V { print("+", v) return V.Full(v) }
+fn mk_l(v: i32) -> Error!L { print("+", v) return L { id: v, inner: try mk_h(v + 1), more: try mk_o(v + 2) } }
+fn mk_rh(v: i32) -> Error!RH { return RH { h: try mk_h(v), n: v } }
+fn mk_ro(v: i32) -> Error!RO { return RO { n: v, h: try mk_o(v), g: try mk_h(v + 1) } }
+fn mk_eh(v: i32) -> Error!EH { return EH.Some(try mk_h(v)) }
+fn mk_eo(v: i32) -> Error!EO { return EO.Some(try mk_o(v)) }
+fn mk_reh(v: i32) -> Error!REH { return REH { a: try mk_eh(v), b: try mk_h(v + 1), n: v } }
+fn mk_erh(v: i32) -> Error!ERH { return ERH.Some(try mk_rh(v)) }
+fn mk_ah(v: i32) -> Error![2]H { return [2]H {try mk_h(v), try mk_h(v + 1)} }
+fn mk_ao(v: i32) -> Error![2]O { let a = try mk_o(v) return [2]O {move a, try mk_o(v + 1)} }
+fn mk_ra(v: i32) -> Error!RA { return RA { xs: try mk_ah(v), n: v } }
+fn mk_bh(v: i32) -> Error!Buffer(H) {
     mut b = try reserve(H, 3)
     try buffer_push(mut b, try mk_h(v))
     let second = try mk_h(v + 1)
     try buffer_push(mut b, move second)
     return move b
 }
-fn mk_bo(v: i32) -> !Buffer(O) { mut b = try reserve(O, 2) try buffer_push(mut b, try mk_o(v)) try buffer_push(mut b, try mk_o(v + 1)) return move b }
-fn mk_beh(v: i32) -> !Buffer(EH) { mut b = try reserve(EH, 2) try buffer_push(mut b, try mk_eh(v)) try buffer_push(mut b, EH.None) return move b }
-fn mk_bro(v: i32) -> !Buffer(RO) { mut b = try reserve(RO, 2) try buffer_push(mut b, try mk_ro(v)) try buffer_push(mut b, try mk_ro(v + 2)) return move b }
-fn mk_bbh(v: i32) -> !Buffer(Buffer(H)) { mut b = try reserve(Buffer(H), 2) try buffer_push(mut b, try mk_bh(v)) try buffer_push(mut b, try mk_bh(v + 2)) return move b }
-fn mk_rb(v: i32) -> !RB { return RB { xs: try mk_bh(v), n: v } }
+fn mk_bo(v: i32) -> Error!Buffer(O) { mut b = try reserve(O, 2) try buffer_push(mut b, try mk_o(v)) try buffer_push(mut b, try mk_o(v + 1)) return move b }
+fn mk_beh(v: i32) -> Error!Buffer(EH) { mut b = try reserve(EH, 2) try buffer_push(mut b, try mk_eh(v)) try buffer_push(mut b, EH.None) return move b }
+fn mk_bro(v: i32) -> Error!Buffer(RO) { mut b = try reserve(RO, 2) try buffer_push(mut b, try mk_ro(v)) try buffer_push(mut b, try mk_ro(v + 2)) return move b }
+fn mk_bbh(v: i32) -> Error!Buffer(Buffer(H)) { mut b = try reserve(Buffer(H), 2) try buffer_push(mut b, try mk_bh(v)) try buffer_push(mut b, try mk_bh(v + 2)) return move b }
+fn mk_rb(v: i32) -> Error!RB { return RB { xs: try mk_bh(v), n: v } }
 '''
 CONTAINERS = {
     "h": "H", "o": "O", "v": "V", "l": "L", "rh": "RH", "ro": "RO", "eh": "EH", "eo": "EO", "reh": "REH", "erh": "ERH",
@@ -70,7 +74,7 @@ fn touch_X(x: ref T) { print("touch") }
 fn take_X(x: T) { print("take") touch_X(x) print("taken") }
 fn two_X(x: T, y: T) { print("two") touch_X(x) touch_X(y) }
 fn with_X(x: T, n: i32) { print(n) touch_X(x) }
-fn no_X(v: i32) -> !T { let x = try mk_X(v) let n = try bad(v) touch_X(x) print(n) return move x }
+fn no_X(v: i32) -> Error!T { let x = try mk_X(v) let n = try bad(v) touch_X(x) print(n) return move x }
 '''
 EVENTS = {
     'last_use': 'let x = try mk_X(1) print("b") touch_X(x) print("end") return',
@@ -84,7 +88,7 @@ EVENTS = {
     'error_exit': 'let x = try mk_X(1) let n = try bad(1) touch_X(x) print(n) return',
     'error_exit_defer': 'let x = try mk_X(1) defer touch_X(x) let y = try mk_X(11) defer touch_X(y) let n = try bad(1) print(n) return',
     'early_return': 'let x = try mk_X(1) if c { return } touch_X(x) return',
-    'fail_return': 'let x = try mk_X(1) if c { fail "f" } touch_X(x) return',
+    'fail_return': 'let x = try mk_X(1) if c { fail Error.F } touch_X(x) return',
     'break': 'mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) if i == 2 { break } touch_X(x) } print("end") return',
     'continue': 'mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) defer touch_X(x) if i == 2 { continue } print(i) } print("end") return',
     'loop_return': 'let y = try mk_X(1) defer touch_X(y) mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) if i == 2 { return } touch_X(x) } return',
@@ -141,11 +145,11 @@ EVENTS = {
     'buffer_element_field': 'mut b = try reserve(B_X, 1) try buffer_push(mut b, try box_X(1)) b[0].v = try mk_X(11) print("mid") print(b.len) return',
     'mut_param_replace': 'mut b = try box_X(1) try swap_X(mut b) print("mid") touch_X(b.v) print("end") return',
 }
-PER += '''fn box_X(v: i32) -> !B_X { return B_X { v: try mk_X(v), n: v } }
+PER += '''fn box_X(v: i32) -> Error!B_X { return B_X { v: try mk_X(v), n: v } }
 fn size_X(v: i32) -> i32 { let r = sized_X(v) catch 0 return r }
-fn sized_X(v: i32) -> !i32 { return (try box_X(v)).n }
-fn eat_X(x: T, n: i32) -> !void { print(n) touch_X(x) return }
-fn swap_X(b: mut B_X) -> !void { b.v = try mk_X(31) print("in") return }
+fn sized_X(v: i32) -> Error!i32 { return (try box_X(v)).n }
+fn eat_X(x: T, n: i32) -> Error!void { print(n) touch_X(x) return }
+fn swap_X(b: mut B_X) -> Error!void { b.v = try mk_X(31) print("in") return }
 '''
 # [N]T is not a type argument, so these events have no Buffer of fixed arrays.
 NO_RESERVE = {"ah", "ao"}
@@ -158,7 +162,7 @@ def program(container):
               if not (container in NO_RESERVE and "reserve(T" in text)}
     body, calls = PRELUDE + fill(PER), []
     for name, text in events.items():
-        body += f"fn c_{name}(c: bool) -> !void {{ {text} }}\n"
+        body += f"fn c_{name}(c: bool) -> Error!void {{ {text} }}\n"
         for flag in ("true", "false") if re.search(r"\bc\b", text) else ("true",):
             calls.append(f'    print("# {name} {flag}")\n    c_{name}({flag}) catch print("error")\n')
     return body + "fn main() {\n" + "".join(calls) + '    print("# live")\n    print(live_allocations())\n}\n'

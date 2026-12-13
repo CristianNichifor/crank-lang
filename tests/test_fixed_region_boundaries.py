@@ -15,11 +15,13 @@ def backing(size):
 
 
 def source(size, body, used, answer):
-    return '''fn allocation_error()->!void {fail "allocation failed"}
-fn reserve(a:mut Allocator,n:usize)->!void {
+    return '''import "base:mem"
+error Error { include mem.ArenaError, include mem.PopError }
+fn allocation_error()->mem.Error!void {fail mem.Error.OutOfMemory}
+fn reserve(a:mut Allocator,n:usize)->Error!void {
     let b=try allocator_reserve(mut a,u8,n) assert_eq(b.len,0) return
 }
-fn work()->!i32 {
+fn work()->Error!i32 {
     mut raw=BACKING
     if true {
         mut a=try arena_from_slice(mut raw)

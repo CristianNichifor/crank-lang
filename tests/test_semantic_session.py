@@ -337,7 +337,7 @@ class SemanticSessionTests(unittest.TestCase):
             errors = [
                 'fn main()->i32{return true}',
                 'fn mod(comptime T:Type,a:T,b:T)->T{return a%b} fn main()->f64{return mod(f64,7.0,3.0)}',
-                'fn consume(b:Buffer(u8)){} fn main()->!void {let b=try buffer(u8,1) consume(move b) consume(move b) return}',
+                'fn consume(b:Buffer(u8)){} fn twice(b:Buffer(u8)){consume(move b) consume(move b)} fn main(){}',
                 'fn bad()->ref i32 {let value=7 return ref value}',
             ]
             for source in errors:

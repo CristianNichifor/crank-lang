@@ -45,8 +45,11 @@ class CheckedDependencyTests(unittest.TestCase):
     def test_embedder_region_is_a_checked_binding_fact(self):
         # resource_profile accepts an arena_from_address region as fixed backing
         # through this fact, so a reused summary must carry it.
-        _, summaries = self.summaries('''
-            fn remaining(base:usize)->!usize {
+        _, summaries = self.summaries('''import "base:mem"
+
+error Error { include mem.ArenaError }
+
+            fn remaining(base:usize)->Error!usize {
                 unsafe {
                     mut region = try arena_from_address(base, 64)
                     return arena_remaining(mut region)

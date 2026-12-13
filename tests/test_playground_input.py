@@ -8,8 +8,11 @@ import unittest
 from crank_lang.tooling.playground import Handler
 
 
-ECHO = '''
-fn main(host: Host) -> !void {
+ECHO = '''import "core:io"
+
+error Error { include io.Error }
+
+fn main(host: Host) -> Error!void {
     with IO = stdio(host) {
         let data = try read_stdin()
         try write_stdout(data)

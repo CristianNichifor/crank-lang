@@ -10,29 +10,31 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = textwrap.dedent('''\
+error Error { NegativeStep = "negative step" }
+
     module scratch.try_status
 
-    fn step(value: i32) -> !void {
-        if value < 0 { fail "negative step" }
+    fn step(value: i32) -> Error!void {
+        if value < 0 { fail Error.NegativeStep }
         return
     }
-    fn level(value: i32) -> !void {
+    fn level(value: i32) -> Error!void {
         try step(value)
         try step(value - 1)
         return
     }
-    fn wide(value: i32) -> !i64 {
+    fn wide(value: i32) -> Error!i64 {
         try level(value)
         return value as i64 * 3000000000
     }
-    fn small(value: i32) -> !i32 {
+    fn small(value: i32) -> Error!i32 {
         let w = try wide(value)
         return (w / 1000000000) as i32
     }
     export extern "C" fn probe(value: i32) -> i32 {
         return small(value) catch -7
     }
-    fn main() -> !void {
+    fn main() -> Error!void {
         assert_eq(probe(5), 15)
         assert_eq(probe(0), -7)
         level(-3) catch print("caught", 1)

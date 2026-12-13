@@ -3,10 +3,12 @@ import unittest
 import test_arena_domains as helpers
 
 PRELUDE='''
-fn reserve(comptime T:Type,capacity:usize)->!Buffer(T){return buffer_reserve(T,capacity)}
-fn reserve_in(comptime T:Type,source:mut Allocator,capacity:usize)->!Buffer(T){return allocator_reserve(mut source,T,capacity)}
-fn first(comptime T:Type,values:[]T)->!ref T {
-    if values.len==0 {fail "empty"}
+import "base:mem"
+error Error { include mem.Error, include mem.PopError, include mem.ArenaError, include text.Error, Empty = "empty", Expected = "expected" }
+fn reserve(comptime T:Type,capacity:usize)->Error!Buffer(T){return try buffer_reserve(T,capacity)}
+fn reserve_in(comptime T:Type,source:mut Allocator,capacity:usize)->Error!Buffer(T){return try allocator_reserve(mut source,T,capacity)}
+fn first(comptime T:Type,values:[]T)->Error!ref T {
+    if values.len==0 {fail Error.Empty}
     return ref values[0]
 }
 '''
@@ -41,7 +43,7 @@ class OwningSliceTests(unittest.TestCase):
         self.compare('''
             fn relay(comptime T:Type,source:[]T)->[]T{return source}
             fn inspect(bytes:ref Buffer(u8))->usize{return bytes.len}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut items=try reserve(Buffer(u8),2)
                 let a=try buffer_fill(1,7 as u8) let b=try buffer_fill(2,9 as u8)
                 try buffer_push(mut items,move a) try buffer_push(mut items,move b)
@@ -58,7 +60,7 @@ class OwningSliceTests(unittest.TestCase):
     def test_owning_fixed_array_iteration_and_slice_iteration_borrow_each_element(self):
         self.compare('''
             fn inspect(bytes:ref Buffer(u8))->i32{return bytes[0] as i32}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 let a=try buffer_fill(1,7 as u8) let b=try buffer_fill(1,9 as u8)
                 let array=[2]Buffer(u8){move a,move b}
                 mut total=0
@@ -74,7 +76,7 @@ class OwningSliceTests(unittest.TestCase):
     def test_computed_returned_slice_traversal_evaluates_descriptor_source_once(self):
         self.compare('''
             fn produce(source:ref Buffer(Buffer(u8)),calls:mut i32)->[]Buffer(u8){calls+=1 return view(source)}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
                 mut calls=0 mut total=0
@@ -92,7 +94,7 @@ class OwningSliceTests(unittest.TestCase):
         self.compare('''
             type Packet{bytes:Buffer(u8),number:i32}
             fn relay(values:[]Packet)->[]Packet{return values[0..values.len]}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut outer=try arena(256) mut inner=try arena(64)
                 mut items=try arena_reserve(mut outer,Packet,1)
                 mut bytes=try arena_reserve(mut inner,u8,1) try buffer_push(mut bytes,7 as u8)
@@ -111,7 +113,7 @@ class OwningSliceTests(unittest.TestCase):
         raw='[128]u8{'+','.join(['85']*128)+'}'
         self.compare('''
             type Packet{bytes:Buffer(u8)}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut raw=BACKING mut region=try arena_from_slice(mut raw)
                 mut items=try arena_reserve(mut region,Packet,1)
                 let bytes=try buffer_fill(1,7 as u8)
@@ -128,12 +130,12 @@ class OwningSliceTests(unittest.TestCase):
     def test_deferred_slice_and_try_exit_keep_original_owners_alive(self):
         self.compare('''
             fn inspect(values:[]Buffer(u8)){assert_eq(values[0][0],7 as u8)}
-            fn stop()->!void{fail "expected"}
-            fn visit(values:[]Buffer(u8),calls:mut i32)->!void {
+            fn stop()->Error!void{fail Error.Expected}
+            fn visit(values:[]Buffer(u8),calls:mut i32)->Error!void {
                 defer inspect(values) defer assert_eq(live_allocations(),2)
                 calls+=1 try stop() return
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
                 mut calls=0 visit(view(items),mut calls) catch assert(true)
@@ -144,7 +146,7 @@ class OwningSliceTests(unittest.TestCase):
 
     def test_live_slice_and_derived_reference_block_parent_relocation_and_move(self):
         prefix='''fn consume(items:Buffer(Buffer(u8))){}
-            fn work()->!void {
+            fn work()->Error!void {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
                 let view=view(items)
@@ -156,7 +158,7 @@ class OwningSliceTests(unittest.TestCase):
 
     def test_views_cannot_copy_move_clone_or_mutate_owning_elements(self):
         prefix='''fn consume(item:Buffer(u8)){}
-            fn work()->!void {
+            fn work()->Error!void {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
                 let view=view(items)
@@ -176,8 +178,8 @@ class OwningSliceTests(unittest.TestCase):
             with self.subTest(source=source):self.reject(source)
 
     def test_fresh_owner_temporary_cannot_back_an_escaping_view(self):
-        self.reject('''fn fresh()->!Buffer(Buffer(u8)){return reserve(Buffer(u8),1)}
-            fn work()->!void {let view=view((try fresh())) assert_eq(view.len,0) return}''')
+        self.reject('''fn fresh()->Error!Buffer(Buffer(u8)){return reserve(Buffer(u8),1)}
+            fn work()->Error!void {let view=view((try fresh())) assert_eq(view.len,0) return}''')
 
     def test_owning_enum_array_and_parameter_views_are_admitted_without_owner_copies(self):
         self.compare('''
@@ -189,7 +191,7 @@ class OwningSliceTests(unittest.TestCase):
                 }
                 return sum
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 let bytes=try buffer_fill(1,7 as u8)
                 let array=[2]E{E.Empty,E.Bytes(move bytes)}
                 let view=view(array)
@@ -207,7 +209,7 @@ class OwningSliceTests(unittest.TestCase):
             import "core:owned_list"
             import "core:text"
             fn relay(values:[]text.Text)->[]text.Text{return values}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut texts=try owned_list.new(text.Text)
                 let a=try text.from_slice([1]u8{97}) let b=try text.from_slice([1]u8{98})
                 try owned_list.push(text.Text,mut texts,move a) try owned_list.push(text.Text,mut texts,move b)
@@ -221,7 +223,7 @@ class OwningSliceTests(unittest.TestCase):
         ''',73)
 
     def test_descriptor_move_retains_roots_and_is_not_an_owner_transfer(self):
-        self.reject('''fn work()->!void {
+        self.reject('''fn work()->Error!void {
             mut items=try reserve(Buffer(u8),1)
             let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
             let view=view(items) let moved=move view
@@ -239,7 +241,7 @@ class OwningSliceTests(unittest.TestCase):
 
     def test_existing_mutable_owning_buffer_iteration_remains_supported(self):
         self.compare('''
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut items=try reserve(Buffer(u8),1)
                 let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
                 for mut item in items {item[0]=9 as u8}
@@ -251,7 +253,7 @@ class OwningSliceTests(unittest.TestCase):
     def test_child_arena_reset_is_blocked_by_returned_owning_slice_and_inner_view(self):
         prefix='''type Packet{bytes:Buffer(u8),number:i32}
             fn relay(values:[]Packet)->[]Packet{return values[0..values.len]}
-            fn work()->!void {
+            fn work()->Error!void {
                 mut outer=try arena(256) mut inner=try arena(64)
                 mut items=try arena_reserve(mut outer,Packet,1)
                 mut bytes=try arena_reserve(mut inner,u8,1) try buffer_push(mut bytes,7 as u8)

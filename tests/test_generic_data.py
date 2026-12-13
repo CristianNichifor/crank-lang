@@ -298,8 +298,8 @@ class GenericDataTests(unittest.TestCase):
              'fn bad(){let x=Wrapped(Secret).Empty}', 'type Secret{y:i32}'),
             ('pub enum Wrapped(comptime A:Type){Empty}\n'
              'fn bad(e:Wrapped(Secret)){match e { Wrapped(Secret).Empty {} }}', 'type Secret{y:i32}'),
-            ('pub type Wrapped(comptime A:Type){x:A}\n'
-             'fn bad()->!void {let rows=try buffer_reserve(Wrapped(Secret),1) return}',
+            ('pub error Error { Failed }\npub type Wrapped(comptime A:Type){x:A}\n'
+             'fn bad()->Error!void {let rows=try buffer_reserve(Wrapped(Secret),1) return}',
              'type Secret{bytes:Buffer(u8)}'),
         ]
         for lib, secret in cases:

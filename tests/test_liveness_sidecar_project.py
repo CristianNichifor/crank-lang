@@ -16,8 +16,9 @@ from crank_lang.frontend.modules import ModuleLoader
 FILES = {
     'main.crk': '''
 import worker.{make, score}
+pub error Error { Failed }
 export fn adjust(value:i32)->i32 { return value+1 }
-fn main()->!i32 {
+fn main()->Error!i32 {
     mut row=try make(7)
     return adjust(score(mut row))
 }
@@ -29,7 +30,8 @@ export fn identity(comptime T:Type, value:T)->T { return value }
 ''',
     'worker.crk': '''
 import model.{Row, State, identity}
-export fn make(seed:i32)->!Row {
+pub error Error { Failed }
+export fn make(seed:i32)->Error!Row {
     mut bytes=try buffer_reserve(u8,2)
     try buffer_push(mut bytes,3 as u8)
     return Row{id:identity(i32,seed),bytes:move bytes,state:State.Ready(seed)}

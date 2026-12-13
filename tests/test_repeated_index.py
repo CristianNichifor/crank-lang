@@ -10,6 +10,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 SOURCE = """module tests.repeated_index
+import "base:mem"
+
+error Error { include mem.Error }
 
 type Node {
     left: usize
@@ -23,7 +26,7 @@ fn store(nodes: mut Buffer(Node), a: usize, b: usize) -> usize {
     return a
 }
 
-fn main() -> !i32 {
+fn main() -> Error!i32 {
     mut nodes = try buffer_reserve(Node, 2)
     try buffer_push(mut nodes, Node {left: 0, right: 0})
     let first = store(mut nodes, 0, 0)

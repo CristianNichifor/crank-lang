@@ -17,7 +17,7 @@ import test_direct_wasm as scalar
 
 FIXTURES = Path(__file__).parent / 'pass'
 WORD = 'enum E { V([2]u8) } '
-ROWS = 'type Row { id: i32, bytes: Buffer(u8) } '
+ROWS = 'import "base:mem"\nerror Error { include mem.Error }\ntype Row { id: i32, bytes: Buffer(u8) } '
 FORWARD = 'fn forward(x: []u8) -> []u8 { return x } '
 VISIT = 'fn visit(e: E, scratch: mut []u8) { match borrow e { E.V(bytes) { '
 DESCRIPTOR = 'fn visit(a: mut [1]E, s: mut []E, flag: bool) { '
@@ -167,7 +167,7 @@ class BorrowedAccessTests(unittest.TestCase):
         ]:
             with self.subTest(statement=statement):
                 self.rejected(ROWS + 'fn take(x:Row) {} fn set(n:mut i32) {} '
-                              'fn visit(rows:mut Buffer(Row))->!void { '
+                              'fn visit(rows:mut Buffer(Row))->Error!void { '
                               'for row in rows { assert_eq(row.id,1) ' + statement + ' } return }', code)
         self.rejected('enum E { V([1]Buffer(u8)) } fn f(e:E) { match borrow e { '
                       'E.V(a) { let v = view(a) let copied = v[0] } } }', 'E122')
@@ -233,8 +233,8 @@ class BorrowedAccessTests(unittest.TestCase):
     def test_redirect_cannot_outlive_a_nested_block_owner(self):
         for later in ('assert_eq(s[0],3)', 'defer see(s)'):
             with self.subTest(later=later):
-                self.rejected('fn see(v:[]u8) { assert_eq(v[0],3) } '
-                              'fn visit(s:mut []u8)->!void { if true { '
+                self.rejected('import "base:mem"\nerror Error { include mem.Error }\nfn see(v:[]u8) { assert_eq(v[0],3) } '
+                              'fn visit(s:mut []u8)->Error!void { if true { '
                               'let local = try buffer_fill(2, 3 as u8) s=local } '
                               + later + ' return }', 'E171', 'E172')
 

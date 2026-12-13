@@ -32,13 +32,13 @@ IDLE = 'pub fn idle() {}\n'
 NAMES = {
     'files': ('import "core:fs"\nimport "core:host"\npub fn act(files: ref host.Files) -> fs.Error!void {\ntry fs.write_file(files, "x", "y")\n}\n',
               'import "core:fs"\nimport "core:host" as core_host\nfn main(host: Host) -> fs.Error!void {\nlet files = core_host.take_files(move host)\ntry lib.act(ref files)\n}\n', 'lib'),
-    'input': ('pub fn act() -> !void using IO {\nlet t = try read_stdin()\n}\n',
-              'fn main(host: Host) -> !void {\nwith IO = stdio(host) { try lib.act() }\n}\n', 'lib'),
+    'input': ('import "core:io"\npub error Error { include io.Error }\npub fn act() -> Error!void using IO {\nlet t = try read_stdin()\n}\n',
+              'error Error { Failed }\nfn main(host: Host) -> Error!void {\nwith IO = stdio(host) { try lib.act() }\n}\n', 'lib'),
     'output': ('pub fn act() { print(1) }\n', CALL, 'lib'),
-    'args': (IDLE, 'fn main(host: Host) -> !void {\nmut space = try arena(4096)\nlet t = try os.args(host, mut space)\n}\n', 'project'),
-    'env': (IDLE, 'fn main(host: Host) -> !void {\nmut space = try arena(4096)\nlet t = try os.env(host, mut space, "A")\n}\n', 'project'),
-    'clock': (IDLE, 'fn act(clock: time.Clock) -> !void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
-                    'time.cancel_after(tasks, clock, 1000)\n}\n}\nfn main(host: Host) -> !void { try act(time.monotonic(host)) }\n', 'project'),
+    'args': (IDLE, 'error Error { Failed }\nfn main(host: Host) -> Error!void {\nmut space = try arena(4096)\nlet t = try os.args(host, mut space)\n}\n', 'project'),
+    'env': (IDLE, 'error Error { Failed }\nfn main(host: Host) -> Error!void {\nmut space = try arena(4096)\nlet t = try os.env(host, mut space, "A")\n}\n', 'project'),
+    'clock': (IDLE, 'error Error { Failed }\nfn act(clock: time.Clock) -> Error!void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
+                    'time.cancel_after(tasks, clock, 1000)\n}\n}\nfn main(host: Host) -> Error!void { try act(time.monotonic(host)) }\n', 'project'),
     'extern': ('extern "C" fn c_work() -> i32;\npub fn act() {\nunsafe { c_work() }\n}\n', CALL, 'lib'),
     'unsafe': ('import "base:ptr"\npub fn act() {\nlet x: i32 = 1\nunsafe { assert(ptr.read(ptr.of(ref x)) == 1) }\n}\n', CALL, 'lib'),
 }
@@ -47,11 +47,11 @@ ROWS = {
     'ref fn closure': (EACH, 'fn main() { assert(lib.each(1, fn []' + LOUD + ') == 1) }', 'project', 'lib'),
     'plain fn value': ('pub fn apply(f: fn(i32) -> i32) -> i32 { return f(1) }\n',
                        'fn loud' + LOUD + '\nfn main() { assert(lib.apply(loud) == 1) }', 'project', 'lib'),
-    'own fn of a library': ('pub fn make(space: mut Arena) -> !own fn(i32) -> i32 {\nreturn try closure_in(mut space, fn ' + LOUD + ')\n}\n',
-                            'fn main() -> !void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'lib', None),
+    'own fn of a library': ('import "base:mem"\npub error Error { include mem.Error }\npub fn make(space: mut Arena) -> Error!own fn(i32) -> i32 {\nreturn try closure_in(mut space, fn ' + LOUD + ')\n}\n',
+                            'error Error { Failed }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'lib', None),
     'own fn seen by who names its maker': (
-        'pub fn make(space: mut Arena) -> !own fn(i32) -> i32 {\nreturn try closure_in(mut space, fn ' + LOUD + ')\n}\n',
-        'fn main() -> !void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'project', None),
+        'pub fn make(space: mut Arena) -> Error!own fn(i32) -> i32 {\nreturn try closure_in(mut space, fn ' + LOUD + ')\n}\n',
+        'fn main() -> Error!void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'project', None),
     'trait call on a type parameter': (SHOW, 'type P { n: i32 }\nimpl lib.Show for P { fn show(self: P) -> i32 {\nprint(self.n)\nreturn 1\n} }\n'
                                        'fn main() { assert(lib.shown(P, P { n: 1 }) == 1) }', 'project', 'lib'),
     'trait call on a concrete type': (SHOW + 'pub type Q { n: i32 }\nimpl Show for Q { fn show(self: Q) -> i32 {\nprint(self.n)\nreturn 1\n} }\n'
@@ -60,8 +60,8 @@ ROWS = {
     'Drop': (DROP + NOISY + 'pub fn act() {\nlet n = N { n: 1 }\nassert(n.n == 1)\n}\n', CALL, 'lib', None),
     'Drop of a type parameter': ('pub fn swallow(comptime T: Type, value: T) {}\n',
                                  DROP + NOISY + 'fn main() { lib.swallow(N, N { n: 1 }) }', 'project', 'lib'),
-    'task': ('pub fn work' + LOUD + '\npub fn act() -> !void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n'
-             'let a = try spawn tasks, work(1)\n}\n}\n', 'fn main() -> !void { try lib.act() }', 'lib', None),
+    'task': ('pub error Error { include task.Error }\npub fn work' + LOUD + '\npub fn act() -> Error!void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n'
+             'let a = try spawn tasks, work(1)\n}\n}\n', 'error Error { Failed }\nfn main() -> Error!void { try lib.act() }', 'lib', None),
     'token in a record': ('import "core:fs"\n'
                           'import "core:host"\n'
                           'pub type Config { files: host.Files }\n'
@@ -162,7 +162,7 @@ class PermissionsTests(unittest.TestCase):
             self.assertIn('does not know', self.fault().message)
 
     def test_own_closures_keep_the_table(self):
-        self.program('pub fn idle() {}\n', 'fn main() -> !void {\nmut space = try arena(64)\nlet f = try closure_in(mut space, fn ' + LOUD +
+        self.program('pub fn idle() {}\n', 'error Error { Failed }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try closure_in(mut space, fn ' + LOUD +
                      ')\nassert(f(1) == 1)\n}')
         self.limit(project=[])
         self.assertEqual(self.fault().code, 'E410')
@@ -237,8 +237,8 @@ class PermissionsTests(unittest.TestCase):
 
     def test_a_clock_read_inside_a_library(self):
         # A library cannot spell time.now; it reads the clock where it asks a token with a deadline.
-        self.program('pub fn act(cancel: task.Cancel) -> !void { try task.check(cancel) }\n',
-                     'fn main(host: Host) -> !void {\nlet clock = time.monotonic(host)\n'
+        self.program('pub error Error { include task.Error }\npub fn act(cancel: task.Cancel) -> Error!void { try task.check(cancel) }\n',
+                     'error Error { Failed }\nfn main(host: Host) -> Error!void {\nlet clock = time.monotonic(host)\n'
                      'try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
                      'time.cancel_after(tasks, clock, 1000000000)\nlet cancel = task.cancel_token(tasks)\n'
                      'let a = try spawn tasks, lib.act(cancel)\n}\n}\n')

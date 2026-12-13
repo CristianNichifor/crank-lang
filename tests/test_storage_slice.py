@@ -47,10 +47,11 @@ class StorageSliceTests(unittest.TestCase):
         # 4101 slots cannot coexist with it (fresh-instance boundary is 4000..4100),
         # so both the doubled and the exact retry fail. The prefix survives, values stay intact, and repeated calls on
         # the same instance return to zero live allocations.
-        ir = self.module("""
+        ir = self.module("""error ProgramError { include mem.Error, include mem.PopError }
+
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
-            fn fill()->!i32 {
+            fn fill()->ProgramError!i32 {
                 mut list=try owned_list.with_capacity(i64,4100)
                 mut i:i64=0
                 while i<4100 {try owned_list.push(i64,mut list,i) i+=1}
@@ -81,8 +82,10 @@ class StorageSliceTests(unittest.TestCase):
 
     def test_copyable_pop_returns_values_not_addresses(self):
         # Regression for a direct-Wasm scalar pop that returned an address.
-        ir = self.module("""
-            fn pops()->!i64 {
+        ir = self.module("""import "base:mem"
+error Error { include mem.Error, include mem.PopError }
+
+            fn pops()->Error!i64 {
                 mut b=try buffer_reserve(i64,2)
                 try buffer_push(mut b,4294967297)
                 try buffer_push(mut b,-9)
@@ -108,22 +111,24 @@ class StorageSliceTests(unittest.TestCase):
         # failed grow keep the same backing object and its committed values.
         path = self.directory / 'adopt.crk'
         path.write_text("""
+            import "base:mem"
+            error Error { include mem.Error, include mem.PopError }
             import "core:bytebuf"
-            fn legacy()->!Buffer(u8) {
+            fn legacy()->Error!Buffer(u8) {
                 mut b=try buffer(u8,3)
                 b[0]=1 b[1]=2 b[2]=3
                 return move b
             }
-            fn finished()->!Buffer(u8) {
+            fn finished()->Error!Buffer(u8) {
                 mut builder=try bytebuf.with_capacity(8)
                 try bytebuf.append_byte(mut builder,4)
                 try bytebuf.append_byte(mut builder,5)
                 return bytebuf.into_bytes(move builder)
             }
-            fn noop(b:mut Buffer(u8))->!void {return buffer_grow(mut b,0)}
-            fn huge(b:mut Buffer(u8))->!void {return buffer_grow(mut b,18446744073709551615)}
-            fn take(b:mut Buffer(u8))->!u8 {return buffer_pop(mut b)}
-            fn put(b:mut Buffer(u8),v:u8)->!void {return buffer_push(mut b,v)}
+            fn noop(b:mut Buffer(u8))->Error!void {return try buffer_grow(mut b,0)}
+            fn huge(b:mut Buffer(u8))->Error!void {return try buffer_grow(mut b,18446744073709551615)}
+            fn take(b:mut Buffer(u8))->Error!u8 {return try buffer_pop(mut b)}
+            fn put(b:mut Buffer(u8),v:u8)->Error!void {return try buffer_push(mut b,v)}
             fn cap(b:mut Buffer(u8))->usize {return buffer_capacity(b)}
             fn discard(b:Buffer(u8)) {}
         """)

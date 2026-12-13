@@ -193,9 +193,13 @@ class AstCopyTests(unittest.TestCase):
                    let box=keep(Box(i32),Box(i32){value:7})
                    return box.value+sum(2,[2]i32{1,2})
                }''',
-            '''type Pair {second:i32,first:i32}
+            '''import "base:mem"
+
+error Error { include mem.Error }
+
+type Pair {second:i32,first:i32}
                fn inspect(data:ref Buffer(u8))->usize{return data.len}
-               fn work()->!usize{
+               fn work()->Error!usize{
                    let data=try buffer(u8,2)
                    let pair=Pair{second:2,first:1}
                    assert_eq(pair.first,1)

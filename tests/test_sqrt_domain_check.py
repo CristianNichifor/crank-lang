@@ -7,7 +7,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = """fn main() -> !i32 {
+SOURCE = """error Error { Failed }
+
+fn main() -> Error!i32 {
     let x = -1.0
     let square = x * x
     let total = square + x * x

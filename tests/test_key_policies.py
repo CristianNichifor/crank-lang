@@ -10,7 +10,10 @@ from crank_lang.backends.c.backend import build
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 import test_direct_wasm as scalar
 
-POLICY = '''fn hash_key(k:i32)->u64 { return (k as u64) % 4 }
+POLICY = '''import "base:mem"
+import "core:key_map"
+pub error Error { include key_map.Error, include mem.Error, include mem.ArenaError }
+fn hash_key(k:i32)->u64 { return (k as u64) % 4 }
 fn equal_key(a:i32,b:i32)->bool { return a == b }
 keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
 '''
@@ -79,7 +82,7 @@ export extern "C" fn probe()->i32 {
  return count as i32
 }
 fn main() { print(probe()) }
-'''.replace('export extern "C" fn probe()->i32','fn run()->!i32').replace('fn main() { print(probe()) }','export extern "C" fn probe()->i32 { return run() catch -1 }\nfn main() { print(probe()) }'))
+'''.replace('export extern "C" fn probe()->i32','fn run()->Error!i32').replace('fn main() { print(probe()) }','export extern "C" fn probe()->i32 { return run() catch -1 }\nfn main() { print(probe()) }'))
         lines=[];Interpreter(ir,lines.append,limit=2000000).run('main');self.assertEqual(lines,['22'])
         for engine in ('native','clang','direct'):
             out=self.folder/engine
@@ -109,16 +112,17 @@ fn main() { print(probe()) }
     def test_policy_identity_is_part_of_map_type(self):
         self.reject('import "core:key_map"\n'+POLICY+'''
 keypolicy Another(i32) { hash:hash_key,equal:equal_key }
-fn main()->!void { mut m=try key_map.new(i32,i32,IntKey,1) key_map.contains(i32,i32,Another,mut m,1) }
+fn main()->Error!void { mut m=try key_map.new(i32,i32,IntKey,1) key_map.contains(i32,i32,Another,mut m,1) }
 ''','E103')
 
     def test_composite_specialized_key_and_distinct_nominal_types(self):
         ir=self.source("""import "core:key_map"
+error Error { include key_map.Error }
 type Box(comptime T:Type) { value:T }
 fn bh(k:Box(u8))->u64 { return k.value as u64 }
 fn be(a:Box(u8),b:Box(u8))->bool { return a.value==b.value }
 keypolicy Bytes(Box(u8)){ hash:bh,equal:be }
-fn main()->!void {
+fn main()->Error!void {
  mut table=try key_map.new(Box(u8),i32,Bytes,1)
  try key_map.add(Box(u8),i32,Bytes,mut table,Box(u8){value:7},42)
  print(try key_map.get(Box(u8),i32,Bytes,mut table,Box(u8){value:7}))
@@ -133,7 +137,7 @@ fn main(){key_policy_check(AP,B)}""",'E184')
 
     def test_set_arena_and_failed_growth_preserve_contents(self):
         ir=self.source('import "core:key_set"\n'+POLICY+"""
-fn work()->!i32 {
+fn work()->Error!i32 {
  mut arena_owner=try arena(512)
  mut values=try key_set.create_in(i32,IntKey,mut arena_owner,1)
  mut inserted:i32=0
@@ -162,7 +166,7 @@ fn main(){print(probe())}
     def test_missing_and_owning_key_policy_diagnostics_have_source_spans(self):
         cases=[
             ('type Missing {} fn main(){key_hash(Missing,1)}','E184'),
-            ('import "core:key_map"\ntype Missing {}\nfn main()->!void {let m=try key_map.new(i32,i32,Missing,0) return}','E184'),
+            ('import "core:key_map"\nerror Error { include key_map.Error }\ntype Missing {}\nfn main()->Error!void {let m=try key_map.new(i32,i32,Missing,0) return}','E184'),
             ("""type Owned {bytes:Buffer(u8)}
 fn h(k:Owned)->u64{return 1}
 fn same(a:Owned,b:Owned)->bool{return true}

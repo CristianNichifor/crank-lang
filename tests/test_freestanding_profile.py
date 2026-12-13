@@ -42,13 +42,15 @@ console.log(JSON.stringify({imports, values}));
 """
 
 PURE = """
+    import "base:mem"
+    error Error { include mem.Error, E = "@@" }
     type Pair { data: [2]i32 }
     context Offset { n: i32 }
     fn adjusted(pair: Pair) -> i32 using Offset {
         return pair.data[1] + context.n
     }
-    fn answer(x: i32) -> !i32 {
-        if x < 0 { fail "@@" }
+    fn answer(x: i32) -> Error!i32 {
+        if x < 0 { fail Error.E }
         with Offset = Offset {n: 2} {
             return adjusted(Pair {data: [2]i32 {3, x}})
         }
@@ -58,10 +60,10 @@ PURE = """
         return count(n - 1) + 1
     }
     export extern "C" fn probe(x: i32) -> i32 { return (answer(x) catch -64) + count(2) }
-    fn main() -> !i32 { return try answer(-1) }
+    fn main() -> Error!i32 { return try answer(-1) }
     test "pure export" { assert_eq(probe(38), 42) }
     fn __test_unreachable() { print(live_allocations()) }
-    fn unused() -> !Buffer(u8) { return buffer(u8, 8) }
+    fn unused() -> Error!Buffer(u8) { return try buffer(u8, 8) }
 """
 
 
@@ -277,7 +279,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
 
     def test_cli_target_and_api_compatibility(self):
         source = self.directory / 'entry.crk'
-        source.write_text('fn main() -> !i32 { return 7 }')
+        source.write_text('error Error { Failed }\nfn main() -> Error!i32 { return 7 }')
         out = self.directory / 'cli'
 
         def cli(*args):

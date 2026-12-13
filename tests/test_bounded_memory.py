@@ -27,16 +27,19 @@ ENGINES = ('direct', 'clang-debug', 'clang-release') if CLANG else ('direct',)
 
 # A second nested allocation in an offered item fails after the first succeeds.
 # Keep the already-committed 40 KiB payload live through catch and retry.
-PUSH = """
+PUSH = """import "base:mem"
+
+error Error { include mem.Error }
+
     type Row { id: i32, prefix: Buffer(u8), data: Buffer(u8) }
-    fn add(rows: mut Buffer(Row), n: usize, id: i32) -> !void {
+    fn add(rows: mut Buffer(Row), n: usize, id: i32) -> Error!void {
         try buffer_push(mut rows, Row {
             id: id, prefix: try buffer(u8, 8), data: try buffer_fill(n, id as u8)
         })
         return
     }
-    fn oom() -> !void { fail "allocation failed" }
-    fn work() -> !i32 {
+    fn oom() -> Error!void { fail Error.OutOfMemory }
+    fn work() -> Error!i32 {
         let data = try buffer_fill(40000, 13 as u8)
         mut rows = try buffer_reserve(Row, 2)
         try buffer_push(mut rows, Row {id: 11, prefix: try buffer(u8, 8), data: move data})

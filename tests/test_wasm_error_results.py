@@ -33,8 +33,9 @@ class ErrorResultTests(unittest.TestCase):
         source, cases, expected = [], [], []
         for ty, value, bits, fallback, fallback_bits in vectors:
             source.append(f'''
-                fn get_{ty}(reject: bool) -> !{ty} {{
-                    if reject {{ fail "bad" }}
+                error Error {{ Bad = "bad" }}
+                fn get_{ty}(reject: bool) -> Error!{ty} {{
+                    if reject {{ fail Error.Bad }}
                     return {value}
                 }}
                 export extern "C" fn read_{ty}(reject: bool) -> {ty} {{
@@ -56,25 +57,26 @@ class ErrorResultTests(unittest.TestCase):
 
     def test_void_nested_errors_and_deferred_return_capture(self):
         checker = self.checked('''
+            error Error { Bad = "bad", Inner = "inner", Outer = "outer" }
             context Counter { value: mut i32 }
             fn inc(n: mut i32) { n += 1 }
-            fn voided(mode: i32, n: mut i32) -> !void {
+            fn voided(mode: i32, n: mut i32) -> Error!void {
                 defer inc(mut n)
                 if mode == 0 { return }
                 if mode == 1 { return inc(mut n) }
-                fail "bad"
+                fail Error.Bad
             }
             fn amount(c: Counter) -> i32 { return c.value }
             fn finish(n: mut i32) using Counter { context.value = 90 n = 80 }
-            fn captured(context: i64, n: mut i32) -> !i32 using Counter {
+            fn captured(context: i64, n: mut i32) -> Error!i32 using Counter {
                 defer finish(mut n)
                 return n + amount(context)
             }
-            fn inner() -> !i32 { fail "inner" }
-            fn nested(mode: i32) -> !!i32 {
+            fn inner() -> Error!i32 { fail Error.Inner }
+            fn nested(mode: i32) -> Error!Error!i32 {
                 if mode == 0 { return 7 }
                 if mode == 1 { return inner() }
-                fail "outer"
+                fail Error.Outer
             }
             export extern "C" fn check() -> i32 {
                 mut n = 0
@@ -99,24 +101,25 @@ class ErrorResultTests(unittest.TestCase):
     def test_recursive_propagation_preserves_error_bytes_through_cleanup(self):
         message = 'é' * 170 + '\0🦊'
         checker = self.checked(r'''
-            fn distract() -> !usize { fail "other" }
+            error Error { Other = "other", Long = "MESSAGE" }
+            fn distract() -> Error!usize { fail Error.Other }
             fn cleanup(trace: mut i32) {
                 let v = distract() catch 3
                 trace += v as i32
             }
-            fn text(trace: mut i32) -> str { trace += 1 return "MESSAGE" }
-            fn descend(depth: i32, trace: mut i32) -> !i64 {
+            fn cause(trace: mut i32) -> Error { trace += 1 return Error.Long }
+            fn descend(depth: i32, trace: mut i32) -> Error!i64 {
                 defer cleanup(mut trace)
-                if depth == 0 { fail text(mut trace) }
+                if depth == 0 { fail cause(mut trace) }
                 return try descend(depth - 1, mut trace)
             }
-            fn forward(trace: mut i32) -> !i64 { return descend(4, mut trace) }
+            fn forward(trace: mut i32) -> Error!i64 { return descend(4, mut trace) }
             export extern "C" fn check() -> i32 {
                 mut trace = 0
                 let v = forward(mut trace) catch -4
                 return trace * 10 + (v as i32)
             }
-            fn main() -> !void {
+            fn main() -> Error!void {
                 mut trace = 0
                 let v = try forward(mut trace)
                 return
@@ -132,8 +135,9 @@ class ErrorResultTests(unittest.TestCase):
     def test_deferred_calls_do_not_replace_internal_result(self):
         # Cleanup calls functions that publish their own value and message.
         checker = self.checked(r'''
-            fn noisy(reject: bool) -> !i32 {
-                if reject { fail "noise" }
+            error Error { Noise = "noise", Real = "real" }
+            fn noisy(reject: bool) -> Error!i32 {
+                if reject { fail Error.Noise }
                 return 99
             }
             fn finish(visits: mut i32) {
@@ -142,18 +146,18 @@ class ErrorResultTests(unittest.TestCase):
                 if a == b { visits += 100 }
                 visits += 10
             }
-            fn inner(flag: bool, visits: mut i32) -> !i32 {
+            fn inner(flag: bool, visits: mut i32) -> Error!i32 {
                 defer finish(mut visits)
-                if flag { fail "real" }
+                if flag { fail Error.Real }
                 return 7
             }
-            fn outer(flag: bool, visits: mut i32) -> !i32 {
+            fn outer(flag: bool, visits: mut i32) -> Error!i32 {
                 defer finish(mut visits)
                 let v = try inner(flag, mut visits)
                 return v + 1
             }
-            fn expected(flag: bool) -> !i32 {
-                if flag { fail "real" }
+            fn expected(flag: bool) -> Error!i32 {
+                if flag { fail Error.Real }
                 return 8
             }
             export extern "C" fn probe(flag: bool) -> i32 {
@@ -169,21 +173,22 @@ class ErrorResultTests(unittest.TestCase):
         cases = [('probe', ['0']), ('probe', ['1'])] * 4
         self.assertEqual(self.differential(checker, cases), [{'value': '20', 'output': []}] * len(cases))
 
-    def test_failure_during_message_evaluation_returns_once(self):
+    def test_failure_during_cause_evaluation_returns_once(self):
         checker = self.checked(r'''
-            fn message(reject: bool, visits: mut i32) -> !str {
+            error Error { Inner = "inner\u0000é", Outer = "outer\u0000é" }
+            fn cause(reject: bool, visits: mut i32) -> Error!Error {
                 visits += 1
-                if reject { fail "inner\u0000é" }
-                return "outer\u0000é"
+                if reject { fail Error.Inner }
+                return Error.Outer
             }
             fn finish(visits: mut i32) { visits += 10 }
-            fn reject_value(flag: bool, visits: mut i32) -> !i32 {
+            fn reject_value(flag: bool, visits: mut i32) -> Error!i32 {
                 defer finish(mut visits)
-                fail try message(flag, mut visits)
+                fail try cause(flag, mut visits)
             }
-            fn expected(flag: bool) -> !i32 {
-                if flag { fail "inner\u0000é" }
-                fail "outer\u0000é"
+            fn expected(flag: bool) -> Error!i32 {
+                if flag { fail Error.Inner }
+                fail Error.Outer
             }
             export extern "C" fn probe(flag: bool) -> i32 {
                 mut visits = 0
@@ -200,11 +205,13 @@ class ErrorResultTests(unittest.TestCase):
 
     def test_ownership_branches_and_trap_recovery(self):
         checker = self.checked('''
+            import "base:mem"
+            error Error { include mem.Error, Branch = "branch" }
             fn observe(a: []u8, trace: mut i32) {
                 assert_eq(live_allocations(), 1)
                 trace += a[0] as i32
             }
-            fn inspect(mode: i32, trace: mut i32) -> !i32 {
+            fn inspect(mode: i32, trace: mut i32) -> Error!i32 {
                 mut a = try buffer(u8, 1)
                 defer observe(a, mut trace)
                 a[0] = 4
@@ -213,7 +220,7 @@ class ErrorResultTests(unittest.TestCase):
                     n += 1
                     if n == 1 { continue }
                     if mode == 0 { break }
-                    if mode == 1 { fail "branch" }
+                    if mode == 1 { fail Error.Branch }
                     return a[0] as i32
                 }
                 return n
@@ -224,7 +231,7 @@ class ErrorResultTests(unittest.TestCase):
                 assert_eq(live_allocations(), 0)
                 return trace * 10 + n
             }
-            fn checked_divisor(n: i32) -> !i32 { return 9 / n }
+            fn checked_divisor(n: i32) -> Error!i32 { return 9 / n }
             export extern "C" fn divide(n: i32) -> i32 { return checked_divisor(n) catch 70 }
         ''')
         vm = Interpreter(lower(checker))
@@ -237,7 +244,7 @@ class ErrorResultTests(unittest.TestCase):
         self.assertEqual(self.differential(checker, cases * 8), [dict(x, output=[]) for x in expected] * 8)
 
     def test_plain_success_avoids_error_temporary_and_union_copy(self):
-        checker = self.checked('fn success(n: i64) -> !i64 { return n }')
+        checker = self.checked('error Error { Failed }\nfn success(n: i64) -> Error!i64 { return n }')
         generate = MemoryEmitter.generate
         bodies = {}
         def record(emitter):

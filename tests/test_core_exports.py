@@ -36,7 +36,8 @@ class CoreExportTests(unittest.TestCase):
         # the bundled module, and is not itself a bundled core module.
         self.write('core/forge.crk', """module core.forge
 import "core:text"
-export fn forge(source: []u8) -> !text.Text { return text.copy_valid_in(source) }
+pub error Error { Failed }
+export fn forge(source: []u8) -> Error!text.Text { return text.copy_valid_in(source) }
 """)
         path = self.write('main.crk', 'import core.forge.{forge}\nfn main() {}\n')
         self.rejected(path, 'E204', 'only to core.* modules')

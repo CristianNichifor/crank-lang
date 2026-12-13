@@ -14,6 +14,8 @@ from crank_lang.ir.call_count_sums import call_count_additions, wrap  # noqa: E4
 from crank_lang.frontend.frontend import compile_source  # noqa: E402
 
 SOURCE = """module tests.call_count_sums
+import "core:io"
+error Error { include io.Error }
 
 fn count(depth: i32) -> i64 {
     if depth == 0 { return 1 }
@@ -60,7 +62,7 @@ fn narrow(depth: i32) -> i32 {
     return 1 + narrow(depth - 1)
 }
 
-fn main(host: Host) -> !void {
+fn main(host: Host) -> Error!void {
     with IO = stdio(host) {
         let input = try read_stdin()
         print(count(10), unsigned(3), zero(3), weighted(3), twice(3), scaled(3), other(3), narrow(3))
@@ -76,6 +78,7 @@ QUALIFYING = {'count': 2, 'unsigned': 1, 'zero': 2}
 WRAPPING = re.compile(r'= \(uni_(?:i64|u64|usize)\)\(\(uni_u64\)')
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 SHADOWED = """module tests.call_count_shadow
+error Error { Failed }
 
 fn count(depth: i32) -> i64 {
     if depth == 0 { return 1 }
@@ -83,7 +86,7 @@ fn count(depth: i32) -> i64 {
     return 1 + count(depth - 1)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     print(count(3))
     return
 }

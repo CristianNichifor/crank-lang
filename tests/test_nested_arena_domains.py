@@ -17,13 +17,15 @@ class NestedArenaDomainTests(unittest.TestCase):
             ('', 'try buffer(u8,1)'),
         ):
             with self.subTest(value=value), self.assertRaises(Fault) as caught:
-                self.compile(declaration+' fn main()->!void {let rows=try buffer_fill(2,'+value+') print(rows.len) return}')
+                self.compile(declaration+'\nimport "base:mem"\nerror Error { include mem.Error }\nfn main()->Error!void {let rows=try buffer_fill(2,'+value+') print(rows.len) return}')
             self.assertEqual(caught.exception.diagnostic.code, 'E122')
 
     def test_default_child_can_outlive_arena_container(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error, include mem.PopError }
             type Box { bytes:Buffer(u8) }
-            fn detached()->!Buffer(u8) {
+            fn detached()->Error!Buffer(u8) {
                 mut space=try arena(256)
                 mut rows=try arena_reserve(mut space,Box,1)
                 let child=try buffer_fill(1,9 as u8)
@@ -31,14 +33,16 @@ class NestedArenaDomainTests(unittest.TestCase):
                 let Box{bytes:result}=try buffer_pop(mut rows)
                 return move result
             }
-            fn work()->!i32 { let child=try detached() return child[0] as i32 }
+            fn work()->Error!i32 { let child=try detached() return child[0] as i32 }
             export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',9)
 
     def test_child_from_other_arena_keeps_only_its_domain(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error, include mem.PopError }
             type Box { bytes:Buffer(u8) }
-            fn detached(source:mut Arena)->!Buffer(u8) {
+            fn detached(source:mut Arena)->Error!Buffer(u8) {
                 mut temporary=try arena(256)
                 mut rows=try arena_reserve(mut temporary,Box,1)
                 mut child=try arena_reserve(mut source,u8,1)
@@ -47,14 +51,16 @@ class NestedArenaDomainTests(unittest.TestCase):
                 let Box{bytes:result}=try buffer_pop(mut rows)
                 return move result
             }
-            fn work()->!i32 { mut source=try arena(64) let child=try detached(mut source) return child[0] as i32 }
+            fn work()->Error!i32 { mut source=try arena(64) let child=try detached(mut source) return child[0] as i32 }
             export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',31)
 
     def test_generic_identity_preserves_root(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             fn identity(comptime T:Type, b:Buffer(T))->Buffer(T) { return move b }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut space=try arena(64)
                 mut child=try arena_reserve(mut space,u8,1)
                 try buffer_push(mut child,27 as u8)
@@ -64,8 +70,10 @@ class NestedArenaDomainTests(unittest.TestCase):
             export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',27)
         self.reject('''
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             fn identity(comptime T:Type,b:Buffer(T))->Buffer(T) { return move b }
-            fn leak()->!Buffer(u8) {
+            fn leak()->Error!Buffer(u8) {
                 mut space=try arena(64)
                 return identity(u8,try arena_reserve(mut space,u8,1))
             }
@@ -73,8 +81,10 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_local_domain_cannot_escape_through_mutable_parameter(self):
         self.reject('''
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             type Box { bytes:Buffer(u8) }
-            fn stash(dst:mut Buffer(Box))->!void {
+            fn stash(dst:mut Buffer(Box))->Error!void {
                 mut space=try arena(64)
                 let bytes=try arena_reserve(mut space,u8,1)
                 try buffer_push(mut dst,Box{bytes:move bytes})
@@ -83,14 +93,16 @@ class NestedArenaDomainTests(unittest.TestCase):
         ''')
 
     def test_caller_store_order_and_error_effects(self):
-        helper='''type Box { bytes:Buffer(u8) }
-            fn stash(dst:mut Buffer(Box),bytes:Buffer(u8))->!void {
+        helper='''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error, AfterStore = "after store" }
+type Box { bytes:Buffer(u8) }
+            fn stash(dst:mut Buffer(Box),bytes:Buffer(u8))->Error!void {
                 try buffer_push(mut dst,Box{bytes:move bytes})
-                fail "after store"
+                fail Error.AfterStore
             }
         '''
         self.reject(helper+'''
-            fn main()->!void {
+            fn main()->Error!void {
                 mut dst=try buffer_reserve(Box,1)
                 mut space=try arena(64)
                 let bytes=try arena_reserve(mut space,u8,1)
@@ -100,7 +112,7 @@ class NestedArenaDomainTests(unittest.TestCase):
             }
         ''')
         self.reject(helper+'''
-            fn main()->!void {
+            fn main()->Error!void {
                 mut space=try arena(64)
                 mut dst=try buffer_reserve(Box,1)
                 let bytes=try arena_reserve(mut space,u8,1)
@@ -113,8 +125,10 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_hidden_rooted_defer_is_not_lost_at_call(self):
         self.reject('''
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             fn later(bytes:Buffer(u8)) { defer print(bytes.len) }
-            fn main()->!void {
+            fn main()->Error!void {
                 mut space=try arena(64)
                 later(try arena_reserve(mut space,u8,1))
                 return
@@ -123,16 +137,20 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_nested_error_and_enum_wrappers_preserve_roots(self):
         for source in (
-            """type Box{item:!!Buffer(u8)}
-            fn leak()->!Buffer(u8) {
+            """import "base:mem"
+            error Error { include mem.ArenaError }
+            type Box{item:Error!Error!Buffer(u8)}
+            fn leak()->Error!Buffer(u8) {
                 mut a=try arena(64)
                 let b=try arena_reserve(mut a,u8,1)
                 let box=Box{item:move b}
                 let Box{item:x}=move box
                 return try try move x
             }""",
-            """enum Choice{Value(!Buffer(u8))}
-            fn leak()->!Buffer(u8) {
+            """import "base:mem"
+            error Error { include mem.ArenaError }
+            enum Choice{Value(Error!Buffer(u8))}
+            fn leak()->Error!Buffer(u8) {
                 mut a=try arena(64)
                 let b=try arena_reserve(mut a,u8,0)
                 let e=Choice.Value(move b)
@@ -144,12 +162,14 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_deferred_store_sees_roots_acquired_after_registration(self):
         self.reject("""
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             type Box{bytes:Buffer(u8)}
             fn publish(dst:mut Buffer(Box),src:mut Buffer(Box)) {
                 let item=buffer_swap_remove(mut src,0)
                 buffer_push(mut dst,move item) catch assert(false)
             }
-            fn leak(dst:mut Buffer(Box))->!void {
+            fn leak(dst:mut Buffer(Box))->Error!void {
                 mut a=try arena(64)
                 mut src=try buffer_reserve(Box,1)
                 defer publish(mut dst,mut src)
@@ -161,6 +181,8 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_repeated_loop_condition_propagates_store_effects(self):
         self.reject("""
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             type Box{bytes:Buffer(u8)}
             fn shift(dst:mut Buffer(Box),src:mut Buffer(Box))->bool {
                 if src.len>0 {
@@ -169,7 +191,7 @@ class NestedArenaDomainTests(unittest.TestCase):
                 }
                 return true
             }
-            fn leak(dst:mut Buffer(Box))->!void {
+            fn leak(dst:mut Buffer(Box))->Error!void {
                 mut a=try arena(64)
                 mut src=try buffer_reserve(Box,1)
                 mut n=0
@@ -184,16 +206,18 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_mutable_iteration_store_targets_parent_container(self):
         self.reject("""
+            import "base:mem"
+            error Error { include mem.Error, include mem.ArenaError }
             type Box{bytes:Buffer(u8)}
             type Row{slots:Buffer(Box)}
-            fn stash(rows:mut Buffer(Row),a:mut Arena)->!void {
+            fn stash(rows:mut Buffer(Row),a:mut Arena)->Error!void {
                 for mut row in rows {
                     let bytes=try arena_reserve(mut a,u8,1)
                     try buffer_push(mut row.slots,Box{bytes:move bytes})
                 }
                 return
             }
-            fn main()->!void {
+            fn main()->Error!void {
                 mut rows=try buffer_reserve(Row,1)
                 try buffer_push(mut rows,Row{slots:try buffer_reserve(Box,1)})
                 mut a=try arena(64)
@@ -205,8 +229,10 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_scalar_copy_has_no_backing_dependency(self):
         self.compare("""
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             fn copy(x:mut u8)->u8 { let n=x defer assert(n==7) return n }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut a=try arena(64)
                 mut b=try arena_reserve(mut a,u8,1)
                 try buffer_push(mut b,7 as u8)
@@ -217,10 +243,12 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_arena_list_growth_extraction_and_text(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.Error, include mem.PopError, include core_text.Error, include mem.ArenaError }
             import "core:owned_list"
             import "core:arena_text"
             import "core:text" as core_text
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut space=try arena(4096)
                 mut rows=try owned_list.new_in(Buffer(u8),mut space)
                 mut child=try arena_reserve(mut space,u8,1)

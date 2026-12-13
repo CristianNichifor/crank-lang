@@ -103,16 +103,21 @@ class DirCapabilityTests(unittest.TestCase):
     def test_listing_lands_in_the_callers_arena(self):
         source = '''import "core:host" as core_host
 import "core:dir"
-fn main(host: core_host.Host) -> !void {
+import "core:fs"
+import "base:mem"
+
+error Error { include fs.Error, include mem.ArenaError }
+
+fn main(host: core_host.Host) -> Error!void {
     mut space = try arena(4096)
-    let root = dir.open_working(host.files) catch |e| { fail error_message(e) }
+    let root = try dir.open_working(host.files)
     defer dir.discard(move root)
     let before = arena_remaining(mut space)
-    let list = dir.entries(root, mut space) catch |e| { fail error_message(e) }
+    let list = try dir.entries(root, mut space)
     print(dir.count(list), before > arena_remaining(mut space))
     mut small = try arena(32)
     let missed = dir.entries(root, mut small)
-    let none = move missed catch |e| { fail error_message(e) }
+    let none = try move missed
     return
 }
 '''

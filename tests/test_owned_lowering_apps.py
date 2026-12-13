@@ -41,11 +41,14 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
         self.assertEqual(results[0], results[1])
 
     def test_aggregate_and_borrowed_signatures_transfer_with_exact_parity(self):
-        source = '''
+        source = '''import "base:mem"
+
+error Error { include mem.Error }
+
             type Pair { first:i32, second:i32 }
             enum Outcome { Empty, Scalar(i32), Owned(Buffer(u8)) }
             fn main()->i32 { return run() catch 99 }
-            fn run()->!i32 {
+            fn run()->Error!i32 {
                 mut pair = make(3)
                 bump(mut pair)
                 mut data = try buffer(u8,2)

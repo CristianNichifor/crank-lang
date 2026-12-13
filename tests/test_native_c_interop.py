@@ -25,7 +25,7 @@ from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
-DECL = 'extern "C" fn foreign_value(x:i32)->i32;\n'
+DECL = 'import "base:mem"\nerror Error { include mem.Error }\nextern "C" fn foreign_value(x:i32)->i32;\n'
 
 
 class ScalarCTestCase(unittest.TestCase):
@@ -86,12 +86,12 @@ class ScalarCContractTests(ScalarCTestCase):
         self.compile(DECL + 'fn main()->i32 {unsafe {unsafe {return foreign_value(1)}}}')
 
     def test_only_c_values_cross_the_boundary(self):
-        for ty in ('void', 'str', 'Buffer(u8)', '[]bool', '[]str', '[2]u8', 'ref i32', 'mut i32', '!i32'):
+        for ty in ('void', 'str', 'Buffer(u8)', '[]bool', '[]str', '[2]u8', 'ref i32', 'mut i32', 'Error!i32'):
             with self.subTest(parameter=ty):
                 self.reject(f'extern "C" fn bad(x:{ty})->void;\nfn main() {{}}', code='E210')
         for ty in ('[2]u8', 'str', 'Buffer(u8)', '[]u8', '!i32'):
             with self.subTest(result=ty):
-                self.reject(f'extern "C" fn bad()->{ty};\nfn main() {{}}', code='E210')
+                self.reject(f'error Error {{ Failed }}\nextern "C" fn bad()->{ty};\nfn main() {{}}', code='E210')
         for declaration in (
             'extern "C" fn bad(comptime T:Type,x:T)->i32',
             'extern "C" fn bad(x:i32)->i32 using IO',
@@ -105,12 +105,16 @@ class ScalarCContractTests(ScalarCTestCase):
         self.reject(DECL + 'fn main() {let callback=foreign_value}')
 
     def test_unsafe_keeps_owner_moves_and_local_lifetimes_checked(self):
-        self.reject('''fn consume(b:Buffer(u8)) {} fn main()->!void {
+        self.reject('''import "base:mem"
+error Error { include mem.Error }
+fn consume(b:Buffer(u8)) {} fn main()->Error!void {
             let b=try buffer(u8,1)
             unsafe {consume(move b)}
             print(b.len)
         }''')
-        self.reject('''fn visit(s:mut []u8)->!void {
+        self.reject('''import "base:mem"
+error Error { include mem.Error }
+fn visit(s:mut []u8)->Error!void {
             unsafe {let local=try buffer_fill(2,3 as u8) s=local}
             assert_eq(s[0],3) return
         }''', '[Ll]ifetime|[Oo]utlive|[Ee]xpir|[Bb]orrow|[Ss]torage')
@@ -188,7 +192,7 @@ class ScalarCContractTests(ScalarCTestCase):
 
     def test_unsafe_keeps_fixed_backing_loan_checks_on_try_error_edges(self):
         raw = '[64]u8{' + ','.join(['0'] * 64) + '}'
-        self.reject('fn work()->!void {mut raw=' + raw + '''
+        self.reject('import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn work()->Error!void {mut raw=' + raw + '''
             unsafe {
                 defer print(raw[0])
                 mut a=try arena_from_slice(mut raw)
@@ -312,8 +316,10 @@ class NativeScalarCTests(ScalarCTestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unsafe_scope_cleanup_return_try_break_continue_and_defer(self):
-        source = '''fn fail_now()->!void {fail "expected"}
-            fn returns()->!i32 {
+        source = '''import "base:mem"
+error Error { include mem.Error, Expected = "expected" }
+fn fail_now()->Error!void {fail Error.Expected}
+            fn returns()->Error!i32 {
                 let outer=try buffer(u8,2)
                 defer assert_eq(outer.len,2)
                 defer print("outer")
@@ -324,7 +330,7 @@ class NativeScalarCTests(ScalarCTestCase):
                     return 7
                 }
             }
-            fn errors()->!void {
+            fn errors()->Error!void {
                 let b=try buffer(u8,1)
                 defer assert_eq(b.len,1)
                 defer print("error outer")
@@ -336,7 +342,7 @@ class NativeScalarCTests(ScalarCTestCase):
                 }
                 return
             }
-            fn main()->!i32 {
+            fn main()->Error!i32 {
                 assert_eq(try returns(),7)
                 assert_eq(live_allocations(),0)
                 errors() catch print("caught")
@@ -357,7 +363,7 @@ class NativeScalarCTests(ScalarCTestCase):
 
     def test_unsafe_retains_outer_views_and_releases_fixed_backing_at_scope_exit(self):
         raw = '[96]u8{' + ','.join(['0'] * 96) + '}'
-        self.native('fn main()->!i32 {mut raw=' + raw + '''
+        self.native('import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!i32 {mut raw=' + raw + '''
             let outer=try buffer_fill(3,7 as u8)
             let view=view(outer)
             unsafe {
@@ -386,11 +392,12 @@ class NativeScalarCTests(ScalarCTestCase):
             }
             int32_t invocations(void) {return calls;}
         ''')
-        self.native('''extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
+        self.native('''error Error { Expected = "expected" }
+extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
             extern "C" fn invocations()->i32;
             fn step(n:mut i32)->i32 {n+=1 print(n) return n}
-            fn failing(n:mut i32)->!i32 {n+=1 print(n) fail "expected"}
-            fn attempt(n:mut i32)->!i32 {unsafe {
+            fn failing(n:mut i32)->Error!i32 {n+=1 print(n) fail Error.Expected}
+            fn attempt(n:mut i32)->Error!i32 {unsafe {
                 return combine(step(mut n),try failing(mut n),step(mut n))
             }}
             fn main()->i32 {
@@ -587,7 +594,7 @@ class NativeScalarCTests(ScalarCTestCase):
 
     def test_sanitized_guest_accepts_uninstrumented_foreign_object(self):
         obj = self.object('int32_t foreign_value(int32_t x) {return x+1;}')
-        self.native(DECL + '''fn work()->!i32 {
+        self.native(DECL + '''fn work()->Error!i32 {
             let b=try buffer(u8,3) defer assert_eq(b.len,3)
             unsafe {return foreign_value(b.len as i32)}
         }

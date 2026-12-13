@@ -18,15 +18,17 @@ CLANG = shutil.which('clang')
 NODE = shutil.which('node')
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm') if CLANG else ('interpreter', 'direct-wasm')
 
-GROWTH = "type P { x: i32, y: i64 }\nfn work() -> !i32 {\n    mut b = try buffer_reserve(u8, 2)\n    let src = try buffer_fill(5, 7 as u8)\n    try buffer_append(mut b, src)\n    try buffer_append(mut b, src[1..3])\n    assert_eq(b.len, 7)\n    assert_eq(buffer_capacity(b), 10)\n    try buffer_append(mut b, src[0..1])\n    assert_eq(buffer_capacity(b), 10)\n    assert_eq(b[7], 7 as u8)\n    mut w = try buffer_reserve(i32, 0)\n    mut i = 0\n    while i < 10 {\n        mut chunk = try buffer_reserve(i32, 3)\n        try buffer_push(mut chunk, i)\n        try buffer_push(mut chunk, i * 2)\n        try buffer_push(mut chunk, i * 3)\n        try buffer_append(mut w, chunk)\n        i = i + 1\n    }\n    assert_eq(w.len, 30)\n    assert_eq(w[29], 27)\n    mut ps = try buffer_reserve(P, 1)\n    mut qs = try buffer_reserve(P, 2)\n    try buffer_push(mut qs, P {x: 1, y: 2 as i64})\n    try buffer_push(mut qs, P {x: 3, y: 4 as i64})\n    try buffer_append(mut ps, qs)\n    try buffer_append(mut ps, qs)\n    assert_eq(ps.len, 4)\n    assert_eq(ps[3].y, 4 as i64)\n    return w[29] + ps[0].x\n}\nfn main() {\n    let n = work() catch -1\n    print(n)\n}\n"
+GROWTH = "import \"base:mem\"\nerror Error { include mem.Error }\ntype P { x: i32, y: i64 }\nfn work() -> Error!i32 {\n    mut b = try buffer_reserve(u8, 2)\n    let src = try buffer_fill(5, 7 as u8)\n    try buffer_append(mut b, src)\n    try buffer_append(mut b, src[1..3])\n    assert_eq(b.len, 7)\n    assert_eq(buffer_capacity(b), 10)\n    try buffer_append(mut b, src[0..1])\n    assert_eq(buffer_capacity(b), 10)\n    assert_eq(b[7], 7 as u8)\n    mut w = try buffer_reserve(i32, 0)\n    mut i = 0\n    while i < 10 {\n        mut chunk = try buffer_reserve(i32, 3)\n        try buffer_push(mut chunk, i)\n        try buffer_push(mut chunk, i * 2)\n        try buffer_push(mut chunk, i * 3)\n        try buffer_append(mut w, chunk)\n        i = i + 1\n    }\n    assert_eq(w.len, 30)\n    assert_eq(w[29], 27)\n    mut ps = try buffer_reserve(P, 1)\n    mut qs = try buffer_reserve(P, 2)\n    try buffer_push(mut qs, P {x: 1, y: 2 as i64})\n    try buffer_push(mut qs, P {x: 3, y: 4 as i64})\n    try buffer_append(mut ps, qs)\n    try buffer_append(mut ps, qs)\n    assert_eq(ps.len, 4)\n    assert_eq(ps[3].y, 4 as i64)\n    return w[29] + ps[0].x\n}\nfn main() {\n    let n = work() catch -1\n    print(n)\n}\n"
 
 # An arena-backed buffer grows within its arena.
-ARENA = "fn work() -> !i32 {\n    mut a = try arena(4096)\n    mut b = try arena_reserve(mut a, u8, 2)\n    let src = try buffer_fill(100, 9 as u8)\n    try buffer_append(mut b, src)\n    try buffer_append(mut b, src[0..50])\n    assert_eq(b.len, 150)\n    return b[149] as i32 + buffer_capacity(b) as i32\n}\nfn main() { print(work() catch -1) }\n"
+ARENA = "import \"base:mem\"\nerror Error { include mem.ArenaError, include mem.Error }\nfn work() -> Error!i32 {\n    mut a = try arena(4096)\n    mut b = try arena_reserve(mut a, u8, 2)\n    let src = try buffer_fill(100, 9 as u8)\n    try buffer_append(mut b, src)\n    try buffer_append(mut b, src[0..50])\n    assert_eq(b.len, 150)\n    return b[149] as i32 + buffer_capacity(b) as i32\n}\nfn main() { print(work() catch -1) }\n"
 
 # Growing 40000 bytes by 40000 more cannot fit three pages; the prefix stays intact.
 BOUNDED = """
-    fn oom() -> !void { fail "allocation failed" }
-    fn work() -> !i32 {
+    import "base:mem"
+  error Error { include mem.ArenaError, include mem.PopError }
+  fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
+    fn work() -> Error!i32 {
         mut b = try buffer_fill(40000, 3 as u8)
         let more = try buffer_fill(40000, 5 as u8)
         let result = buffer_append(mut b, more)
@@ -49,8 +51,10 @@ BOUNDED = """
 
 # The appended length exceeds the 64 MiB allocation limit.
 LIMIT = """
-    fn oom() -> !void { fail "allocation failed" }
-    fn work() -> !i32 {
+    import "base:mem"
+  error Error { include mem.ArenaError, include mem.PopError }
+  fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
+    fn work() -> Error!i32 {
         mut b = try buffer_fill(40000000, 3 as u8)
         let more = try buffer_fill(30000000, 5 as u8)
         if buffer_append(mut b, more) == oom() {
@@ -112,10 +116,10 @@ class BufferAppendTests(unittest.TestCase):
 
     def test_rejections(self):
         cases = {
-            'owning': ('fn f(b: mut Buffer(Buffer(u8)), s: []Buffer(u8)) -> !void { return buffer_append(mut b, s) }', 'E122'),
-            'element': ('fn f(b: mut Buffer(u8), s: []i32) -> !void { return buffer_append(mut b, s) }', None),
-            'not mut': ('fn f(b: mut Buffer(u8), s: []u8) -> !void { return buffer_append(b, s) }', 'E111'),
-            'arity': ('fn f(b: mut Buffer(u8)) -> !void { return buffer_append(mut b) }', 'E108'),
+            'owning': ('error Error { Failed }\nfn f(b: mut Buffer(Buffer(u8)), s: []Buffer(u8)) -> Error!void { return buffer_append(mut b, s) }', 'E122'),
+            'element': ('error Error { Failed }\nfn f(b: mut Buffer(u8), s: []i32) -> Error!void { return buffer_append(mut b, s) }', None),
+            'not mut': ('error Error { Failed }\nfn f(b: mut Buffer(u8), s: []u8) -> Error!void { return buffer_append(b, s) }', 'E111'),
+            'arity': ('error Error { Failed }\nfn f(b: mut Buffer(u8)) -> Error!void { return buffer_append(mut b) }', 'E108'),
         }
         for name, (source, code) in cases.items():
             with self.subTest(name=name):

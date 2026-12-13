@@ -15,7 +15,9 @@ from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import Interpreter
 
-TYPES = """type Inner { v: i32 }
+TYPES = """import "base:mem"
+error Error { include mem.Error, include mem.PopError, Stop = "stop" }
+type Inner { v: i32 }
 type Mid { inner: Inner, w: i32 }
 type Outer { mid: Mid, z: i32 }
 type Point { x: i32, y: i32 }
@@ -25,12 +27,12 @@ fn at(i: usize) -> usize {
     return i
 }
 // One initialized byte with spare capacity, so pushes through aliases succeed.
-fn row(n: i32) -> !Row {
+fn row(n: i32) -> Error!Row {
     mut cells = try buffer_reserve(u8, 4)
     try buffer_push(mut cells, 0)
     return Row {cells: move cells, n: n}
 }
-fn rows() -> !Buffer(Row) {
+fn rows() -> Error!Buffer(Row) {
     mut out = try buffer_reserve(Row, 4)
     try buffer_push(mut out, try row(1))
     try buffer_push(mut out, try row(2))
@@ -85,7 +87,7 @@ class ScopedAliasTests(unittest.TestCase):
         self.assertEqual((lines, live), (['12', '14', '13'], 0))
 
     def test_owning_element_place_evaluated_once(self):
-        lines, live = self.run_main("""fn main() -> !void {
+        lines, live = self.run_main("""fn main() -> Error!void {
     mut rs = try rows()
     if true {
         let r = mut rs[at(1)]
@@ -103,8 +105,8 @@ class ScopedAliasTests(unittest.TestCase):
 
     def test_alias_reborrows_into_mut_arguments(self):
         lines, live = self.run_main("""fn inc(v: mut i32) { v += 1 }
-fn grow(b: mut Buffer(u8)) -> !void { try buffer_push(mut b, 4) return }
-fn main() -> !void {
+fn grow(b: mut Buffer(u8)) -> Error!void { try buffer_push(mut b, 4) return }
+fn main() -> Error!void {
     mut p = Point {x: 1, y: 2}
     mut r = try row(0)
     if true {
@@ -146,7 +148,7 @@ fn main() -> !void {
 
     def test_owning_for_mut_iteration_with_a_disjoint_root(self):
         lines, live = self.run_main("""fn total(other: mut Buffer(Row)) -> i32 { return other.len as i32 }
-fn main() -> !void {
+fn main() -> Error!void {
     mut rs = try rows()
     mut spare = try rows()
     for mut r in rs {
@@ -191,12 +193,12 @@ fn main() -> !void {
 
     def test_cleanup_order_runs_alias_defers_before_restoring_the_root(self):
         lines, live = self.run_main("""fn inc(v: mut i32) { v += 1 }
-fn bump(p: mut Point, stop: bool) -> !void {
+fn bump(p: mut Point, stop: bool) -> Error!void {
     defer print(p.x)
     let a = mut p.x
     defer inc(mut a)
     a += 1
-    if stop { fail "stop" }
+    if stop { fail Error.Stop }
     a += 10
     return
 }
@@ -206,8 +208,8 @@ fn main() {
     print(bump(mut p, false) == ok())
     print(p.x)
 }
-fn fail_now() -> !void { fail "stop" }
-fn ok() -> !void { return }
+fn fail_now() -> Error!void { fail Error.Stop }
+fn ok() -> Error!void { return }
 """)
         # LIFO: the alias defer writes first, then the earlier defer reads the root.
         self.assertEqual((lines, live), (['3', 'true', '15', 'true', '15'], 0))
@@ -221,7 +223,7 @@ fn ok() -> !void { return }
     s[0] = 3
     print(r.cells[0])
 }
-fn main() -> !void {
+fn main() -> Error!void {
     mut r = try row(0)
     mut other = try buffer(u8, 2)
     fill(mut other, mut r)
@@ -293,13 +295,13 @@ fn main() -> !void {
                           'try buffer_grow(mut rs, 8)', 'let moved = move rs', 'print(rs.len)',
                           'print(rs[0].n)', 'print(rs[1].n)']:
             with self.subTest(statement=statement):
-                self.rejected(f'fn main() -> !void {{ mut rs = try rows() let r = mut rs[0] {statement} return }}\n',
+                self.rejected(f'fn main() -> Error!void {{ mut rs = try rows() let r = mut rs[0] {statement} return }}\n',
                               ('E172',))
         # E112 is the existing exclusive-iteration diagnostic.
         for statement in ['print(rs.len)', 'try buffer_push(mut rs, try row(3))',
                           'print(rs[0].n)', 'for mut q in rs { q.n += 1 }']:
             with self.subTest(loop=statement):
-                self.rejected(f'fn main() -> !void {{ mut rs = try rows() for mut r in rs {{ {statement} }} return }}\n',
+                self.rejected(f'fn main() -> Error!void {{ mut rs = try rows() for mut r in rs {{ {statement} }} return }}\n',
                               ('E112',))
 
     def test_owning_values_never_leave_an_alias(self):
@@ -308,21 +310,21 @@ fn main() -> !void {
                                 # Owning whole-value copies need a projection or a view.
                                 ('let copy = r', 'E122'), ('let cells = r.cells', 'E122')]:
             with self.subTest(statement=statement):
-                self.rejected('type Box { row: Row }\nfn main() -> !void { mut rs = try rows() let r = mut rs[0] '
+                self.rejected('type Box { row: Row }\nfn main() -> Error!void { mut rs = try rows() let r = mut rs[0] '
                               f'{statement} return }}\n', (code,))
-        self.rejected('fn main() -> !void { mut rs = try rows() for mut r in rs { let t = move r } return }\n',
+        self.rejected('fn main() -> Error!void { mut rs = try rows() for mut r in rs { let t = move r } return }\n',
                       ('E160',))
         self.rejected('fn keep(r: mut Row) -> Row { let a = mut r.cells return move r }\nfn main() {}\n',
                       ('E160',))
         # Copyable scalar fields of the same alias stay ordinary copies.
-        lines, live = self.run_main('fn main() -> !void { mut rs = try rows() mut n = 0 '
+        lines, live = self.run_main('fn main() -> Error!void { mut rs = try rows() mut n = 0 '
                                     'if true { let r = mut rs[0] n = r.n + r.cells.len as i32 } print(n) return }\n')
         self.assertEqual((lines, live), (['2'], 0))
 
     def test_read_only_views_block_writes_through_aliases(self):
-        self.rejected('fn main() -> !void { mut r = try row(1) let v = view(r.cells) '
+        self.rejected('fn main() -> Error!void { mut r = try row(1) let v = view(r.cells) '
                       'if true { let a = mut r.cells a[0] = 1 } print(v.len) return }\n')
-        self.rejected('fn main() -> !void { mut r = try row(1) let a = mut r.cells let v = view(a) '
+        self.rejected('fn main() -> Error!void { mut r = try row(1) let a = mut r.cells let v = view(a) '
                       'try buffer_push(mut a, 1) print(v.len) return }\n')
 
     def test_alias_place_rules(self):

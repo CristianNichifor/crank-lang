@@ -16,14 +16,14 @@ LIMIT = 64
 
 
 def chain(n, top_down=False):
-    decls = ["type L0 { bytes: Buffer(u8) }"] + [
-        f"type L{k} {{ rows: Buffer(L{k - 1}) }}" for k in range(1, n + 1)]
+    decls = ["import \"base:mem\"\nerror Error { include mem.Error }\ntype L0 { bytes: Buffer(u8) }"] + [
+        f"import \"base:mem\"\nerror Error {{ include mem.Error }}\ntype L{k} {{ rows: Buffer(L{k - 1}) }}" for k in range(1, n + 1)]
     return "\n".join(reversed(decls) if top_down else decls) + "\n"
 
 
 def use(*types):
     body = " ".join(f"let r{i} = try buffer_reserve({ty}, 0)" for i, ty in enumerate(types))
-    return f"fn main() -> !void {{ {body} return }}\n"
+    return f"fn main() -> Error!void {{ {body} return }}\n"
 
 
 def codes(source):
@@ -75,7 +75,7 @@ class NestedStorageHeightTests(unittest.TestCase):
         self.accepted(base + 'enum Opt { None, Some(L30) } type H { o: Opt }\n' + use('H'))
         self.overflow(base + 'enum Opt { None, Some(L31) }\n' + use('Opt'))
         # Unit variants and empty records have height 0.
-        self.accepted('type Empty {} enum Flag { A, B } type R { e: Empty, f: Flag, b: Buffer(u8) }\n' + use('R'))
+        self.accepted('import "base:mem"\nerror Error { include mem.Error }\ntype Empty {} enum Flag { A, B } type R { e: Empty, f: Flag, b: Buffer(u8) }\n' + use('R'))
 
     def test_declared_buffer_field_of_overflowing_element(self):
         self.accepted(chain(31) + 'type Ok { rows: Buffer(L31) }\nfn main() {}\n')
@@ -86,9 +86,9 @@ class NestedStorageHeightTests(unittest.TestCase):
             path = Path(temp) / 'main.crk'
             prefix = 'import "core:owned_list"\n' + chain(32)
             # List(T) adds its own generic-data storage levels; stay well inside them.
-            path.write_text(prefix + 'fn main() -> !void { let l = try owned_list.new(L20) return }\n')
+            path.write_text(prefix + 'fn main() -> Error!void { let l = try owned_list.new(L20) return }\n')
             checked(path)
-            path.write_text(prefix + 'fn main() -> !void { let l = try owned_list.new(L32) return }\n')
+            path.write_text(prefix + 'fn main() -> Error!void { let l = try owned_list.new(L32) return }\n')
             with self.assertRaises(Exception) as caught:
                 checked(path)
             self.assertEqual(getattr(getattr(caught.exception, 'diagnostic', None), 'code', None), 'E183')
@@ -102,7 +102,7 @@ class NestedStorageHeightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'main.crk'
             path.write_text('import "core:owned_list"\n' + chain(31)
-                            + 'fn main() -> !void { let l = try owned_list.new(L31) return }\n')
+                            + 'fn main() -> Error!void { let l = try owned_list.new(L31) return }\n')
             with self.assertRaises(Exception) as caught:
                 checked(path)
             self.assertEqual(getattr(getattr(caught.exception, 'diagnostic', None), 'code', None), 'E183')

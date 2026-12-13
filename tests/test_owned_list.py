@@ -51,13 +51,14 @@ class OwnedListTests(unittest.TestCase):
         return checked(path)
 
     def test_geometric_failure_exact_retry_and_both_fail_recovery(self):
-        ir = self.check_module("""
+        ir = self.check_module("""error ProgramError { include mem.Error, include mem.PopError }
+
             type Item {bytes:Buffer(u8)}
-            fn blank()->!Item {return Item {bytes:try buffer(u8,0)}}
+            fn blank()->ProgramError!Item {return Item {bytes:try buffer(u8,0)}}
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn transfer(list:owned_list.List(Item))->owned_list.List(Item) {return move list}
-            fn work()->!i32 {
+            fn work()->ProgramError!i32 {
                 mut original=try owned_list.with_capacity(Item,1000)
                 mut head=try buffer(u8,1)
                 head[0]=29
@@ -84,7 +85,7 @@ class OwnedListTests(unittest.TestCase):
                 assert_eq(live_allocations(),0)
                 return v
             }
-            fn small()->!i32 {
+            fn small()->ProgramError!i32 {
                 mut list=try owned_list.with_capacity(Item,1)
                 try owned_list.push(Item,mut list,try blank())
                 try owned_list.pop(Item,mut list)
@@ -111,9 +112,11 @@ class OwnedListTests(unittest.TestCase):
                                  [{'value': str(v)} for v in (1030,3,3)])
 
     def test_growth_attempt_order_and_checked_usize_boundaries(self):
-        ir = self.check_module("""
+        ir = self.check_module("""import "base:mem"
+error Error { include mem.Error }
+
             type Item {bytes:Buffer(u8)}
-            fn probe(length:usize, cap:usize)->!void {
+            fn probe(length:usize, cap:usize)->Error!void {
                 mut list=try owned_list.with_capacity(Item, cap)
                 mut n:usize=0
                 while n < length {
@@ -162,16 +165,17 @@ class OwnedListTests(unittest.TestCase):
         # The zero-length outer array occupies a physical element in both
         # layouts. The interpreter can exercise the genuine byte-limit check
         # without materializing a multi-megabyte value on the guest stack.
-        ir = self.check_module("""
+        ir = self.check_module("""error ProgramError { include mem.Error }
+
             type Large {pad:[0][16][1000000]u8, bytes:Buffer(u8)}
-            fn offered(mark:u8)->!Large {
+            fn offered(mark:u8)->ProgramError!Large {
                 mut bytes=try buffer(u8,1)
                 bytes[0]=mark
                 return Large{pad:[0][16][1000000]u8{}, bytes:move bytes}
             }
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
-            fn probe()->!usize {
+            fn probe()->ProgramError!usize {
                 mut list=try owned_list.with_capacity(Large,3)
                 mut mark:u8=0
                 while mark<4 {try owned_list.push(Large,mut list,try offered(mark)) mark+=1}
@@ -201,13 +205,13 @@ class OwnedListTests(unittest.TestCase):
             ('let b=[2]u8{1,2} return buffer_capacity(b)', 'E122'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:
-                self.check_module('type Item {b:Buffer(u8)} '
+                self.check_module('error Error { Failed }\ntype Item {b:Buffer(u8)} '
                                   'fn consume(rows:mut Buffer(Item),cap:usize)->usize {return cap} '
-                                  f'fn use(rows:mut Buffer(Item))->!usize {{{body}}}')
+                                  f'fn use(rows:mut Buffer(Item))->Error!usize {{{body}}}')
             self.assertEqual(err.exception.diagnostic.code, code)
 
     def test_borrow_locks_and_ownership_rejections(self):
-        item = 'type Item {b:Buffer(u8)}\n'
+        item = 'import "base:mem"\nerror Error { include mem.Error, include mem.PopError }\ntype Item {b:Buffer(u8)}\n'
         for body, code in [
             ('for row in list.storage {try owned_list.pop(Item,mut list)}','E172'),
             ('for row in list.storage {try owned_list.push(Item,mut list,Item{b:try buffer(u8,1)})}','E172'),
@@ -215,17 +219,19 @@ class OwnedListTests(unittest.TestCase):
             ('try owned_list.push(Item,mut list,move incoming) try owned_list.push(Item,mut list,move incoming)','E160'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:
-                self.check_module(item + f'fn use(list:mut owned_list.List(Item), incoming:Item)->!void {{{body} return}}')
+                self.check_module(item + f'fn use(list:mut owned_list.List(Item), incoming:Item)->Error!void {{{body} return}}')
             self.assertEqual(err.exception.diagnostic.code, code)
         # Copyable elements are admitted since the uniform capacity descriptor.
         for statement in ['let fresh=try owned_list.new(i32)', 'let fresh=try owned_list.with_capacity(i32,1)',
                           'try owned_list.push(i32,mut list,4)', 'try owned_list.pop(i32,mut list)']:
             with self.subTest(statement=statement):
-                self.check_module(f'fn use(list:mut owned_list.List(i32))->!void {{{statement} return}}')
+                self.check_module(f'import "base:mem"\nerror Error {{ include mem.PopError, include mem.Error }}\nfn use(list:mut owned_list.List(i32))->Error!void {{{statement} return}}')
 
     def test_structural_len_works_for_a_copyable_element(self):
-        ir = self.check_module("""
-            fn work()->!usize {
+        ir = self.check_module("""import "base:mem"
+error Error { include mem.Error }
+
+            fn work()->Error!usize {
                 let storage=try buffer(i32,2)
                 mut list=owned_list.List(i32){storage:move storage}
                 return owned_list.len(i32,mut list)

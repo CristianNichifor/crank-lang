@@ -11,8 +11,11 @@ PROBE = '''module probe
 
 import "core:utf8"
 import "core:text"
+import "base:mem"
 
-fn fill(count: usize) -> !Buffer(u8) {
+error Error { include utf8.Error, include mem.Error }
+
+fn fill(count: usize) -> Error!Buffer(u8) {
     mut bytes = try buffer_reserve(u8, count)
     mut i: usize = 0
     while i < count {
@@ -22,7 +25,7 @@ fn fill(count: usize) -> !Buffer(u8) {
     return move bytes
 }
 
-fn main() -> !i32 {
+fn main() -> Error!i32 {
     let bytes = try fill(5)
     try utf8.validate(view(bytes))
     try utf8.validate(view(bytes)[0..2])

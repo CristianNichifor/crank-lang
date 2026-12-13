@@ -25,7 +25,7 @@ class BufferFoundationTests(unittest.TestCase):
     def test_fill_type_boundary(self):
         for declarations, expression, code in [
             ('fn f(a: []u8) {}', 'buffer_fill(0, view([2]u8 {1,2}))', 'E122'),
-            ('fn value() -> !i32 { return 1 }', 'buffer_fill(1, value())', 'E122'),
+            ('error Error { Failed }\nfn value() -> Error!i32 { return 1 }', 'buffer_fill(1, value())', 'E122'),
             ('context C { x: i32 }', 'buffer_fill(0, C {x: 1})', 'E122'),
             ('context C { x: i32 } type R { c: C }', 'buffer_fill(1, R {c: C {x: 1}})', 'E122'),
             ('fn empty() {}', 'buffer_fill(1, empty())', 'E122'),
@@ -65,16 +65,17 @@ class BufferFoundationTests(unittest.TestCase):
 
     def test_symbolic_buffer_signatures_recheck_specialized_element(self):
         source = """
+            error Error { Empty = "empty" }
             fn consume(comptime T:Type, b:Buffer(T)) {}
-            fn empty(comptime T:Type)->!Buffer(T) { fail "empty" }
-            fn use(comptime T:Type)->!void {
+            fn empty(comptime T:Type)->Error!Buffer(T) { fail Error.Empty }
+            fn use(comptime T:Type)->Error!void {
                 let b = try empty(T)
                 consume(T, move b)
                 return
             }
         """
-        lower(self.checked(source + 'fn main()->!void { try use(u8) return }'))
-        checker = self.checked(source + 'fn main()->!void { try use([]u8) return }')
+        lower(self.checked(source + 'fn main()->Error!void { try use(u8) return }'))
+        checker = self.checked(source + 'fn main()->Error!void { try use([]u8) return }')
         with self.assertRaises(Fault) as err:
             lower(checker)
         self.assertEqual(err.exception.diagnostic.code, 'E122')
@@ -102,7 +103,9 @@ class BufferFoundationTests(unittest.TestCase):
         # [0][128]u64 holds no logical values but reserves a 1,024-byte slot.
         # This reaches the true cap without millions of interpreter objects.
         checker = self.checked("""
-            fn capacity(n: usize) -> !i32 {
+            import "base:mem"
+            error Error { include mem.Error }
+            fn capacity(n: usize) -> Error!i32 {
                 let b = try buffer_fill(n, [0][128]u64 {})
                 if n == 0 { assert_eq(live_allocations(), 0) return 0 }
                 assert_eq(live_allocations(), 1)
@@ -132,10 +135,12 @@ class BufferFoundationTests(unittest.TestCase):
 
     def test_interpreter_copy_failure_and_operand_order(self):
         checker = self.checked("""
+            import "base:mem"
+            error Error { include mem.Error }
             type Row { mark: i32 }
             fn count(n: usize, trace: mut i32) -> usize { trace = trace * 10 + 1 return n }
             fn index(i: usize, trace: mut i32) -> usize { trace = trace * 10 + 2 return i }
-            fn probe(n: usize, i: usize, seeds: [1]Row, trace: mut i32) -> !i32 {
+            fn probe(n: usize, i: usize, seeds: [1]Row, trace: mut i32) -> Error!i32 {
                 let b = try buffer_fill(count(n, mut trace), seeds[index(i, mut trace)])
                 if n == 0 { return 0 }
                 return b[n - 1].mark
@@ -185,12 +190,14 @@ class BufferFoundationTests(unittest.TestCase):
 
     def test_interpreter_clone_copy_failure_preserves_source(self):
         checker = self.checked("""
+            import "base:mem"
+            error Error { include mem.Error }
             type Row { mark: i32 }
-            fn duplicate(source: mut Buffer(Row)) -> !i32 {
+            fn duplicate(source: mut Buffer(Row)) -> Error!i32 {
                 let other = try clone(source)
                 return other[1].mark
             }
-            fn probe() -> !i32 {
+            fn probe() -> Error!i32 {
                 mut source = try buffer_fill(2, Row {mark: 31})
                 source[1].mark = 42
                 let v = duplicate(mut source) catch 7
@@ -213,13 +220,15 @@ class BufferFoundationTests(unittest.TestCase):
 
     def test_growth_failure_keeps_original_and_reuses_space(self):
         checker = self.checked("""
+            import "base:mem"
+            error Error { include mem.Error }
             type Pair { key: i64, data: [2]i32 }
-            fn duplicate(a: mut Buffer(Pair)) -> !i32 {
+            fn duplicate(a: mut Buffer(Pair)) -> Error!i32 {
                 mut b = try clone(a)
                 b[0].data[0] = 77
                 return b[0].data[0]
             }
-            fn attempt(n: usize) -> !i32 {
+            fn attempt(n: usize) -> Error!i32 {
                 let seed = Pair {key: 12345, data: [2]i32 {12,34}}
                 mut a = try buffer_fill(n, seed)
                 let v = duplicate(mut a) catch 3

@@ -11,6 +11,7 @@ from crank_lang.interpreter.runtime import Interpreter
 import test_arena_domains as helpers
 
 LOOPS='''
+pub error Error { Expected = "expected" }
 fn bump(n:mut usize)->usize {let old=n n+=1 return old}
 fn scan(input:[]u8)->i32 {
     mut i:usize=0 mut total:i32=0
@@ -19,11 +20,11 @@ fn scan(input:[]u8)->i32 {
     return total
 }
 fn note(trace:mut i32,n:i32){trace+=n}
-fn checked(input:[]u8,trace:mut i32,bad:bool)->!i32 {
+fn checked(input:[]u8,trace:mut i32,bad:bool)->Error!i32 {
     defer note(mut trace,input.len as i32)
     mut i:usize=0 mut total:i32=0
     while i<input.len {
-        if bad and i==1 {fail "expected"}
+        if bad and i==1 {fail Error.Expected}
         total+=input[i] as i32 i+=1
     }
     return total
@@ -49,6 +50,8 @@ class SliceFieldTests(unittest.TestCase):
 
     def test_returned_buffer_views_keep_backing_empty_views_and_cleanup(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.Error }
             fn note(trace:mut i32){trace+=1}
             fn borrow_bytes(input:ref Buffer(u8),trace:mut i32)->[]u8 {
                 defer note(mut trace)
@@ -61,7 +64,7 @@ class SliceFieldTests(unittest.TestCase):
             fn selected(input:ref [2][2]u8,trace:mut i32)->[]u8 {
                 return view(input[next(mut trace)])
             }
-            fn run()->!i32 {
+            fn run()->Error!i32 {
                 mut bytes=try buffer(u8,3)
                 bytes[0]=7 as u8 bytes[1]=8 as u8 bytes[2]=9 as u8
                 let empty=try buffer(u8,0)
@@ -86,8 +89,10 @@ class SliceFieldTests(unittest.TestCase):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
         ir=self.compile('''
+            import "base:mem"
+            error Error { include mem.Error }
             fn borrow_bytes(input:ref Buffer(u8))->[]u8 {return view(input)}
-            fn run()->!i32 {
+            fn run()->Error!i32 {
                 let bytes=try buffer(u8,0)
                 return borrow_bytes(bytes).len as i32
             }
@@ -247,13 +252,15 @@ class SliceFieldTests(unittest.TestCase):
         # contract relied on by the callee fast path.
         with self.assertRaises(Fault) as caught:
             self.compile('''
-                fn grow(bytes:mut Buffer(u8))->!i32 {try buffer_push(mut bytes,9 as u8) return 0}
+                import "base:mem"
+                error Error { include mem.Error }
+                fn grow(bytes:mut Buffer(u8))->Error!i32 {try buffer_push(mut bytes,9 as u8) return 0}
                 fn observe(bytes:[]u8,ignored:i32)->i32 {
                     mut i:usize=0 mut total:i32=0
                     while i<bytes.len {total+=bytes[i] as i32 i+=1}
                     return total
                 }
-                export fn probe()->!i32 {
+                export fn probe()->Error!i32 {
                     mut owner=try buffer(u8,2)
                     try buffer_push(mut owner,3 as u8)
                     return observe(view(owner),try grow(mut owner))
@@ -264,12 +271,14 @@ class SliceFieldTests(unittest.TestCase):
     def test_fixed_region_owner_cleanup_and_raw_backing_view(self):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
-            fn sum(input:[]u8)->i32 {
+            import "base:mem"
+      error Error { include mem.ArenaError, include mem.PopError }
+      fn sum(input:[]u8)->i32 {
                 mut total:i32=0 mut i:usize=0
                 while i<input.len {total+=input[i] as i32 i+=1}
                 return total
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
                 mut bytes=try allocator_reserve(mut a,u8,1)
                 try buffer_push(mut bytes,9 as u8)
