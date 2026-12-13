@@ -983,6 +983,7 @@ class ModuleLoader:
         from crank_lang.tooling.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
+        checker.source_folder = Path(self._entry).resolve().parent if self._entry else None
         checker.index_sink = index_sink
         checker.source_inputs = dict(self.sources)
         with phase("checking"):

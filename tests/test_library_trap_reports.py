@@ -1,0 +1,137 @@
+"""A native library with C exports reports a trap, in --release too, and its host may take the report."""
+
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).parents[1]
+
+LIBRARY = """import part.{sum}
+export extern "C" fn pick(data: []u8, index: usize) -> u8 { return data[index] }
+export extern "C" fn both(a: u8, b: u8) -> u8 { return sum(a, b) }
+"""
+PART = "module part\nexport fn sum(a: u8, b: u8) -> u8 {\n    return a + b\n}\n"
+HOST = """#include "module.h"
+#include <stdio.h>
+#include <string.h>
+static void take(const char *report) { fprintf(stderr, "host took <%s>\\n", report); }
+int main(void) {
+    const uint8_t bytes[2] = {1, 2};
+    bytes_on_trap(take);
+    BEFORE
+    fputs("before ", stdout);
+    return pick(bytes, 2, 7);
+}
+"""
+THREADS = """#include "module.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+static pthread_barrier_t start;
+static void take(const char *report) {
+    char line[200];
+    int size = snprintf(line, sizeof line, "%s\\n", report);
+    if (write(2, line, size) != size) _exit(3);
+}
+static void *run(void *unused) { (void)unused; pthread_barrier_wait(&start); both(200, 100); return 0; }
+int main(void) {
+    pthread_t threads[8];
+    bytes_on_trap(take);
+    pthread_barrier_init(&start, 0, 8);
+    for (int i = 0; i < 8; i++) pthread_create(&threads[i], 0, run, 0);
+    for (int i = 0; i < 8; i++) pthread_join(threads[i], 0);
+    return 0;
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("clang"), "clang is not installed")
+class LibraryTrapReportTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        (self.folder / "bytes.crk").write_text(LIBRARY)
+        (self.folder / "part.crk").write_text(PART)
+
+    def crank(self, *arguments):
+        return subprocess.run([sys.executable, str(ROOT / "crank.py"), "build", *arguments],
+                              cwd=self.folder, capture_output=True, text=True, timeout=120)
+
+    def library(self, *arguments):
+        built = self.crank(str(self.folder / "bytes.crk"), *arguments, "-o", "out")
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+
+    def run_host(self, text):
+        (self.folder / "host.c").write_text(text)
+        subprocess.run(["clang", "-std=gnu11", "-Wall", "-Werror", "-Wno-unused", "-pthread", "-Iout", "host.c", "out/module.c", "-o", "host"],
+                       cwd=self.folder, check=True, timeout=120)
+        return subprocess.run([str(self.folder / "host")], capture_output=True, text=True, timeout=60)
+
+    def test_release_names_code_message_and_relative_position(self):
+        self.library("--emit", "c", "--release")
+        run = self.run_host(HOST.replace("bytes_on_trap(take);", "(void)take;").replace("BEFORE", ""))
+        self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+        self.assertEqual((run.stdout, run.stderr), ("before ", "bytes.crk:2:72: error[R004]: Index 7 is outside 0..1\n"))
+        run = self.run_host(HOST.replace("bytes_on_trap(take);", "(void)take;").replace("BEFORE", "both(200, 100);"))
+        self.assertRegex(run.stderr, r"\Apart\.crk:3:\d+: error\[R002\]: .+\n\Z")
+        self.assertNotIn(str(self.folder), (self.folder / "out/module.c").read_text())
+
+    def test_host_takes_the_report_and_the_process_ends(self):
+        for mode in ((), ("--release",)):
+            with self.subTest(mode=mode):
+                self.library("--emit", "c", *mode)
+                run = self.run_host(HOST.replace("BEFORE", ""))
+                self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+                self.assertEqual(run.stdout, "before ")
+                self.assertRegex(run.stderr, r"\Ahost took <.*bytes\.crk:2:72: error\[R004\]: Index 7 is outside 0\.\.1>\n\Z")
+
+    def test_null_hook_restores_stderr(self):
+        self.library("--emit", "c", "--release")
+        run = self.run_host(HOST.replace("BEFORE", "bytes_on_trap(0);"))
+        self.assertTrue(run.stderr.startswith("bytes.crk:2:72: error[R004]"), run.stderr)
+
+    def test_trap_inside_the_hook_ends_the_process(self):
+        self.library("--emit", "c", "--release")
+        run = self.run_host(HOST.replace("BEFORE", "").replace('fprintf(stderr, "host took <%s>\\n", report);',
+                                                               "(void)report; both(200, 100);"))
+        self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+        self.assertRegex(run.stderr, r"\Apart\.crk:3:\d+: error\[R002\]: .+\n\Z")
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS has no pthread_barrier_t")
+    def test_threads_that_trap_together(self):
+        self.library("--emit", "c", "--release")
+        for _ in range(20):
+            run = self.run_host(THREADS) if not (self.folder / "host").exists() else subprocess.run(
+                [str(self.folder / "host")], capture_output=True, text=True, timeout=60)
+            self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+            lines = run.stderr.splitlines()
+            self.assertTrue(1 <= len(lines) <= 8, run.stderr)
+            for line in lines: self.assertRegex(line, r"\Apart\.crk:3:\d+: error\[R002\]: ")
+
+    def test_header_and_names(self):
+        self.library("--emit", "c", "--release", "--library-name", "mine")
+        self.assertIn("void mine_on_trap(void (*hook)(const char *report));", (self.folder / "out/module.h").read_text())
+        (self.folder / "bytes.crk").write_text('export extern "C" fn bytes_on_trap() { }\n')
+        refused = self.crank("bytes.crk", "--emit", "c", "-o", "other")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("E325", refused.stdout + refused.stderr)
+
+    def test_release_executable_and_wasm_stay_silent(self):
+        self.library("--target", "wasm", "--release")
+        text = (self.folder / "out/module.c").read_text()
+        self.assertNotIn("bytes.crk", text)
+        self.assertNotIn("uni_trap_end", text)
+        (self.folder / "bytes.crk").write_text(LIBRARY + "fn main() { print(both(1, 2)) }\n")
+        self.library("--native-artifact", "exe", "--target", "native", "--release")
+        text = (self.folder / "out/module.c").read_text()
+        self.assertNotIn("bytes.crk", text)
+        self.assertNotIn("uni_trap_end", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
