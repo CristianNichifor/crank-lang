@@ -255,8 +255,10 @@ Expected cost against `!T` (**estimates**, to be measured in T2):
   32 on native64 today, measured with
   `BackendLayouts({}).layout(Ty('error', Ty('i32')), target).size`.
 
-If 6862bc3 does not merge, Clang Wasm keeps its struct return and gains
-only the smaller struct.
+Shipped in the C backend: the return of `E!void` and of `E!T` with T of at
+most 32 bits. A wider scalar is still returned as a struct, natively and in
+Clang Wasm. The small struct was the slow case: natively code and value shared
+one register, a shift at every return and call.
 
 Boundaries:
 
@@ -321,6 +323,8 @@ land in these places later:
 | `mem.Error` | `base:mem` | shipped: `OutOfMemory = "allocation failed"`, `BufferFull = "buffer full"` |
 | `mem.PopError`, `mem.SlabError`, `mem.ArenaError` | `base:mem` | shipped: what `buffer_pop`, `slab_push` and the arena constructors fail with. An empty pop is an error of one variant, not an `Option`: section 10 gives every builtin that fails a `base:` enum |
 | `host.Error` | `core:host` | shipped: `os.args` and `os.env` |
+| `number.Error` | `core:number` | shipped: `Overflow`, for `int.checked_*`. `parse.Error.OutOfRange` does not fit: including it would bring the causes of a bad text |
+| `task.Error`, `c.Error` | known to the compiler, like `task.Policy` and `c.non_null` | shipped: `Cancelled`, `DeadlineExceeded`; `Null` |
 | `io.Error` | `core:io` | `include mem.Error`, `ReadFailed = "input read failed"`, `WriteFailed = "output write failed"`, `NotReadable = "stream is not readable"`, ... |
 | `fs.Error` | `core:fs` | generated from the D3.2 host table |
 | `map.Error`, `text.Error`, ... | their `core:` modules | `KeyNotFound`, `DuplicateKey`, `TooLarge`, `InvalidUtf8`, ... |
