@@ -20,7 +20,7 @@ from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
 from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
+from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers, without_unused_arena
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from crank_lang.backends.shared.backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, join_owners)
@@ -187,6 +187,9 @@ class CBackend(NativeBoundsFacts):
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
+        if self.arena_enabled and not self.provider_enabled:
+            used = without_unused_arena(self.ir)
+            if used is not self.ir: self.ir, self.arena_enabled = used, False
         if _producer_owned and not self.arena_enabled:
             # On compiler-owned IR, uses_arena covers every authority type and
             # authority/fixed-region call the narrower walks would recognize.

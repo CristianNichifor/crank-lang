@@ -283,7 +283,8 @@ class EmittedCReuseTests(unittest.TestCase):
             pure = 'fn main()->i32 { return 1 }'
             head = 'import "base:mem"\\nerror Error { include mem.ArenaError }\\n'
             arena = head + 'fn main()->Error!void { mut a=try arena(64) return }'
-            parameter = 'fn accepts(a:mut Allocator) {} ' + pure
+            parameter = 'fn accepts(a:mut Allocator) {} ' + pure  # nothing calls it
+            authority = 'fn main()->i32 { mut a=system_allocator() return 1 }'
             fixed = (head + 'fn main()->Error!void { mut raw=[8]u8{0,0,0,0,0,0,0,0} '
                      'mut a=try arena_from_slice(mut raw) return }')
             provider = 'extern "C" allocator pool; ' + pure
@@ -294,7 +295,8 @@ class EmittedCReuseTests(unittest.TestCase):
                 (pure, 'hosted', no_features),
                 (pure, 'hosted', no_features),
                 (arena, 'hosted', (True, False, False, False, False)),
-                (parameter, 'hosted', (True, True, False, False, False)),
+                (parameter, 'hosted', no_features),
+                (authority, 'hosted', (True, True, False, False, False)),
                 (parameter, 'freestanding', no_features),
                 (fixed, 'hosted', (True, False, True, False, False)),
                 (fixed, 'freestanding', (True, False, True, False, True)),

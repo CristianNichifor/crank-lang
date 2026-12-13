@@ -539,7 +539,7 @@ class PlainPrograms(unittest.TestCase):
 
     def test_a_program_without_exports_keeps_the_plain_runtime(self):
         plain = (ROOT / "runtime/c/c_arena_runtime.h").read_text()
-        program = LIBRARY.replace('export extern "C" fn', "fn") + "fn main() { print(text(5)) }\n"
+        program = LIBRARY.replace('export extern "C" fn', "fn") + "fn main() { print(job(1) catch 0, text(5)) }\n"
         self.assertIn(plain, self.emitted(program, "--release"))
         self.assertNotIn("UNI_COUNT_READ", self.emitted(program, "--release"))
         self.assertIn(plain, self.emitted(program, "--release", "--threads", "2"))

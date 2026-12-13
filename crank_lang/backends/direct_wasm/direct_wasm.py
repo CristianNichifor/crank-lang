@@ -15,7 +15,7 @@ from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions
+from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions, without_unused_arena
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
 from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
@@ -135,6 +135,9 @@ class DirectWasmBackend:
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.ir = drop_unused_parsers(self.ir)
         self.arena_enabled = uses_arena(self.ir)
+        if self.arena_enabled:
+            used = without_unused_arena(self.ir, (self.float_formatter or {}).values())
+            if used is not self.ir: self.ir, self.arena_enabled = used, False
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = profile == "freestanding" and self.region_enabled
         self.module = Module()
