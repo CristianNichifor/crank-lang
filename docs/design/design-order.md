@@ -1,7 +1,7 @@
 # Design order, interface locks and diagnostic registry
 
 Status: cross-check of the six phase designs against
-[PRINCIPLES.md](PRINCIPLES.md) and [ROADMAP.md](../../ROADMAP.md), 2026-12-10.
+`docs/PRINCIPLES.md` (branch `docs/principles`) and [ROADMAP.md](../../ROADMAP.md), 2026-12-10.
 Design only. The designs live on their own branches until merged:
 
 | Id | Design | Branch | ROADMAP phase |
