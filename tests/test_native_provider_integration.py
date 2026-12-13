@@ -152,7 +152,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         import "base:mem"
         import "core:io"
         error Error { include mem.Error, include io.Error }
-        fn read(p:mut Allocator)->Error!Buffer(u8) using IO {return try allocator_read_stdin(mut p)}
+        fn read(p:mut Allocator)->Error!Buffer(u8) using IO {return allocator_read_stdin(mut p) catch fail Error.InputFailed}
         fn work()->Error!i32 using IO {unsafe {
             mut p=try native_allocator(custom_storage)
             let requests=fixture_requests()

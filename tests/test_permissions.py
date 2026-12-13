@@ -48,10 +48,10 @@ ROWS = {
     'plain fn value': ('pub fn apply(f: fn(i32) -> i32) -> i32 { return f(1) }\n',
                        'fn loud' + LOUD + '\nfn main() { assert(lib.apply(loud) == 1) }', 'project', 'lib'),
     'own fn of a library': ('import "base:mem"\npub error Error { include mem.Error }\npub fn make(space: mut Arena) -> Error!own fn(i32) -> i32 {\nreturn try closure_in(mut space, fn ' + LOUD + ')\n}\n',
-                            'import "base:mem"\nerror Error { include mem.ArenaError }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'lib', None),
+                            'import "base:mem"\nerror Error { include lib.Error, include mem.ArenaError }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'lib', None),
     'own fn seen by who names its maker': (
         'import "base:mem"\npub error Error { include mem.Error }\npub fn make(space: mut Arena) -> Error!own fn(i32) -> i32 {\nreturn try closure_in(mut space, fn ' + LOUD + ')\n}\n',
-        'import "base:mem"\nerror Error { include mem.ArenaError }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'project', None),
+        'import "base:mem"\nerror Error { include lib.Error, include mem.ArenaError }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try lib.make(mut space)\nassert(f(1) == 1)\n}', 'project', None),
     'trait call on a type parameter': (SHOW, 'type P { n: i32 }\nimpl lib.Show for P { fn show(self: P) -> i32 {\nprint(self.n)\nreturn 1\n} }\n'
                                        'fn main() { assert(lib.shown(P, P { n: 1 }) == 1) }', 'project', 'lib'),
     'trait call on a concrete type': (SHOW + 'pub type Q { n: i32 }\nimpl Show for Q { fn show(self: Q) -> i32 {\nprint(self.n)\nreturn 1\n} }\n'
@@ -238,7 +238,7 @@ class PermissionsTests(unittest.TestCase):
     def test_a_clock_read_inside_a_library(self):
         # A library cannot spell time.now; it reads the clock where it asks a token with a deadline.
         self.program('pub error Error { include task.Error }\npub fn act(cancel: task.Cancel) -> Error!void { try task.check(cancel) }\n',
-                     'error Error { include task.Error }\nfn main(host: Host) -> Error!void {\nlet clock = time.monotonic(host)\n'
+                     'error Error { include lib.Error }\nfn main(host: Host) -> Error!void {\nlet clock = time.monotonic(host)\n'
                      'try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
                      'time.cancel_after(tasks, clock, 1000000000)\nlet cancel = task.cancel_token(tasks)\n'
                      'let a = try spawn tasks, lib.act(cancel)\n}\n}\n')
