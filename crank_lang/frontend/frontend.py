@@ -2141,6 +2141,7 @@ class Checker(ViewTypes):
                    for value in (_analysis_reuse, _source_body_reuse)):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
+        self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
         # Only the strict owned loader and lowerer may supply reuse hooks.
         self._analysis_reuse = _analysis_reuse
         self._source_body_reuse = _source_body_reuse
@@ -2910,13 +2911,8 @@ class Checker(ViewTypes):
                 self.diagnostics.append(Diagnostic("E210", f"C symbol {symbol} is declared twice", fn.token,
                                                    f"First declaration is at {first.token.file}:{first.token.line}."))
         if c_exports:
-            from crank_lang.frontend.c_interop import c_error_enums
-            try:
-                for name, enum in c_error_enums(c_exports.values(), self.records).items():
-                    taken = c_exports.get(f"{name}_message")
-                    if taken is not None:
-                        raise Fault("E210", f"C symbol {name}_message is declared twice", taken.token,
-                                    f"It returns the messages of the error enum {name} ({enum.token.file}:{enum.token.line}).")
+            from crank_lang.frontend.c_interop import validate_header_names
+            try: self.diagnostics.extend(validate_header_names(list(c_exports.values()), foreign_symbols, self.records, self.c_library))
             except Fault as error: self.diagnostics.append(error.diagnostic)
         for ty, node in data_arguments:
             try: self.valid_type(ty, node, allow_slice=True)
@@ -2928,7 +2924,8 @@ class Checker(ViewTypes):
             seen = set()
             if n.attrs.get("c_layout"):
                 try: validate_c_layout(n, c_records)
-                except Fault as e: self.diagnostics.append(e.diagnostic)
+                except Fault as e:
+                    if not any(d.token is e.diagnostic.token for d in self.diagnostics): self.diagnostics.append(e.diagnostic)
                 continue
             if n.kind == "enum" and not n.children:
                 self.diagnostics.append(Diagnostic("E190", "An enum must declare at least one variant",n.token))

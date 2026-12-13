@@ -9,6 +9,42 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HEADER_CHECKS = (('clang', '-std=c11'), ('gcc', '-std=gnu17'), ('clang++', '-std=c++17'), ('g++', '-std=c++17'))
 
+# Each program must be refused with E325 or E213, or have a module.h that C and C++ compile.
+NAMES = {
+    'an enum that is a keyword': 'error union { A }\nexport extern "C" fn go() -> union!i32 { fail union.A }\n',
+    'an enum that is a C++ keyword': 'error class { A }\nexport extern "C" fn go() -> class!i32 { fail class.A }\n',
+    'two codes of one name': 'error A { B_C }\nerror A_B { C }\nexport extern "C" fn go() -> A!i32 { fail A.B_C }\n'
+                             'export extern "C" fn other() -> A_B!i32 { fail A_B.C }\n',
+    'a code and an export': 'error E { A }\nexport extern "C" fn E_A() -> E!i32 { fail E.A }\n',
+    'a code that is a macro': 'error EXIT { SUCCESS, FAILURE }\nexport extern "C" fn go() -> EXIT!i32 { fail EXIT.FAILURE }\n',
+    'a field that is a C++ keyword': 'extern "C" type R { class: i32 }\nexport extern "C" fn go(r: R) -> i32 { return r.class }\n',
+    'a field that is a type': 'extern "C" type R { int32_t: i32, b: i32 }\nexport extern "C" fn go(r: R) -> i32 { return r.b }\n',
+    'a field that is a macro': 'extern "C" type R { linux: i32 }\nexport extern "C" fn go(r: R) -> i32 { return r.linux }\n',
+    'a record that is a C++ keyword': 'extern "C" type class { a: i32 }\nexport extern "C" fn go(r: class) -> i32 { return r.a }\n',
+    'a parameter that is a macro': 'export extern "C" fn go(INT32_MAX: i32) -> i32 { return INT32_MAX }\n',
+    'an export that is a macro': 'export extern "C" fn INT32_MAX() -> i32 { return 1 }\n',
+    'a field that is a macro of stdio.h': 'extern "C" type R { EOF: i32 }\nexport extern "C" fn go(r: R) -> i32 { return r.EOF }\n',
+    'a field named like generated code': 'extern "C" type R { a: i32, f_a: i32 }\nexport extern "C" fn go(r: R) -> i32 { return r.a + r.f_a }\n',
+    'a record of time.h': 'extern "C" type timespec { a: i32 }\nexport extern "C" fn go(r: timespec) -> i32 { return r.a }\n',
+    'a record of sys/stat.h': 'extern "C" type stat { a: i32 }\nexport extern "C" fn go(r: stat) -> i32 { return r.a }\n',
+    'an export of C23': 'export extern "C" fn unreachable() -> i32 { return 1 }\n',
+    'a parameter that is reserved': 'export extern "C" fn go(__x: i32, __linux__: i32, _Bool: i32) -> i32 { return __x }\n',
+    'an export that is a type': 'export extern "C" fn uintptr_t() -> i32 { return 1 }\n',
+}
+
+SHARED = '''error Bad { Low = "low in NAME" }
+export extern "C" fn NAME(n: i32) -> Bad!i32 { if n < 0 { fail Bad.Low } return n }
+'''
+SHARED_HOST = '''#include <stdio.h>
+#include "one/module.h"
+#include "two/module.h"
+int main(void) {
+    int32_t n;
+    printf("%s %s\\n", one_Bad_message(one(-1, &n)), two_Bad_message(two(-1, &n)));
+    return 0;
+}
+'''
+
 
 @unittest.skipUnless(shutil.which('clang'), 'clang not installed')
 class HostGapTests(unittest.TestCase):
@@ -50,16 +86,79 @@ class HostGapTests(unittest.TestCase):
             done = self.run_tool(compiler, standard, '-fsyntax-only', file)
             self.assertEqual(done.returncode, 0, f'{compiler}: {done.stderr[:600]}')
 
+    def test_names_in_the_header_are_checked(self):
+        for number, (case, source) in enumerate(NAMES.items()):
+            with self.subTest(case):
+                done = self.build(f'names{number}', source)
+                if done.returncode:
+                    self.assertRegex(done.stdout + done.stderr, r'error\[E(325|213)\]')
+                else: self.check_header(f'names{number}')
+
+    def test_two_libraries_may_have_an_error_enum_of_one_name(self):
+        for name in ('one', 'two'):
+            self.built(name, SHARED.replace('NAME', name))
+            self.assertEqual(self.run_tool('clang', '-w', '-fPIC', '-c', f'{name}/module.c', '-o', f'{name}.o').returncode, 0)
+            self.assertEqual(self.run_tool('ar', 'rcs', f'{name}/lib{name}.a', f'{name}.o').returncode, 0)
+            symbols = [line.split()[-2:] for line in self.run_tool('nm', '-g', '--defined-only', f'{name}.o').stdout.splitlines()]
+            self.assertEqual({symbol for kind, symbol in symbols if kind not in 'VW'}, {name, f'{name}_Bad_message'})
+            self.assertEqual({symbol for kind, symbol in symbols if kind in 'VW' and not symbol.startswith('uni_')}, set())
+        for kind in ('module.so', 'module.c', 'lib%s.a'):
+            with self.subTest(kind):
+                paths = [self.folder / name / (kind % name if '%' in kind else kind) for name in ('one', 'two')]
+                self.assertEqual(self.host(SHARED_HOST, *paths), 'low in one low in two\n')
+
+    def test_the_library_is_the_name_of_the_root_file(self):
+        header = self.built('my-codec.v2', SHARED.replace('NAME', 'go'))
+        self.assertIn('const char *my_codec_v2_Bad_message(int32_t code);', header)
+        self.check_header('my-codec.v2')
+        self.assertIn('which is not a C name', self.refused('2d', SHARED.replace('NAME', 'go')))
+        self.assertIn('which is reserved for the runtime', self.refused('uni_x', SHARED.replace('NAME', 'go')))
+
     def test_pointer_fields_keep_their_type(self):
         header = self.built('library', 'extern "C" type R { q: MutPtr(i32), r: Ptr(u8), n: i32 }\n'
                                        'export extern "C" fn rd(r: R) -> i32 { return r.n }\n')
         self.assertIn('struct R { int32_t *q; const uint8_t *r; int32_t n; };', header)
         self.check_header('library', 'int32_t go(int32_t *v) { const uint8_t b = 1; struct R r = {v, &b, 1}; return rd(r); }\n')
 
+    def test_the_header_has_only_the_records_of_the_exports(self):
+        (self.folder / 'c.c').write_text('int f(int a) { return a; }\n')
+        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'c.c', '-o', 'c.o').returncode, 0)
+        source = ('extern "C" type Own { new: i32 }\nextern "C" type Part { v: i32 }\nextern "C" type R { p: Ptr(Part), call: CFn(fn(Last) -> i32) }\n'
+                  'extern "C" type Last { v: i32 }\nextern "C" fn f(o: Own) -> i32;\n'
+                  'export extern "C" fn go(r: R) -> i32 { unsafe { return f(Own { new: 1 }) } }\n')
+        header = self.built('library', source, '--foreign-object', 'c.o')
+        self.assertNotIn('struct Own', header)
+        self.check_header('library', 'int32_t use(struct R r, struct Last l, struct Part p) { return go(r) + r.call(l) + r.p->v + p.v; }\n')
+        self.assertIn('struct Own', (self.folder / 'library/module.imports.h').read_text())
+
     def test_a_record_may_hold_one_declared_after_it(self):
         self.built('library', 'extern "C" type Outer { i: Inner }\nextern "C" type Inner { v: i8 }\n'
                               'export extern "C" fn go(o: Outer) -> i8 { return o.i.v }\n')
         self.check_header('library')
+
+    def test_a_record_of_an_imported_module_keeps_its_name(self):
+        (self.folder / 'geo.crk').write_text('pub extern "C" type Pt { x: i32 }\nexport extern "C" fn geo_id(p: Pt) -> Pt { return p }\n')
+        header = self.built('library', 'import geo.{geo_id}\nexport extern "C" fn one() -> i32 { return 1 }\n')
+        self.assertIn('struct Pt geo_id(struct Pt p);', header)
+        self.check_header('library')
+
+    def test_two_records_of_one_name(self):
+        for name, fields in (('geo', 'x: i32'), ('map', 'x: i32'), ('other', 'x: i64')):
+            (self.folder / f'{name}.crk').write_text(f'pub extern "C" type Pt {{ {fields} }}\nexport extern "C" fn {name}_id(p: Pt) -> Pt {{ return p }}\n')
+        self.built('same', 'import geo.{geo_id}\nimport map.{map_id}\nexport extern "C" fn one() -> i32 { return 1 }\n')
+        self.check_header('same')
+        self.assertIn('the record Pt has the C name Pt, which the record Pt of ', self.refused(
+            'different', 'import geo.{geo_id}\nimport other.{other_id}\nexport extern "C" fn one() -> i32 { return 1 }\n'))
+
+    def test_the_imports_header_has_the_declared_names_in_order(self):
+        (self.folder / 'c.c').write_text('struct Inner { signed char v; }; struct Outer { struct Inner i; }; int f(struct Outer o) { return o.i.v; }\n')
+        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'c.c', '-o', 'c.o').returncode, 0)
+        (self.folder / 'c.h').write_text('struct Inner { signed char v; }; struct Outer { struct Inner i; }; int f(struct Outer o);\n')
+        (self.folder / 'lib.crk').write_text('extern "C" type Outer { i: Inner }\nextern "C" type Inner { v: i8 }\nextern "C" fn f(o: Outer) -> i32;\n'
+                                             'export extern "C" fn g(o: Outer) -> i32 { unsafe { return f(o) } }\n')
+        self.built('library', 'import lib.{g}\nexport extern "C" fn one() -> i32 { return 1 }\n', '--foreign-object', 'c.o', '--foreign-header', 'c.h')
+        self.assertIn('int32_t f(struct Outer);', (self.folder / 'library/module.imports.h').read_text())
+        self.check_header('library', '#include "library/module.imports.h"\n')
 
     def test_a_bool_field_can_be_written(self):
         self.built('library', 'extern "C" type R { z: i8, a: bool, b: [2]bool }\n'

@@ -55,14 +55,14 @@ static const uint8_t *t(const char *s) { return (const uint8_t *)s; }
 int main(void) {
     uint32_t n = 7; struct Span s = {1, 2, 3}; bool even_ = false;
     int32_t a = parse_number(t("420"), 3, &n); printf("%d %u\\n", a, n);
-    a = parse_number(t("4x"), 2, &n); printf("%d %u %s\\n", a, n, ParseError_message(a));
-    a = parse_number(0, 0, &n); printf("%d %u %s\\n", a, n, ParseError_message(a));
-    a = parse_number(t("1234567890123"), 13, &n); printf("%d %d %s\\n", a, a == ParseError_TooLarge, ParseError_message(a));
+    a = parse_number(t("4x"), 2, &n); printf("%d %u %s\\n", a, n, main_ParseError_message(a));
+    a = parse_number(0, 0, &n); printf("%d %u %s\\n", a, n, main_ParseError_message(a));
+    a = parse_number(t("1234567890123"), 13, &n); printf("%d %d %s\\n", a, a == main_ParseError_TooLarge, main_ParseError_message(a));
     a = measure(0, 0, &s); printf("%d %d\\n", a, (int)s.count);
     a = measure(t("abc"), 3, &s); printf("%d %d %d %g\\n", a, (int)s.count, s.first, s.half);
     printf("%d %d\\n", verify(t("1"), 1), verify(t("x"), 1));
     a = even(4, &even_); printf("%d %d %d\\n", a, even_, even(-1, &even_));
-    printf("%s %s %s\\n", ParseError_message(0), ParseError_message(-1), ParseError_message(4));
+    printf("%s %s %s\\n", main_ParseError_message(0), main_ParseError_message(-1), main_ParseError_message(4));
     return 0;
 }
 '''
@@ -92,11 +92,11 @@ class NativeErrorTests(CExportTestCase):
     def test_header(self):
         self.build(SOURCE)
         header = (self.out / 'module.h').read_text()
-        self.assertIn('enum ParseError { ParseError_success = 0, ParseError_Empty = 1, ParseError_BadDigit = 2, ParseError_TooLarge = 3 };', header)
+        self.assertIn('enum main_ParseError { main_ParseError_success = 0, main_ParseError_Empty = 1, main_ParseError_BadDigit = 2, main_ParseError_TooLarge = 3 };', header)
         self.assertIn('int32_t parse_number(const uint8_t *text, size_t text_len, uint32_t *out);', header)
         self.assertIn('int32_t verify(const uint8_t *text, size_t text_len);', header)
         if shutil.which('clang++'):
-            self.source('#include "module.h"\nint main() { uint32_t n; return parse_number(nullptr, 0, &n) - ParseError_Empty; }\n', 'h.cpp')
+            self.source('#include "module.h"\nint main() { uint32_t n; return parse_number(nullptr, 0, &n) - main_ParseError_Empty; }\n', 'h.cpp')
             built = self.run_tool('clang++', '-std=c++17', '-Wall', '-Werror', f'-I{self.out}', 'h.cpp', self.out / 'module.so',
                                   f'-Wl,-rpath,{self.out}', '-o', 'cpp')
             self.assertEqual(built.returncode, 0, built.stderr)
@@ -135,15 +135,15 @@ const text = at => { const b = new Uint8Array(e.memory.buffer, at); return new T
 const n = () => view().getUint32(out, true);
 const line = (...parts) => console.log(parts.join(' '));
 let a = e.parse_number(...put('420'), out); line(a, n());
-a = e.parse_number(...put('4x'), out); line(a, n(), text(e.ParseError_message(a)));
-a = e.parse_number(0, 0, out); line(a, n(), text(e.ParseError_message(a)));
-a = e.parse_number(...put('1234567890123'), out); line(a, a === 3 ? 1 : 0, text(e.ParseError_message(a)));
+a = e.parse_number(...put('4x'), out); line(a, n(), text(e.main_ParseError_message(a)));
+a = e.parse_number(0, 0, out); line(a, n(), text(e.main_ParseError_message(a)));
+a = e.parse_number(...put('1234567890123'), out); line(a, a === 3 ? 1 : 0, text(e.main_ParseError_message(a)));
 view().setBigUint64(out, 1n, true);
 a = e.measure(0, 0, out); line(a, view().getBigUint64(out, true));
 a = e.measure(...put('abc'), out); line(a, view().getBigUint64(out, true), view().getUint8(out + 8), view().getFloat32(out + 12, true));
 line(e.verify(...put('1')), e.verify(...put('x')));
 a = e.even(4, out); line(a, view().getUint8(out), e.even(-1, out));
-line(...[0, -1, 4].map(code => text(e.ParseError_message(code))));
+line(...[0, -1, 4].map(code => text(e.main_ParseError_message(code))));
 try { e.parse_number(...put('1'), 0); line('no trap'); } catch (error) { line(error.message); }
 '''
 
@@ -178,7 +178,7 @@ class WasmErrorTests(CExportTestCase):
                 self.assertEqual(e['parse_number'](store, at, 2, at + 16), 0)
                 self.assertEqual(e['memory'].read(store, at + 16, at + 20), struct.pack('<I', 99))
                 self.assertEqual(e['parse_number'](store, at, 0, at + 16), 1)
-                message = e['ParseError_message'](store, 2)
+                message = e['main_ParseError_message'](store, 2)
                 self.assertEqual(e['memory'].read(store, message, message + 20), b'not a decimal digit\0')
 
     def test_void_results_need_no_memory_helpers(self):
@@ -195,9 +195,15 @@ class ErrorSignatureTests(CExportTestCase):
         self.rejected('error E { A }\nexport extern "C" fn f(n: i32) -> E![]u8 { fail E.A }\n', 'E325', 'C export result []u8')
 
     def test_names(self):
-        self.rejected('error E { A, message }\nexport extern "C" fn f() -> E!void { fail E.A }\n', 'E325', 'E.message has the C name E_message')
-        self.rejected('error E { A }\nexport extern "C" fn f() -> E!void { fail E.A }\nexport extern "C" fn E_message() { }\n',
-                      'E210', 'C symbol E_message is declared twice')
+        self.rejected('error E { A, message }\nexport extern "C" fn f() -> E!void { fail E.A }\n', 'E325', 'E.message has the C name main_E_message, which the message function of E has too')
+        self.rejected('error E { A }\nexport extern "C" fn f() -> E!void { fail E.A }\nexport extern "C" fn main_E_message() { }\n',
+                      'E325', 'C symbol main_E_message is also the message function of E')
+        self.rejected('error E { A }\nextern "C" fn main_E_A() -> i32;\nexport extern "C" fn f() -> E!void { fail E.A }\n',
+                      'E325', 'E.A has the C name main_E_A, which the import main_E_A has too')
+        self.rejected('error A { B_C }\nerror A_B { C }\nexport extern "C" fn f() -> A!void { fail A.B_C }\nexport extern "C" fn g() -> A_B!void { fail A_B.C }\n',
+                      'E325', 'A_B.C has the C name main_A_B_C, which A.B_C has too')
+        self.rejected('extern "C" type main_E { a: i32 }\nerror E { A }\nexport extern "C" fn f(p: main_E) -> E!void { fail E.A }\n',
+                      'E325', 'the record main_E has the C name main_E, which the error enum E')
         self.source('pub error E { B }\nexport extern "C" fn g() -> E!void { fail E.B }\n', 'lib.crk')
         self.rejected('import lib.{g}\nerror E { A }\nexport extern "C" fn f() -> E!void { fail E.A }\n', 'E325', 'two error enums named E')
 

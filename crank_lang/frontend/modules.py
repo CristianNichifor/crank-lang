@@ -1091,6 +1091,9 @@ class ModuleLoader:
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
+        if any(node.attrs.get("c_export") for node in self.units):
+            from crank_lang.frontend.c_interop import c_library_name
+            program.attrs["c_library"] = c_library_name(self._entry)
         return program
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None):
         from crank_lang.tooling.compiler_profile import phase

@@ -2431,8 +2431,8 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""
-        from crank_lang.frontend.c_interop import foreign_prototype
-        declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in self.foreign_functions.values()]
+        from crank_lang.frontend.c_interop import declared_c_type, foreign_prototype
+        declarations = [declared_c_type(foreign_prototype(fn, fn.attrs["c_symbol"])) + ";" for fn in self.foreign_functions.values()]
         has_sizes = any("size_t" in line for line in declarations)
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
@@ -2467,7 +2467,7 @@ class CBackend(NativeBoundsFacts):
         if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
         includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
         return "\n".join([*includes, "#ifndef __wasm__", *native, "#else", *wasm, "#endif",
-                          *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records).items())])
+                          *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records, self.ir.c_library).items())])
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -3258,14 +3258,14 @@ class _WasmBuild:
         self.thread.join()
 
 
-def module_header(emitter, imports_header=""):
+def module_header(emitter):
     """module.h: what C and C++ callers of a native build include."""
     includes, declarations = [], []
     if emitter.c_exports:
         from crank_lang.frontend.c_interop import c_error_enums, c_export_header
         functions = [emitter.ir.functions[name] for name in emitter.c_exports]
-        includes, declarations = c_export_header(functions, emitter.c_records, bool(imports_header),
-                                                 c_error_enums(functions, emitter.ir.records), checked=not emitter.no_trap)
+        includes, declarations = c_export_header(functions, emitter.c_records,
+                                                 c_error_enums(functions, emitter.ir.records, emitter.ir.c_library), checked=not emitter.no_trap)
     return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
                       "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
                       "#ifdef __cplusplus", "}", "#endif", ""])
@@ -3280,7 +3280,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
-    (output/"module.h").write_text(module_header(emitter, imports_header))
+    (output/"module.h").write_text(module_header(emitter))
 
     if imports_header: (output / "module.imports.h").write_text(imports_header)
     if foreign_headers:
