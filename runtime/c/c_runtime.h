@@ -498,8 +498,9 @@ static inline uni_i64 uni_monotonic_ns(void) {
 /* A full slab moves to one of next bytes; on failure it stays as it was. The C
    library can remap a large slab, where a copy faults in every page of both.
    Only an allocation and a release keep the counts of a profiled build and the
-   peak of a --memory-limit build, which every backend charges alike. */
-static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
+   peak of a --memory-limit build, which every backend charges alike.
+   Out of line and cold: inline, its calls would cost the reader's caller registers. */
+static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
 #if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)
     uni_u8 *fresh=uni_allocate(next);
     if (!fresh) return 0;
@@ -540,10 +541,6 @@ static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used
     if (!used) { uni_release(data); data=0; } \
     *out=data; *length=used; \
     return (uni_str){0};
-/* Out of line natively, where the calls would cost its one caller registers. */
-#ifndef __wasm__
-__attribute__((noinline))
-#endif
 static __attribute__((unused)) uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
     UNI_READ_ALL_BODY(uni_input)
 }
