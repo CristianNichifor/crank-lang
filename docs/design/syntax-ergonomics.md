@@ -137,7 +137,7 @@ error stays visible where it happens, with the noise around it gone.
 // today, examples/expression-evaluator.crk
 if data[pos] < 48 or data[pos] > 57 { return fail("error") }
 // proposed (with 1)
-if data[pos] < '0' or data[pos] > '9' { fail "error" }
+if data[pos] < '0' or data[pos] > '9' { fail Error.Digit }
 ```
 
 This is the clearest reading gain. The Go and Zig ports of the same benchmarks write
@@ -220,7 +220,7 @@ a return or an annotated `let`. A `str` variable still needs `view(s)`, so no co
 
 ```text
 // today, applications/log_summary/main.crk
-fn total_of_two() -> !void { ... return }
+fn total_of_two() -> Error!void { ... return }
 test "entries add up" { total_of_two() catch assert(false) }
 // proposed
 test "entries add up" { mut summary = try new_summary() ... }
@@ -229,11 +229,11 @@ test "entries add up" { mut summary = try new_summary() ... }
 Today a fallible test needs a helper function, and the failure loses its error and line.
 A failed `try` should fail the test and print the error's name and line.
 
-- **Grammar:** unchanged. The checker allows `try` of any error type in a test, without W311.
+- **Grammar:** unchanged. The checker allows `try` of any error type in a test.
 - **Cost:** only the test runner changes. Cleanup runs as on any error return. `traps` tests still need a trap: an error fails them.
 - **Fix tool:** no. Inlining a helper is a person's choice.
 
-### 7. The end of a `!void` function is success
+### 7. The end of an `E!void` function is success
 
 ```text
 // today, core/format.crk                  // proposed
@@ -350,9 +350,8 @@ What follows is judgement:
   cuts the line again in the caller, because `E!Entry` with a `[]u8` field is E713.
   This hurts readers more than any spelling in this document. The syntax already exists; the missing part is origin tracking
   (E3 in docs/status/language-gaps.md 3.1, [docs/reference/stored-views.md](../reference/stored-views.md)). Give it its own task.
-- **String errors in `core`: finish the migration.** 102 exported functions still return `!T` and 21 return
-  `E!T` (one-line signatures, counted by `grep`). That is why the log summariser has 11 handlers. Proposal 1 shortens each one; typed errors with `include`
-  remove them. Do `map`, `owned_list`, `text`, `format` and the buffer builtins first.
+- **String errors: removed.** `!T` and `fail "text"` are gone from the language. Every fallible function names its error enum
+  ([docs/design/typed-errors-design.md](typed-errors-design.md), section 10).
 - **Being fixed elsewhere, not designed here:** E317 in module tests, false E808 warnings, `while true` not counting as
   never-ending, and unclear messages (including E130 for `Level.Info`).
 

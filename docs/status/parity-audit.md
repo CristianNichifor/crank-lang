@@ -204,8 +204,8 @@ search, split, trim and case-insensitive compare.
 *Design:* after `feat/str-bytes` and `feat/text-intern`, add the missing
 read-only operations to `core:text` as functions over views:
 `text.find(haystack, needle) -> Option(usize)` (absence is not a failure, so
-not `!usize`; needs G5); `text.split_once`, `text.trim_ascii`,
-`text.starts_with`, `text.slice(s, from, to) -> !str` (fails at a non-boundary,
+not an error; needs G5); `text.split_once`, `text.trim_ascii`,
+`text.starts_with`, `text.slice(s, from, to) -> text.Error!str` (fails at a non-boundary,
 `try` at the call). Owned building stays in `text_builder` with an explicit
 allocator. No locale-aware case mapping.
 *Effort:* M.
@@ -409,12 +409,12 @@ intrinsics; under the module layout they must be host tokens, not globals:
 (GAPS 4.5). *Effort:* S to adapt the branch.
 
 **S7. Random.** *Design:* `core:random` with `random.fill(host.random,
-bytes: mut []u8) -> !void` from the OS or WASI, plus a seeded
+bytes: mut []u8) -> random.Error!void` from the OS or WASI, plus a seeded
 non-cryptographic generator `random.Xoshiro` in `base:random` whose state
 is an ordinary record passed by `mut`. *Effort:* S-M.
 
 **S8. Processes.** *Design:* `core:process`, `process.run(host.exec,
-command: []str, alloc) -> !ProcessResult` (blocking, waits for exit,
+command: []str, alloc) -> process.Error!ProcessResult` (blocking, waits for exit,
 captures output into an arena the caller names). No shell string. Not
 available in the freestanding profile or plain Wasm. *Effort:* M.
 
@@ -435,7 +435,7 @@ hardware or Wasm has (`sqrt`, `floor`, `ceil`, `trunc`, `abs`, `min`,
 pinned correctly-rounded or documented-error implementation shared by all
 engines, so results agree across backends. *Effort:* M.
 
-**S12. Parsing numbers.** *Design:* `text.parse_u64(s) -> !u64`,
+**S12. Parsing numbers.** *Design:* `text.parse_u64(s) -> text.Error!u64`,
 `text.parse_i64`, `text.parse_f64` (the inverse of the shortest
 round-trip formatter on `perf/float-ryu`; Eisel-Lemire with a slow
 fallback). *Effort:* S for integers, M for floats.
@@ -467,7 +467,7 @@ are named roots fetched from a URL or path and pinned by content hash in
 **T4. Tests, fuzzing, benchmarks, coverage.** Go and Zig ship all in the
 toolchain. *Design:* GAPS 4.8: `--filter`, `test "name" traps R004`,
 explicit test parameters (`alloc: mut Allocator`), leak check through the
-counting test allocator, `fn fuzz_NAME(input: []u8) -> !void` entry points
+counting test allocator, `fn fuzz_NAME(input: []u8) -> E!void` entry points
 driven by tooling (libFuzzer on native), `bench_NAME` driven by
 `feat/uni-profile` instruction counts, coverage from the existing
 instruction profiles. *Effort:* M (selection, traps, parameters) + M (fuzz,
