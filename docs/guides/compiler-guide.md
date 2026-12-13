@@ -163,9 +163,9 @@ fixed arrays, records, plain enums and exhaustive matching, structural equality,
 aggregate arguments/results, and mutable parameters with checked addressable storage.
 Slice views, checked ranges, inferred-origin returns, and read-only/mutable for-loops
 are supported too. The reserved stack is bounded to `[1024, 65536)`; exhaustion traps.
-Stage 3 adds non-owning error unions (including nested unions and `!void`), `fail`,
-`try`, lazy `catch`, and immutable UTF-8 strings. Error-returning main prints its
-unhandled error and returns 1; runtime traps remain uncatchable.
+Stage 3 adds error enums and non-owning error unions (including nested unions and
+`E!void`), `fail`, `try`, lazy `catch`, and immutable UTF-8 strings. Error-returning
+main prints the message of its unhandled error and returns 1; runtime traps remain uncatchable.
 Stage 4 adds numeric zero-initialized buffers and explicitly filled copyable aggregate
 buffers, independent clones, explicit moves, recursive owner
 destruction, and deferred calls on normal and early exits. Freed blocks are reused;
@@ -225,7 +225,7 @@ provides actual stdin/stdout through the explicit `IO` capability.
 | Read-only slices | Inferred origins and local/returned views | Pointer/length views |
 | Move-only `Buffer(T)` | Explicit moves and cleanup | Allocated storage, moves, cleanup |
 | `context`, `using`, `with` | Scoped contexts | Hidden context pointer |
-| `!T`, `try`, `catch` | Typed results | Tagged result structs |
+| `error` enums, `E!T`, `fail`, `try`, `catch` | Typed results | A code beside the value |
 | `defer`, block/return/error/loop cleanup | Yes | Yes |
 | `if`, `while`, `for`, `break`, `continue` | Yes | Yes |
 | Selective imports, private declarations and record fields | Yes | Yes |
@@ -241,17 +241,19 @@ See the [private-field example](../../tests/pass/private-fields.crk).
 
 Types include `bool`, `i32`, `i64`, `u8`, `u32`, `u64`, `usize`, `f32`, `f64`,
 `str`, fixed arrays `[N]T`, read-only views `[]T`, buffers `Buffer(T)`, records,
-enums, and error unions `!T`. `usize` is explicitly **64-bit on both targets**, not the
+enums, and error unions `E!T` of an error enum `E`. `usize` is explicitly **64-bit on both targets**, not the
 host pointer width. Strings are immutable UTF-8 literals; `.len` counts bytes.
 
 ### Ownership and cleanup
 
 ```text
+import "base:mem"
+
 fn consume(data: Buffer(u8)) -> usize {
     return data.len
 } // data is destroyed here
 
-fn example() -> !usize {
+fn example() -> mem.Error!usize {
     let original = try buffer(u8, 8)
     let duplicate = try clone(original)
     return consume(move duplicate)
@@ -280,8 +282,8 @@ fn example() -> !usize {
   They evaluate their arguments at scope exit, use bindings resolved where they
   were declared, return `void`, and cannot propagate or transfer ownership.
 
-`buffer(T, length) -> !Buffer(T)` allocates zero-initialized numeric elements.
-`buffer_fill(length, value) -> !Buffer(T)` infers the element type and initializes
+`buffer(T, length) -> mem.Error!Buffer(T)` allocates zero-initialized numeric elements.
+`buffer_fill(length, value) -> mem.Error!Buffer(T)` infers the element type and initializes
 each element with an independent copy of the value. It supports numeric scalars,
 bool, concrete fixed arrays, ordinary records and copyable enums recursively of those types.
 Count and value evaluate once, in that order, even for empty or oversized requests;
@@ -442,7 +444,7 @@ The compiler infers **all possible origins** of returned views and prevents thei
 backing storage from being moved, mutated, or freed while those views are live.
 Returning a view into a local array, temporary, or consumed buffer is rejected.
 Read-only slice and `ref` parameters can supply returned views, including the
-success view of a fallible `![]T` result. Stored or returned ref-backed
+success view of a fallible `E![]T` result. Stored or returned ref-backed
 views require an exact-type stable argument place. `core.text.as_bytes(text)`
 borrows Text bytes without allocation, including Arena-backed Text. Local views use `let`;
 stored views and mutable returned views remain unsupported. Admitted owning
@@ -450,8 +452,8 @@ elements can also be borrowed as read-only `[]T`, including nested records, enum
 and buffers. `core.owned_list.as_slice(T,list)` exposes the initialized prefix
 without allocating or transferring elements.
 
-Map/Set shared lookups can return `!ref T`: a nonowning reference on success or
-`key not found`. The result pins its collection and backing domains, including
+Map/Set shared lookups can return `E!ref T`: a nonowning reference on success or
+`KeyNotFound`. The result pins its collection and backing domains, including
 before an error wrapper is inspected. Several shared results may coexist;
 mutation, removal and relocation remain excluded while they are live. No owning
 value is copied. See the [borrowed lookup contract](../reference/borrowed-lookup.md) and
@@ -469,17 +471,16 @@ by the [owning-slice contract](../reference/owning-slices.md) and
 ### Capabilities and I/O
 
 ```text
-fn echo() -> !void using IO {
+import "core:host"
+import "core:io"
+
+fn echo() -> io.Error!void using IO {
     let bytes = try read_stdin()
     try write_stdout(bytes)
-    return
 }
 
-fn main(host: Host) -> !i32 {
-    with IO = stdio(host) {
-        try echo()
-    }
-    return 0
+fn main(system: host.Host) -> io.Error!void {
+    with IO = host.stdio(system) { try echo() }
 }
 ```
 
@@ -607,9 +608,9 @@ structured control flow and intrinsic rendering remain in the C backend. Public 
 currently require scalar parameters/results and no ambient capability. Export a
 scalar adapter around richer internal functions when needed.
 
-`main` takes no parameters and returns `void`, `i32`, `!void`, or `!i32`. Its value
-is an exit status, not printed output. An unhandled returned error is printed and
-produces exit status 1. Wasm uses the generated `uni_run` entry and explicit host
+`main` takes no parameters and returns `void`, `i32`, `E!void`, or `E!i32`. Its value
+is an exit status, not printed output. The message of an unhandled error is printed
+and the exit status is 1. Wasm uses the generated `uni_run` entry and explicit host
 imports for output/input. This is not WASI or a Component Model component.
 
 ## Boundaries and next steps

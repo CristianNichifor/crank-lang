@@ -18,7 +18,7 @@ They trap on an invalid index. `pop(T, mut list) -> mem.PopError!T` reports an e
 list as the ordinary error `buffer empty`. The corresponding buffer intrinsics
 are `buffer_replace` and `buffer_swap_remove`. Arguments evaluate left-to-right
 before the bounds guard; the guard precedes slot mutation. Traps bypass owner
-cleanup and defers. Ordinary `!T` errors retain deterministic cleanup.
+cleanup and defers. Ordinary `E!T` errors retain deterministic cleanup.
 
 ## Map and set keys
 
@@ -43,7 +43,7 @@ do not need the extracted value, call `remove` directly.
 ```uni
 import "core:map"
 
-fn discard_payload() -> !bool {
+fn discard_payload() -> map.Error!bool {
     mut values = try map.new(Buffer(u8), 1)
     let key = [1]u8 {107}
     try map.add(Buffer(u8), mut values, key, try buffer_fill(1, 7 as u8))
