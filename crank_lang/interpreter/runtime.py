@@ -1653,8 +1653,8 @@ class Interpreter:
         if ty.name in self.checker.records and self.checker.records[ty.name].kind == "enum":
             declaration = self.checker.records[ty.name]
             variant = declaration.children[value.tag-1]
-            payload = "" if variant.attrs["type"] == VOID else self.format(value.value,variant.attrs["type"])
-            return declaration.attrs.get("display_name", ty.name) + "." + variant.value + "(" + payload + ")"
+            payload = "" if variant.attrs["type"] == VOID else "(" + self.format(value.value,variant.attrs["type"]) + ")"
+            return declaration.attrs.get("display_name", ty.name) + "." + variant.value + payload
         if ty.name in self.checker.records:
             declaration = self.checker.records[ty.name]
             return declaration.attrs.get("display_name", ty.name)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"

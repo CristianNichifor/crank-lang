@@ -1307,9 +1307,12 @@ class CBackend(NativeBoundsFacts):
             if record.kind == "enum":
                 for i,v in enumerate(record.children,1):
                     self.line(f"if ({self.tag_is(value, ty, i)}) {{"); self.indent += 1
-                    self.line(f"uni_write({self.text(name + '.' + v.value + '(')});")
-                    if v.attrs["type"] != VOID: self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
-                    self.line(f"uni_write({self.text(')')});"); self.indent -= 1; self.line("}")
+                    payload = v.attrs["type"] != VOID
+                    self.line(f"uni_write({self.text(name + '.' + v.value + '(' * payload)});")
+                    if payload:
+                        self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
+                        self.line(f"uni_write({self.text(')')});")
+                    self.indent -= 1; self.line("}")
             else:
                 self.line(f"uni_write({self.text(name + ' {')});")
                 for i,f in enumerate(record.children):

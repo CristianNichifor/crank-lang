@@ -48,7 +48,11 @@ class GenericDataTests(unittest.TestCase):
             ('examples/generic-data.crk', ['Choice(Box(i32)).Value(Box(i32) {value: 7})',
                                            'borrowed sum 15', 'consumed bytes 3']),
             ('tests/pass/generic-data-values.crk', ['Pair(str, Plain) {first: ok, last: Plain {first: 3}}',
-                                                    'Message(i32).Idle()', 'Plain {first: 5}']),
+                                                    'Message(i32).Idle', 'Plain {first: 5}']),
+            ('tests/pass/print-enum-names.crk', ['Level.Info Broken.Empty', '[Level.Debug, Level.Info]',
+                                                 'Shape(i32).Dot Shape(i32).Size(3)',
+                                                 'Shape(i32).At(Point {x: 1}) Shape(i32).Rect(Rect(i32) {w: 2, h: 4})',
+                                                 'Entry {level: Level.Debug, shape: Shape(Level).Size(Level.Info)}']),
         ]:
             with self.subTest(path=relative):
                 _, checker, ds, _ = compile_path(ROOT / relative)

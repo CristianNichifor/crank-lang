@@ -235,10 +235,11 @@ def printer(backend, ty, node):
             else:
                 code += value + memory_op("i32.load") + const(tag, "i32") + OP["i32.eq"]
             code += OP["if"] + BLOCK_VOID
-            code += text(f"{name}.{variant.value}(")
-            if variant.attrs["type"] != VOID:
-                code += at(add_offset(value, layout.offset("payload", f"v_{tag}")), variant.attrs["type"])
-            code += text(")") + OP["end"]
+            payload = variant.attrs["type"] != VOID
+            code += text(f"{name}.{variant.value}" + "(" * payload)
+            if payload:
+                code += at(add_offset(value, layout.offset("payload", f"v_{tag}")), variant.attrs["type"]) + text(")")
+            code += OP["end"]
         return (), code
     code = text(name + " {")
     for i, field in enumerate(record.children):
