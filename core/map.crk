@@ -201,8 +201,10 @@ fn compact(comptime V: Type, map: mut Map(V)) {
 }
 
 // Room for one more key of that many bytes, from removed keys or a larger slab.
+// Compaction walks the keys, the entries and the whole index, so the removed
+// bytes must pay for all three: a large index with few keys grows its slab.
 fn make_key_room(comptime V: Type, map: mut Map(V), bytes: usize) -> Error!void {
-    if map.dead * 2 >= map.keys.len and map.dead >= map.entries.len or bytes > 4294967295 - map.keys.len { compact(mut map) }
+    if map.dead * 2 >= map.keys.len and map.dead >= map.slots.len or bytes > 4294967295 - map.keys.len { compact(mut map) }
     let needed = map.keys.len + bytes
     mut room = buffer_capacity(map.keys) * 2
     if room < 16 { room = 16 }

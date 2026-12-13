@@ -65,10 +65,13 @@ operation O(n) and n inserts O(n^2). Correctness never depends on the hash.
 ## Removal
 
 `take` and `remove` close the gap in the index and in the entries, and leave
-the key's bytes behind, marked as removed. The bytes are reclaimed when the key slab is full and at
-least half of it belongs to removed keys: the live keys move down in place, with
-the index as scratch space, so this needs no second buffer. Until then the key
-slab holds at most the live bytes, the removed bytes and its spare room.
+the key's bytes behind, marked as removed. The bytes are reclaimed when the key
+slab is full, at least half of it belongs to removed keys, and the removed bytes
+are at least as many as the index has slots, so a map reserved for many keys
+does not walk its index for a few bytes. They are also reclaimed when the slab
+cannot grow. The live keys move down in place, with the index as scratch space,
+so this needs no second buffer. Until then the key slab holds the live bytes,
+the removed bytes and its spare room.
 
 ## Growth and failure
 
