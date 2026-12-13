@@ -282,6 +282,10 @@ class CBackend(NativeBoundsFacts):
     @property
     def c_records(self):
         return {name: r for name, r in self.ir.records.items() if getattr(r, "attrs", {}).get("c_layout")}
+    @cached_property
+    def c_bools(self):
+        from crank_lang.frontend.c_interop import reads_c_bools
+        return reads_c_bools(self.ir)
     def c_boundary_ctype(self, ty):
         """C spelling of base:c types: pointers, CFn typedefs and C-layout structs."""
         from crank_lang.frontend.c_interop import is_c_pointer, is_c_function, c_type_name
@@ -374,6 +378,7 @@ class CBackend(NativeBoundsFacts):
             self.line(expression + ";")
             return "0"
         name = self.fresh()
+        if ty == BOOL and self.c_bools: expression = f"({expression}) != 0"
         self.line(f"{self.ctype(ty)} {name} = {expression};")
         if track and self.scopes and owns(ty,self.ir.records):
             self.scopes.current.add_owner(name, ty, temporary=True)
@@ -700,7 +705,7 @@ class CBackend(NativeBoundsFacts):
             value_type = Ty("bool") if n.kind == "binary" else ty
             value = self.temporary(value_type, f"({self.ctype(value_type)})0", track=False)
             self.line(f"__builtin_memcpy(&{value}, (const void *)({word}){address}, sizeof {value});")
-            return value
+            return self.temporary(BOOL, value) if value_type == BOOL and self.c_bools else value
         if "raw_write" in attrs:
             evaluated, checked = n.children[1].children
             value_node = evaluated.children[0]
@@ -936,7 +941,8 @@ class CBackend(NativeBoundsFacts):
         if k == "cast" and n.attrs.get("c_read"):
             pointee = n.attrs["type"]
             pointer = self.expr(n.children[0])
-            return self.temporary(pointee, f"(*(const {self.ctype(pointee)} *)({pointer}))")
+            value = f"(*(const {self.ctype(pointee)} *)({pointer}))"
+            return self.temporary(pointee, value + " != 0" if pointee == BOOL else value)
         if k == "cast" and n.attrs.get("c_non_null"):
             # try c.non_null(p): one compare; null fails with a fixed message.
             pointer = self.expr(n.children[0])
@@ -1194,6 +1200,7 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{out} = {eq};"); self.indent -= 1; self.line("}")
             self.indent -= 1; self.line("}")
             return out
+        if ty == BOOL and self.c_bools: return f"(!{a} == !{b})"
         return f"({a} == {b})"
     unchecked_sums = frozenset()
     repeated_indexes = frozenset()
@@ -2195,7 +2202,8 @@ class CBackend(NativeBoundsFacts):
             for b in n.attrs["bindings"]:
                 fty = b.attrs["resolved"]
                 name = self.fresh(b.value)
-                self.line(f"{self.ctype(fty)} {name} = ({source}).f_{b.attrs['field']};")
+                test = " != 0" if fty == BOOL and self.c_bools else ""
+                self.line(f"{self.ctype(fty)} {name} = ({source}).f_{b.attrs['field']}{test};")
                 bound.append((b, name, fty))
             if n.attrs["owning"]:
                 self.clear(source, record)
