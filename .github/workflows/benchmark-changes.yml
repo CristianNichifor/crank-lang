@@ -103,7 +103,7 @@ jobs:
         run: |
           sudo sysctl -w kernel.perf_event_paranoid=1 || true
           # The image ships an old package list; its versions may be gone from the mirrors.
-          sudo apt-get -o Acquire::Retries=3 update
+          bash scripts/ci_apt_update.sh
           sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y valgrind
           valgrind --version
       # Executed instructions of the Python compiler, base and candidate on this

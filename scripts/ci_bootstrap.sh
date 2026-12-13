@@ -15,7 +15,7 @@ fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr
 sudo install -m 644 "$key" /usr/share/keyrings/unified-llvm.asc
 printf '%s\n' 'deb [signed-by=/usr/share/keyrings/unified-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' \
   | sudo tee /etc/apt/sources.list.d/unified-llvm.list >/dev/null
-sudo apt-get -o Acquire::Retries=3 update
+bash scripts/ci_apt_update.sh
 sudo apt-get install --no-install-recommends -y clang-22 lld-22 libclang-rt-22-dev build-essential
 ci_bin="$RUNNER_TEMP/unified-ci-bin"
 mkdir -p "$ci_bin"
