@@ -7,6 +7,7 @@ import math
 import struct
 import sys
 import threading
+from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -1188,6 +1189,12 @@ class Interpreter:
         return result
 
     def call(self, n):
+        result = self.dispatch_call(n)
+        if isinstance(result, Result) and isinstance(result.error, str):
+            ty = n.attrs["resolved"]
+            if ty.size is not None: return Result(None, EnumValue(failure_code(self.checker.records, ty, result.error)))
+        return result
+    def dispatch_call(self, n):
         if n.attrs.get("indirect"):
             fn = self.checker.functions[self.expr(n.children[0]).name]
             bindings = {p.value: Cell(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg))

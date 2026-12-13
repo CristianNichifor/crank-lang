@@ -147,7 +147,7 @@ of the operands, which must agree (E103), and N its width in bits.
 | `int.wrapping_add`, `_sub`, `_mul(a, b)` | the low N bits of the exact result | never |
 | `int.wrapping_shift_left(a, count)` | `a << count`, dropping the bits shifted out | R005 unless `0 <= count < N` |
 | `int.saturating_add`, `_sub`, `_mul(a, b)` | the exact result, clamped to the range of `T` | never |
-| `try int.checked_add`, `_sub`, `_mul(a, b)` | `!T`, failing with `integer overflow` | never |
+| `int.checked_add`, `_sub`, `_mul(a, b)` | `number.Error!T`, failing with `Overflow` | never |
 | `int.floor_div`, `int.floor_rem(a, b)` | rounds down; the remainder has the sign of `b` | R005 for `b == 0`; R002 for the lowest value `floor_div` -1 |
 | `int.rotate_left`, `int.rotate_right(a, count)` | rotation of the N bits | R005 unless `0 <= count < N` |
 | `int.count_ones`, `int.leading_zeros`, `int.trailing_zeros(a)` | a count as a `T`; N zeros for `a == 0` | never |
@@ -1653,6 +1653,14 @@ includes the other: a function that tries calls of both modules includes both.
 Their messages are the strings these modules failed with before, and no name is
 used by two enums, so one error enum may include all of them together with
 `fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
+
+A built-in function fails with one of these enums too: `read_stdin` and
+`write_stdout` with `io.Error`, `closure_in` and `native_allocator` with
+`mem.Error`, `int.checked_add`, `_sub` and `_mul` with `number.Error`
+(`core:number`). Its result can be stored, passed on by a later `try` and
+matched by `catch |e|`. The call needs no import; to write the name of the enum,
+import its module. In a function that returns `!T` the error is still the string.
+Fixture: `tests/pass/builtin-errors.crk`.
 
 Migration bridge: `try x` of an `E!U` in a `!T` function means
 `x catch |e| { fail error_message(e) }`, in any position a `try` may

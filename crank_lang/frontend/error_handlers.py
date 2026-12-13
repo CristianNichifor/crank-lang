@@ -13,6 +13,7 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 has to be the first thing its statement evaluates.
 """
 from dataclasses import replace
+import re
 from crank_lang.frontend.frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
@@ -372,6 +373,11 @@ BUILTIN_FAILURES = {
     **dict.fromkeys(("arena", "arena_from_slice"),
                     ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory", "invalid arena size": "InvalidArenaSize"})),
     "arena_from_address": ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory"}),
+    "native_allocator": ("core.mem", "Error", {"allocation failed": "OutOfMemory"}),
+    "read_stdin": ("core.io", "Error", {"allocation failed": "InputTooLarge", "input read failed": "InputFailed"}),
+    "write_stdout": ("core.io", "Error", {"output write failed": "OutputFailed"}),
+    **dict.fromkeys(("int.checked_add", "int.checked_sub", "int.checked_mul"),
+                    ("core.number", "Error", {"integer overflow": "Overflow"})),
     # A Wasm host that answers -1 to either query gives the unset message.
     **dict.fromkeys(("os.args", "os.env"),
                     ("core.host", "Error", {"allocation failed": "OutOfMemory", "host query failed": "HostQueryFailed",
@@ -383,6 +389,43 @@ def _builtin_failure(node):
     """How the builtin this expression calls fails, or None."""
     if node.kind != "call" or not node.children or node.children[0].kind != "name": return None
     return BUILTIN_FAILURES.get(node.children[0].value)
+
+
+# A call of a builtin in a source, which makes the loader read the module of its enum.
+_BUILTIN_CALL = re.compile(r"\b(" + "|".join(map(re.escape, BUILTIN_FAILURES)) + r")\s*\(")
+
+
+def failure_modules(source):
+    """The bundled modules that declare how the builtins called in a source fail."""
+    return sorted({BUILTIN_FAILURES[name][0] for name in _BUILTIN_CALL.findall(source)}
+                  | ({"core.mem"} if "closure_in" in source else set()))
+
+
+def failure_enum(checker, module, title):
+    """The type of a bundled error enum; None where its module is not loaded, or in a !T function."""
+    if checker.ret.name == "error" and checker.ret.size is None and not checker.in_fallible_test(): return None
+    if checker.failure_enums is None:
+        checker.failure_enums = {(_bundled_module(enum.token), name.rsplit("__", 1)[-1]): name
+                                 for name, enum in checker.records.items() if enum.attrs.get("error_enum")}
+    name = checker.failure_enums.get((module, title))
+    return None if name is None else Ty(name)
+
+
+def builtin_result(checker, node, ty):
+    """The type of a call: that of a builtin names the enum it fails with.
+
+    Two calls keep the message inside the compiler. The operand of a try has no
+    reader but the try, which takes the code from it (convert_try). In a !T
+    function the message is what a handler there reads, until !T is gone.
+    """
+    if ty.name != "error" or ty.size is not None or node is checker.try_operand: return ty
+    failure = _builtin_failure(node)
+    return ty if failure is None else Ty("error", ty.elem, failure_enum(checker, *failure[:2]))
+
+
+def failure_code(records, ty, message):
+    """The code of the variant that a builtin with result type ty fails with for a message."""
+    return next(code for code, v in enumerate(records[ty.size.name].children, 1) if v.attrs["message"] == message)
 
 
 def _bundled_module(token):

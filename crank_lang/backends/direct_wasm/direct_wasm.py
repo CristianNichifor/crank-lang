@@ -971,8 +971,6 @@ class FunctionEmitter:
         mul keeps the low 32 bits, so only rotates need code around the opcode."""
         if name == "float.sqrt": return self.eager(args) + OP[f"{ty.name}.sqrt"]
         if name in INT_WIDE_INTRINSICS: return self.wide_arithmetic(name, args, ty)
-        if name in INT_CHECKED_INTRINSICS:
-            self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
         carrier, bits = INTEGER_TYPES[ty.name].wasm_value, INTEGER_TYPES[ty.name].bits
         if name == "int.truncate":
             wide = INTEGER_TYPES[args[1].attrs["resolved"].name].wasm_value == "i64"

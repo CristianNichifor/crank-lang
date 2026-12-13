@@ -2152,6 +2152,7 @@ class Checker(ViewTypes):
                    for value in (_analysis_reuse, _source_body_reuse)):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
+        self.try_operand = self.failure_enums = None  # error_handlers.builtin_result
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
         # Only the strict owned loader and lowerer may supply reuse hooks.
         self._analysis_reuse = _analysis_reuse
@@ -3733,7 +3734,9 @@ class Checker(ViewTypes):
         for child in n.attrs.get("fields", {}).values(): self.check_repeated(child)
     def _expr(self, n):
         k = n.kind
-        if k == "call": return self.call(n)
+        if k == "call":
+            from crank_lang.frontend.error_handlers import builtin_result
+            return builtin_result(self, n, self.call(n))
         if k == "deref":
             source = self.expr(n.children[0])
             if source.name != 'ref': self.fail('E172', 'Internal borrowed projection requires a reference', n)
@@ -3961,6 +3964,7 @@ class Checker(ViewTypes):
                     self.fail("E160", "Cannot move a borrowed alias", n)
                 self.check_projection(source, ty)
                 return ty
+            if n.value == "try": self.try_operand = source
             ty = self.expr(source)
             if n.value == "mut": self.fail("E111", "mut access is only allowed directly in call arguments", n)
             if n.value == "try":

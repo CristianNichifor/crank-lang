@@ -13,6 +13,8 @@ from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.frontend.frontend import Ty
 
 FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
+            'builtin-errors.crk': b'4\nError.OutOfMemory allocation failed\n3\nError.Overflow\n-1\n7\n'
+                                  b'Error.OutOfMemory\n-2\nok full PopError.BufferEmpty\n',
             'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
             'catch-binding.crk': b'4 -1 -2 -3\nParseError.TooLong too long\n',
             'catch-binding-owned.crk': b'6 6 125\n3\n50\n53\ndenied\n50\n50\n',

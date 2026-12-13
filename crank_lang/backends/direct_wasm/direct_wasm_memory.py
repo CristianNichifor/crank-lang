@@ -9,6 +9,7 @@ reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
 from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages
+from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.semantics.liveness import expression_children
 from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, array_index_proven, exact_step,
@@ -2185,6 +2186,9 @@ class MemoryEmitter(FunctionEmitter):
                                              (value + buffer.offset("capacity"), self.layout(Ty("usize")).size)])
 
     def write_static_failure(self, result, ty, text, n):
+        if ty.size is not None:
+            return (result + const(failure_code(self.backend.ir.records, ty, text), "i32")
+                    + store(Ty("u32"), self.layout(ty).offset("failed")))
         message, length_bytes = self.backend.intern_string(text, n)
         error = add_offset(result, self.layout(ty).offset("error"))
         string = self.layout(Ty("str"))
@@ -2626,6 +2630,13 @@ class MemoryEmitter(FunctionEmitter):
             return emit_io(self, n)
         if name == "view":
             return self.borrow(args[0])
+        if name in INT_CHECKED_INTRINSICS:
+            code, value, overflow = self.checked_arithmetic(name, args, ty.elem)
+            result = self.slot(ty)
+            code += self.zero(result, ty) + overflow + OP["if"] + BLOCK_VOID
+            code += self.write_static_failure(result, ty, "integer overflow", n) + OP["else"]
+            code += result + local_get(value) + store(ty.elem, self.layout(ty).offset("value"))
+            return code + OP["end"] + result
         if name == "fail" and ty.size is not None:
             return self.code_value(ty, self.error_code(args[0]))
         if name == "fail":

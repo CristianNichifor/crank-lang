@@ -384,6 +384,8 @@ class ModuleLoader:
         # One realpath per path in this load: each import resolves its target several times.
         self._real_paths = {}
         self.modules = {}
+        self.read_for_enum = False  # a module was read for the enum of a builtin, see drop_unimported
+        self.unnamed_imports = set()  # modules that are part of the program although no import names them
         self.core_only = {}
         self.exported_constants = {}
         self.exported_aliases = {}
@@ -667,8 +669,17 @@ class ModuleLoader:
                       and re.search(rf"\b{name}\b", source)]
             if wanted:
                 token = program.children[0].token if program.children else None
-                symbols = self.visit(self.resolve_import(path, "core:host"), import_token=token)
+                prelude = self.resolve_import(path, "core:host")
+                self.unnamed_imports.add(self.real(prelude))
+                symbols = self.visit(prelude, import_token=token)
                 for name in wanted: imported[name] = symbols[name]
+        # The enums that the builtins called here fail with; no name is bound.
+        from crank_lang.frontend.error_handlers import failure_modules
+        for module in failure_modules(source):
+            declared = BUNDLED_CORE.parent.joinpath(*module.split(".")).with_suffix(SOURCE_SUFFIX)
+            if declared.resolve() != Path(path).resolve():
+                self.visit(declared)
+                self.read_for_enum = True
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
             if namespace not in namespaces:
@@ -953,6 +964,13 @@ class ModuleLoader:
             restamp(minted)
             unit.attrs["params"] = unit.attrs["params"][1:]
             unit.children.insert(0, minted)
+    def drop_unimported(self):
+        """Keep only the error enums of a module that was read for a builtin and is not imported."""
+        if not self.read_for_enum: return
+        used = {self._entry, *self.unnamed_imports}
+        while added := {target for source, _, target, _ in self.imports if source in used} - used: used |= added
+        unused = {str(path) for path in self.modules.keys() - used}
+        self.units = [unit for unit in self.units if unit.attrs.get("error_enum") or unit.token.file not in unused]
     def discover(self, path, implicit_modules=()):
         """Resolve and rewrite fresh module trees without running the checker.
 
@@ -964,9 +982,11 @@ class ModuleLoader:
         with phase("resolution"):
             self.visit(path,entry=True)
             self.adapt_entry()
-            self.implicit_symbols = {
-                name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX))
-                for name in implicit_modules}
+            implicit = {name: BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX)
+                        for name in implicit_modules}
+            self.unnamed_imports |= {self.real(declared) for declared in implicit.values()}
+            self.implicit_symbols = {name: self.visit(declared) for name, declared in implicit.items()}
+            self.drop_unimported()
         token = self.units[0].token if self.units else Parser("").t
         self.permissions = self.load_permissions(token)
         if self.permissions is not None:

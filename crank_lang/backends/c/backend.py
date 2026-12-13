@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import threading
 from tempfile import TemporaryDirectory
-from crank_lang.frontend.error_handlers import diverges
+from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
@@ -1409,7 +1409,7 @@ class CBackend(NativeBoundsFacts):
             if operation == "mul" and INTEGER_TYPES[ty.elem.name].bits == 64: self.helpers.add(WIDE_MULTIPLY)
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"if (__builtin_{operation}_overflow({values[0]}, {values[1]}, &{result}.value)) "
-                      f"{{ {result}.failed=1; {result}.error={self.text('integer overflow')}; }}")
+                      f"{{ {self.failure(result, ty, 'integer overflow')} }}")
             return result
         bits = INTEGER_TYPES[ty.name].bits
         ctype, unsigned = self.ctype(ty), f"uni_u{bits}"
@@ -1475,6 +1475,22 @@ class CBackend(NativeBoundsFacts):
         address, stored = self.expr(pointer), self.expr(value)
         self.line(f"*(volatile {self.ctype(self.ty(value))} *)(__UINTPTR_TYPE__)({address}) = {stored};")
         return "0"
+    def failure(self, result, ty, message):
+        """The statements that make a builtin's result a failure: the code of its enum, or the message."""
+        if ty.size is not None: return f"{result}.failed = {failure_code(self.ir.records, ty, message)}u;"
+        return f"{result}.failed = 1; {result}.error = {self.text(message)};"
+    def runtime_failure(self, result, ty, name, call):
+        """Store the message a runtime function returns, empty for none, or the code it stands for."""
+        if ty.size is None:
+            self.line(f"{result}.error={call};")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return
+        # The first byte tells the messages of one builtin apart (BUILTIN_FAILURES).
+        error = self.temporary(Ty("str"), call)
+        first, *others = BUILTIN_FAILURES[name][2]
+        code = str(failure_code(self.ir.records, ty, first))
+        for message in others: code = f"{error}.data[0]=={ord(message[0])} ? {failure_code(self.ir.records, ty, message)} : {code}"
+        self.line(f"{result}.failed=!{error}.len ? 0 : {code};")
     def call(self, n):
         if n.attrs.get("volatile_access") == "write" and self.profile == "freestanding":
             return self.volatile_store(n)
@@ -1488,20 +1504,19 @@ class CBackend(NativeBoundsFacts):
         if name == "view": return self.borrow(args[0])
         if name == "read_stdin":
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_read_all(&{result}.value.data,&{result}.value.len);")
+            self.runtime_failure(result, ty, name, f"uni_read_all(&{result}.value.data,&{result}.value.len)")
             self.line(f"{result}.value.capacity={result}.value.len;")
-            self.line(f"{result}.failed={result}.error.len != 0;")
             return result
         if name in {"os.args", "os.env"}:
             authority = self.place(args[0].children[0])
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             if name == "os.args":
-                self.line(f"{result}.error=uni_os_args({authority},&{result}.value.data,&{result}.value.len);")
+                call=f"uni_os_args({authority},&{result}.value.data,&{result}.value.len)"
             else:
                 key=self.expr(args[1])
-                self.line(f"{result}.error=uni_os_env({authority},(const uni_u8 *)({key}).data,(uni_u32){self.length(key,self.ty(args[1]))},&{result}.value.data,&{result}.value.len);")
+                call=f"uni_os_env({authority},(const uni_u8 *)({key}).data,(uni_u32){self.length(key,self.ty(args[1]))},&{result}.value.data,&{result}.value.len)"
+            self.runtime_failure(result, ty, name, call)
             self.line(f"{result}.value.capacity={result}.value.len;")
-            self.line(f"{result}.failed={result}.error.len != 0;")
             return result
         if name in {"allocator_read_stdin", "allocator_read_file"}:
             authority = self.place(args[0].children[0])
@@ -1548,19 +1563,19 @@ class CBackend(NativeBoundsFacts):
         if name in {"write_stdout", "write_stderr"}:
             writer = "uni_output" if name == "write_stdout" else "uni_error_output"
             value=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"if ({writer}({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
+            self.line(f"if ({writer}({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {self.failure(result, ty, 'output write failed')} }}")
             return result
         if name == "native_allocator":
             symbol = n.attrs["native_provider_symbol"]
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"{result}.value = uni_provider_open(&uni_native_provider_runtime, &{symbol});")
-            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            self.line(f"if (!{result}.value) {{ {self.failure(result, ty, 'allocation failed')} }}")
             return result
         if name == "arena":
             capacity = self.expr(args[0])
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"{result}.value = uni_arena_create({capacity});")
-            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error = {capacity} ? {self.text('allocation failed')} : {self.text('invalid arena size')}; }}")
+            self.line(f"if (!{result}.value) {{ if ({capacity}) {{ {self.failure(result, ty, 'allocation failed')} }} else {{ {self.failure(result, ty, 'invalid arena size')} }} }}")
             return result
         if name in {"arena_remaining", "arena_reset"}:
             arena = self.place(args[0].children[0])
@@ -1572,7 +1587,7 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"{result}.value=uni_arena_from_slice((unsigned char *)(__UINTPTR_TYPE__)({base}), {count});")
             else:
                 self.line(f"(void){base}; (void){count};")
-            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            self.line(f"if (!{result}.value) {{ {self.failure(result, ty, 'allocation failed')} }}")
             return result
         if name == "arena_from_slice":
             backing = args[0].children[0]
@@ -1582,7 +1597,7 @@ class CBackend(NativeBoundsFacts):
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"{result}.value=uni_arena_from_slice({pointer}, {count}ULL);")
             error = 'invalid arena size' if count == 0 else 'allocation failed'
-            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error={self.text(error)}; }}")
+            self.line(f"if (!{result}.value) {{ {self.failure(result, ty, error)} }}")
             return result
         if name == "system_allocator": return self.temporary(ty, "0")
         if name in {"arena_reserve", "allocator_reserve"}:
@@ -1594,7 +1609,7 @@ class CBackend(NativeBoundsFacts):
             allocate = "uni_allocate_from" if name == "allocator_reserve" else "uni_arena_allocate"
             self.line(f"    {result}.value.data={allocate}({arena}, {capacity} * sizeof({element}));")
             empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
-            self.line(f"if (!({result}.value.data{empty})) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
         if name == "identity_token":
@@ -1610,7 +1625,7 @@ class CBackend(NativeBoundsFacts):
             allocate = "uni_allocate_from" if name == "allocator_bytebuf_with_capacity" else "uni_arena_allocate"
             self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT) {result}.value.data={allocate}({arena}, {capacity});")
             empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
-            self.line(f"if (!({result}.value.data{empty})) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
         if name == "bytebuf_with_capacity":
@@ -1688,11 +1703,11 @@ class CBackend(NativeBoundsFacts):
                 length, initial = self.expr(args[1]), "0"
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             self.line(f"if ({length} > UNI_ALLOCATION_LIMIT / sizeof({self.ctype(element)})) {{")
-            self.indent+=1; self.line(f"{result}.failed=1; {result}.error={self.text('allocation failed')};")
+            self.indent+=1; self.line(f"{self.failure(result, ty, 'allocation failed')}")
             self.indent-=1; self.line("} else {"); self.indent+=1
             self.line(f"{result}.value.len={length}; {result}.value.capacity={length};")
             self.line(f"{result}.value.data=uni_allocate({length} * sizeof({self.ctype(element)}));")
-            self.line(f"if ({length} && !{result}.value.data) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            self.line(f"if ({length} && !{result}.value.data) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line("else {"); self.indent+=1
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
@@ -1788,7 +1803,7 @@ class CBackend(NativeBoundsFacts):
         self.indent += 1
         self.line(f"{result}.value.data = uni_allocate({capacity});")
         self.line(f"if ({result}.value.data) {{ {result}.value.capacity = {capacity}; }}")
-        self.line(f"else {{ {result}.failed = 1; {result}.error = {self.text('allocation failed')}; }}")
+        self.line(f"else {{ {self.failure(result, ty, 'allocation failed')} }}")
         self.indent -= 1
         self.line("}")
         return result
@@ -1800,7 +1815,7 @@ class CBackend(NativeBoundsFacts):
         else:
             additional = self.expr(operand)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-        failure = f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};"
+        failure = f"{self.failure(result, ty, 'allocation failed')}"
         self.line(f"if ({additional} > UNI_ALLOCATION_LIMIT - {buffer}.len) {{ {failure} }}")
         self.line(f"else if ({additional}) {{")
         self.indent += 1
@@ -1859,7 +1874,7 @@ class CBackend(NativeBoundsFacts):
         self.line(f"if ({length} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
         self.line(f"    {result}.value.data = uni_allocate({length} * sizeof({element}));")
         self.line(f"if ({result}.value.data) {{ {result}.value.capacity = {length}; }}")
-        self.line(f"else {{ {result}.failed = 1; {result}.error = {self.text('allocation failed')}; }}")
+        self.line(f"else {{ {self.failure(result, ty, 'allocation failed')} }}")
         self.indent -= 1
         self.line("}")
         return result
@@ -1874,7 +1889,7 @@ class CBackend(NativeBoundsFacts):
         self.indent += 1
         self.destroy(offered, element)
         self.clear(offered, element)
-        self.line(f"{result}.failed = 1; {result}.error = {self.text(full)};")
+        self.line(f"{self.failure(result, ty, full)}")
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
@@ -1896,7 +1911,7 @@ class CBackend(NativeBoundsFacts):
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
         self.line(f"if ({buffer}.len == 0) {{")
         self.indent += 1
-        self.line(f"{result}.failed = 1; {result}.error = {self.text('buffer empty')};")
+        self.line(f"{self.failure(result, ty, 'buffer empty')}")
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
@@ -1949,7 +1964,7 @@ class CBackend(NativeBoundsFacts):
         self.line(f"    {fresh} = {allocation};")
         self.line(f"if (!{fresh}) {{")
         self.indent += 1
-        self.line(f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};")
+        self.line(f"{self.failure(result, ty, 'allocation failed')}")
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
@@ -1969,7 +1984,7 @@ class CBackend(NativeBoundsFacts):
         source = self.borrow(operand)
         element = self.ctype(buffer_type.elem)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-        failure = f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};"
+        failure = f"{self.failure(result, ty, 'allocation failed')}"
         count = self.temporary(Ty("usize"), f"{source}.len")
         limit = f"(UNI_ALLOCATION_LIMIT / sizeof({element}))"
         self.line(f"if ({count} > {limit} - {buffer}.len) {{ {failure} }}")
