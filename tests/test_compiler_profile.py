@@ -130,7 +130,7 @@ class CompilerProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "absent.json"
             environment = dict(os.environ, UNI_COMPILER_PROFILE=str(destination))
-            script = "import os,uni; assert os.environ.get('UNI_COMPILER_PROFILE')"
+            script = "import os,crank; assert os.environ.get('UNI_COMPILER_PROFILE')"
             process = subprocess.run([sys.executable, "-c", script], env=environment,
                                      cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=30)
             self.assertEqual(process.returncode,0,process.stderr)
