@@ -3,6 +3,8 @@ import "core:map"
 import "core:set"
 import "core:text"
 
+error ProgramError { include map.Error, include mem.ArenaError }
+
 // mem.Error and utf8.Error arrive through both, and are there once.
 error Failure { include map.Error, include text.Error, Other }
 
@@ -27,9 +29,9 @@ fn status(t: mut Table, name: []u8, n: u64) -> str {
     return "ok"
 }
 
-fn plain(buckets: usize) -> !void { let t = try table(buckets) }
+fn plain(buckets: usize) -> ProgramError!void { let t = try table(buckets) }
 
-fn in_arena() -> !void {
+fn in_arena() -> ProgramError!void {
     mut space = try arena(512)
     mut m = try map.new_in(u64, mut space, 1)
     mut n: u64 = 0
@@ -49,8 +51,8 @@ fn main() {
     print(status(mut t, "other", 1))
     print(status(mut t, "other", 0))
     print(status(mut t, [1]u8 { 255 }, 1))
-    plain(2000000) catch |e| print(e)
-    in_arena() catch |e| print(e)
+    plain(2000000) catch |e| print(error_message(e))
+    in_arena() catch |e| print(error_message(e))
 }
 
 test "a typed failure releases what it built" {

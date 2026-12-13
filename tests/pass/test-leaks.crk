@@ -2,6 +2,9 @@
 // gives up an owner leaves none, so all of these pass on four backends.
 import "core:map"
 import "core:pool"
+import "base:mem"
+
+error Error { include mem.Error, Refused = "refused" }
 
 type Row { data: Buffer(u8) }
 type Pair { a: Buffer(u8), b: Buffer(u8) }
@@ -9,9 +12,9 @@ enum Held { Empty, One(Buffer(u8)), Two(Pair) }
 
 const STATIC: [4]i32 = [4]i32 {1, 2, 3, 4}
 
-fn refused() -> !Buffer(u8) { fail "refused" }
-fn pair(n: usize) -> !Pair { return Pair { a: try buffer(u8, n), b: try buffer(u8, n + 1) } }
-fn partial() -> !Pair { return Pair { a: try buffer(u8, 4), b: try refused() } }
+fn refused() -> Error!Buffer(u8) { fail Error.Refused }
+fn pair(n: usize) -> Error!Pair { return Pair { a: try buffer(u8, n), b: try buffer(u8, n + 1) } }
+fn partial() -> Error!Pair { return Pair { a: try buffer(u8, 4), b: try refused() } }
 fn size(b: Buffer(u8)) -> usize { return b.len }
 fn choose(flag: bool, b: Buffer(u8)) -> usize {
     if flag { return size(move b) }
