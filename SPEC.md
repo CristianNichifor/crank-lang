@@ -1536,7 +1536,8 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   backend reads a handle. The literal `IO {}` is E141 everywhere outside
   `core.host`, including `main`, tests and root exports; a test that needs
   `IO` calls the code through `main` or an export that takes `Host`.
-  `print` stays capability-free as a diagnostic channel.
+  `print` stays capability-free as a diagnostic channel. One `print` comes out
+  whole, also when several threads print at once.
 - **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
   records with no host call of their own, and programs that do not import
   `core.host` compile as before (`tools/bench/bench_changed.py` count gate against

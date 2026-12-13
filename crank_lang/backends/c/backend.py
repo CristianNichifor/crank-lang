@@ -1691,10 +1691,12 @@ class CBackend(NativeBoundsFacts):
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = self.eager(args)
             if name == "print":
+                if self.concurrent: self.line("UNI_PRINT_LOCK();")
                 for i,(v,a) in enumerate(zip(values,args)):
                     if i: self.line(f"uni_write({self.text(' ')});")
                     self.print_value(v, self.ty(a))
                 self.line(f"uni_write({self.text(chr(10))});")
+                if self.concurrent: self.line("UNI_PRINT_UNLOCK();")
                 return "0"
             if name in {"assert", "assert_eq"}:
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))

@@ -192,6 +192,27 @@ int main(int count, char **arguments) {
 }
 '''
 
+PRINTING = '''type Pair { a: i32, b: str }
+export extern "C" fn line(n: i32) {
+    let values = [3]i32 { n, n + 1, n + 2 }
+    print("line", n, values, Pair { a: n, b: "pair" }, 0.5, "end", n)
+}
+'''
+PRINTING_HOST = r'''
+#include <pthread.h>
+#include "module.h"
+static void *work(void *argument) {
+    for (int k = 0; k < 300; k++) line((int)(size_t)argument);
+    return 0;
+}
+int main(void) {
+    pthread_t thread[16];
+    for (int i = 0; i < 16; i++) pthread_create(&thread[i], 0, work, (void *)(size_t)i);
+    for (int i = 0; i < 16; i++) pthread_join(thread[i], 0);
+    return 0;
+}
+'''
+
 PROVIDED = '''extern "C" allocator storage;
 fn fill(n: i32) -> !i64 {
     mut space = try arena(256)
@@ -478,6 +499,13 @@ class ThreadedHosts(unittest.TestCase):
         output = self.build("closed", TASKS, "--release", "--threads", "4")
         self.assertEqual(run(self.host(output, CLOSING_HOST, "clang", "plain", objects=["-ldl"]), output / "module.so"), "4285000\n" * 3)
 
+    def test_one_print_comes_out_whole(self):
+        output = self.build("printing", PRINTING, "--release")
+        expected = sorted(f"line {n} [{n}, {n + 1}, {n + 2}] Pair {{a: {n}, b: pair}} 0.5 end {n}" for n in range(16)) * 300
+        for compiler, sanitizer in BUILDS:
+            lines = run(self.host(output, PRINTING_HOST, compiler, sanitizer)).splitlines()
+            self.assertEqual(sorted(lines), sorted(expected), (compiler, sanitizer))
+
     def test_freestanding_object(self):
         output = self.build("freestanding", FREESTANDING, "--release", "--profile", "freestanding")
         undefined = json.loads((output / "module.freestanding.json").read_text())["undefined_symbols"]
@@ -503,6 +531,7 @@ class PlainPrograms(unittest.TestCase):
         self.assertIn(plain, self.emitted(program, "--release"))
         self.assertNotIn("UNI_COUNT_READ", self.emitted(program, "--release"))
         self.assertIn(plain, self.emitted(program, "--release", "--threads", "2"))
+        self.assertNotIn("UNI_PRINT_LOCK", self.emitted(program, "--release", "--threads", "2"))
         # An executable alone has no host, unless C code is linked into it.
         exported = LIBRARY + "fn main() { print(text(5)) }\n"
         self.assertIn(plain, self.emitted(exported, "--release", "--native-artifact", "exe"))
