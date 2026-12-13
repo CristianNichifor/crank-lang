@@ -247,7 +247,7 @@ class LeakTests(unittest.TestCase):
             for position, name, reason in (
                     ("31:1", "one", raw if stops else "leaked 1 allocation"),
                     ("33:1", "two", raw if stops else "leaked 2 allocations"),
-                    ("39:1", "error first", raw if stops else f"{self.LEAKS}:41:5: error: refused"),
+                    ("39:1", "error first", raw if stops else f"{self.LEAKS}:41:5: error: Error.Refused"),
                     ("49:1", "trap missing", f"expected trap R010, got {raw}" if stops else
                      "expected trap R010, but the test finished without a trap")):
                 with self.subTest(backend=backend, test=name):
