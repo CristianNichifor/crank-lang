@@ -536,7 +536,7 @@ def report_try(checker, node, ty):
         added, shown = [], name("e")
         if ty.size:
             named = text_function("error_name", ty.size.name)
-            if named not in checker.functions: added.append(text_declaration("error_name", checker.records[ty.size.name]))
+            if named not in checker.functions: added.append(text_declaration("error_name", checker.error_enum(ty, node)))
             shown = Node("call", token, None, [name(named), shown])
         literal = lambda text: Node("literal", token, text)
         show = Node("call", token, None, [name("print"), literal(TRY_FAILED), name("at"), shown, literal(TRY_FAILED_END)])

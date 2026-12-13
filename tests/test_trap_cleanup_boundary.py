@@ -83,8 +83,8 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             with self.subTest(expression=expression):
                 self.assert_boundary('''
                     import "base:mem"
-          error Error { include mem.ArenaError, include mem.PopError }
-          fn work() -> Error!void {
+                    error Error { include mem.Error }
+                    fn work() -> Error!void {
                         let data = try buffer(u8, 1)
                         defer assert_eq(data.len, 1)
                         defer print("deferred")
@@ -100,8 +100,8 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             with self.subTest(statement=statement):
                 self.assert_boundary('''
                     import "base:mem"
-          error Error { include mem.ArenaError, include mem.PopError }
-          fn halt() -> i32 { assert(false) return 0 }
+                    error Error { include mem.Error }
+                    fn halt() -> i32 { assert(false) return 0 }
                     fn consume(data:Buffer(u8), value:i32) -> bool { return false }
                     fn work() -> Error!void {
                         let data = try buffer(u8, 1)

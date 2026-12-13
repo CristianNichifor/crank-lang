@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
-from crank_lang.frontend.frontend import Ty,VOID
+from crank_lang.frontend.frontend import VOID
 import test_arena_domains as helpers
 
 
@@ -23,8 +23,8 @@ class TryPushTests(unittest.TestCase):
     def test_success_and_stored_error_results_share_mutation_semantics(self):
         self.compare('''
             import "base:mem"
-      error Error { include mem.ArenaError, include mem.PopError }
-      fn full()->mem.Error!void {fail mem.Error.BufferFull}
+            error Error { include mem.Error, include mem.PopError }
+            fn full()->mem.Error!void {fail mem.Error.BufferFull}
             fn push(b:mut Buffer(u8),n:u8)->Error!void {try buffer_push(mut b,n) return}
             fn work()->Error!i32 {
                 mut b=try buffer_reserve(u8,2)
@@ -42,8 +42,8 @@ class TryPushTests(unittest.TestCase):
         raw='[256]u8{'+','.join(['85']*256)+'}'
         self.compare('''
             import "base:mem"
-      error Error { include mem.ArenaError, include mem.PopError }
-      type Box {bytes:Buffer(u8)}
+            error Error { include mem.ArenaError, include mem.PopError }
+            type Box {bytes:Buffer(u8)}
             fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
                 mut outer=try allocator_reserve(mut a,Box,1)
@@ -61,8 +61,8 @@ class TryPushTests(unittest.TestCase):
     def test_only_immediate_try_push_omits_local_error_union_slots(self):
         ir=self.compile('''
             import "base:mem"
-      error Error { include mem.ArenaError, include mem.PopError }
-      fn immediate(b:mut Buffer(u8))->Error!void {try buffer_push(mut b,7 as u8) return}
+            error Error { include mem.Error }
+            fn immediate(b:mut Buffer(u8))->Error!void {try buffer_push(mut b,7 as u8) return}
             fn saved(b:mut Buffer(u8))->Error!void {let result=buffer_push(mut b,9 as u8) return try result}
             fn work()->Error!i32 {
                 mut b=try buffer_reserve(u8,2)
@@ -74,7 +74,7 @@ class TryPushTests(unittest.TestCase):
         slots={}
         original=MemoryEmitter.slot
         def observe(emitter,ty,alignment=None):
-            if ty==Ty('error',VOID):slots[emitter.fn.value]=slots.get(emitter.fn.value,0)+1
+            if ty.name=='error' and ty.elem==VOID:slots[emitter.fn.value]=slots.get(emitter.fn.value,0)+1
             return original(emitter,ty,alignment)
         with tempfile.TemporaryDirectory() as temporary,patch.object(MemoryEmitter,'slot',observe):
             build_direct(ir,temporary,wasm_memory_pages=2,fuse_try_push=True)
@@ -103,9 +103,10 @@ class TryPushTests(unittest.TestCase):
             self.assertTrue((output/'module.wasm').is_file())
 
     def test_default_and_opt_in_preserve_the_two_lowering_modes(self):
-        ir=self.compile('''import "base:mem"
-error Error { include mem.Error }
-fn push(b:mut Buffer(u8))->Error!void {try buffer_push(mut b,7 as u8) return}
+        ir=self.compile('''
+            import "base:mem"
+            error Error { include mem.Error }
+            fn push(b:mut Buffer(u8))->Error!void {try buffer_push(mut b,7 as u8) return}
             fn work()->Error!i32 {mut b=try buffer_reserve(u8,1) try push(mut b) return b[0] as i32}
             export extern "C" fn probe()->i32 {return work() catch -1}''')
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend

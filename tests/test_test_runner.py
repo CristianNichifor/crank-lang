@@ -149,7 +149,8 @@ class CompiledRunnerTests(unittest.TestCase):
         self.assertEqual(program.tests[0].attrs["return"].name, "void")
         self.assertFalse([name for name in program.functions if "failed" in name or "body" in name])
         both = checked_source(plain + 'test "try" { assert_eq(try value(), 1) }\n')
-        self.assertEqual(sorted(set(both.functions) - set(program.functions)), ["__test_1", "__test_1_body", "__test_failed"])
+        self.assertEqual(sorted(set(both.functions) - set(program.functions)), 
+                         ["__error_name_Error", "__test_1", "__test_1_body", "__test_failed_Error"])
         shown = [re.sub(r"'[^']*main.crk'", "", str(p.functions["__test_0"].dump())) for p in (program, both)]
         self.assertEqual(*shown)
 
@@ -334,7 +335,7 @@ class LeakTests(unittest.TestCase):
                                      ("lost in an arena", "leaked 1 allocation" + " (48 bytes)" * sized)):
                     with self.subTest(backend=backend, test=name, limited=limited):
                         self.assertIn(f": {name} [{backend}]: {reason}\n", out)
-                self.assertRegex(out, rf"lost before an error \[{backend}\]: .*: error: refused\n")
+                self.assertRegex(out, rf"lost before an error \[{backend}\]: .*: error: Error.Refused\n")
 
     def test_a_count_below_the_start_fails(self):
         status, out = self.eager(count_only=True)
