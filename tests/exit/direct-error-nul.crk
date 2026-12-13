@@ -1,3 +1,6 @@
 // exit: 1
 // output: "bad\u0000input\n"
-fn main() -> !i32 { fail "bad\u0000input" }
+
+error Error { BadInput = "bad\u0000input" }
+
+fn main() -> Error!i32 { fail Error.BadInput }

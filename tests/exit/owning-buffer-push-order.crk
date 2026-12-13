@@ -1,13 +1,15 @@
 // exit: 0
 // output: "destination\nitem\ndestination\nitem\n"
+import "base:mem"
+
 type Item { bytes: Buffer(u8) }
 fn slot() -> usize { print("destination") return 1 }
-fn offer() -> !Item {
+fn offer() -> mem.Error!Item {
     print("item")
     let b = try buffer(u8, 2)
     return Item {bytes: move b}
 }
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut slots = [2]Buffer(Item) {try buffer_reserve(Item, 0), try buffer_reserve(Item, 1)}
     try buffer_push(mut slots[slot()], try offer())
     buffer_push(mut slots[slot()], try offer()) catch assert_eq(live_allocations(), 2)
@@ -16,7 +18,7 @@ fn work() -> !void {
     assert_eq(slots[1][0].bytes.len, 2)
     return
 }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     try work()
     assert_eq(live_allocations(), 0)
     return
