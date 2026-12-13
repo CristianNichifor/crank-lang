@@ -16,6 +16,8 @@ const instance = new WebAssembly.Instance(module, {env: {
         return 1;
     },
     write_bytes(ptr, length) { events.push([...view(ptr, length)]); return 0; },
+    // Direct Wasm keeps every function of an imported module: core:io can write to stderr.
+    write_error() { throw new Error('the fixture writes nothing to stderr'); },
     write(ptr, length) { events.push([...view(ptr, length)]); },
     integer(value, unsigned) {
         events.push({integer: String(unsigned ? BigInt.asUintN(64, value) : value)});

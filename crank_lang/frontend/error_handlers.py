@@ -426,7 +426,7 @@ def enums_read(source, tokens):
     if any(texts[at + 1] == "." for at in places("task")): found.add("task")
     for at in places("Error"):
         if at > 1 and texts[at - 1] == ".": found.add(f"{texts[at - 2]}.Error")
-    return frozenset(found)
+    return tuple(sorted(found))
 
 
 def written_name(checker, enum, reader):
