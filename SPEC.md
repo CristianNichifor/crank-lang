@@ -1848,7 +1848,7 @@ writes it to stderr itself. The code and position are the interpreter's for the
 same fault; the message may leave out the offending value. An index or slice bound
 is evaluated before it is checked, so `s[i - 6]` with `i < 6` and an
 overflowing `s[a..a + n]` report R002 at the arithmetic, not R004. Standard output printed before the trap is
-flushed first. The process still ends by the trap signal, the module by a Wasm
+flushed first, in a library with C exports after the report. The process still ends by the trap signal, the module by a Wasm
 trap. Release, freestanding
 and `--no-trap` builds contain no report and no source path, except that a native
 library with C exports reports in `--release` too: there a path starts at the
@@ -2241,6 +2241,8 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
   `void LIBRARY_on_trap(void (*hook)(const char *report));` in `module.h` sets a
   function that gets the line, without a newline, instead of stderr. A null hook
   restores stderr.
+  - The report comes before standard output that is still buffered, which is
+    flushed after it, unless another thread holds the lock of `stdout`.
   - The text is valid during the call. When the hook returns, the process ends by
     the trap signal. The hook must not call the library, nor leave by `longjmp` or
     a C++ exception; a trap inside it goes to stderr and ends the process.

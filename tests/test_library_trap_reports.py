@@ -113,6 +113,41 @@ class LibraryTrapReportTests(unittest.TestCase):
             self.assertTrue(1 <= len(lines) <= 8, run.stderr)
             for line in lines: self.assertRegex(line, r"\Apart\.crk:3:\d+: error\[R002\]: ")
 
+    @unittest.skipUnless(sys.platform == "linux", "The host spins on a lock of glibc")
+    def test_report_waits_for_no_stdio_lock(self):
+        self.library("--emit", "c", "--release")
+        held = """#include "module.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+static pthread_barrier_t held;
+static void take(const char *report) { (void)report; if (write(2, "taken\\n", 6) != 6) _exit(3); }
+static void *hold(void *unused) {
+    flockfile(stdout); flockfile(stderr); pthread_barrier_wait(&held);
+    for (;;) pause();
+    return unused;
+}
+int main(void) {
+    pthread_t thread;
+    bytes_on_trap(HOOK);
+    pthread_barrier_init(&held, 0, 2);
+    pthread_create(&thread, 0, hold, 0);
+    pthread_barrier_wait(&held);
+    return both(200, 100);
+}
+"""
+        for hook, expected in (("take", r"\Ataken\n\Z"), ("0", r"\Apart\.crk:3:\d+: error\[R002\]: .+\n\Z")):
+            with self.subTest(hook=hook):
+                run = self.run_host(held.replace("(HOOK)", f"({hook})").replace(
+                    "static void take", "__attribute__((unused)) static void take"))
+                self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+                self.assertRegex(run.stderr, expected)
+
+    def test_what_the_hook_prints_comes_out(self):
+        self.library("--emit", "c", "--release")
+        run = self.run_host(HOST.replace("BEFORE", "").replace("fprintf(stderr, ", "printf("))
+        self.assertEqual(run.stdout, "before host took <bytes.crk:2:72: error[R004]: Index 7 is outside 0..1>\n")
+
     def test_header_and_names(self):
         self.library("--emit", "c", "--release", "--library-name", "mine")
         self.assertIn("void mine_on_trap(void (*hook)(const char *report));", (self.folder / "out/module.h").read_text())
