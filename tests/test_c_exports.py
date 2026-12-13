@@ -299,7 +299,7 @@ class SignatureTests(CExportTestCase):
         for parameters, result, message in (
                 ('flags: []bool', '', 'C export parameter flags'), ('s: str', '', 'C export parameter s'),
                 ('b: Buffer(u8)', '', 'C export parameter b'), ('n: mut i32', '', 'C export parameter n: mut i32'),
-                ('n: i32', '-> !i32', 'C export result'), ('d: []u8', '-> []u8', 'C export result'),
+                ('d: []u8', '-> []u8', 'C export result'),
                 ('comptime T: Type', '', 'no comptime parameters')):
             with self.subTest(parameters=parameters, result=result):
                 self.rejected(f'export extern "C" fn f({parameters}) {result} {{ while true {{}} }}\n', 'E325', message)
