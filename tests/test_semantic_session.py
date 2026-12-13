@@ -355,22 +355,14 @@ class SemanticSessionTests(unittest.TestCase):
             else: raise AssertionError('privacy failure skipped')
         ''')
 
-    def test_new_core_shadow_and_entry_symlink_retarget_miss(self):
+    def test_entry_symlink_retarget_misses(self):
         self.client('''
             session = SemanticSession()
-            entry = root / 'main.crk'
-            entry.write_text('import core.text.{Text}\\nfn main(){}')
-            session.compile(entry); session.compile(entry)
-            shadow = root / 'core/text.crk'; shadow.parent.mkdir()
-            shadow.write_text('pub type Text {value:i32}')
-            ir = session.compile(entry)
-            assert str(shadow) in ir.source_inputs
-            assert session.misses == 2
             a = root / 'a.crk'; b = root / 'b.crk'; link = root / 'link.crk'
             a.write_text('fn main(){}'); b.write_text(a.read_text())
             link.symlink_to(a); session.compile(link)
             link.unlink(); link.symlink_to(b); session.compile(link)
-            assert session.misses == 4
+            assert session.misses == 2
         ''')
 
     def test_ordinary_import_and_preloaded_compiler_are_rejected(self):

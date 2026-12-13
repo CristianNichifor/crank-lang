@@ -6,10 +6,13 @@ proves the others by compiling the rewritten file.
 from dataclasses import dataclass
 
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.tooling.fix_imports import Refusal
 from crank_lang.frontend.frontend import LEAVING, VOID, Node, Parser, Ty, enum_path
 
 CLOSE = {"(": ")", "[": "]", "{": "}"}
+
+
+class Refusal(Exception):
+    """A file crank fix will not rewrite; the message says why."""
 
 
 @dataclass

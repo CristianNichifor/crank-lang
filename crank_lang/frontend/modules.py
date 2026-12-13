@@ -360,22 +360,17 @@ def trait_module(methods):
     return next((fn.attrs.get("trait_module") for fn in methods.values()), None)
 
 def resolve_import(importer, module_name, *, observe=None, named=None):
-    """Choose an import with the loader's local/core fallback precedence.
+    """The one file an import names: beside the importer, or under the root of its collection.
 
-    Observe only the local search predicate actually evaluated here. The
-    selected target's regular-file check belongs to visit, not to this choice.
-    A collection import never searches beside the importer, so it has no
-    predicate to observe.
+    observe receives whether the local file exists. A missing target is
+    reported by visit, not here.
     """
     if ':' in module_name:
         collection, module_path = module_name.split(':', 1)
         root = bundled_root(collection, module_path) or named()[collection]
         return root.joinpath(*module_path.split('/')).with_suffix(SOURCE_SUFFIX)
     target = Path(importer).parent.joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
-    local_is_file = target.is_file()
-    if observe is not None: observe(target, local_is_file)
-    if not local_is_file and module_name.startswith(("core.", "base.")):
-        target = Path(__file__).parents[2].joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
+    if observe is not None: observe(target, target.is_file())
     return target
 
 
@@ -428,8 +423,6 @@ class ModuleLoader:
         self._named_collections = None
         self.permissions = None
         self.imports = []  # (importer, module spelling, file, token) of every import of a source file
-        # (import token, module spelling, selected names) of legacy core.* imports.
-        self.selective_core_imports = []
         # Set before discover to collect (token, method) of value.method() calls.
         self.record_method_calls = DEPRECATION_SINK is not None
         self.method_calls = []
@@ -457,24 +450,14 @@ class ModuleLoader:
     def deprecations(self):
         """Warnings for forms docs/reference/collections.md retires, outside bundled core/.
 
-        E806: a selective import of a bundled core.* module.
         E808: a value.method() call that method(value) can replace (collected
         only when record_method_calls was set before discover).
         """
-        found = self._import_deprecations()
-        found.extend(Diagnostic(
+        return [Diagnostic(
             "E808", f"Method call syntax value.{method}(...) is deprecated", token,
             f"Call the function by name with the value as its first argument: "
-            f"{method}(value, ...) or namespace.{method}(value, ...); crank fix-imports --calls rewrites them")
-            for token, method in self.method_calls)
-        return found
-    def _import_deprecations(self):
-        return [Diagnostic(
-            "E806", f"Selective import of {module_name} is deprecated", token,
-            f'Write import "core:{module_name.removeprefix("core.").replace(".", "/")}" and qualify the names: '
-            + ", ".join(f'{module_name.rsplit(".", 1)[-1]}.{name}' for name in names)
-            + "; crank fix-imports rewrites the file")
-            for token, module_name, names in self.selective_core_imports]
+            f"{method}(value, ...) or namespace.{method}(value, ...)")
+            for token, method in self.method_calls]
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
 
@@ -663,10 +646,13 @@ class ModuleLoader:
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
                 target = self.resolve_import(path, module_name)
+                if module_name.startswith(("core.", "base.")) and not target.is_file():
+                    if Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX).is_file():
+                        spelled = module_name.replace(".", ":", 1).replace(".", "/")
+                        self.error("E203", f'{module_name} is imported as a whole: import "{spelled}"', n.token,
+                                   f"Qualify its names: {module_name.rsplit('.', 1)[-1]}.{names[0]}")
                 self.imports.append((path, module_name, self.real(target), n.token))
                 symbols = self.visit(target, import_token=n.token)
-                if names and not in_core and module_name.startswith("core.") and bundled_core(target):
-                    self.selective_core_imports.append((n.token, module_name, names))
                 # Names the target exports only to its package, hidden from this importer.
                 package_only = self.core_only[self.real(target)]
                 if package_only and same_package(path, self.real(target)): package_only = frozenset()
@@ -714,7 +700,7 @@ class ModuleLoader:
                       and re.search(rf"\b{name}\b", source)]
             if wanted:
                 token = program.children[0].token if program.children else None
-                symbols = self.visit(self.resolve_import(path, "core.host"), import_token=token)
+                symbols = self.visit(self.resolve_import(path, "core:host"), import_token=token)
                 for name in wanted: imported[name] = symbols[name]
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
@@ -904,9 +890,9 @@ class ModuleLoader:
             for policy_member in ("key_policy_hash", "key_policy_equal"):
                 if policy_member in n.attrs:
                     policy_name = n.attrs[policy_member]
-                    if policy_name not in mapping:
-                        self.error("E101", f"Unknown policy function {policy_name} in this module", n.token)
-                    n.attrs[policy_member] = mapping[policy_name]
+                    if "." in policy_name: n.attrs[policy_member] = qualified(*policy_name.split("."), n.token)
+                    elif policy_name in mapping: n.attrs[policy_member] = mapping[policy_name]
+                    else: self.error("E101", f"Unknown policy function {policy_name} in this module", n.token)
             if n.attrs.get("using") and not entry and n.attrs["using"] not in mapping and n.attrs["using"] != "IO":
                 self.error("E102", f"Unknown context {n.attrs['using']} in this module", n.token)
             if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])

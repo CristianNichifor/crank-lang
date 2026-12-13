@@ -3,16 +3,16 @@ module core.format_float
 // Shortest round-trip text for f64, matching Python repr.
 // Algorithm: Ryu (Adams 2018) with 128-bit power-of-five tables; f32
 // reuses the upper halves of the f64 tables.
-import core.pow5.{INVERSE_LOW, INVERSE_HIGH, SPLIT_LOW, SPLIT_HIGH}
+import "core:pow5"
 
 type Pow5 { low: u64, high: u64 }
 
 fn pow5_inverse(index: usize) -> Pow5 {
-    return Pow5 { low: INVERSE_LOW[index], high: INVERSE_HIGH[index] }
+    return Pow5 { low: pow5.INVERSE_LOW[index], high: pow5.INVERSE_HIGH[index] }
 }
 
 fn pow5_split(index: usize) -> Pow5 {
-    return Pow5 { low: SPLIT_LOW[index], high: SPLIT_HIGH[index] }
+    return Pow5 { low: pow5.SPLIT_LOW[index], high: pow5.SPLIT_HIGH[index] }
 }
 
 fn push_bytes(out: mut Buffer(u8), first: u8, second: u8, third: u8) -> !void {

@@ -139,29 +139,29 @@ class FixedRegionTests(unittest.TestCase):
         ''',source), 29)
 
     def test_hosted_nested_collections_share_fixed_region_storage(self):
-        extra="""import core.map.{new_in,add_in,get,len}
-            import core.owned_list.{with_capacity_in,push,pop}
-            import core.set.{create_in,insert_in,has,size}
-            import core.arena_text.{from_slice}
-            import core.text.{into_bytes}
+        extra="""import "core:map"
+            import "core:owned_list"
+            import "core:set"
+            import "core:arena_text"
+            import "core:text" as core_text
         """
         self.compare_without_optimization(probe(f"""
             mut raw={backing(1024)} mut a=try arena_from_slice(mut raw)
-            mut table=try new_in(i32,mut a,1)
+            mut table=try map.new_in(i32,mut a,1)
             mut key:u8=0 while key<3 {{
-                try add_in(i32,mut a,mut table,[1]u8{{97+key}}.view(),key as i32)
+                try map.add_in(i32,mut a,mut table,[1]u8{{97+key}}.view(),key as i32)
                 key+=1
             }}
-            assert_eq(len(i32,mut table),3)
-            assert_eq(try get(i32,mut table,[1]u8{{99}}.view()),2)
-            mut list=try with_capacity_in(Buffer(u8),mut a,0)
-            try push(Buffer(u8),mut list,try buffer_fill(1,11 as u8))
-            let item=try pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
-            mut words=try create_in(mut a,1)
-            assert(try insert_in(mut a,mut words,[1]u8{{120}}.view()))
-            assert(has(mut words,[1]u8{{120}}.view())) assert_eq(size(mut words),1)
-            let text=try from_slice(mut a,[2]u8{{65,66}}.view())
-            let bytes=into_bytes(move text) assert_eq(bytes[1],66 as u8)
+            assert_eq(map.len(i32,mut table),3)
+            assert_eq(try map.get(i32,mut table,[1]u8{{99}}.view()),2)
+            mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,0)
+            try owned_list.push(Buffer(u8),mut list,try buffer_fill(1,11 as u8))
+            let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
+            mut words=try set.create_in(mut a,1)
+            assert(try set.insert_in(mut a,mut words,[1]u8{{120}}.view()))
+            assert(set.has(mut words,[1]u8{{120}}.view())) assert_eq(set.size(mut words),1)
+            let text=try arena_text.from_slice(mut a,[2]u8{{65,66}}.view())
+            let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)
             let used=1024-arena_remaining(mut a)
             arena_reset(mut a)
             assert_eq(arena_remaining(mut a),1024)

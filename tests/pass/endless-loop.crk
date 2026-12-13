@@ -1,8 +1,8 @@
-import base.drop.{Drop, MustConsume}
+import "base:drop"
 type Token { bytes: Buffer(u8) }
-impl MustConsume for Token {}
+impl drop.MustConsume for Token {}
 type Noisy { bytes: Buffer(u8), id: i32 }
-impl Drop for Noisy { fn drop(self: mut Noisy) { print(self.id) } }
+impl drop.Drop for Noisy { fn drop(self: mut Noisy) { print(self.id) } }
 fn finish(t: Token) -> usize {
     let Token { bytes } = move t
     return bytes.len

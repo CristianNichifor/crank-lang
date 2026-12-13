@@ -1,6 +1,6 @@
 module core.host
 
-import base.drop.{MustConsume}
+import "base:drop"
 import "base:mem"
 
 // os.args and os.env, which ask the host with this authority.
@@ -61,7 +61,7 @@ pub type File {
     private handle: i32,
     private rights: u32
 }
-impl MustConsume for File {}
+impl drop.MustConsume for File {}
 
 pub(package) fn file_from_handle(handle: i32, rights: u32) -> File {
     return File { handle, rights }
@@ -75,7 +75,7 @@ export fn file_can_write(f: ref File) -> bool { return (f.rights & 2) != 0 }
 pub type DirCap {
     private handle: i32
 }
-impl MustConsume for DirCap {}
+impl drop.MustConsume for DirCap {}
 
 pub(package) fn dir_from_handle(handle: i32) -> DirCap { return DirCap { handle } }
 pub(package) fn dir_handle(d: ref DirCap) -> i32 { return d.handle }

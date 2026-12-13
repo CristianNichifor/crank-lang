@@ -1,7 +1,7 @@
 // expect: E112
-import base.iter.{Iter}
+import "base:iter"
 type Parts(comptime T: Type) { items: []T, at: usize }
-impl(comptime T: Type) Iter for Parts(T) {
+impl(comptime T: Type) iter.Iter for Parts(T) {
     fn start(self: ref Parts(T)) -> usize { return self.at }
     fn has_item(self: ref Parts(T), cursor: usize) -> bool { return cursor < self.items.len }
     fn item(self: ref Parts(T), cursor: usize) -> []T { return self.items[cursor..cursor + 1] }

@@ -49,7 +49,7 @@ class ShortFormTests(unittest.TestCase):
     def assert_formatted(self, source):
         self.assertEqual(format_source(source), source)
 
-    UNIT = """import core.option.{Option}
+    UNIT = """import "core:option"
 enum Level { Debug, Text(i32) }
 error Broken { Empty }
 fn pick(code: i32) -> Broken!Level {
@@ -57,7 +57,7 @@ fn pick(code: i32) -> Broken!Level {
     if code == 1 { return fail(Broken.EmptyCALL) }
     return Level.Text(code)
 }
-fn rank(level: Level, extra: Option(i32)) -> i32 {
+fn rank(level: Level, extra: option.Option(i32)) -> i32 {
     match level {
         Level.Debug { return 0 }
         Level.Text(code) { return code }
@@ -65,7 +65,7 @@ fn rank(level: Level, extra: Option(i32)) -> i32 {
 }
 export fn total(code: i32) -> i32 {
     let found = pick(code) catch Level.DebugCALL
-    return rank(found, Option(i32).NoneCALL)
+    return rank(found, option.Option(i32).NoneCALL)
 }
 """
 
@@ -75,12 +75,12 @@ export fn total(code: i32) -> i32 {
         self.assert_formatted(self.UNIT.replace("CALL", ""))
 
     def test_unit_constructor_diagnostics_name_what_is_missing(self):
-        enums = "import core.option.{Option}\nenum Shape { Dot, Size(i32), Rect { w: i32, h: i32 } }\n"
+        enums = "import \"core:option\"\nenum Shape { Dot, Size(i32), Rect { w: i32, h: i32 } }\n"
         for use, message, hint in (
                 ("Shape.Size", "Shape.Size needs a payload of type i32", "Write Shape.Size(value)."),
                 ("Shape.Rect", "Shape.Rect needs its fields", "Write Shape.Rect { w: i32, h: i32 }."),
                 ("Shape.Dot(1)", "Shape.Dot has no payload", "Write Shape.Dot."),
-                ("Option(i32).Some", "Option(i32).Some needs a payload of type i32", "Write Option(i32).Some(value)."),
+                ("option.Option(i32).Some", "Option(i32).Some needs a payload of type i32", "Write Option(i32).Some(value)."),
                 ("Shape.Round", "Unknown variant Shape.Round", "")):
             with self.subTest(use):
                 self.assertEqual(self.diagnostics(f"{enums}fn main() {{ let x = {use} }}\n"), [("E190", message, hint)])
@@ -199,7 +199,7 @@ export fn total(seed: i32, at: usize) -> i32 {
 """
 
     def test_a_test_with_try_ends_in_success_at_its_brace(self):
-        owner = ("import base.drop.{MustConsume}\ntype File { data: ByteBuf }\nimpl MustConsume for File {}\n"
+        owner = ('import "base:drop"\n' "type File { data: ByteBuf }\nimpl drop.MustConsume for File {}\n"
                  "fn open(size: usize) -> !File { return File { data: try bytebuf_with_capacity(size) } }\nfn main() {}\n")
         path = self.root / "main.crk"
         path.write_text(owner + 'test "leaks" {\n    let f = try open(3)\n    print(1)\n}\n')

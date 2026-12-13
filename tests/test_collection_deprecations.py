@@ -70,11 +70,6 @@ fn main(host: Host) -> !void {
         checked = subprocess.run([sys.executable, str(ROOT / 'crank'), 'check', str(self.entry)],
                                  capture_output=True, text=True)
         self.assertEqual((checked.returncode, checked.stderr.count('E808')), (0, 1), checked.stdout + checked.stderr)
-        rewritten = subprocess.run([sys.executable, str(ROOT / 'crank'), 'fix-imports', '--calls', str(self.entry)],
-                                   capture_output=True, text=True)
-        self.assertEqual(rewritten.returncode, 0, rewritten.stdout + rewritten.stderr)
-        self.assertIn('return args(os)', self.entry.read_text())
-        self.assertIn('Source.fill(mut one)', self.entry.read_text())
 
     def test_bundled_core_is_exempt(self):
         loader = modules.ModuleLoader()

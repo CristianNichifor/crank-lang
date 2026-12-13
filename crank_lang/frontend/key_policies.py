@@ -17,7 +17,9 @@ def parse_declaration(parser, token):
         if member.text not in {'hash', 'equal'} or member.text in functions:
             raise Fault('E184', 'A key policy declares hash and equal exactly once', member)
         parser.expect(':')
-        functions[member.text] = parser.ident().text
+        function = parser.ident().text
+        if parser.accept('.'): function += '.' + parser.ident().text
+        functions[member.text] = function
         parser.accept(','); parser.accept(';')
     parser.expect('}')
     if set(functions) != {'hash', 'equal'}:

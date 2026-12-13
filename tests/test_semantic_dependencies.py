@@ -96,65 +96,6 @@ class DependencyManifestTests(unittest.TestCase):
             self.capture(entry)
         self.assertEqual(caught.exception.diagnostic.code, 'E201')
 
-    def test_new_local_core_shadow_is_resolved_again(self):
-        entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
-        before = self.capture(entry)
-        shadow = self.write('core/text.crk', 'pub type Text {value:i32}')
-        after = self.capture(entry)
-        self.assertNotEqual(before.key, after.key)
-        self.assertEqual(after.imports[0].resolved_path, str(shadow))
-
-    def test_local_core_shadow_appearing_during_lowering_rejects_capture(self):
-        entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
-        def mutate(checker):
-            result = lower(checker)
-            self.write('core/text.crk', 'pub type Text {value:i32}')
-            return result
-        with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate):
-            with self.assertRaises(DependencyChanged):
-                self.capture(entry)
-
-    def test_selected_local_file_removed_or_replaced_by_directory_rejects_capture(self):
-        entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
-        for replacement in ('missing', 'directory'):
-            with self.subTest(replacement=replacement):
-                shadow = self.write('core/text.crk', 'pub type Text {value:i32}')
-                def mutate(checker):
-                    result = lower(checker)
-                    shadow.unlink()
-                    if replacement == 'directory':
-                        shadow.mkdir()
-                    return result
-                with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate), \
-                     patch('crank_lang.incremental.semantic_dependencies.DependencyManifest', wraps=dependencies.DependencyManifest) as publish:
-                    with self.assertRaises(DependencyChanged):
-                        self.capture(entry)
-                    publish.assert_not_called()
-                if shadow.is_dir():
-                    shadow.rmdir()
-                # The failed capture does not prevent a subsequent valid capture.
-                self.capture(entry)
-
-    def test_dangling_local_core_link_becoming_file_rejects_capture(self):
-        entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
-        shadow = self.root / 'core/text.crk'
-        shadow.parent.mkdir()
-        target = self.root / 'replacement.crk'
-        shadow.symlink_to(target)
-        before = self.capture(entry)
-        probe = next(probe for probe in before.resolution_probes if probe.path == str(shadow))
-        self.assertFalse(probe.is_file)
-        def mutate(checker):
-            result = lower(checker)
-            target.write_text('pub type Text {value:i32}')
-            return result
-        with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate):
-            with self.assertRaises(DependencyChanged):
-                self.capture(entry)
-        after = self.capture(entry)
-        self.assertNotEqual(before.key, after.key)
-        self.assertEqual(after.imports[0].resolved_path, str(target))
-
     def test_resolution_probes_are_ordered_frozen_and_detached(self):
         self.write('shared.crk', 'export fn value()->i32{return 1}')
         library = self.write('nested/lib.crk', 'import other.{other}\nexport fn second()->i32{return other()}')

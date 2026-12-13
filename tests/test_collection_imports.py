@@ -87,14 +87,12 @@ class CollectionImportTests(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout.splitlines()[:7]),
                              (0, ['1', '3', '2', '2', '1', '7', '7']), (backend, run.stderr))
 
-    def test_base_atomic_spellings_lower_to_the_same_program(self):
-        from crank_lang.backends.c.backend import CBackend
-        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-        body = 'fn main() {{ mut c = {0}cell(u32, 1) print({0}load(u32, c, {0}Order.relaxed)) }}\n'
-        qualified = checked(self.write('main.crk', 'import "base:atomic"\n' + body.format('atomic.')))
-        selective = checked(self.write('main.crk', 'import base.atomic.{Order, cell, load}\n' + body.format('')))
-        for backend in (CBackend, DirectWasmBackend):
-            self.assertEqual(backend(qualified).generate(), backend(selective).generate())
+    def test_a_bundled_module_has_no_selective_import(self):
+        for old, new in (('base.atomic.{cell}', 'import "base:atomic"'), ('core.text.{Text,len}', 'import "core:text"')):
+            with self.assertRaises(Fault) as caught:
+                checked(self.write('main.crk', f'import {old}\nfn main() {{}}\n'))
+            self.assertEqual(caught.exception.diagnostic.code, 'E203')
+            self.assertIn(new, caught.exception.diagnostic.message)
 
     def test_every_file_in_base_is_a_base_module(self):
         files = {path.stem for path in (ROOT / 'base').glob('*.crk')}

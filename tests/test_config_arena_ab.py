@@ -114,7 +114,7 @@ class ScheduleTests(unittest.TestCase):
                 '        return work()\n'
                 '    }\n'
                 '}\n')
-        host = (base.replace('{owned_list.List}\n', '{List}\nimport core.host.{Host, stdio}\n')
+        host = (base.replace('list"\n', 'list"\nimport "core:host"\n')
                 .replace('fn main()', 'fn main(host: Host)').replace('IO {} {', 'stdio(host) {'))
         self.assertTrue(ab.entry_only_changed(base, host))
         self.assertTrue(ab.entry_only_changed(base, host.replace('stdio(host)', 'core.host.stdio(host)')))

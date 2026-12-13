@@ -2,7 +2,7 @@ module core.bytes
 // Searching, splitting and moving byte slices; no allocation.
 // Trimming ASCII blanks is trim_ascii in core/views.crk.
 
-import base.iter.{Iter}
+import "base:iter"
 import "core:option"
 
 const LOW_BITS: u64 = 72340172838076673
@@ -101,7 +101,7 @@ pub type Part { start: usize, end: usize }
 
 export fn split(data: []u8, separator: u8) -> Split { return Split { data, separator } }
 
-impl Iter for Split {
+impl iter.Iter for Split {
     fn start(self: ref Split) -> Part { return Part { start: 0, end: scan(self.data, self.separator, 0) } }
     fn has_item(self: ref Split, cursor: Part) -> bool { return cursor.start <= self.data.len }
     fn item(self: ref Split, cursor: Part) -> []u8 { return self.data[cursor.start..cursor.end] }

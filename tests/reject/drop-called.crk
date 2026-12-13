@@ -1,6 +1,6 @@
 // expect: E333
-import base.drop.{Drop}
+import "base:drop"
 type Handle { fd: i32 }
-impl Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }
+impl drop.Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }
 fn main() { let h = Handle { fd: 3 }
-    Drop.drop(h) }
+    drop.Drop.drop(h) }

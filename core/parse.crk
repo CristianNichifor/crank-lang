@@ -4,7 +4,7 @@ module core.parse
 // one value in decimal; nothing is trimmed, skipped or allocated. BadCharacter
 // wins over OutOfRange, so OutOfRange always means a well-formed number that
 // the type cannot hold.
-import core.pow5.{INVERSE_LOW, INVERSE_HIGH, SPLIT_LOW, SPLIT_HIGH}
+import "core:pow5"
 
 pub error Error {
     Empty = "empty input",
@@ -278,13 +278,13 @@ fn bracket(comptime BITS: usize, digits: u64, exponent: i64, truncated: bool) ->
     mut power_high: u64 = 0
     mut scale: i64 = 0
     if exponent >= 0 {
-        power_low = SPLIT_LOW[exponent as usize]
-        power_high = SPLIT_HIGH[exponent as usize]
+        power_low = pow5.SPLIT_LOW[exponent as usize]
+        power_high = pow5.SPLIT_HIGH[exponent as usize]
         scale = exponent + pow5_length(exponent) - 125
     } else {
         // The table rounds up: one less is the lower bound.
-        power_low = INVERSE_LOW[(-exponent) as usize]
-        power_high = INVERSE_HIGH[(-exponent) as usize]
+        power_low = pow5.INVERSE_LOW[(-exponent) as usize]
+        power_high = pow5.INVERSE_HIGH[(-exponent) as usize]
         if power_low == 0 { power_high -= 1 }
         power_low = int.wrapping_sub(power_low, 1)
         scale = exponent - pow5_length(-exponent) - 124

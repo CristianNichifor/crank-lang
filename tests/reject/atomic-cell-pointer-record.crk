@@ -1,7 +1,7 @@
 // expect: E765
-import base.atomic.{Cell}
+import "base:atomic"
 type Counter {
-    hits: Cell(u64)
+    hits: atomic.Cell(u64)
 }
 
 fn first(target: MutPtr(Counter)) -> i32 {

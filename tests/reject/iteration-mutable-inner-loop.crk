@@ -1,7 +1,7 @@
 // expect: E112
-import base.iter.{Iter}
+import "base:iter"
 type Stack(comptime T: Type) { items: Buffer(T) }
-impl(comptime T: Type) Iter for Stack(T) {
+impl(comptime T: Type) iter.Iter for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
     fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.items.len }
     fn item(self: ref Stack(T), cursor: usize) -> ref T { return ref self.items[cursor] }

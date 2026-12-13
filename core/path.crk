@@ -3,7 +3,7 @@ module core.path
 // A parsed path beneath a directory: one or more names joined by '/'. There
 // is no parent, root, current-directory or empty segment, so a Path cannot
 // name anything outside the directory it is opened from (core.dir).
-import base.iter.{Iter}
+import "base:iter"
 import "core:utf8"
 import "base:mem"
 
@@ -63,7 +63,7 @@ export fn segments(path: ref Path) -> Segments {
 }
 
 // The cursor is the offset of the current segment's first byte.
-impl Iter for Segments {
+impl iter.Iter for Segments {
     fn start(self: ref Segments) -> usize { return 0 }
     fn has_item(self: ref Segments, cursor: usize) -> bool { return cursor < self.bytes.len }
     fn item(self: ref Segments, cursor: usize) -> []u8 {

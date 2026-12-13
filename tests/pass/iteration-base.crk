@@ -1,8 +1,8 @@
 module main
-import base.iter.{Iter}
+import "base:iter"
 import "core:text" as core_text
 type Ring { data: [8]i32, len: u64 }
-impl Iter for Ring {
+impl iter.Iter for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }

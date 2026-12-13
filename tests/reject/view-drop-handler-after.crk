@@ -1,10 +1,10 @@
 // expect: E715
 // After the handler the value exists and is destroyed on every path.
-import base.drop.{Drop}
+import "base:drop"
 
 type Guard { name: []u8, n: u64 }
 
-impl Drop for Guard {
+impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.name[0]) }
 }
 

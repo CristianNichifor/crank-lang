@@ -1,9 +1,8 @@
 import "core:parse"
-import core.parse.{Parse}
 
 type Percent { raw: u8 }
 
-impl Parse for Percent {
+impl parse.Parse for Percent {
     fn from_text(text: []u8) -> parse.Error!Percent {
         let raw = try parse.value(u8, text)
         if raw > 100 { fail parse.Error.OutOfRange }
@@ -12,7 +11,7 @@ impl Parse for Percent {
 }
 
 // 0 for a value, or which error.
-fn code(comptime T: Type, text: str) -> i32 where T: Parse {
+fn code(comptime T: Type, text: str) -> i32 where T: parse.Parse {
     parse.value(T, view(text)) catch |e| {
         match e {
             parse.Error.Empty { return 1 }

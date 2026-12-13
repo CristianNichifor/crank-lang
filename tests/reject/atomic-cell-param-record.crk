@@ -1,7 +1,7 @@
 // expect: E760
-import base.atomic.{Cell}
+import "base:atomic"
 type Point { x: i32 }
-fn read(target: ref Cell(Point)) -> i32 {
+fn read(target: ref atomic.Cell(Point)) -> i32 {
     return 0
 }
 fn main() -> i32 {

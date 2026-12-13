@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from crank_lang.frontend.frontend import Fault
 
 ROOT = Path(__file__).resolve().parents[1]
-IMPL = "impl Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }\n"
+IMPL = "impl drop.Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }\n"
 
 
 def fault(path):
@@ -36,14 +36,14 @@ class DropTests(unittest.TestCase):
                 source = (ROOT / "tests/reject" / f"{name}.crk").read_text()
                 self.assertIn(IMPL, source)
                 plain = Path(folder) / "main.crk"
-                plain.write_text(source.replace(IMPL, "").replace("import base.drop.{Drop}\n", ""))
+                plain.write_text(source.replace(IMPL, "").replace('import "base:drop"\n', ""))
                 self.assertIsNone(fault(plain))
 
     def test_impl_outside_the_type_module_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "handle.crk").write_text("module handle\npub type Handle { fd: i32 }\n")
             main = Path(folder) / "main.crk"
-            main.write_text("import base.drop.{Drop}\nimport handle.{Handle}\n" + IMPL +
+            main.write_text('import "base:drop"\n' "import handle.{Handle}\n" + IMPL +
                             "fn main() { let h = Handle { fd: 3 }\n print(h.fd) }\n")
             self.assertEqual(fault(main), "E330")
 
@@ -51,7 +51,7 @@ class DropTests(unittest.TestCase):
         """Identity is the declaring module (base.drop), never the name."""
         with tempfile.TemporaryDirectory() as folder:
             main = Path(folder) / "main.crk"
-            main.write_text("trait Drop { fn drop(self: mut Self) }\ntype Handle { fd: i32 }\n" + IMPL +
+            main.write_text("trait Drop { fn drop(self: mut Self) }\ntype Handle { fd: i32 }\n" + IMPL.replace("drop.Drop", "Drop") +
                             "fn take(h: Handle) { print(h.fd) }\n"
                             "fn main() { let h = Handle { fd: 3 }\n if h.fd > 1 { take(move h) }\n mut g = Handle { fd: 4 }\n Drop.drop(mut g) }\n")
             self.assertIsNone(fault(main))
@@ -59,7 +59,7 @@ class DropTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_user_trait_spelled_drop_agrees_on_four_backends(self):
         from tools.checks import fuzz_differential as fuzz
-        source = ("trait Drop { fn drop(self: mut Self) }\ntype Handle { fd: i32 }\n" + IMPL +
+        source = ("trait Drop { fn drop(self: mut Self) }\ntype Handle { fd: i32 }\n" + IMPL.replace("drop.Drop", "Drop") +
                   "fn main() { mut g = Handle { fd: 4 }\n Drop.drop(mut g)\n print(1) }\n")
         with tempfile.TemporaryDirectory() as folder:
             results = fuzz.execute(source, folder)
@@ -70,7 +70,7 @@ class DropTests(unittest.TestCase):
 
 class UnusedDropWarningTests(unittest.TestCase):
     def test_w330_names_only_the_binding_never_used_after_its_initialiser(self):
-        source = ("import base.drop.{Drop}\ntype Handle { fd: i32 }\n" + IMPL +
+        source = ('import "base:drop"\n' "type Handle { fd: i32 }\n" + IMPL +
                   "fn main() {\n  let a = Handle { fd: 1 }\n  let b = Handle { fd: 2 }\n  defer print(b.fd)\n"
                   "  let c = Handle { fd: 3 }\n  print(c.fd)\n}\n")
         import subprocess
@@ -85,7 +85,7 @@ class UnusedDropWarningTests(unittest.TestCase):
         self.assertEqual(run.stdout.split(), ["1", "3", "3", "2", "2"])
 
 
-PRELUDE = ("import base.drop.{Drop}\ntype Handle { fd: i32 }\n" + IMPL +
+PRELUDE = ('import "base:drop"\n' "type Handle { fd: i32 }\n" + IMPL +
            "fn take(h: Handle) { print(100 + h.fd) }\n"
            "fn checked(v: i32) -> !i32 {\n    if v < 0 { return fail(\"negative\") }\n    return v\n}\n")
 
@@ -131,7 +131,7 @@ RUNS_ONCE = {
 }
 
 FALLIBLE = ('error Bad { Low }\ntype Holder { h: Handle, n: i32 }\ntype Owner { data: Buffer(i32), id: i32 }\n'
-            'impl Drop for Owner { fn drop(self: mut Owner) { print(self.id) } }\ntype Box { o: Owner, n: i32 }\n'
+            'impl drop.Drop for Owner { fn drop(self: mut Owner) { print(self.id) } }\ntype Box { o: Owner, n: i32 }\n'
             'fn made(v: i32) -> !Handle {\n    let h = Handle { fd: v }\n    if v < 0 { return fail("negative") }\n    return move h\n}\n'
             'fn typed(v: i32) -> Bad!Handle {\n    let h = Handle { fd: v }\n    if v < 0 { return fail(Bad.Low()) }\n    return move h\n}\n'
             'fn owner(v: i32) -> !Owner {\n    let o = Owner { data: try buffer(i32, 1), id: v }\n    return move o\n}\n'

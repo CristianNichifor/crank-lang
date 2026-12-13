@@ -1,12 +1,12 @@
 // A value whose Drop reads a view keeps the storage behind it until it is destroyed, on
 // every path and no longer (docs/reference/stored-views.md, slice 7).
-import base.drop.{Drop}
+import "base:drop"
 
 type Entry { name: []u8, count: u64 }
 
 type Guard { entry: Entry }
 
-impl Drop for Guard {
+impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
 }
 

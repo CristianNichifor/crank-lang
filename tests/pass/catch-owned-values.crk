@@ -1,11 +1,11 @@
-import base.drop.{Drop}
+import "base:drop"
 
 // The success of a catch |e| that owns storage or has a Drop impl: released
 // once, on every way out, also when the handler leaves a loop.
 error Refused { Zero = "zero", Full = "full" }
 
 type Guard { id: i32 }
-impl Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
+impl drop.Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
 
 type Pair { left: Buffer(i32), right: Buffer(i32) }
 

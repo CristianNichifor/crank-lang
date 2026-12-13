@@ -300,7 +300,7 @@ def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
     parser.add_argument("--no-deprecations", action="store_true",
-                        help="Silence every deprecation warning (E806, E808)")
+                        help="Silence every deprecation warning (E808)")
 
 def main():
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
@@ -379,11 +379,6 @@ def main():
     s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
     s.add_argument("--json", action="store_true")
     s.add_argument("--steps", type=int, default=50_000_000)
-    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
-    s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
-    s.add_argument("--calls", action="store_true",
-                   help="Also rewrite every value.method(...) call (E808) into method(value, ...)")
     s = sub.add_parser("fix", help="Rewrite old spellings by a named rule, only where the emitted code stays the same", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("rule", nargs="?", help="A rule of --list, or syntax for all the new syntax forms")
     s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
@@ -416,9 +411,6 @@ def main():
             from tools.checks.conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "profile": return profile(args)
-        if args.command == "fix-imports":
-            from crank_lang.tooling.fix_imports import fix_imports
-            return fix_imports(args.paths, check=args.check, calls=args.calls)
         if args.command == "fix":
             from crank_lang.tooling.source_fixes import fix, list_rules
             if args.list: return list_rules()
@@ -426,10 +418,6 @@ def main():
             if args.rule == "permissions":
                 from crank_lang.tooling.fix_permissions import fix_permissions
                 return fix_permissions(args.paths, check=args.check, diff=args.diff)
-            if args.rule in {"imports", "method-calls"}:
-                if args.diff: p.error(f"the {args.rule} rule has no --diff; use --check")
-                from crank_lang.tooling.fix_imports import fix_imports
-                return fix_imports(args.paths, check=args.check, calls=args.rule == "method-calls")
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
         if args.command == "demo": return demo()
         if args.command == "play": return play()

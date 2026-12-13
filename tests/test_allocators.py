@@ -126,21 +126,21 @@ class AllocatorTests(unittest.TestCase):
         self.assertEqual(caught.exception.diagnostic.code,'P001')
 
     def test_cross_authority_list_and_map_extractions(self):
-        extra='''import core.owned_list.{with_capacity_in,push,pop}
-        import core.map.{new_in,add_in,take}
+        extra='''import "core:owned_list"
+        import "core:map"
         fn child(p:mut Allocator)->!Buffer(u8) {
             mut b=try allocator_reserve(mut p,u8,1) try buffer_push(mut b,7 as u8) return move b
         }
         '''
         for container in ('list','map'):
             if container=='list':
-                create='mut c=try with_capacity_in(Buffer(u8),mut local,0)'
-                put='try push(Buffer(u8),mut c,try child(mut source))'
-                get='return try pop(Buffer(u8),mut c)'
+                create='mut c=try owned_list.with_capacity_in(Buffer(u8),mut local,0)'
+                put='try owned_list.push(Buffer(u8),mut c,try child(mut source))'
+                get='return try owned_list.pop(Buffer(u8),mut c)'
             else:
-                create='mut c=try new_in(Buffer(u8),mut local,1)'
-                put='try add_in(Buffer(u8),mut local,mut c,[1]u8{97},try child(mut source))'
-                get='return try take(Buffer(u8),mut c,[1]u8{97})'
+                create='mut c=try map.new_in(Buffer(u8),mut local,1)'
+                put='try map.add_in(Buffer(u8),mut local,mut c,[1]u8{97},try child(mut source))'
+                get='return try map.take(Buffer(u8),mut c,[1]u8{97})'
             extra+=f'''fn fixed_{container}(source:mut Allocator)->!Buffer(u8) {{
                 mut raw={backing(512)} mut local=try arena_from_slice(mut raw)
                 {create} {put} {get}
@@ -160,15 +160,15 @@ class AllocatorTests(unittest.TestCase):
             {canaries(128,64)} return 61''',extra),61)
 
     def test_fixed_oom_preserves_stored_child_and_releases_offered_owner(self):
-        extra='''import core.map.{Error,Map,new_in,add_in,take,len}
-        fn oom()->Error!void {return fail(Error.OutOfMemory())}
-        fn insert(p:mut Allocator,m:mut Map(Buffer(u8)),value:Buffer(u8))->Error!void {
-            return add_in(Buffer(u8),mut p,mut m,[1]u8{98},move value)
+        extra='''import "core:map"
+        fn oom()->map.Error!void {return fail(map.Error.OutOfMemory())}
+        fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
+            return map.add_in(Buffer(u8),mut p,mut m,[1]u8{98},move value)
         }'''
         self.compare(probe(f'''
             mut raw={backing(512)} mut fixed=try arena_from_slice(mut raw)
-            mut m=try new_in(Buffer(u8),mut fixed,1)
-            try add_in(Buffer(u8),mut fixed,mut m,[1]u8{{97}},try buffer_fill(1,7 as u8))
+            mut m=try map.new_in(Buffer(u8),mut fixed,1)
+            try map.add_in(Buffer(u8),mut fixed,mut m,[1]u8{{97}},try buffer_fill(1,7 as u8))
             let filler=try allocator_reserve(mut fixed,u8,144)
             assert_eq(buffer_capacity(filler),144)
             assert_eq(arena_remaining(mut fixed),16)
@@ -176,17 +176,17 @@ class AllocatorTests(unittest.TestCase):
             let offered=try buffer_fill(1,9 as u8)
             assert(insert(mut fixed,mut m,move offered)==oom())
             assert_eq(live_allocations(),before)
-            assert_eq(len(Buffer(u8),mut m),1)
-            let existing=try take(Buffer(u8),mut m,[1]u8{{97}})
-            assert_eq(len(Buffer(u8),mut m),0) assert_eq(existing[0],7 as u8)
+            assert_eq(map.len(Buffer(u8),mut m),1)
+            let existing=try map.take(Buffer(u8),mut m,[1]u8{{97}})
+            assert_eq(map.len(Buffer(u8),mut m),0) assert_eq(existing[0],7 as u8)
             assert_eq(live_allocations(),0)
             assert_eq(arena_remaining(mut fixed),16)
             {canaries(512,496)} return 67''',extra),67)
 
     def test_cross_authority_store_order_is_checked_at_caller(self):
-        self.reject('''import core.owned_list.{with_capacity_in,push}
+        self.reject('''import "core:owned_list"
             fn child(p:mut Allocator)->!Buffer(u8) {return allocator_reserve(mut p,u8,1)}
             fn bad()->!void {mut heap=system_allocator()
-                mut list=try with_capacity_in(Buffer(u8),mut heap,1)
-                mut a=try arena(64) try push(Buffer(u8),mut list,try child(mut a))
+                mut list=try owned_list.with_capacity_in(Buffer(u8),mut heap,1)
+                mut a=try arena(64) try owned_list.push(Buffer(u8),mut list,try child(mut a))
                 print(list.storage.len) return}''')

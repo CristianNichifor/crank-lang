@@ -1,7 +1,7 @@
-import base.drop.{Drop}
+import "base:drop"
 
 type Handle { fd: i32 }
-impl Drop for Handle {
+impl drop.Drop for Handle {
     fn drop(self: mut Self) { print(self.fd) }
 }
 type Holder { h: Handle, n: i32 }

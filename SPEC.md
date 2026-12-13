@@ -1514,8 +1514,7 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   entry-module export: the host enters exports as it enters `main` and test
   blocks, so the same adapter mints it and removes it from the exported signature.
 - **Prelude.** `Host` and `stdio` are in scope in every non-core module
-  without an import (an explicit `import core.host.{Host, stdio}` still
-  works). `core.host` is loaded only when a module names one of them, so
+  without an import. `core.host` is loaded only when a module names one of them, so
   import-less sources, including the playground and `compile_source`, can
   declare `fn main(host: Host)`.
 - **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
@@ -1732,8 +1731,9 @@ E172, B001) is an ordinary internal function.
 Crank is compiled ahead of time. There is no runtime `eval`, and no API, intrinsic or
 host import that compiles or loads source or code at run time.
 
-Selective imports resolve relative to the importer, with bundled `core.*` fallback.
-Only exported functions/types/enums/contexts are importable. A function declared
+Selective imports (`import shapes.{area}`) name project files and resolve relative
+to the importer. A bundled module is imported as a whole, `import "core:text"` or
+`import "base:drop"`; selecting from one is E203. Only exported functions/types/enums/contexts are importable. A function declared
 `pub(package) fn` in a bundled `core.*` module is importable only by other bundled
 core modules (E204 elsewhere). Private names are qualified
 by module identity. Cycles, missing exports, conflicts, and local/module-name
@@ -1752,7 +1752,7 @@ modules. Every build, under every profile, checks that no function of
 intrinsic backed by the OS, libc or the system heap; a violation is E740 with
 the call chain (`CHECKED_BASE_MODULES` in `crank_lang/backends/shared/resource_profile.py`). `base:pool` and
 `base:fixed_buffers` still allocate from the system heap and join the check
-once they take an allocator parameter. Both import forms may appear in one file and name the same module.
+once they take an allocator parameter.
 Malformed imports are E290, unknown collections E291, non-base modules E292,
 namespace conflicts and shadowing E293, and a namespace used as a value or an
 unbound namespace E294. Further roots are named with `--collection name=dir` or
@@ -1762,8 +1762,7 @@ variants, match arms, record literals and type operands are qualified the same
 way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` makes
 a declaration importable; `export` is accepted for functions and allocator
 descriptors only (E002). `pub(package)` limits importers to the declaring file's directory, for a
-constant, type alias or trait too (E204). A selective
-import of a bundled `core.*` module is deprecated (warning E806). See [collections](docs/reference/collections.md) for the design,
+constant, type alias or trait too (E204). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
 Source files end in `.crk`, and an import of `name` resolves `name.crk` only.

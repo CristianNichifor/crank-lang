@@ -650,7 +650,7 @@ them when it adopts this table.
 | E803 | released: collection-name conflicts are E293/E296 | was "dependency name collision"; released to the free pool |
 | E804 | released: two versions cannot be expressed | was "two versions of a package"; released to the free pool |
 | E805 | `unsafe` or `extern` in a pinned root not listed in `allow-unsafe` | allocated, same meaning |
-| E806 | warning: legacy selective import of a bundled `core.*` module; `crank fix imports` | free; was E297 on `feat/collections` |
+| E806 | retired: a selective import of a bundled module is E203 | free; was E297 on `feat/collections` |
 | E807 | retired: `export` on anything but a function or allocator is E002 | free; was E298 on `feat/collections` |
 | E808 | warning: `value.method()` call; `crank fix method-calls` | free; was E299 on `feat/collections` |
 | E809 | invalid profile, target name, or profile and backend combination | free |

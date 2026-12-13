@@ -132,20 +132,6 @@ class CollectionRootTests(unittest.TestCase):
         entry = self.write('app/src/scope.crk', 'pub(core) fn f() {}\nfn main() {}\n')
         self.assertEqual(self.code(entry), ('E002', 'The only pub scope is pub(package)'))
 
-    def test_selective_core_imports_are_deprecated_with_e297(self):
-        entry = self.write('legacy.crk', 'import core.utf8.{validate}\nimport "core:text"\n'
-                           'fn main() -> !void { try validate([1]u8 {65})\n return }\n')
-        loader = modules.ModuleLoader()
-        loader.discover(entry)
-        warning, = loader.deprecations()
-        self.assertEqual((warning.code, warning.token.line), ('E806', 1))
-        self.assertIn('import "core:utf8"', warning.hint)
-        self.assertIn('utf8.validate', warning.hint)
-        default = self.run_cli('check', entry=entry)
-        self.assertEqual((default.returncode, default.stderr.count('E806')), (0, 1), default.stderr)
-        quiet = self.run_cli('check', '--no-deprecations', entry=entry)
-        self.assertEqual((quiet.returncode, 'E806' in quiet.stderr), (0, False), quiet.stderr)
-
     def test_semantic_session_hits_after_a_named_root_moves(self):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
         self.write('moved/shapes.crk', SHAPES)

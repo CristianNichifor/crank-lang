@@ -1,9 +1,9 @@
 // core.sort: unstable and stable sorts on adversarial inputs, searches,
 // and a record type whose Ord compares one field only.
-import core.sort.{Ord, Search, unstable, stable, lower_bound, binary_search, is_sorted}
+import "core:sort"
 
 type Entry { key: i32, order: i32 }
-impl Ord for Entry { fn less(self: ref Entry, other: ref Entry) -> bool { return self.key < other.key } }
+impl sort.Ord for Entry { fn less(self: ref Entry, other: ref Entry) -> bool { return self.key < other.key } }
 
 // Patterns: 0 ascending, 1 descending, 2 all equal, 3 organ pipe, 4 sawtooth,
 // 5 pseudo-random, 6 three distinct values, 7 ascending with a few swaps,
@@ -62,14 +62,14 @@ fn check(n: usize, pattern: u32) -> !bool {
     fill(mut values, pattern)
     let before = sum(values)
     let squares = square_sum(values)
-    unstable(i32, mut values)
-    if is_sorted(i32, values) == false { return false }
+    sort.unstable(i32, mut values)
+    if sort.is_sorted(i32, values) == false { return false }
     if sum(values) != before or square_sum(values) != squares { return false }
     mut again = try buffer(i32, n)
     mut scratch = try buffer(i32, n)
     fill(mut again, pattern)
-    stable(i32, mut again, mut scratch)
-    if is_sorted(i32, again) == false { return false }
+    sort.stable(i32, mut again, mut scratch)
+    if sort.is_sorted(i32, again) == false { return false }
     for i in 0..n {
         if again[i] != values[i] { return false }
     }
@@ -101,7 +101,7 @@ fn stable_keeps_order(n: usize) -> !bool {
         try buffer_push(mut scratch, Entry { key: 0, order: 0 })
         i += 1
     }
-    stable(Entry, mut entries, mut scratch)
+    sort.stable(Entry, mut entries, mut scratch)
     i = 1
     while i < n {
         if entries[i].key < entries[i - 1].key { return false }
@@ -113,10 +113,10 @@ fn stable_keeps_order(n: usize) -> !bool {
 
 fn main() {
     mut values = [12]i32 {9, -3, 4, 4, 0, 11, -7, 2, 8, 4, 1, 6}
-    unstable(i32, mut values)
+    sort.unstable(i32, mut values)
     print(values[0], values[3], values[11])
-    let hit = binary_search(i32, values, 4)
-    let miss = binary_search(i32, values, 5)
+    let hit = sort.binary_search(i32, values, 4)
+    let miss = sort.binary_search(i32, values, 5)
     print(hit.found, hit.index, miss.found, miss.index)
 }
 
@@ -165,16 +165,16 @@ test "stable sort keeps equal keys in input order" {
 }
 test "binary search and lower bound find keys and insertion points" {
     let sorted = [8]i32 {1, 3, 3, 3, 5, 8, 13, 21}
-    assert_eq(lower_bound(i32, sorted, 3), 1)
-    assert_eq(lower_bound(i32, sorted, 0), 0)
-    assert_eq(lower_bound(i32, sorted, 4), 4)
-    assert_eq(lower_bound(i32, sorted, 22), 8)
-    let hit = binary_search(i32, sorted, 13)
+    assert_eq(sort.lower_bound(i32, sorted, 3), 1)
+    assert_eq(sort.lower_bound(i32, sorted, 0), 0)
+    assert_eq(sort.lower_bound(i32, sorted, 4), 4)
+    assert_eq(sort.lower_bound(i32, sorted, 22), 8)
+    let hit = sort.binary_search(i32, sorted, 13)
     assert(hit.found)
     assert_eq(hit.index, 6)
-    let miss = binary_search(i32, sorted, 6)
+    let miss = sort.binary_search(i32, sorted, 6)
     assert(miss.found == false)
     assert_eq(miss.index, 5)
     let empty = [0]i32 {}
-    assert(binary_search(i32, empty, 1).found == false)
+    assert(sort.binary_search(i32, empty, 1).found == false)
 }

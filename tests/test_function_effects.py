@@ -49,12 +49,12 @@ class FunctionEffectsTests(unittest.TestCase):
 
     def test_drop_bodies_are_call_edges(self):
         summaries = self.effects('''
-            import base.drop.{Drop}
+            import "base:drop"
             type Noisy {id:i32}
-            impl Drop for Noisy {fn drop(self:mut Self) {report(self.id)}}
+            impl drop.Drop for Noisy {fn drop(self:mut Self) {report(self.id)}}
             fn report(id:i32) {print(id)}
             type Quiet {id:i32}
-            impl Drop for Quiet {fn drop(self:mut Self) {self.id=0}}
+            impl drop.Drop for Quiet {fn drop(self:mut Self) {self.id=0}}
             type Box(comptime T:Type) {value:T}
             enum Slot {
                 Empty
@@ -86,7 +86,7 @@ class FunctionEffectsTests(unittest.TestCase):
             self.assertTrue(summaries[name]['may_io'], name)
         for name in ('soft', 'reads', 'lends'):
             self.assertFalse(summaries[name]['may_io'], name)
-        self.assertIn('callee:Drop__Noisy__drop', summaries['nested']['reasons'])
+        self.assertIn('callee:drop__Drop__Noisy__drop', summaries['nested']['reasons'])
 
     def test_every_system_allocation_is_known(self):
         summaries = self.effects('''

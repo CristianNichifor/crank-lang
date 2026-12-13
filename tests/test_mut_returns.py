@@ -19,7 +19,7 @@ REJECTS = {
     "iteration-for-mut-reads-collection.crk": "E172",
     "iteration-for-mut-item-not-mut.crk": "E397",
     "mut-return-value-comptime.crk": "E394", "mut-return-generic-type-mismatch.crk": "E103",
-    "iteration-for-mut-map-reads-map.crk": "E172", "iteration-for-mut-map-without-iter-mut.crk": "E391",
+    "iteration-for-mut-map-reads-map.crk": "E172",
     "iteration-for-mut-generic-caller.crk": "E391", "iteration-for-mut-generic-local.crk": "E391",
 }
 

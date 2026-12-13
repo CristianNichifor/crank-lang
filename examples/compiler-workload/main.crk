@@ -107,7 +107,7 @@ fn generated(count: usize) -> !u64 {
         }
         try append(mut data, [2]u8 {59, 10})
     }
-    return pipeline(data.view())
+    return pipeline(view(data))
 }
 export fn verify(count: usize) -> u64 {
     let result = generated(count) catch 1
@@ -134,7 +134,7 @@ fn stress_input(which: usize) -> !u64 {
         }
         try buffer_push(mut data, 59)
     }
-    return pipeline(data.view())
+    return pipeline(view(data))
 }
 export fn stress(which: usize) -> u64 {
     let result = stress_input(which) catch 1

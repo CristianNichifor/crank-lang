@@ -317,7 +317,7 @@ export fn probe() -> i64 {
                             '    let s = set.Set {members: try map.new(bool, 1)}\n'
                             '    return\n'
                             '}\n', {'E206'})
-        self.rejected('import core.set.{duplicate}\nfn main() -> void { return }\n', {'E204'})
+        self.rejected('import "core:set"\nfn main() { let private = set.duplicate() }\n', {'E204'})
 
     def test_only_duplicate_key_maps_to_false(self):
         # Every other Map.add error (allocation failed, map too large) must

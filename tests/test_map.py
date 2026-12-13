@@ -18,14 +18,14 @@ from test_utf8 import accepted, scalar_vectors
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
-MAP = 'import core.map.{Map,new,len,contains,get,add,set}\n'
-ERRORS = """import core.map.{Error}
-fn dup() -> Error!void { return fail(Error.DuplicateKey()) }
-fn invalid() -> Error!void { return fail(Error.InvalidUtf8()) }
-fn missing() -> Error!i32 { return fail(Error.KeyNotFound()) }
-fn too_large() -> Error!void { return fail(Error.MapTooLarge()) }
-fn oom() -> Error!void { return fail(Error.OutOfMemory()) }
-fn ok() -> Error!void { return }
+MAP = 'import "core:map"\n'
+ERRORS = """
+fn dup() -> map.Error!void { return fail(map.Error.DuplicateKey()) }
+fn invalid() -> map.Error!void { return fail(map.Error.InvalidUtf8()) }
+fn missing() -> map.Error!i32 { return fail(map.Error.KeyNotFound()) }
+fn too_large() -> map.Error!void { return fail(map.Error.MapTooLarge()) }
+fn oom() -> map.Error!void { return fail(map.Error.OutOfMemory()) }
+fn ok() -> map.Error!void { return }
 """
 
 
@@ -74,17 +74,17 @@ def ascii_key():
 
 # Malformed keys on every slice-key insert path. Both tables sit at their growth
 # threshold, so a key that got past validation would rehash before its copy.
-INVALID_KEYS = """import core.map.{Error,Map,new,new_in,len,contains,add,set,add_in,set_in}
-import core.set.{create,create_in,insert,insert_in,size}
-import core.arena_text.{from_slice}
+INVALID_KEYS = """import "core:map"
+import "core:set" as core_set
+import "core:arena_text"
 import "core:text" as texts
-import core.text.{Text,into_bytes}
 
-fn invalid() -> Error!void { return fail(Error.InvalidUtf8()) }
-fn invalid_b() -> Error!bool { return fail(Error.InvalidUtf8()) }
+
+fn invalid() -> map.Error!void { return fail(map.Error.InvalidUtf8()) }
+fn invalid_b() -> map.Error!bool { return fail(map.Error.InvalidUtf8()) }
 fn invalid_text() -> texts.Error!void { return fail(texts.Error.InvalidUtf8()) }
-fn dup() -> Error!void { return fail(Error.DuplicateKey()) }
-fn status(r: texts.Error!Text) -> texts.Error!void {
+fn dup() -> map.Error!void { return fail(map.Error.DuplicateKey()) }
+fn status(r: texts.Error!texts.Text) -> texts.Error!void {
     let t = try move r
     return
 }
@@ -102,43 +102,43 @@ fn bad_len(i: u32) -> usize {
     return 2
 }
 fn heap() -> !i32 {
-    mut m = try new(i32, 1)
-    try add(i32, mut m, [1]u8 {97}.view(), 1)
-    try add(i32, mut m, [1]u8 {98}.view(), 2)
-    mut s = try create(1)
-    if !(try insert(mut s, [1]u8 {97}.view())) { return 1 }
-    if !(try insert(mut s, [1]u8 {98}.view())) { return 2 }
+    mut m = try map.new(i32, 1)
+    try map.add(i32, mut m, view([1]u8 {97}), 1)
+    try map.add(i32, mut m, view([1]u8 {98}), 2)
+    mut s = try core_set.create(1)
+    if !(try core_set.insert(mut s, view([1]u8 {97}))) { return 1 }
+    if !(try core_set.insert(mut s, view([1]u8 {98}))) { return 2 }
     let base = live_allocations()
     mut i: u32 = 0
     while i < 5 {
         let raw = bad(i)
         let k = raw[0..bad_len(i)]
-        if add(i32, mut m, k, 3) != invalid() { return 3 }
-        if set(i32, mut m, k, 3) != invalid() { return 4 }
-        if insert(mut s, k) != invalid_b() { return 5 }
+        if map.add(i32, mut m, k, 3) != invalid() { return 3 }
+        if map.set(i32, mut m, k, 3) != invalid() { return 4 }
+        if core_set.insert(mut s, k) != invalid_b() { return 5 }
         if live_allocations() != base { return 6 }
-        if contains(i32, mut m, k) { return 7 }
+        if map.contains(i32, mut m, k) { return 7 }
         i += 1
     }
-    if len(i32, mut m) != 2 or size(mut s) != 2 { return 8 }
-    if add(i32, mut m, [1]u8 {97}.view(), 9) != dup() { return 9 }
+    if map.len(i32, mut m) != 2 or core_set.size(mut s) != 2 { return 8 }
+    if map.add(i32, mut m, view([1]u8 {97}), 9) != dup() { return 9 }
     if live_allocations() != base { return 10 }
-    try add(i32, mut m, [2]u8 {195, 169}.view(), 3)
-    try set(i32, mut m, [3]u8 {226, 130, 172}.view(), 4)
-    if !(try insert(mut s, [2]u8 {195, 169}.view())) { return 11 }
-    if len(i32, mut m) != 4 or size(mut s) != 3 { return 12 }
-    if !contains(i32, mut m, [3]u8 {226, 130, 172}.view()) { return 13 }
+    try map.add(i32, mut m, view([2]u8 {195, 169}), 3)
+    try map.set(i32, mut m, view([3]u8 {226, 130, 172}), 4)
+    if !(try core_set.insert(mut s, view([2]u8 {195, 169}))) { return 11 }
+    if map.len(i32, mut m) != 4 or core_set.size(mut s) != 3 { return 12 }
+    if !map.contains(i32, mut m, view([3]u8 {226, 130, 172})) { return 13 }
     return 0
 }
 fn in_arena() -> !i32 {
     mut slabs = try arena(4096)
     mut keys = try arena(1024)
-    mut m = try new_in(i32, mut slabs, 1)
-    try add_in(i32, mut keys, mut m, [1]u8 {97}.view(), 1)
-    try add_in(i32, mut keys, mut m, [1]u8 {98}.view(), 2)
-    mut s = try create_in(mut slabs, 1)
-    if !(try insert_in(mut keys, mut s, [1]u8 {97}.view())) { return 21 }
-    if !(try insert_in(mut keys, mut s, [1]u8 {98}.view())) { return 22 }
+    mut m = try map.new_in(i32, mut slabs, 1)
+    try map.add_in(i32, mut keys, mut m, view([1]u8 {97}), 1)
+    try map.add_in(i32, mut keys, mut m, view([1]u8 {98}), 2)
+    mut s = try core_set.create_in(mut slabs, 1)
+    if !(try core_set.insert_in(mut keys, mut s, view([1]u8 {97}))) { return 21 }
+    if !(try core_set.insert_in(mut keys, mut s, view([1]u8 {98}))) { return 22 }
     let slab_room = arena_remaining(mut slabs)
     let key_room = arena_remaining(mut keys)
     let base = live_allocations()
@@ -146,24 +146,24 @@ fn in_arena() -> !i32 {
     while i < 5 {
         let raw = bad(i)
         let k = raw[0..bad_len(i)]
-        if add_in(i32, mut keys, mut m, k, 3) != invalid() { return 23 }
-        if set_in(i32, mut keys, mut m, k, 3) != invalid() { return 24 }
-        if insert_in(mut keys, mut s, k) != invalid_b() { return 25 }
-        if status(from_slice(mut keys, k)) != invalid_text() { return 26 }
+        if map.add_in(i32, mut keys, mut m, k, 3) != invalid() { return 23 }
+        if map.set_in(i32, mut keys, mut m, k, 3) != invalid() { return 24 }
+        if core_set.insert_in(mut keys, mut s, k) != invalid_b() { return 25 }
+        if status(arena_text.from_slice(mut keys, k)) != invalid_text() { return 26 }
         if arena_remaining(mut keys) != key_room or arena_remaining(mut slabs) != slab_room { return 27 }
         if live_allocations() != base { return 28 }
         i += 1
     }
-    if len(i32, mut m) != 2 or size(mut s) != 2 { return 29 }
-    if add_in(i32, mut keys, mut m, [1]u8 {97}.view(), 9) != dup() { return 30 }
+    if map.len(i32, mut m) != 2 or core_set.size(mut s) != 2 { return 29 }
+    if map.add_in(i32, mut keys, mut m, view([1]u8 {97}), 9) != dup() { return 30 }
     if arena_remaining(mut keys) != key_room { return 31 }
-    try add_in(i32, mut keys, mut m, [2]u8 {195, 169}.view(), 3)
-    try set_in(i32, mut keys, mut m, [3]u8 {226, 130, 172}.view(), 4)
-    if !(try insert_in(mut keys, mut s, [2]u8 {195, 169}.view())) { return 32 }
-    let t = try from_slice(mut keys, [3]u8 {226, 130, 172}.view())
-    let bytes = into_bytes(move t)
+    try map.add_in(i32, mut keys, mut m, view([2]u8 {195, 169}), 3)
+    try map.set_in(i32, mut keys, mut m, view([3]u8 {226, 130, 172}), 4)
+    if !(try core_set.insert_in(mut keys, mut s, view([2]u8 {195, 169}))) { return 32 }
+    let t = try arena_text.from_slice(mut keys, view([3]u8 {226, 130, 172}))
+    let bytes = texts.into_bytes(move t)
     if bytes.len != 3 or bytes[2] != 172 { return 33 }
-    if len(i32, mut m) != 4 or size(mut s) != 3 { return 34 }
+    if map.len(i32, mut m) != 4 or core_set.size(mut s) != 3 { return 34 }
     return 0
 }
 export fn probe() -> i32 {
@@ -217,10 +217,10 @@ class MapTests(unittest.TestCase):
         vectors = [w for w in scalar_vectors() if len(w) <= 4]
         # Kept simple: the probe returns the slice hash, and 0 when a valid
         # text disagrees with it (the oracle hash is never 0 for these inputs).
-        ir = self.source('import core.text.{Text,from_slice,hash_unstable,hash_bytes_unstable}\n' + """
+        ir = self.source('import "core:text" as core_text\n' + """
 fn text_hash(wire: []u8) -> !u64 {
-    mut t = try from_slice(wire)
-    return hash_unstable(mut t)
+    mut t = try core_text.from_slice(wire)
+    return core_text.hash_unstable(mut t)
 }
 export fn probe(word: u32, length: usize) -> u64 {
     let bytes = [6]u8 {
@@ -228,7 +228,7 @@ export fn probe(word: u32, length: usize) -> u64 {
         ((word >> 16) & 255) as u8, (word >> 24) as u8, 255
     }
     let wire = bytes[1..1+length]
-    let raw = hash_bytes_unstable(wire)
+    let raw = core_text.hash_bytes_unstable(wire)
     let text = text_hash(wire) catch raw
     if text != raw { return 0 }
     if live_allocations() != 0 { return 1 }
@@ -259,30 +259,30 @@ fn main() {}
         keys = congruent_keys(240)
         absent = congruent_keys(241)[-1]
         decls = ''.join(f'fn k{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n' for i, k in enumerate(keys))
-        adds = ''.join(f'    let a{i} = k{i}()\n    try add(i32, mut m, a{i}, {i})\n' for i in range(len(keys)))
-        checks = ''.join(f'    let g{i} = k{i}()\n    if (try get(i32, mut m, g{i})) != {i} * mult {{ return {1000 + i} }}\n'
+        adds = ''.join(f'    let a{i} = k{i}()\n    try map.add(i32, mut m, a{i}, {i})\n' for i in range(len(keys)))
+        checks = ''.join(f'    let g{i} = k{i}()\n    if (try map.get(i32, mut m, g{i})) != {i} * mult {{ return {1000 + i} }}\n'
                          for i in range(len(keys)))
-        sets = ''.join(f'    let s{i} = k{i}()\n    try set(i32, mut m, s{i}, {i} * 3)\n' for i in range(len(keys)))
+        sets = ''.join(f'    let s{i} = k{i}()\n    try map.set(i32, mut m, s{i}, {i} * 3)\n' for i in range(len(keys)))
         program = MAP + ERRORS + decls + f"""
-fn verify(m: mut Map(i32), mult: i32) -> !i32 {{
+fn verify(m: mut map.Map(i32), mult: i32) -> !i32 {{
 {checks}    return 0
 }}
 fn run() -> !i32 {{
-    mut m = try new(i32, 1)
-{adds}    if len(i32, mut m) != {len(keys)} {{ return 1 }}
+    mut m = try map.new(i32, 1)
+{adds}    if map.len(i32, mut m) != {len(keys)} {{ return 1 }}
     let first = try verify(mut m, 1)
     if first != 0 {{ return first }}
     // Duplicates are rejected without touching the map; set overwrites in place.
     let again = k7()
-    if add(i32, mut m, again, 99) != dup() {{ return 2 }}
+    if map.add(i32, mut m, again, 99) != dup() {{ return 2 }}
     let before = live_allocations()
 {sets}    if live_allocations() != before {{ return 3 }}
-    if len(i32, mut m) != {len(keys)} {{ return 4 }}
+    if map.len(i32, mut m) != {len(keys)} {{ return 4 }}
     let second = try verify(mut m, 3)
     if second != 0 {{ return second }}
     let gone = {array(absent)}
-    if contains(i32, mut m, gone) {{ return 5 }}
-    if get(i32, mut m, gone) != missing() {{ return 6 }}
+    if map.contains(i32, mut m, gone) {{ return 5 }}
+    if map.get(i32, mut m, gone) != missing() {{ return 6 }}
     return 0
 }}
 fn main() -> !void {{
@@ -300,30 +300,30 @@ fn main() -> !void {{
     def test_validation_duplicates_and_missing_keys(self):
         lines, live = self.run_main(MAP + ERRORS + """
 fn run() -> !i32 {
-    mut m = try new(Buffer(u8), 0)
+    mut m = try map.new(Buffer(u8), 0)
     let name = [4]u8 {110, 97, 109, 101}
     let bad = [2]u8 {195, 40}
     let base = live_allocations()
     // Invalid keys fail validation first; the consumed value is dropped once.
-    if add(Buffer(u8), mut m, bad, try buffer(u8, 3)) != invalid() { return 1 }
+    if map.add(Buffer(u8), mut m, bad, try buffer(u8, 3)) != invalid() { return 1 }
     if live_allocations() != base { return 2 }
-    try add(Buffer(u8), mut m, name, try buffer(u8, 2))
+    try map.add(Buffer(u8), mut m, name, try buffer(u8, 2))
     let after = live_allocations()
-    if add(Buffer(u8), mut m, name, try buffer(u8, 5)) != dup() { return 3 }
+    if map.add(Buffer(u8), mut m, name, try buffer(u8, 5)) != dup() { return 3 }
     if live_allocations() != after { return 4 }
     // Lookups never validate: an invalid slice simply matches nothing.
-    if contains(Buffer(u8), mut m, bad) { return 5 }
-    if !contains(Buffer(u8), mut m, name) { return 6 }
+    if map.contains(Buffer(u8), mut m, bad) { return 5 }
+    if !map.contains(Buffer(u8), mut m, name) { return 6 }
     let empty = [0]u8 {}
-    if contains(Buffer(u8), mut m, empty) { return 7 }
-    try add(Buffer(u8), mut m, empty, try buffer(u8, 0))
-    if !contains(Buffer(u8), mut m, empty) or len(Buffer(u8), mut m) != 2 { return 8 }
-    mut c = try new(i32, 0)
-    if set(i32, mut c, bad, 1) != invalid() { return 9 }
-    if get(i32, mut c, name) != missing() { return 10 }
-    try set(i32, mut c, name, 4)
-    try set(i32, mut c, name, 5)
-    if (try get(i32, mut c, name)) != 5 or len(i32, mut c) != 1 { return 11 }
+    if map.contains(Buffer(u8), mut m, empty) { return 7 }
+    try map.add(Buffer(u8), mut m, empty, try buffer(u8, 0))
+    if !map.contains(Buffer(u8), mut m, empty) or map.len(Buffer(u8), mut m) != 2 { return 8 }
+    mut c = try map.new(i32, 0)
+    if map.set(i32, mut c, bad, 1) != invalid() { return 9 }
+    if map.get(i32, mut c, name) != missing() { return 10 }
+    try map.set(i32, mut c, name, 4)
+    try map.set(i32, mut c, name, 5)
+    if (try map.get(i32, mut c, name)) != 5 or map.len(i32, mut c) != 1 { return 11 }
     return 0
 }
 fn main() -> !void {
@@ -336,15 +336,15 @@ fn main() -> !void {
 
     def test_capacity_limits(self):
         lines, live = self.run_main(MAP + ERRORS + """
-fn status(r: Error!Map(i32)) -> Error!void {
+fn status(r: map.Error!map.Map(i32)) -> map.Error!void {
     let m = try move r
     return
 }
 fn main() {
-    print(status(new(i32, 1048577)) == too_large())
-    print(status(new(i32, 18446744073709551615)) == too_large())
-    print(status(new(i32, 0)) == ok())
-    print(status(new(i32, 3)) == ok())
+    print(status(map.new(i32, 1048577)) == too_large())
+    print(status(map.new(i32, 18446744073709551615)) == too_large())
+    print(status(map.new(i32, 0)) == ok())
+    print(status(map.new(i32, 3)) == ok())
     print(live_allocations())
 }
 """, 'limits.crk')
@@ -352,10 +352,10 @@ fn main() {
         # The maximum bucket count is accepted on native (24 MiB of descriptors).
         ir = self.source(MAP + """
 fn run() -> !i32 {
-    mut m = try new(i32, 1048576)
+    mut m = try map.new(i32, 1048576)
     let k = [1]u8 {65}
-    try set(i32, mut m, k, 1)
-    return len(i32, mut m) as i32
+    try map.set(i32, mut m, k, 1)
+    return map.len(i32, mut m) as i32
 }
 export fn probe() -> i32 { return run() catch -1 }
 fn main() {}
@@ -377,28 +377,28 @@ fn main() {}
         # are fragmented further; they must stay consistent and leak-free.
         ir = self.source(MAP + ERRORS + ascii_key() + """
 type Hog { bytes: Buffer(u8) }
-fn grab(hogs: mut Buffer(Hog)) -> Error!void {
+fn grab(hogs: mut Buffer(Hog)) -> map.Error!void {
     let chunk = try buffer(u8, 1024)
     try buffer_push(mut hogs, Hog {bytes: move chunk})
     return
 }
-fn check(m: mut Map(i32), upto: u32) -> bool {
+fn check(m: mut map.Map(i32), upto: u32) -> bool {
     mut i: u32 = 0
     while i < upto {
         let k = key(i)
-        let v = get(i32, mut m, k) catch -1
+        let v = map.get(i32, mut m, k) catch -1
         if v != i as i32 { return false }
         i += 1
     }
     let next = key(upto)
-    return !contains(i32, mut m, next) and len(i32, mut m) == upto as usize
+    return !map.contains(i32, mut m, next) and map.len(i32, mut m) == upto as usize
 }
 // Adds keys from `from` until an allocation failure; any other error is a fault.
-fn fill(m: mut Map(i32), from: u32) -> u32 {
+fn fill(m: mut map.Map(i32), from: u32) -> u32 {
     mut n = from
     while n < 999 {
         let k = key(n)
-        let r = add(i32, mut m, k, n as i32)
+        let r = map.add(i32, mut m, k, n as i32)
         if r != ok() {
             if r != oom() { return 5000 }
             return n
@@ -408,7 +408,7 @@ fn fill(m: mut Map(i32), from: u32) -> u32 {
     return n
 }
 fn run() -> !i32 {
-    mut m = try new(i32, 1)
+    mut m = try map.new(i32, 1)
     mut hogs = try buffer_reserve(Hog, 256)
     while hogs.len < 256 {
         if grab(mut hogs) != ok() { break }
@@ -469,33 +469,33 @@ fn main() -> !void {
             self.assertEqual(got, [{'value': '12'}], engine)
 
     def test_value_admission(self):
-        self.rejected(MAP + 'fn f(m: mut Map(Buffer(u8)), k: []u8) -> !void { let v = try get(Buffer(u8), mut m, k) return }\nfn main() {}\n',
+        self.rejected(MAP + 'fn f(m: mut map.Map(Buffer(u8)), k: []u8) -> !void { let v = try map.get(Buffer(u8), mut m, k) return }\nfn main() {}\n',
                       ('E122', 'E160'))
         lines, live = self.run_main(MAP + """type Pair { a: i32, b: u8 }
 fn main() -> !void {
-    mut m = try new(Pair, 2)
-    mut nested = try new(Map(i32), 1)
+    mut m = try map.new(Pair, 2)
+    mut nested = try map.new(map.Map(i32), 1)
     let k = [1]u8 {75}
-    try set(Pair, mut m, k, Pair {a: 3, b: 4})
-    try add(Map(i32), mut nested, k, try new(i32, 1))
-    let p = try get(Pair, mut m, k)
-    try set(Map(i32), mut nested, k, try new(i32, 4))
-    print(p.a + p.b as i32 + len(Map(i32), mut nested) as i32)
+    try map.set(Pair, mut m, k, Pair {a: 3, b: 4})
+    try map.add(map.Map(i32), mut nested, k, try map.new(i32, 1))
+    let p = try map.get(Pair, mut m, k)
+    try map.set(map.Map(i32), mut nested, k, try map.new(i32, 4))
+    print(p.a + p.b as i32 + map.len(map.Map(i32), mut nested) as i32)
     return
 }
 """, 'admission.crk')
         self.assertEqual((lines, live), (['8'], 0))
 
     def test_internals_stay_private(self):
-        prefix = MAP + 'fn main() -> !void { mut m = try new(i32, 1) mut n = try new(i32, 1) '
+        prefix = MAP + 'fn main() -> !void { mut m = try map.new(i32, 1) mut n = try map.new(i32, 1) '
         for statement in ['print(m.count)', 'print(m.buckets.len)', 'm.active = 0', 'print(m)', 'assert(m == n)',
-                          'let Map(i32) {buckets: b, active: a, count: c} = move m',
-                          'assert(new(i32, 1) == new(i32, 1))']:
+                          'let map.Map(i32) {buckets: b, active: a, count: c} = move m',
+                          'assert(map.new(i32, 1) == map.new(i32, 1))']:
             with self.subTest(statement=statement):
                 self.rejected(prefix + statement + ' return }\n', ('E206',))
         for name in ('Entry', 'Bucket', 'rehash'):
             with self.subTest(name=name):
-                self.rejected(f'import core.map.{{{name}}}\nfn main() {{}}\n', ('E204',))
+                self.rejected(MAP + f'fn main() {{ let private = map.{name}(1) }}\n', ('E204',))
 
     def test_invalid_slice_keys_fail_before_any_allocation(self):
         # Every slice-key insert path, at a growth threshold, on all backends.
@@ -513,21 +513,21 @@ fn main() -> !void {
     def test_slice_key_inserts_validate_once(self):
         from tools.bench.config_arena_counters import counting_interpreter
         cases = {
-            'add': ('core.map.{new,add}', 'mut m = try new(i32, 1)', 'try add(i32, mut m, k, 1)'),
-            'set': ('core.map.{new,set}', 'mut m = try new(i32, 1)', 'try set(i32, mut m, k, 1)'),
-            'add_in': ('core.map.{new_in,add_in}', 'mut a = try arena(8192)\n    mut m = try new_in(i32, mut a, 1)',
-                       'try add_in(i32, mut a, mut m, k.view(), 1)'),
-            'set_in': ('core.map.{new_in,set_in}', 'mut a = try arena(8192)\n    mut m = try new_in(i32, mut a, 1)',
-                       'try set_in(i32, mut a, mut m, k.view(), 1)'),
-            'insert': ('core.set.{create,insert}', 'mut s = try create(1)', 'let added = try insert(mut s, k)'),
-            'insert_in': ('core.set.{create_in,insert_in}', 'mut a = try arena(8192)\n    mut s = try create_in(mut a, 1)',
-                          'let added = try insert_in(mut a, mut s, k.view())'),
-            'from_slice': ('core.arena_text.{from_slice}', 'mut a = try arena(8192)',
-                           'let t = try from_slice(mut a, k.view())'),
+            'add': ('map', 'mut m = try map.new(i32, 1)', 'try map.add(i32, mut m, k, 1)'),
+            'set': ('map', 'mut m = try map.new(i32, 1)', 'try map.set(i32, mut m, k, 1)'),
+            'add_in': ('map', 'mut a = try arena(8192)\n    mut m = try map.new_in(i32, mut a, 1)',
+                       'try map.add_in(i32, mut a, mut m, k.view(), 1)'),
+            'set_in': ('map', 'mut a = try arena(8192)\n    mut m = try map.new_in(i32, mut a, 1)',
+                       'try map.set_in(i32, mut a, mut m, k.view(), 1)'),
+            'insert': ('set', 'mut s = try set.create(1)', 'let added = try set.insert(mut s, k)'),
+            'insert_in': ('set', 'mut a = try arena(8192)\n    mut s = try set.create_in(mut a, 1)',
+                          'let added = try set.insert_in(mut a, mut s, k.view())'),
+            'from_slice': ('arena_text', 'mut a = try arena(8192)',
+                           'let t = try arena_text.from_slice(mut a, k.view())'),
         }
-        for name, (imports, setup, insert) in cases.items():
+        for name, (module, setup, insert) in cases.items():
             with self.subTest(api=name):
-                ir = self.source(f'import {imports}\n' + ascii_key() + f"""
+                ir = self.source(f'import "core:{module}"\n' + ascii_key() + f"""
 fn main() -> !void {{
     {setup}
     mut i: u32 = 0
@@ -547,25 +547,25 @@ fn main() -> !void {{
     def test_increment_counts_in_one_lookup(self):
         keys = congruent_keys(40)
         decls = ''.join(f'fn k{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n' for i, k in enumerate(keys))
-        first = ''.join(f'    let a{i} = k{i}()\n    if (try increment(u32, mut m, a{i}, {i + 1})) != {i + 1} {{ return {100 + i} }}\n'
+        first = ''.join(f'    let a{i} = k{i}()\n    if (try map.increment(u32, mut m, a{i}, {i + 1})) != {i + 1} {{ return {100 + i} }}\n'
                         for i in range(len(keys)))
-        again = ''.join(f'    let b{i} = k{i}()\n    if (try increment(u32, mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
+        again = ''.join(f'    let b{i} = k{i}()\n    if (try map.increment(u32, mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
                         for i in range(len(keys)))
-        program = 'import core.map.{new,len,get,set,increment}\n' + ERRORS + decls + f"""
-fn bad() -> Error!u32 {{ return fail(Error.InvalidUtf8()) }}
+        program = 'import "core:map"\n' + ERRORS + decls + f"""
+fn bad() -> map.Error!u32 {{ return fail(map.Error.InvalidUtf8()) }}
 fn run() -> !i32 {{
-    mut m = try new(u32, 1)
-{first}    if len(u32, mut m) != {len(keys)} {{ return 1 }}
+    mut m = try map.new(u32, 1)
+{first}    if map.len(u32, mut m) != {len(keys)} {{ return 1 }}
     let before = live_allocations()
 {again}    if live_allocations() != before {{ return 2 }}
-    if len(u32, mut m) != {len(keys)} {{ return 3 }}
+    if map.len(u32, mut m) != {len(keys)} {{ return 3 }}
     let probe = k7()
-    if (try get(u32, mut m, probe)) != 10 {{ return 4 }}
-    try set(u32, mut m, probe, 40)
-    if (try increment(u32, mut m, probe, 0)) != 40 {{ return 5 }}
+    if (try map.get(u32, mut m, probe)) != 10 {{ return 4 }}
+    try map.set(u32, mut m, probe, 40)
+    if (try map.increment(u32, mut m, probe, 0)) != 40 {{ return 5 }}
     let broken = [2]u8 {{97, 255}}
-    if increment(u32, mut m, broken, 1) != bad() {{ return 6 }}
-    if len(u32, mut m) != {len(keys)} {{ return 7 }}
+    if map.increment(u32, mut m, broken, 1) != bad() {{ return 6 }}
+    if map.len(u32, mut m) != {len(keys)} {{ return 7 }}
     return 0
 }}
 fn main() -> !void {{
@@ -581,17 +581,17 @@ fn main() -> !void {{
         self.assertEqual((run.returncode, run.stdout.splitlines()[:2]), (0, [b'0', b'0']), run.stderr.decode()[-500:])
 
     def test_get_or_add_returns_stored_value_in_one_lookup(self):
-        program = """import core.map.{new,len,get_or_add}
+        program = """import "core:map"
 fn run() -> !u64 {
-    mut m = try new(u64, 1)
+    mut m = try map.new(u64, 1)
     let ab = [2]u8 {97, 98}
     let cd = [2]u8 {99, 100}
     let broken = [2]u8 {97, 255}
-    let a = try get_or_add(u64, mut m, ab, 7)
-    let b = try get_or_add(u64, mut m, ab, 9)
-    let c = try get_or_add(u64, mut m, cd, 3)
-    let d = get_or_add(u64, mut m, broken, 5) catch 1
-    return a * 10000 + b * 100 + c + d * 10 + (len(u64, mut m) as u64) * 1000000
+    let a = try map.get_or_add(u64, mut m, ab, 7)
+    let b = try map.get_or_add(u64, mut m, ab, 9)
+    let c = try map.get_or_add(u64, mut m, cd, 3)
+    let d = map.get_or_add(u64, mut m, broken, 5) catch 1
+    return a * 10000 + b * 100 + c + d * 10 + (map.len(u64, mut m) as u64) * 1000000
 }
 fn main() -> !void {
     print(try run())

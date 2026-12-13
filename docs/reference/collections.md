@@ -72,8 +72,8 @@ A collection import resolves in exactly one place:
    so a local `core/text.crk` cannot shadow `core:text`.
 4. A missing file is E202, a cycle E201, as for any import.
 
-Legacy selective imports (`import core.text.{Text}`, `import lib.{f}`) keep
-today's order: beside the importer first, then the bundled `core.*` fallback
+A selective import (`import lib.{f}`) names one file beside the importer; from a
+bundled module it is E203
 ([SPEC.md, Modules and target contract](../../SPEC.md#modules-and-target-contract)).
 
 Relative imports of project files keep the legacy form until slice 2 gives
@@ -240,7 +240,7 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 
 1. **Slice 1 (now):** both forms are accepted in the same file.
 2. **Slice 2:** a legacy selective import of `core.*` warns with the qualified
-   rewrite in the hint; `crank fix-imports` rewrites a file mechanically.
+   rewrite in the hint.
 3. **After the queued branches merge:** `core/`, `examples/` and `tests/` are
    rewritten in one change together with the `pub` rename and the file moves.
 4. **Removal:** selective imports and the `core.*` fallback are errors.
@@ -259,8 +259,7 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E295 | reserved: `value.method()` call syntax |
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, or two names for one directory |
 | E414 | a `crank.toml` that does not parse, cannot be read or is spelled in another case, or a bad `[permissions]` table (SPEC.md) |
-| E806 | warning: legacy selective import of a bundled `core.*` module (on by default; `--no-deprecations` silences it) |
-| E808 | warning: a `value.method()` call that `method(value)` can replace; `Trait.method(value)`, `os.args` and `time.now` have no such form and do not warn (on by default; `crank fix-imports --calls` rewrites it) |
+| E808 | warning: a `value.method()` call that `method(value)` can replace; `Trait.method(value)`, `os.args` and `time.now` have no such form and do not warn (on by default) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 

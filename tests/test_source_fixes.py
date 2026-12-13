@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from crank_lang.tooling import source_fixes  # noqa: E402
-from crank_lang.tooling.fix_imports import Refusal  # noqa: E402
+from crank_lang.tooling.fix_rules import Refusal  # noqa: E402
 from crank_lang.tooling.fix_rules import Place  # noqa: E402
 from crank_lang.tooling.source_formatter import format_source  # noqa: E402
 
@@ -245,14 +245,10 @@ test "check" { check(1) catch assert(false) }
         self.assertEqual(path.read_text(), text)
         with self.assertRaises(Refusal): self.run_rule("fail", "fn main( {\n")
 
-    def test_list_and_the_imports_rule(self):
+    def test_list_and_an_unknown_rule(self):
         listed = self.crank("fix", "--list").stdout
-        for rule in ("imports", "syntax", *source_fixes.RULES): self.assertIn(f"{rule} ", listed)
-        path = self.root / "legacy.crk"
-        path.write_text("import core.utf8.{validate}\n\nfn main() -> !void {\n    try validate([1]u8 {65})\n}\n")
-        self.assertEqual(self.crank("fix", "imports", path).returncode, 0)
-        self.assertIn("try utf8.validate(", path.read_text())
-        self.assertEqual(self.crank("fix", "unknown", path).returncode, 1)
+        for rule in ("permissions", "syntax", *source_fixes.RULES): self.assertIn(f"{rule} ", listed)
+        self.assertEqual(self.crank("fix", "unknown", self.root).returncode, 1)
 
 
 class ProofTests(FixCase):

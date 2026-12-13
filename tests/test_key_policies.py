@@ -64,17 +64,17 @@ fn main() { print(probe()) }
             else:self.assertEqual(scalar.DirectWasmTests.execute(self,out,[('probe',[])]),[{'value':'2'}])
 
     def test_copyable_keys_owning_values_collision_growth_and_take(self):
-        ir=self.source('import core.key_map.{Map,new,add,get,take,update,remove,len}\n'+POLICY+'''
+        ir=self.source('import "core:key_map"\n'+POLICY+'''
 export fn probe()->i32 {
- mut table=try new(i32,Buffer(u8),IntKey,1)
+ mut table=try key_map.new(i32,Buffer(u8),IntKey,1)
  mut i:i32=0
- while i<24 { let b=try buffer(u8,1) try add(i32,Buffer(u8),IntKey,mut table,i,move b) i+=1 }
- let old=try update(i32,Buffer(u8),IntKey,mut table,7,try buffer(u8,2))
+ while i<24 { let b=try buffer(u8,1) try key_map.add(i32,Buffer(u8),IntKey,mut table,i,move b) i+=1 }
+ let old=try key_map.update(i32,Buffer(u8),IntKey,mut table,7,try buffer(u8,2))
  assert(old.len==1)
- let result=try take(i32,Buffer(u8),IntKey,mut table,7)
+ let result=try key_map.take(i32,Buffer(u8),IntKey,mut table,7)
  assert(result.len==2)
- assert(remove(i32,Buffer(u8),IntKey,mut table,9))
- let count=len(i32,Buffer(u8),IntKey,mut table)
+ assert(key_map.remove(i32,Buffer(u8),IntKey,mut table,9))
+ let count=key_map.len(i32,Buffer(u8),IntKey,mut table)
  assert(live_allocations()==0)
  return count as i32
 }
@@ -101,27 +101,27 @@ fn main() { print(probe()) }
             self.reject(POLICY.replace('return (k as u64) % 4','return h(k)')+f'fn h(k:i32)->u64 {{ {helper} return 1 }} fn main() {{}}','E185')
 
     def test_effects_follow_drop_bodies(self):
-        source = ('import base.drop.{Drop}\n' + POLICY.replace('return (k as u64) % 4', 'let g=Guard {id:k} return g.id as u64')
-                  + 'type Guard {id:i32} impl Drop for Guard {fn drop(self:mut Self) {BODY}} fn main() {}')
+        source = ('import "base:drop"\n' + POLICY.replace('return (k as u64) % 4', 'let g=Guard {id:k} return g.id as u64')
+                  + 'type Guard {id:i32} impl drop.Drop for Guard {fn drop(self:mut Self) {BODY}} fn main() {}')
         self.reject(source.replace('BODY', 'print(self.id)'), 'E185')
         self.source(source.replace('BODY', 'self.id=0'))
 
     def test_policy_identity_is_part_of_map_type(self):
-        self.reject('import core.key_map.{Map,new,contains}\n'+POLICY+'''
+        self.reject('import "core:key_map"\n'+POLICY+'''
 keypolicy Another(i32) { hash:hash_key,equal:equal_key }
-fn main()->!void { mut m=try new(i32,i32,IntKey,1) contains(i32,i32,Another,mut m,1) }
+fn main()->!void { mut m=try key_map.new(i32,i32,IntKey,1) key_map.contains(i32,i32,Another,mut m,1) }
 ''','E103')
 
     def test_composite_specialized_key_and_distinct_nominal_types(self):
-        ir=self.source("""import core.key_map.{new,add,get}
+        ir=self.source("""import "core:key_map"
 type Box(comptime T:Type) { value:T }
 fn bh(k:Box(u8))->u64 { return k.value as u64 }
 fn be(a:Box(u8),b:Box(u8))->bool { return a.value==b.value }
 keypolicy Bytes(Box(u8)){ hash:bh,equal:be }
 fn main()->!void {
- mut table=try new(Box(u8),i32,Bytes,1)
- try add(Box(u8),i32,Bytes,mut table,Box(u8){value:7},42)
- print(try get(Box(u8),i32,Bytes,mut table,Box(u8){value:7}))
+ mut table=try key_map.new(Box(u8),i32,Bytes,1)
+ try key_map.add(Box(u8),i32,Bytes,mut table,Box(u8){value:7},42)
+ print(try key_map.get(Box(u8),i32,Bytes,mut table,Box(u8){value:7}))
  return
 }
 """)
@@ -132,21 +132,21 @@ keypolicy AP(A){hash:h,equal:eq}
 fn main(){key_policy_check(AP,B)}""",'E184')
 
     def test_set_arena_and_failed_growth_preserve_contents(self):
-        ir=self.source('import core.key_set.{create_in,insert_in,has,size,remove}\n'+POLICY+"""
+        ir=self.source('import "core:key_set"\n'+POLICY+"""
 fn work()->!i32 {
  mut arena_owner=try arena(512)
- mut values=try create_in(i32,IntKey,mut arena_owner,1)
+ mut values=try key_set.create_in(i32,IntKey,mut arena_owner,1)
  mut inserted:i32=0
  while inserted<100 {
-  let good=insert_in(i32,IntKey,mut arena_owner,mut values,inserted) catch false
+  let good=key_set.insert_in(i32,IntKey,mut arena_owner,mut values,inserted) catch false
   if !good { break }
   inserted+=1
  }
  assert(inserted>0 and inserted<100)
- mut j:i32=0 while j<inserted {assert(has(i32,IntKey,mut values,j)) j+=1}
- assert(!(try insert_in(i32,IntKey,mut arena_owner,mut values,0)))
- assert(size(i32,IntKey,mut values)==inserted as usize)
- assert(remove(i32,IntKey,mut values,0))
+ mut j:i32=0 while j<inserted {assert(key_set.has(i32,IntKey,mut values,j)) j+=1}
+ assert(!(try key_set.insert_in(i32,IntKey,mut arena_owner,mut values,0)))
+ assert(key_set.size(i32,IntKey,mut values)==inserted as usize)
+ assert(key_set.remove(i32,IntKey,mut values,0))
  return 42
 }
 export fn probe()->i32 {let n=work() catch -1 assert(live_allocations()==0) return n}
@@ -162,7 +162,7 @@ fn main(){print(probe())}
     def test_missing_and_owning_key_policy_diagnostics_have_source_spans(self):
         cases=[
             ('type Missing {} fn main(){key_hash(Missing,1)}','E184'),
-            ('import core.key_map.{new}\ntype Missing {}\nfn main()->!void {let m=try new(i32,i32,Missing,0) return}','E184'),
+            ('import "core:key_map"\ntype Missing {}\nfn main()->!void {let m=try key_map.new(i32,i32,Missing,0) return}','E184'),
             ("""type Owned {bytes:Buffer(u8)}
 fn h(k:Owned)->u64{return 1}
 fn same(a:Owned,b:Owned)->bool{return true}

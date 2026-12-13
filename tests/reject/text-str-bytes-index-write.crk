@@ -1,6 +1,6 @@
 // expect: E110
-import core.text.{bytes}
+import "core:text"
 fn main() {
     let s = "abc"
-    bytes(s)[0] = 65
+    text.bytes(s)[0] = 65
 }

@@ -14,15 +14,15 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-PRELUDE = '''import base.drop.{Drop}
+PRELUDE = '''import "base:drop"
 type H { id: i32 }
-impl Drop for H { fn drop(self: mut H) { print("-", self.id) } }
+impl drop.Drop for H { fn drop(self: mut H) { print("-", self.id) } }
 type O { id: i32, data: Buffer(i32) }
-impl Drop for O { fn drop(self: mut O) { print("-", self.id) } }
+impl drop.Drop for O { fn drop(self: mut O) { print("-", self.id) } }
 enum V { Zero, Full(i32) }
-impl Drop for V { fn drop(self: mut V) { match borrow self { V.Zero { print("- 0") } V.Full(n) { print("-", n) } } } }
+impl drop.Drop for V { fn drop(self: mut V) { match borrow self { V.Zero { print("- 0") } V.Full(n) { print("-", n) } } } }
 type L { id: i32, inner: H, more: O }
-impl Drop for L { fn drop(self: mut L) { print("-", self.id) } }
+impl drop.Drop for L { fn drop(self: mut L) { print("-", self.id) } }
 type RH { h: H, n: i32 }
 type RO { n: i32, h: O, g: H }
 enum EH { None, Some(H) }

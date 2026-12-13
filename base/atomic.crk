@@ -1,6 +1,6 @@
 module base.atomic
 
-import base.wrapping.{sum}
+import "base:wrapping"
 
 // Single-threaded S1 surface of docs/ATOMICS-DESIGN.md section 3. With no
 // threads, every ordering is equivalent to a plain access, so these bodies
@@ -50,6 +50,6 @@ export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, d
 
 export fn wrapping_add(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {
     let previous = target.value
-    target.value = sum(previous, value)
+    target.value = wrapping.sum(previous, value)
     return previous
 }

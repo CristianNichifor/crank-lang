@@ -1,8 +1,8 @@
 // expect: E763
-import base.atomic.{Cell, Order, cell, load}
+import "base:atomic"
 fn main() -> i32 {
-    let c = cell(u64, 1)
+    let c = atomic.cell(u64, 1)
     unsafe {
-        return load(u64, c, Order.release()) as i32
+        return atomic.load(u64, c, atomic.Order.release()) as i32
     }
 }

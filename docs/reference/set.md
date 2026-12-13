@@ -2,7 +2,7 @@
 
 A set of valid UTF-8 keys over a private `Map(bool)` ([docs/reference/map.md](map.md)). Keys are
 stored as owned [`Text`](text.md) copies. Import with
-`import core.set.{Set,create,insert,has,remove,size}`. There is no iteration,
+`import "core:set"`. There is no iteration,
 union or clear.
 
 | Call | Contract |

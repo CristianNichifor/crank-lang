@@ -251,16 +251,16 @@ class BorrowedResultTests(unittest.TestCase):
         ''',73)
 
     def test_live_map_result_blocks_rehash_set_remove_and_transfer(self):
-        prefix='''import core.map.{Map,new,add,get_ref,set,remove,take}
-            fn consume(map:Map(i32)){}
+        prefix='''import "core:map" as core_map
+            fn consume(map:core_map.Map(i32)){}
             fn work()->!void {
-                mut map=try new(i32,1) try add(i32,mut map,[1]u8{97},7)
-                let pending=get_ref(i32,map,[1]u8{97})
+                mut map=try core_map.new(i32,1) try core_map.add(i32,mut map,[1]u8{97},7)
+                let pending=core_map.get_ref(i32,map,[1]u8{97})
         '''
-        for action in ('try add(i32,mut map,[1]u8{98},9)',
-                       'try set(i32,mut map,[1]u8{97},9)',
-                       'remove(i32,mut map,[1]u8{97})',
-                       'try take(i32,mut map,[1]u8{97})',
+        for action in ('try core_map.add(i32,mut map,[1]u8{98},9)',
+                       'try core_map.set(i32,mut map,[1]u8{97},9)',
+                       'core_map.remove(i32,mut map,[1]u8{97})',
+                       'try core_map.take(i32,mut map,[1]u8{97})',
                        'consume(move map)'):
             with self.subTest(action=action):
                 self.reject(prefix+action+' let found=try pending return}')

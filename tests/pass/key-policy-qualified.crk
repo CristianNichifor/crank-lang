@@ -1,0 +1,11 @@
+// A key policy may name functions of an imported module.
+import "core:key_map"
+import "core:text"
+
+keypolicy TextKey(text.Text) { hash: text.hash_readonly, equal: text.eq_readonly }
+
+fn main() -> !void {
+    mut words = try key_map.new(text.Text, i32, TextKey, 1)
+    try key_map.add(text.Text, i32, TextKey, mut words, try text.from_slice("a"), 2)
+    print(key_map.len(text.Text, i32, TextKey, mut words))
+}
