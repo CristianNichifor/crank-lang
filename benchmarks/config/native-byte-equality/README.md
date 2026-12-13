@@ -6,14 +6,8 @@ the compiled configuration parser before and after that change. Both versions
 retain duplicate detection. The handwritten C parser builds from the baseline
 archive and serves as a same-session control.
 
-Run from the repository root with Git, Clang, Node and Python:
-
-```sh
-candidate=1f80d0389f9750af8b5af14879afbd89f2339629
-output=outputs/native-byte-equality/local
-python3 tools/bench/benchmark_native_byte_equality.py verify --candidate "$candidate" --output-dir "$output"
-python3 tools/bench/benchmark_native_byte_equality.py measure --candidate "$candidate" --output-dir "$output" --samples 9
-```
+The tool is no longer in the repository, because it builds a baseline from before the current command line. It is in the history, for example `benchmark_native_byte_equality.py`
+in commit `dbefec27`.
 
 `verify` creates both source snapshots from Git commits under an empty output
 directory. It checks the baseline generated C against the archived native

@@ -133,7 +133,7 @@ Two more small gaps, from writing `config_check`: string escapes such as `\xNN` 
 | Colourless async with growable stacks (Go) | simple servers | a runtime in every program; breaks "zero cost when unused" and calls from C |
 | Mailboxes and copied messages (Erlang) | full isolation | a copy and an allocation per message. Move ownership instead |
 | Macros, or types computed by running code (Zig, Nim) | fewer features needed | errors appear far from the cause, and editors and compiled interfaces become harder. Take compile-time *values* only |
-| Turning overflow checks off in release | closes part of the gap at once | two behaviours for one program. Prove checks away, or use `base:wrapping` by name |
+| Turning overflow checks off in release | closes part of the gap at once | two behaviours for one program. Prove checks away, or call `int.wrapping_add` by name |
 | User-written `noalias` | quick wins | an unchecked promise. The checker already knows |
 | A shared library ABI for Crank types | plug-ins | freezes layout before 1.0. The C border is the stable one |
 
