@@ -189,7 +189,7 @@ class OsHost(unittest.TestCase):
 
     def test_requires_host_capability(self):
         source = self.dir / "nohost.crk"
-        source.write_text("fn main() -> Error!void {\n    mut system = system_allocator()\n    let a = try os.args(1, mut system)\n    return\n}\n")
+        source.write_text("import \"core:host\" as core_host\nerror Error { include core_host.Error }\nfn main() -> Error!void {\n    mut system = system_allocator()\n    let a = try os.args(1, mut system)\n    return\n}\n")
         result = subprocess.run([sys.executable, str(ROOT / "crank"), "check", str(source)],
                                 capture_output=True, text=True, timeout=120)
         self.assertNotEqual(result.returncode, 0)
