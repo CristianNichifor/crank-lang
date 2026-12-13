@@ -1,10 +1,14 @@
+import "base:mem"
+
+pub error Error { include mem.Error, include mem.PopError, MissingCapacity = "missing capacity" }
+
 type Parcel { tag: u8, parts: [2]Buffer(u8) }
 
-fn pop_owned(comptime T: Type, rows: mut Buffer(T)) -> !T {
+fn pop_owned(comptime T: Type, rows: mut Buffer(T)) -> mem.PopError!T {
     return buffer_pop(mut rows)
 }
 
-fn parcel(tag: u8) -> !Parcel {
+fn parcel(tag: u8) -> Error!Parcel {
     mut first = try buffer(u8, 1)
     first[0] = tag
     mut second = try buffer(u8, 1)
@@ -12,18 +16,18 @@ fn parcel(tag: u8) -> !Parcel {
     return Parcel {tag, parts: [2]Buffer(u8) {move first, move second}}
 }
 
-fn pop_tag(rows: mut Buffer(Parcel)) -> !u8 {
+fn pop_tag(rows: mut Buffer(Parcel)) -> Error!u8 {
     let owned = try pop_owned(mut rows)
     assert_eq(owned.parts[0][0], owned.tag)
     assert_eq(owned.parts[1][0], owned.tag + 1)
     return owned.tag
 }
-fn empty() -> !u8 { fail "buffer empty" }
-fn full() -> !void { fail "buffer full" }
-fn oom() -> !void { fail "allocation failed" }
-fn missing() -> !usize { fail "missing capacity" }
-fn missing_grow() -> !void { fail "missing capacity" }
-fn capacity(trace: mut i32, fail_now: bool) -> !usize {
+fn empty() -> Error!u8 { fail Error.BufferEmpty }
+fn full() -> mem.Error!void { fail mem.Error.BufferFull }
+fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
+fn missing() -> Error!usize { fail Error.MissingCapacity }
+fn missing_grow() -> Error!void { fail Error.MissingCapacity }
+fn capacity(trace: mut i32, fail_now: bool) -> Error!usize {
     trace = trace * 10 + 2
     if fail_now { return missing() }
     return 3
@@ -32,11 +36,11 @@ fn index(trace: mut i32) -> usize {
     trace = trace * 10 + 1
     return 1
 }
-fn grow_at(pair: mut [2]Buffer(Parcel), trace: mut i32, bad: bool) -> !void {
+fn grow_at(pair: mut [2]Buffer(Parcel), trace: mut i32, bad: bool) -> Error!void {
     try buffer_grow(mut pair[index(mut trace)], try capacity(mut trace, bad))
 }
 
-fn replay() -> !i32 {
+fn replay() -> Error!i32 {
     mut pair = [2]Buffer(Parcel) {try buffer_reserve(Parcel, 0), try buffer_reserve(Parcel, 1)}
     assert_eq(live_allocations(), 1)
     try buffer_grow(mut pair[0], 0)
@@ -70,10 +74,10 @@ fn replay() -> !i32 {
     return (try pop_tag(mut pair[1])) as i32
 }
 fn consume(p: Parcel, count: usize) -> usize { return count + (p.tag as usize) }
-fn late_fail(rows: mut Buffer(Parcel)) -> !usize {
+fn late_fail(rows: mut Buffer(Parcel)) -> Error!usize {
     return consume(try buffer_pop(mut rows), try missing())
 }
-fn error_path() -> !i32 {
+fn error_path() -> Error!i32 {
     mut rows = try buffer_reserve(Parcel, 2)
     try buffer_push(mut rows, try parcel(4))
     try buffer_push(mut rows, try parcel(6))

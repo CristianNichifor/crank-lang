@@ -1,10 +1,12 @@
 // expect: E171
 import "core:bytes"
 import "core:option"
-fn last(text: []u8) -> !option.Option([]u8) {
+import "base:mem"
+
+fn last(text: []u8) -> mem.Error!option.Option([]u8) {
     let own = try clone(text)
     let parts = bytes.split(view(own), 44)
     for part in parts { return option.Option([]u8).Some(part) }
     return option.Option([]u8).None
 }
-fn main() -> !void { let found = try last("a,b") }
+fn main() -> mem.Error!void { let found = try last("a,b") }

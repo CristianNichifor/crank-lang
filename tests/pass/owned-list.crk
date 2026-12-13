@@ -1,25 +1,28 @@
 import "core:owned_list"
+import "base:mem"
+
+pub error Error { include mem.Error, include mem.PopError, MissingItem = "missing item" }
 
 type Item { code: u8, bytes: Buffer(u8) }
 
-fn item(code: u8) -> !Item {
+fn item(code: u8) -> Error!Item {
     mut bytes = try buffer(u8, 2)
     bytes[1] = code
     return Item {code, bytes: move bytes}
 }
-fn handoff(list: owned_list.List(Item)) -> !owned_list.List(Item) { return move list }
-fn take(list: mut owned_list.List(Item)) -> !u8 {
+fn handoff(list: owned_list.List(Item)) -> Error!owned_list.List(Item) { return move list }
+fn take(list: mut owned_list.List(Item)) -> Error!u8 {
     let owned = try owned_list.pop(mut list)
     assert_eq(owned.bytes[1], owned.code)
     return owned.code
 }
-fn empty() -> !u8 { fail "buffer empty" }
-fn missing() -> !Item { fail "missing item" }
-fn declined() -> !void { fail "missing item" }
-fn late(list: mut owned_list.List(Item)) -> !void {
+fn empty() -> Error!u8 { fail Error.BufferEmpty }
+fn missing() -> Error!Item { fail Error.MissingItem }
+fn declined() -> Error!void { fail Error.MissingItem }
+fn late(list: mut owned_list.List(Item)) -> Error!void {
     try owned_list.push(mut list, try missing())
 }
-fn work() -> !i32 {
+fn work() -> Error!i32 {
     mut original = try owned_list.new(Item)
     assert_eq(live_allocations(), 0)
     try owned_list.push(mut original, try item(2))
@@ -51,11 +54,11 @@ test "move a grown list, traverse borrowed elements, then reuse the empty reserv
 
 enum Allocation { Absent, Items(Buffer(Item)) }
 
-fn reservation(calls: mut usize, n: usize) -> !Buffer(Item) {
+fn reservation(calls: mut usize, n: usize) -> mem.Error!Buffer(Item) {
     calls += 1
     return buffer_reserve(Item, n)
 }
-fn inspect() -> !usize {
+fn inspect() -> Error!usize {
     mut calls: usize = 0
     assert_eq(buffer_capacity(try reservation(mut calls, 7)), 7)
     assert_eq(calls, 1)
@@ -71,7 +74,7 @@ fn inspect() -> !usize {
     }
     return calls
 }
-fn capacities() -> !i32 {
+fn capacities() -> Error!i32 {
     mut list = try owned_list.new(Item)
     assert_eq(buffer_capacity(list.storage), 0)
     try owned_list.push(mut list, try item(1))

@@ -1,10 +1,12 @@
 // expect: E172
+import "base:mem"
+
 type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 type Holder { items: Buffer(Pair), tag: i32 }
-fn grow(h: mut Holder) -> !void {
+fn grow(h: mut Holder) -> mem.Error!void {
     for pair in h.items {
         try buffer_push(mut h.items, Pair { left: try buffer_fill(1, 1), right: try buffer_fill(1, 1), count: pair.count })
     }
     return
 }
-fn main() -> !void { return }
+fn main() -> mem.Error!void { return }

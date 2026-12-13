@@ -1,8 +1,10 @@
+error Error { NoArea = "no area" }
+
 type UserId { raw: u32 }
 enum Shape { Dot, Square(i32) }
 trait Hash { fn hash(self: ref Self) -> u64 }
 trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
-trait Area { fn area(self: ref Self) -> !i32 }
+trait Area { fn area(self: ref Self) -> Error!i32 }
 trait Bump { fn bump(self: mut Self, by: u32) }
 impl Hash for UserId { fn hash(self: ref UserId) -> u64 { return self.raw as u64 } }
 impl Eq for UserId { fn eq(self: ref Self, other: ref Self) -> bool { return self.raw == other.raw } }
@@ -10,9 +12,9 @@ impl Bump for UserId { fn bump(self: mut UserId, by: u32) { self.raw += by } }
 impl Hash for i32 { fn hash(self: ref i32) -> u64 { return (self * 31) as u64 } }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
 impl Area for Shape {
-    fn area(self: ref Shape) -> !i32 {
+    fn area(self: ref Shape) -> Error!i32 {
         match self {
-            Shape.Dot { fail "no area" }
+            Shape.Dot { fail Error.NoArea }
             Shape.Square(side) { return side * side }
         }
     }

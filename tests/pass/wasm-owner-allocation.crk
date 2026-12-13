@@ -1,4 +1,6 @@
-fn allocation_probe(length: usize) -> !i32 {
+import "base:mem"
+
+fn allocation_probe(length: usize) -> mem.Error!i32 {
     mut source = try buffer(i64, length)
     if source.len == 0 {
         assert(live_allocations() == 0)
@@ -17,7 +19,7 @@ export extern "C" fn allocation(length: usize) -> i32 {
     assert(live_allocations() == 0)
     return answer
 }
-fn expected_failure() -> !i32 { fail "allocation failed" }
+fn expected_failure() -> mem.Error!i32 { fail mem.Error.OutOfMemory }
 fn main() {}
 test "zero length, zero initialization on reuse, independent clone and size overflow" {
     assert(allocation(0) == 0)

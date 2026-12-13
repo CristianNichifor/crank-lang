@@ -1,3 +1,6 @@
 // expect: E193
-fn value() -> !i32 { return 7 }
+
+error Error { Failed }
+
+fn value() -> Error!i32 { return 7 }
 fn main() { print(value()) }

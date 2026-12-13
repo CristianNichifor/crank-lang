@@ -1,5 +1,7 @@
 // expect: E230
-fn main() -> !void {
+import "base:mem"
+
+fn main() -> mem.ArenaError!void {
     let k: i32 = 3
     mut space = try arena(64)
     mut other = try arena(256)

@@ -1,6 +1,7 @@
 // expect: E715
 // The second call made a value inside the handler of the first.
 import "base:drop"
+import "base:mem"
 
 error Reason { Closed, Busy }
 
@@ -17,7 +18,7 @@ fn open(text: []u8, good: bool) -> Reason!Guard {
 
 fn eat(bytes: Buffer(u8)) { print("eat", bytes.len) }
 
-fn work(good: bool) -> !void {
+fn work(good: bool) -> mem.Error!void {
     let bytes = try clone(view("abc"))
     let all = view(bytes)
     let guard = open(all, good) catch |e| {
@@ -33,4 +34,4 @@ fn work(good: bool) -> !void {
     print(guard.n)
 }
 
-fn main() -> !void { try work(false) }
+fn main() -> mem.Error!void { try work(false) }

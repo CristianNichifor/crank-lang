@@ -1,5 +1,7 @@
 // expect: E230
-fn main() -> !void {
+import "base:mem"
+
+fn main() -> mem.ArenaError!void {
     mut space = try arena(256)
     let table = [1]own fn(i32) -> i32 { try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 }) }
     let first = ref table[0]

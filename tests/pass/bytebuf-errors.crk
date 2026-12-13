@@ -23,7 +23,7 @@ fn show(extra: usize) {
     print(total)
 }
 
-fn in_arena() -> !void {
+fn in_arena() -> mem.ArenaError!void {
     mut space = try arena(64)
     mut out = try arena_bytebuf.new(mut space)
     for n in 0..100 {

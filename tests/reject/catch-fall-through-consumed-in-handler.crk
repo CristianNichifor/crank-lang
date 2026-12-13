@@ -1,11 +1,15 @@
 // expect: E331
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, No = "no" }
+
 type Token { data: ByteBuf }
 impl drop.MustConsume for Token {}
-fn token() -> !Token { return Token { data: try bytebuf_with_capacity(8) } }
+fn token() -> Error!Token { return Token { data: try bytebuf_with_capacity(8) } }
 fn spend(t: Token) { let Token { data: data } = move t print(bytebuf_len(data)) }
-fn f() -> !void { fail "no" }
-fn main() -> !void {
+fn f() -> Error!void { fail Error.No }
+fn main() -> Error!void {
     let t = try token()
     f() catch |_| { spend(move t) }
 }

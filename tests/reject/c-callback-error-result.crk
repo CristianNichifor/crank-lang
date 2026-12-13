@@ -1,5 +1,8 @@
 // expect: E215
-extern "C" fn on_item(x: i32) -> !i32 {
+
+error Error { Failed }
+
+extern "C" fn on_item(x: i32) -> Error!i32 {
     return x
 }
 

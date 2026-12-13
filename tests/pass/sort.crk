@@ -1,6 +1,7 @@
 // core.sort: unstable and stable sorts on adversarial inputs, searches,
 // and a record type whose Ord compares one field only.
 import "core:sort"
+import "base:mem"
 
 type Entry { key: i32, order: i32 }
 impl sort.Ord for Entry { fn less(self: ref Entry, other: ref Entry) -> bool { return self.key < other.key } }
@@ -57,7 +58,7 @@ fn square_sum(values: []i32) -> i64 {
 }
 
 // Sorts one pattern both ways and checks order and contents.
-fn check(n: usize, pattern: u32) -> !bool {
+fn check(n: usize, pattern: u32) -> mem.Error!bool {
     mut values = try buffer(i32, n)
     fill(mut values, pattern)
     let before = sum(values)
@@ -90,7 +91,7 @@ fn check_all(n: usize) -> bool {
     return check_patterns(n, 0, 10)
 }
 
-fn stable_keeps_order(n: usize) -> !bool {
+fn stable_keeps_order(n: usize) -> mem.Error!bool {
     mut entries = try buffer_reserve(Entry, n)
     mut scratch = try buffer_reserve(Entry, n)
     mut state: u64 = 99

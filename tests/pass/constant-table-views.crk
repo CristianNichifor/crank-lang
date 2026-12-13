@@ -1,5 +1,8 @@
 // A view of a constant row taken by index points into static data and may be returned. A
 // loop variable is a copy: its text is static, a view of its arrays stays in the body.
+
+error Error { NoWord = "no word" }
+
 type Word { digits: [2]u8, text: []u8 }
 
 enum Token { Word(Word), Text([]u8), End }
@@ -38,14 +41,14 @@ fn taken_apart() -> []u8 {
     return "none"
 }
 
-fn word_of() -> ![]u8 {
+fn word_of() -> Error![]u8 {
     for token in TOKENS {
         match token {
             Token.Word(word) { return word.text }
             _ {}
         }
     }
-    fail "no word"
+    fail Error.NoWord
 }
 
 fn name(index: usize) -> []u8 {
@@ -72,7 +75,7 @@ fn sum(cells: []i32) -> i32 {
     return total
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let second = row(1)
     let cells = find(4)
     let text = text_of(7)

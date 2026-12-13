@@ -1,24 +1,28 @@
 // A read-only loop over a buffer of plain records binds each element in
 // place: reads of the buffer's other fields are allowed inside the loop, and
 // ref x.field is returned with the buffer's origin.
+import "base:mem"
+
+error Error { include mem.Error, Missing = "missing" }
+
 type Pair { key: u32, value: u32 }
 type Table { rows: Buffer(Pair), scale: u32 }
 type Slot(comptime T: Type) { tag: u32, item: T }
 type Slots(comptime T: Type) { items: Buffer(Slot(T)), bias: u32 }
 
-fn value_ref(table: ref Table, key: u32) -> !ref u32 {
+fn value_ref(table: ref Table, key: u32) -> Error!ref u32 {
     for row in table.rows {
         if row.key == key and table.scale > 0 { return ref row.value }
     }
-    fail "missing"
+    fail Error.Missing
 }
 
 // Generic record elements bind in place on every specialization.
-fn item_ref(comptime T: Type, slots: ref Slots(T), tag: u32) -> !ref T {
+fn item_ref(comptime T: Type, slots: ref Slots(T), tag: u32) -> Error!ref T {
     for slot in slots.items {
         if slot.tag + slots.bias == tag { return ref slot.item }
     }
-    fail "missing"
+    fail Error.Missing
 }
 
 fn sum(table: ref Table) -> u32 {
@@ -27,7 +31,7 @@ fn sum(table: ref Table) -> u32 {
     return total
 }
 
-fn main() -> !i32 {
+fn main() -> Error!i32 {
     mut rows = try buffer_reserve(Pair, 4)
     try buffer_push(mut rows, Pair { key: 1, value: 10 })
     try buffer_push(mut rows, Pair { key: 2, value: 20 })

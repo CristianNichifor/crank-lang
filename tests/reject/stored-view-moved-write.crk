@@ -1,7 +1,9 @@
 // expect: E715
+import "base:mem"
+
 type Entry { service: []u8, data: Buffer(u8) }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut a = [2]u8 { 1, 2 }
     let found = Entry { service: a[0..], data: try buffer_fill(2, 7 as u8) }
     let moved = move found

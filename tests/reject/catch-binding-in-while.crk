@@ -1,3 +1,6 @@
 // expect: E314
-fn f() -> !bool { fail "no" }
+
+error Error { No = "no" }
+
+fn f() -> Error!bool { fail Error.No }
 fn main() { while f() catch |e| e.len == 0 { } }

@@ -1,6 +1,7 @@
 // expect: E715
 // The return destroys guard after its source was moved away.
 import "base:drop"
+import "base:mem"
 
 type Entry { name: []u8, count: u64 }
 
@@ -14,7 +15,7 @@ fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, cou
 
 fn eat(bytes: Buffer(u8)) { print(bytes.len) }
 
-fn work(early: bool) -> !void {
+fn work(early: bool) -> mem.Error!void {
     let bytes = try clone(view("abc"))
     let guard = guard_of(view(bytes))
     if early {
@@ -24,4 +25,4 @@ fn work(early: bool) -> !void {
     print(guard.entry.count)
 }
 
-fn main() -> !void { try work(true) }
+fn main() -> mem.Error!void { try work(true) }

@@ -1,3 +1,6 @@
 // expect: E103
-fn count() -> !i32 { return 3 }
+
+error Error { Failed }
+
+fn count() -> Error!i32 { return 3 }
 fn main() { for i in 0..count() {} }

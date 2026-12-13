@@ -1,20 +1,24 @@
 // expect: E171
+import "base:mem"
+
+error Error { include mem.Error, Empty = "empty" }
+
 type Entry {
     service: []u8,
     number: u64,
 }
 
-fn entry(line: []u8) -> !Entry {
-    if line.len == 0 { fail "empty" }
+fn entry(line: []u8) -> Error!Entry {
+    if line.len == 0 { fail Error.Empty }
     return Entry { service: line[0..1], number: 1 }
 }
 
-fn word(line: []u8) -> ![]u8 {
-    if line.len == 0 { fail "empty" }
+fn word(line: []u8) -> Error![]u8 {
+    if line.len == 0 { fail Error.Empty }
     return line[0..1]
 }
 
-fn work() -> !void {
+fn work() -> Error!void {
     print((entry(view(try buffer_fill(2, 7 as u8))) catch |_e| { return }).service[0])
     return
 }

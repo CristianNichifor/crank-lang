@@ -1,5 +1,8 @@
 // expect: E204
-fn main() -> !void {
+
+error Error { Failed }
+
+fn main() -> Error!void {
     try write_host_file([1]u8 { 120 }, [1]u8 { 120 })
     return
 }

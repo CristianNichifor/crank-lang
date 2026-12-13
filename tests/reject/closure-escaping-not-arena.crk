@@ -1,5 +1,8 @@
 // expect: E231
-fn main() -> !void {
+
+error Error { Failed }
+
+fn main() -> Error!void {
     let k: i32 = 3
     let f = try closure_in(k, fn [copy k](x: i32) -> i32 { return x + k })
     return

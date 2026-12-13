@@ -1,6 +1,8 @@
 // expect: E160
+import "base:mem"
+
 type Packet { data: Buffer(u8) }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let data = try buffer(u8, 2)
     let packet = Packet { data: move data }
     let bad = move packet.data

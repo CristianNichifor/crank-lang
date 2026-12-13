@@ -1,8 +1,11 @@
 // expect: E300
-fn work(n: i64) -> !i64 {
+
+error Error { Failed }
+
+fn work(n: i64) -> Error!i64 {
     return n
 }
-fn main() -> !void {
+fn main() -> Error!void {
     let a = try spawn tasks, work(1)
     return
 }

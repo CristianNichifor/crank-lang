@@ -1,3 +1,6 @@
 // expect: E103
-fn read(values: []!i32) {}
+
+error Error { Failed }
+
+fn read(values: []Error!i32) {}
 fn main() { let values = [1]i32 {7} read(values) }

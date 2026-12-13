@@ -1,5 +1,7 @@
 // expect: E172
-fn main() -> !void {
+import "base:mem"
+
+fn main() -> mem.ArenaError!void {
     mut space = try arena(64)
     let bytes = try arena_reserve(mut space, u8, 1)
     arena_reset(mut space)

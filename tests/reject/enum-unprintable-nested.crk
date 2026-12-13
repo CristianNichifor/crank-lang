@@ -1,4 +1,7 @@
 // expect: E193
-enum Inner { Empty, Value(!i32) }
+
+error Error { Failed }
+
+enum Inner { Empty, Value(Error!i32) }
 enum Outer { Empty, Wrapped(Inner) }
 fn main() { print(Outer.Empty) }

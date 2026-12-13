@@ -1,9 +1,11 @@
 // expect: E230
-fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
+import "base:mem"
+
+fn make_adder(space: mut Arena, k: i32) -> mem.ArenaError!own fn(i32) -> i32 {
     return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
 }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut space = try arena(64)
     let add = try make_adder(mut space, 2)
     arena_reset(mut space)

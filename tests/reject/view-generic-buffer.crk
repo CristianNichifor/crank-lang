@@ -1,5 +1,7 @@
 // expect: E122
-fn keep(comptime T: Type, value: T) -> !usize {
+import "base:mem"
+
+fn keep(comptime T: Type, value: T) -> mem.Error!usize {
     mut kept = try buffer_reserve(T, 1)
     try buffer_push(mut kept, value)
     return kept.len

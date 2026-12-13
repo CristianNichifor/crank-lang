@@ -1,3 +1,5 @@
+import "base:mem"
+
 fn same(left: []u8, right: []u8) -> bool { return left == right }
 
 fn byte_loop(left: []u8, right: []u8) -> bool {
@@ -8,7 +10,7 @@ fn byte_loop(left: []u8, right: []u8) -> bool {
     return true
 }
 
-fn lengths() -> !i32 {
+fn lengths() -> mem.Error!i32 {
     mut a = try buffer(u8, 32)
     mut b = try buffer(u8, 32)
     for i in 0..32 {

@@ -1,4 +1,7 @@
 // Recursion that some path stops (E712 needs every path to recurse).
+
+error Error { Spent = "spent" }
+
 enum Step { Down(i32), Stop }
 
 fn guarded(n: i32) -> i32 {
@@ -8,13 +11,13 @@ fn guarded(n: i32) -> i32 {
 
 fn short_circuit(n: i32) -> bool { return n > 5 or short_circuit(n + 1) }
 
-fn propagates(n: i32) -> !i32 {
+fn propagates(n: i32) -> Error!i32 {
     let left = try budget(n)
     return propagates(left)
 }
 
-fn budget(n: i32) -> !i32 {
-    if n == 0 { fail "spent" }
+fn budget(n: i32) -> Error!i32 {
+    if n == 0 { fail Error.Spent }
     return n - 1
 }
 

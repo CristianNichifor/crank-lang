@@ -1,7 +1,8 @@
 // expect: E715
 import "core:text"
 import "core:code_points"
-fn run() -> !usize {
+
+fn run() -> text.Error!usize {
     let raw = [2]u8 {97, 98}
     let t = try text.from_slice(raw)
     let cps = code_points.of(t)

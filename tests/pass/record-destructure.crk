@@ -1,5 +1,9 @@
 // Consuming record destructuring: one source evaluation, every owner transferred
 // once, unused bindings dropped at once, copyable sources left live.
+import "base:mem"
+
+error Error { include mem.Error, Stop = "stop" }
+
 type Row { cells: Buffer(u8), id: i32, tags: Buffer(u8) }
 type Pair { a: i32, b: i32 }
 type Box(comptime T: Type) { item: T, n: i32 }
@@ -7,7 +11,7 @@ enum Packet { Empty, Bytes(Buffer(u8)) }
 type Frame { packet: Packet, rows: Buffer(Row) }
 type Empty {}
 
-fn row(id: i32) -> !Row {
+fn row(id: i32) -> Error!Row {
     mut cells = try buffer_reserve(u8, 2)
     try buffer_push(mut cells, 1)
     return Row {cells: move cells, id, tags: try buffer(u8, 3)}
@@ -26,13 +30,13 @@ fn unwrap(comptime T: Type, b: Box(T)) -> i32 {
     let Box(T) {n: count, item: value} = move b
     return count
 }
-fn early(stop: bool) -> !i32 {
+fn early(stop: bool) -> Error!i32 {
     let Row {cells: c, id: n, tags: t} = try row(4)
-    if stop { fail "stop" }
+    if stop { fail Error.Stop }
     return n + (c.len as i32)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     mut calls = 0
     let Pair {b: y, a: x} = fresh(mut calls)
     assert_eq(calls, 1)
@@ -70,5 +74,5 @@ fn main() -> !void {
     print(x + y + total + only + boxed + seen + (try early(false)))
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> Error!void { }
 test "record destructure main succeeds" { assert(main() == succeeded()) }

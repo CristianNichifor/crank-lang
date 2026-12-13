@@ -1,6 +1,7 @@
 // Record and variant patterns name their type through a collection namespace.
 import "core:bytes"
 import "core:config"
+import "base:mem"
 
 fn kind_code(kind: config.DiagnosticKind) -> i32 {
     match kind {
@@ -17,7 +18,7 @@ fn entry_width(entry: config.Entry) -> usize {
     return s.len + k.len + v.len
 }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let data = [3]u8 {49, 50, 65}
     let bytes.Statistics {bytes: n, lines: l, digits: d, checksum: c} = bytes.inspect(data)
     print(n)

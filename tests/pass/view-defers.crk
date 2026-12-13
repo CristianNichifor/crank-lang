@@ -1,8 +1,12 @@
 // A defer may move a buffer once no view of it is read after the exit that runs it.
-fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
-fn check(t: []u8) -> !void { if t.len == 9 { fail "nine" } }
+import "base:mem"
 
-fn after_end() -> !void {
+error Error { include mem.Error, Nine = "nine" }
+
+fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+fn check(t: []u8) -> Error!void { if t.len == 9 { fail Error.Nine } }
+
+fn after_end() -> Error!void {
     mut xs = try buffer_fill(3, 'a')
     let found = view(xs)
     print(found[0])
@@ -11,7 +15,7 @@ fn after_end() -> !void {
     print(xs.len)
 }
 
-fn after_inner() -> !void {
+fn after_inner() -> Error!void {
     mut xs = try buffer_fill(3, 'a')
     if xs.len == 3 { defer enlarge(mut xs)
         let found = view(xs)
@@ -20,7 +24,7 @@ fn after_inner() -> !void {
     print(later[0])
 }
 
-fn after_return() -> !void {
+fn after_return() -> Error!void {
     mut xs = try buffer_fill(3, 'a')
     let found = view(xs)
     if xs.len == 3 { defer enlarge(mut xs)
@@ -28,7 +32,7 @@ fn after_return() -> !void {
     print(found[0])
 }
 
-fn after_try() -> !void {
+fn after_try() -> Error!void {
     mut xs = try buffer_fill(3, 'a')
     let found = view(xs)
     if xs.len == 9 { defer enlarge(mut xs)
@@ -37,7 +41,7 @@ fn after_try() -> !void {
     print(found[0])
 }
 
-fn after_break() -> !void {
+fn after_break() -> Error!void {
     mut xs = try buffer_fill(3, 'a')
     let found = view(xs)
     while true { defer enlarge(mut xs)
@@ -46,7 +50,7 @@ fn after_break() -> !void {
     print(xs.len)
 }
 
-fn after_other() -> !void {
+fn after_other() -> Error!void {
     mut xs = try buffer_fill(3, 'a')
     mut ys = try buffer_fill(1, 'b')
     let found = view(xs)

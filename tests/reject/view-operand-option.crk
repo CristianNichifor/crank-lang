@@ -1,10 +1,11 @@
 // expect: E172
 // An Option([]u8) operand borrows what its value borrows.
 import "core:option"
+import "base:mem"
 
 fn grows(xs: mut Buffer(u8)) -> []u8 { buffer_grow(mut xs, 1000) catch print("full") return "a" }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     print(option.Option([]u8).Some(view(xs)) == option.Option([]u8).Some(grows(mut xs)))
 }

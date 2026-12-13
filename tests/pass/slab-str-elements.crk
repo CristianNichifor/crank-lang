@@ -1,6 +1,9 @@
 // A str points only at static bytes, so a slab stores it like a number: what it gives back
 // stays valid when the element is replaced and when the slab is cleared, moved or destroyed.
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, include mem.SlabError, ItIsEmpty = "it is empty" }
 
 type Row { name: str, size: u32 }
 
@@ -10,14 +13,14 @@ impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.name) }
 }
 
-fn fill(comptime T: Type, value: T, count: usize) -> !Buffer(T) { return buffer_fill(count, value) }
+fn fill(comptime T: Type, value: T, count: usize) -> mem.Error!Buffer(T) { return buffer_fill(count, value) }
 
 fn named(which: bool) -> str {
     if which { return "left" }
     return "right"
 }
 
-fn first(which: bool) -> !str {
+fn first(which: bool) -> Error!str {
     mut names = try slab_reserve(str, 2)
     let id = try slab_push(mut names, named(which))
     let name = names[id]
@@ -30,7 +33,7 @@ fn full(names: mut Slab(str)) -> bool {
     return false
 }
 
-fn replaced() -> !str {
+fn replaced() -> Error!str {
     mut names = try slab_reserve(str, 2)
     let a = try slab_push(mut names, "old")
     let b = try slab_push(mut names, "kept")
@@ -44,7 +47,7 @@ fn replaced() -> !str {
     return before
 }
 
-fn rows() -> !str {
+fn rows() -> Error!str {
     mut table = try slab_reserve(Row, 1)
     let id = try slab_push(mut table, Row { name: "row", size: 3 })
     let kept = table[id]
@@ -53,29 +56,29 @@ fn rows() -> !str {
     return kept.name
 }
 
-fn guarded() -> !Guard {
+fn guarded() -> Error!Guard {
     mut names = try slab_reserve(str, 1)
     let id = try slab_push(mut names, "guard")
     let name = names[id]
     return Guard { name }
 }
 
-fn make() -> !Slab(str) {
+fn make() -> Error!Slab(str) {
     mut names = try slab_reserve(str, 1)
     let id = try slab_push(mut names, "made")
     print(names[id])
     return move names
 }
 
-fn failed(empty: bool) -> !u64 {
-    if empty { fail "it is empty" }
+fn failed(empty: bool) -> Error!u64 {
+    if empty { fail Error.ItIsEmpty }
     return 1
 }
 
-fn message() -> !str {
+fn message() -> Error!str {
     mut names = try slab_reserve(str, 1)
     failed(true) catch |why| {
-        let id = try slab_push(mut names, why)
+        let id = try slab_push(mut names, error_message(why))
         let kept = names[id]
         return kept
     }
@@ -83,13 +86,13 @@ fn message() -> !str {
 }
 
 // Takes and writes the storage that the calls before it released.
-fn reuse() -> !void {
+fn reuse() -> Error!void {
     mut blocks = try buffer_fill(64, 255 as u8)
     blocks[0] = 0
     print(blocks.len)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let name = try first(true)
     let before = try replaced()
     let row = try rows()

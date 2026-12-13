@@ -1,7 +1,10 @@
 // Module-private fields: external code uses exported factories and methods, and
 // may still copy, move, store and drop whole values.
-import support.ledger.{Account, Kind, Stamp, open, stamp, serial, balance, entries, deposit, freeze, frozen, same, stamps_equal, weighted}
+import support.ledger.{Account, Error, Kind, Stamp, open, stamp, serial, balance, entries, deposit, freeze, frozen, same, stamps_equal, weighted}
+import "base:mem"
 import "core:owned_list"
+
+error WorkError { include Error, include mem.PopError }
 
 // An ordinary field and function may still be named private.
 type Legacy { private: i32 }
@@ -10,7 +13,7 @@ type Holder { account: Account, note: i32 }
 
 fn handoff(a: Account) -> Account { return move a }
 
-fn work() -> !i32 {
+fn work() -> WorkError!i32 {
     mut a = try open(1, 10)
     try deposit(mut a, 5)
     assert(deposit(mut a, -1) == negative())
@@ -42,13 +45,13 @@ fn work() -> !i32 {
     mut back_mut = move back
     return balance(mut back_mut) + held.note + named + (rows.len as i32) + (owned_list.len(mut list) as i32)
 }
-fn negative() -> !void { fail "negative amount" }
+fn negative() -> Error!void { fail Error.NegativeAmount }
 
-fn main() -> !void {
+fn main() -> WorkError!void {
     let total = try work()
     assert_eq(live_allocations(), 0)
     print(total)
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> WorkError!void { }
 test "private fields main succeeds" { assert(main() == succeeded()) }

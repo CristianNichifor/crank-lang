@@ -1,14 +1,16 @@
+import "base:mem"
+
 type Point { x: i64, y: u8 }
 
-fn upper_first(text: []u8) -> !Buffer(u8) {
+fn upper_first(text: []u8) -> mem.Error!Buffer(u8) {
     mut copy = try clone(text)
     if copy.len > 0 { copy[0] -= 32 }
     return move copy
 }
 
-fn all_but_first(comptime T: Type, items: []T) -> !Buffer(T) { return clone(items[1..items.len]) }
+fn all_but_first(comptime T: Type, items: []T) -> mem.Error!Buffer(T) { return clone(items[1..items.len]) }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let text: []u8 = "hello"
     let copy = try upper_first(text[1..4])
     print(copy.len, copy[0], copy[1], copy[2], text[1])
@@ -25,7 +27,7 @@ test "an empty slice gives an empty buffer" {
     assert_eq(none.len, 0)
 }
 
-fn round_trip() -> !void {
+fn round_trip() -> mem.Error!void {
     let first = try clone(view("abc"))
     let second = try clone(first[0..2])
     assert(view(second) == "ab")

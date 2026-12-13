@@ -1,9 +1,13 @@
 // A catch fallback may view named storage or a literal, and own its value; the operand's temporaries live on.
+import "base:mem"
+
+error Error { include mem.Error, None = "none" }
+
 type Own { data: Buffer(u8) }
 
-fn own(b: u8) -> !Own { return Own { data: try buffer_fill(40, b) } }
+fn own(b: u8) -> Error!Own { return Own { data: try buffer_fill(40, b) } }
 
-fn find(t: []u8) -> ![]u8 { if t[0] == 4 { return t } fail "none" }
+fn find(t: []u8) -> Error![]u8 { if t[0] == 4 { return t } fail Error.None }
 
 fn pass(t: []u8) -> []u8 { return t }
 
@@ -13,7 +17,7 @@ fn sum(t: []u8) -> u64 {
     return s
 }
 
-fn work() -> !void {
+fn work() -> Error!void {
     let k = try buffer_fill(40, 2 as u8)
     let o = try own(3)
     print(sum(find(view(k)) catch view(o.data)))

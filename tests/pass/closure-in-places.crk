@@ -1,5 +1,6 @@
 // closure_in may stand wherever a value may; where the own fn type is declared, the literal takes its types.
 import "core:option"
+import "base:mem"
 
 type Handler { run: own fn(i32) -> i32 }
 
@@ -19,7 +20,7 @@ fn act(action: ref Action) -> i32 {
     }
 }
 
-fn build(space: mut Arena, k: i32) -> !Owning {
+fn build(space: mut Arena, k: i32) -> mem.ArenaError!Owning {
     mut text = try buffer_reserve(u8, 4)
     try buffer_push(mut text, 'x')
     return Owning {
@@ -32,7 +33,7 @@ fn run_with(comptime T: Type, value: T, f: own fn(i32) -> i32) -> i32 { return f
 
 fn apply(n: i32, f: ref fn(i32) -> i32) -> Result { return Result { n: f(n) } }
 
-fn exercise() -> !void {
+fn exercise() -> mem.ArenaError!void {
     mut space = try arena(4096)
     let k: i32 = 3
     let handler = Handler { run: try closure_in(mut space, fn [copy k](x) { return x * k }) }
@@ -80,7 +81,7 @@ fn exercise() -> !void {
     print("inside", result.n, applied.n)
 }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     try exercise()
     print("live", live_allocations())
 }

@@ -1,3 +1,7 @@
+import "base:mem"
+
+error Error { include mem.Error, Expected = "expected" }
+
 enum Singleton { Only }
 enum Toggle { Off, On(i32) }
 enum Choice { Empty, Bytes(Buffer(u8)) }
@@ -12,18 +16,18 @@ fn select_once(counter: mut i32) -> Toggle {
     counter += 1
     return Toggle.On(counter)
 }
-fn fail_number() -> !i32 { fail "expected" }
-fn constructor_failure() -> !void {
+fn fail_number() -> Error!i32 { fail Error.Expected }
+fn constructor_failure() -> Error!void {
     let bytes = try buffer(u8, 3)
     let value = Build.Payload(BuildPayload {bytes: move bytes, number: try fail_number()})
     print(value)
 }
-fn ignored_payloads() -> !void {
+fn ignored_payloads() -> Error!void {
     let value = Choice.Bytes(try buffer(u8, 3))
     match move value { Choice.Bytes(_) {} Choice.Empty {} }
     assert(live_allocations() == 0)
 }
-fn inactive_nested_equality() -> !void {
+fn inactive_nested_equality() -> Error!void {
     let left = Nested.Choices([2]Choice {Choice.Empty, Choice.Bytes(try buffer(u8, 2))})
     let right = Nested.Choices([2]Choice {Choice.Empty, Choice.Bytes(try buffer(u8, 2))})
     assert(left == right)

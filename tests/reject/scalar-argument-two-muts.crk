@@ -1,6 +1,8 @@
 // expect: E112
+import "base:mem"
+
 fn both(a: mut Buffer(i32), n: usize, b: mut Buffer(i32)) {}
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut xs = try buffer_fill(3, 1)
     both(mut xs, xs.len, mut xs)
     return
