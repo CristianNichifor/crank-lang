@@ -26,15 +26,15 @@ zero-capacity descriptors. Logical releases decrement live carve counts but do
 not reclaim bump space. Old growth slabs, composite temporaries and scratch
 allocations remain charged. Input and I/O buffers stay outside this arena.
 
-The ports mirror the Map's staged rehash: grow outer descriptors and empty
+The ports use a chained index with a staged rehash: grow outer descriptors and empty
 bucket owners, reserve target buckets, reserve scratch, then move whole entries.
 Successful preparation carves survive later preparation failure. It tracks
 initialized outer buckets separately from active buckets and releases every
 live carve before arena destruction/output. Each accepted insertion hashes before duplicate lookup and again after optional
 rehash. Unified and the ports validate each composite as UTF-8 once, before the
-duplicate lookup: Unified in `from_bytes` inside `Map.add_bytes_in`, which then
-moves the composite buffer into the index as its stored key. The ports still
-copy the composite into a separately carved stored key without revalidating it.
+duplicate lookup: Unified in `map.add`, which then copies the
+key bytes into the key slab. The ports copy the composite into a separately
+carved stored key without revalidating it.
 The full-input UTF-8 pass and scanner precede per-entry allocation, as in Unified.
 
 These are custom bounded bump implementations. The Rust port does not use

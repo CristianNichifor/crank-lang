@@ -358,7 +358,7 @@ def main():
                            'go':'custom bounded bump over zeroed GC backing; logical release before output'},
             'node_flags':NODE_FLAGS,'sources':before,'artifacts':artifacts,'verified_cases':checked,
             'wasm_memory': {key: memory_limits(artifact(dest,key).read_bytes()) for key in WASM},
-            'algorithm': {'index': 'separate chaining', 'initial_buckets': 8,
+            'algorithm': {'index': 'ports: separate chaining; Crank: open addressing', 'initial_buckets': 8,
                           'key': 'section bytes + NUL + key bytes',
                           'hash_initial': 7, 'hash_multiplier': 31,
                           'hash_modulus': 1000000007,
