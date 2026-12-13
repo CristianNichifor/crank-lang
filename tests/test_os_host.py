@@ -35,12 +35,23 @@ fn show(host: ref core_host.Host) -> !void using IO {
     return
 }
 error Failure { Own, include core_host.Error }
-// A try of either query gives the variant of its message.
+// A try of either query gives the variant of its message, and a stored result holds it.
 fn typed(host: ref core_host.Host, name: []u8) -> Failure!usize {
     mut system = system_allocator()
     let args = try os.args(host, mut system)
     let value = try os.env(host, mut system, name)
-    return value.len
+    let stored_args = os.args(host, mut system)
+    let stored_value = os.env(host, mut system, name)
+    let again = try move stored_args
+    let same = try move stored_value
+    assert_eq(again.len, args.len)
+    assert_eq(same.len, value.len)
+    let missing = os.env(host, mut system, "UNI_OS_TEST_MISSING")
+    let none = move missing catch |e| {
+        assert(e == core_host.Error.VariableNotSet)
+        return value.len
+    }
+    return none.len
 }
 fn main(host: core_host.Host) -> !void {
     with IO = core_host.stdio(host) { try show(host) }
