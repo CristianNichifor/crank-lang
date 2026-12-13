@@ -365,7 +365,7 @@ The library contracts are `docs/reference/map.md` and `docs/reference/text.md`, 
   - `new(V, 1048576)` is accepted on native only; there is no huge Wasm instance.
 - **Out of memory on three-page guests (Clang and direct).**
   - Inserting into an exhausted instance fails only with `allocation failed`, and every acknowledged key stays readable.
-  - Releasing 1 KiB filler blocks does not let rehash preparation succeed. Both Wasm allocators reuse freed blocks first-fit without splitting or coalescing, which is an existing allocator property and not a Map defect.
+  - Releasing 1 KiB filler blocks does not let rehash preparation succeed. Both Wasm allocators reuse freed blocks by size without splitting or coalescing, which is an existing allocator property and not a Map defect.
   - Inserting still continues, because a failed rehash is non-fatal, for at least 20 further keys. It ends with a genuine allocation failure, all keys are still readable, and nothing leaks.
   - Repeated calls on one instance stay consistent and leak-free.
   - Exact live counts after a failed rehash are deliberately not asserted.
@@ -396,7 +396,7 @@ pA owns the parser contract (`docs/reports/config-hashed.md`). The linear parser
   - Two-page guests (Clang and direct) reproduce all 217 vectors on one reused instance.
   - The 300-key documents need more memory. On a fresh two-page instance each gives either the oracle result or `allocation failed`, and the instance stays exact afterwards.
   - A tight budget can turn a linear `duplicate-key` into `allocation failed`, because the composite is allocated before the duplicate check; this is disclosed.
-  - Repeated large documents on one 64-page instance stay exact. Smaller instances fragment, because the allocators are first-fit and do not coalesce.
+  - Repeated large documents on one 64-page instance stay exact. Smaller instances fragment, because the allocators neither split nor coalesce blocks.
 - **Ports.** The C, Rust, Go and Zig ports, built with the exact harness commands, match the oracle on the collision and precedence documents. This test builds four toolchains and runs only with `UNIFIED_PORT_TESTS=1`, so it is the one skip in the gated unit suite. It passed when run separately with the flag, and the harness's seven-variant verify checks the ports on all 223 inputs. The shared corpus is the harness `verify` run.
 - **Comparison limitation, not a defect.** The ports partition chains in place and use a slot struct. Unified relocates through a reserved scratch buffer and copies the composite into a Text. Work, peak storage and out-of-memory points therefore differ, and the README must say so. No equal-allocation or compiler-only claim is made.
 

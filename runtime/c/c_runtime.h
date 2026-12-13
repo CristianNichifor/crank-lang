@@ -327,16 +327,34 @@ UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
 #ifdef __wasm__
 extern unsigned char __heap_base;
 typedef struct uni_block { uni_u64 size; struct uni_block *next; int free; } uni_block;
-/* Released blocks only, so a search never walks live blocks. */
-UNI_RUNTIME_STORAGE uni_block *uni_free_blocks UNI_RUNTIME_INIT(= 0);
+/* Released blocks only, so a search never walks live blocks. They wait in
+   lists by size: one per multiple of 16 below 256, then one per power of two,
+   [256, 512) up to the limit. Bit i is set while list i may hold a block; a
+   search clears it when it finds the list empty. */
+UNI_RUNTIME_STORAGE uni_block *uni_free_blocks[35] UNI_RUNTIME_INIT(= {0});
+UNI_RUNTIME_STORAGE uni_u64 uni_free_filled UNI_RUNTIME_INIT(= 0);
+static __attribute__((unused)) uni_u32 uni_free_list(uni_u32 size) {
+    return size < 256 ? size >> 4 : 39 - (uni_u32)__builtin_clz(size);
+}
 UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!bytes) return 0;
     if (bytes > UNI_ALLOCATION_LIMIT) return 0;
     bytes = (bytes + 15) & ~15ULL;
-    for (uni_block **link=&uni_free_blocks; *link; link=&(*link)->next) {
+    uni_u32 list = uni_free_list((uni_u32)bytes);
+    for (uni_block **link=&uni_free_blocks[list];;) {
         uni_block *b=*link;
+        if (!b) {
+            /* Every block of a later list is large enough. */
+            uni_u64 later = uni_free_filled & (~1ULL << list);
+            if (!later) break;
+            list = (uni_u32)__builtin_ctzll(later);
+            link = &uni_free_blocks[list];
+            if (!*link) uni_free_filled &= ~(1ULL << list);
+            continue;
+        }
         if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; ++uni_live_allocations; return b+1; }
+        link=&b->next;
     }
     if (!uni_heap_end) uni_heap_end = ((uni_u64)(unsigned long)&__heap_base + 15) & ~15ULL;
     uni_u64 end = uni_heap_end + sizeof(uni_block) + bytes;
@@ -353,7 +371,9 @@ static __attribute__((unused)) void uni_release(void *ptr) {
     uni_block *block = ((uni_block *)ptr)-1;
     if (block->free) uni_trap();
     block->free=1; --uni_live_allocations;
-    block->next=uni_free_blocks; uni_free_blocks=block;
+    uni_u32 list = uni_free_list((uni_u32)block->size);
+    if (!uni_free_blocks[list]) uni_free_filled |= 1ULL << list;
+    block->next=uni_free_blocks[list]; uni_free_blocks[list]=block;
 }
 #else
 #ifdef UNI_ALLOC_PROFILE

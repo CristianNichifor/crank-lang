@@ -1,9 +1,14 @@
 """Dependency-free allocator helpers for direct Wasm modules."""
 
-from crank_lang.backends.direct_wasm.wasm_binary import OP, BLOCK_VOID, const, local_get, local_set, local_tee, global_get, global_set, memory_op
+from crank_lang.backends.direct_wasm.wasm_binary import OP, BLOCK_VOID, VALTYPE, const, local_get, local_set, local_tee, global_get, global_set, memory_op
 
 CAP = 64 * 1024 * 1024
 PAGE = 65536
+# Released blocks wait in lists by capacity: one list per multiple of 16 below
+# 256, then one per power of two, [256, 512) up to CAP. List 0 is never used.
+EXACT = 256
+FREE_LISTS = 35
+FREE_LIST_BYTES = (4 * FREE_LISTS + 15) // 16 * 16  # one 4-byte head per list
 
 
 class AllocatorHandles:
@@ -17,14 +22,17 @@ class AllocatorHandles:
 def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None):
     """Install allocate(i64)->i32, release(i32)->void and a live-count global.
 
+    The heads of the free lists take the FREE_LIST_BYTES at heap_base, which
+    must lie in the initial memory; blocks follow them.
     memory_limit bounds live block capacity in bytes (--memory-limit); None
     emits no accounting at all."""
     if type(heap_base) is not int or heap_base < PAGE or heap_base >= 1 << 32 or heap_base % 16:
         raise ValueError("heap_base must be 16-aligned wasm32 and at least 65536")
     live = module.declare_global("i64", 0, mutable=True)
-    top = module.declare_global("i32", heap_base, mutable=True)
+    top = module.declare_global("i32", heap_base + FREE_LIST_BYTES, mutable=True)
     # Free-list nodes are stored in 16-byte headers (next pointer, payload capacity, free flag).
-    head = module.declare_global("i32", 0, mutable=True)
+    # Bit i is set while list i may hold a block; a search clears it when it finds the list empty.
+    filled = module.declare_global("i64", 0, mutable=True)
     live_bytes = module.declare_global("i64", 0, mutable=True) if memory_limit is not None else None
     allocate = module.declare_function(("i64",), "i32")
     release = module.declare_function(("i32",), None)
@@ -47,13 +55,22 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     if live_bytes is not None:
         code += (global_get(live_bytes) + local_get(1) + memory_op("i32.load", 2, 0) + OP["i64.extend_i32_u"]
                  + OP["i64.sub"] + global_set(live_bytes))
-    # Push the block onto the free-list and decrement the live allocation count.
-    code += local_get(1) + global_get(head) + memory_op("i32.store", 2, 0)
-    code += local_get(1) + global_set(head)
+    # Push the block onto the list of its capacity and decrement the live allocation count.
+    slot, following, locals_ = (3, 4, 4) if arena_table is not None else (2, 3, 3)
+    code += local_get(1) + memory_op("i32.load", 2, 4) + local_tee(slot) + const(EXACT, "i32") + OP["i32.lt_u"]
+    code += OP["if"] + VALTYPE["i32"] + local_get(slot) + const(2, "i32") + OP["i32.shr_u"]
+    code += OP["else"] + const(39, "i32") + local_get(slot) + OP["i32.clz"] + OP["i32.sub"]
+    code += const(2, "i32") + OP["i32.shl"] + OP["end"] + local_set(slot)
+    code += local_get(1) + local_get(slot) + memory_op("i32.load", 2, heap_base) + local_tee(following)
+    code += memory_op("i32.store", 2, 0)
+    code += local_get(following) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+    code += global_get(filled) + const(1, "i64") + local_get(slot) + const(2, "i32") + OP["i32.shr_u"]
+    code += OP["i64.extend_i32_u"] + OP["i64.shl"] + OP["i64.or"] + global_set(filled) + OP["end"]
+    code += local_get(slot) + local_get(1) + memory_op("i32.store", 2, heap_base)
     code += global_get(live) + const(1, "i64") + OP["i64.sub"] + global_set(live)
-    module.define_function(release, (("i32", "i32") if arena_table is not None else ("i32",)), bytes(code))
+    module.define_function(release, ("i32",) * locals_, bytes(code))
     # Validate the full i64 request before narrowing it.
-    end, capacity, node, previous, required_pages, current_pages = range(1, 7)
+    end, capacity, node, link, required_pages, current_pages, index = range(1, 8)
     c = bytearray()
     c += local_get(0) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
     c += local_get(0) + const(CAP, "i64") + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
@@ -61,23 +78,37 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     if live_bytes is not None:
         c += local_get(capacity) + const(memory_limit, "i64") + global_get(live_bytes) + OP["i64.sub"] + OP["i64.gt_u"]
         c += OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
-    # Find the first released block large enough for the aligned request.
-    # previous starts at zero, so a match there updates the head.
-    c += global_get(head) + local_set(node)
+    # Any block of an exact list fits, so its first one is taken at once. In the
+    # power-of-two list of the request a block can be too small: search it. Then
+    # take the first block of the next filled list: all of its blocks fit. link
+    # is the address that holds node: a list head or a block's next field.
+    head_address = (local_get(index) + OP["i32.wrap_i64"] + const(2, "i32") + OP["i32.shl"]
+                    + const(heap_base, "i32") + OP["i32.add"])
+    load_node = memory_op("i32.load", 2, 0) + local_tee(node)
+    successor = local_get(node) + memory_op("i32.load", 2, 0)
+    c += OP["block"] + BLOCK_VOID  # done: the block is out of its list, or new
+    c += OP["block"] + BLOCK_VOID  # found: unlink node
+    c += local_get(capacity) + const(EXACT, "i64") + OP["i64.lt_u"] + OP["if"] + BLOCK_VOID
+    c += local_get(capacity) + const(2, "i64") + OP["i64.shr_u"] + OP["i32.wrap_i64"] + local_tee(link)
+    c += memory_op("i32.load", 2, heap_base) + local_tee(node) + OP["if"] + BLOCK_VOID
+    c += local_get(link) + successor + memory_op("i32.store", 2, heap_base) + OP["br"] + b"\x03" + OP["end"]
+    c += local_get(capacity) + const(4, "i64") + OP["i64.shr_u"] + local_set(index)
+    c += OP["else"]
+    c += const(71, "i64") + local_get(capacity) + OP["i64.clz"] + OP["i64.sub"] + local_set(index)
+    c += head_address + local_set(link)
+    c += OP["loop"] + BLOCK_VOID
+    c += local_get(link) + load_node + OP["if"] + BLOCK_VOID
+    c += local_get(node) + memory_op("i32.load", 2, 4) + local_get(capacity) + OP["i32.wrap_i64"] + OP["i32.ge_u"]
+    c += OP["br_if"] + b"\x03" + local_get(node) + local_set(link) + OP["br"] + b"\x01"
+    c += OP["end"] + OP["end"] + OP["end"]
     c += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-    c += local_get(node) + OP["i32.eqz"] + OP["br_if"] + b"\x01"
-    c += local_get(node) + memory_op("i32.load", 2, 4)
-    c += local_get(capacity) + OP["i32.wrap_i64"] + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
-    c += local_get(node) + local_set(previous)
-    c += local_get(node) + memory_op("i32.load", 2, 0) + local_set(node)
+    c += global_get(filled) + const(-2, "i64") + local_get(index) + OP["i64.shl"]
+    c += OP["i64.and"] + local_tee(end) + OP["i64.eqz"] + OP["br_if"] + b"\x01"
+    c += local_get(end) + OP["i64.ctz"] + local_set(index)
+    c += head_address + local_tee(link) + load_node + OP["br_if"] + b"\x02"
+    c += global_get(filled) + const(-2, "i64") + local_get(index) + OP["i64.rotl"] + OP["i64.and"] + global_set(filled)
     c += OP["br"] + b"\x00" + OP["end"] + OP["end"]
 
-    c += local_get(node) + OP["if"] + BLOCK_VOID
-    successor = local_get(node) + memory_op("i32.load", 2, 0)
-    c += local_get(previous) + OP["if"] + BLOCK_VOID
-    c += local_get(previous) + successor + memory_op("i32.store", 2, 0)
-    c += OP["else"] + successor + global_set(head) + OP["end"]
-    c += OP["else"]
     # No fit. Compute the bump in i64 and commit only after growth succeeds.
     c += global_get(top) + local_tee(node) + OP["i64.extend_i32_u"]
     c += const(16, "i64") + OP["i64.add"] + local_get(capacity) + OP["i64.add"] + local_tee(end)
@@ -90,7 +121,8 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     c += OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"] + OP["end"]
     c += local_get(end) + OP["i32.wrap_i64"] + global_set(top)
     c += local_get(node) + local_get(capacity) + OP["i32.wrap_i64"] + memory_op("i32.store", 2, 4)
-    c += OP["end"]
+    c += OP["br"] + b"\x01" + OP["end"]
+    c += local_get(link) + successor + memory_op("i32.store", 2, 0) + OP["end"]
 
     # Both paths now own the entire block, including its original capacity.
     # A live block's next field is free; with a memory limit it notes the
@@ -104,7 +136,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     if live_bytes is not None:
         c += global_get(live_bytes) + local_get(capacity) + OP["i64.add"] + global_set(live_bytes)
     c += local_get(node) + const(16, "i32") + OP["i32.add"]
-    module.define_function(allocate, ("i64", "i64", "i32", "i32", "i64", "i64"), bytes(c))
+    module.define_function(allocate, ("i64", "i64", "i32", "i32", "i64", "i64", "i64"), bytes(c))
     return handles
 
 

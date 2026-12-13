@@ -356,9 +356,8 @@ class DirectWasmBackend:
         """Install the shared allocator after static data has fixed its heap base."""
         from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator, install_region_allocator
         arena_table = self.arena_table if self.arena_enabled else None
-        heap_base = align(self.pool_end)
         self.allocator = (install_region_allocator(self.module, arena_table) if self.region_only
-                          else install_allocator(self.module, heap_base, arena_table=arena_table,
+                          else install_allocator(self.module, self.free_lists, arena_table=arena_table,
                                                  memory_limit=self.memory_limit))
 
     def validate(self):
@@ -506,6 +505,10 @@ class DirectWasmBackend:
             install_io_imports(self)
         if self.float_formatter is not None:
             self.drop_unreached_formatter_functions()
+        if self.memory and self.needs_allocator and not self.region_only:
+            from crank_lang.backends.direct_wasm.wasm_allocator import FREE_LIST_BYTES
+            self.free_lists = align(self.pool_end)
+            self.pool_end = self.free_lists + FREE_LIST_BYTES
         if self.memory_limit is not None:
             # Static data ends at pool_end, above the stack below STACK_TOP.
             self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))

@@ -1442,7 +1442,7 @@ uses it.
 `buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
 and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
-failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
+failure. Native uses malloc/free; Wasm reuses released blocks of linear memory by size.
 There is no user allocator interface yet.
 
 ### Memory limit
@@ -2052,12 +2052,15 @@ stack bounds stay unchanged. There is no runtime string allocation.
 Stage 4 supports numeric zero-initialized buffers and explicitly filled buffers of
 the concrete copyable element types above, independent `clone` storage,
 explicit moves, owning arrays/records/enums/error payloads, and `live_allocations`.
-The private allocator uses 16-byte-aligned blocks above the static data, first-fit
-reuse of released blocks, and checked `memory.grow`. It retains whole blocks without
-splitting or coalescing them; memory is not returned to the host. The 64 MiB limit
-applies to each allocation request, not the whole heap. Size overflow, oversized
-requests, and failed growth produce the ordinary allocation error. Empty buffers
-own no allocation.
+The private allocator uses 16-byte-aligned blocks above the static data, reuse of
+released blocks by size, and checked `memory.grow`. It retains whole blocks without
+splitting or coalescing them; memory is not returned to the host. Released blocks
+wait in lists by capacity, one per multiple of 16 bytes below 256 and one per power
+of two from there. A request takes the first block that fits in its own list, then
+one from the next larger list that has any, and memory grows only when no released
+block fits. Clang Wasm uses the same lists. The 64 MiB limit applies to each
+allocation request, not the whole heap. Size overflow, oversized requests, and
+failed growth produce the ordinary allocation error. Empty buffers own no allocation.
 
 Shared destruction and lexical cleanup plans release active owner payloads and
 run deferred calls in reverse order on scope exit, return, break, continue, and

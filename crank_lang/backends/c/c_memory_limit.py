@@ -19,8 +19,8 @@ EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; UNI_COUNT_DOWN(uni_l
                         '    block->next=0; uni_heap_end=end;\n'
                         '#else\n'
                         '    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'),
-                       ('        }\n    }\n',
-                        '        }\n    }\n    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'),
+                       ('        }\n        link=&block->next;\n    }\n',
+                        '        }\n        link=&block->next;\n    }\n    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'),
                        ('            *link=block->next; block->next=0;\n'
                         '            block->state=0; ++uni_live_allocations; return block+1;\n',
                         '            *link=block->next; block->next=0;\n'
@@ -102,15 +102,13 @@ EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; UNI_COUNT_DOWN(uni_l
                   'UNI_MEMORY_NOTE(block,bytes);\n'),
                  ('        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; '
                   '++uni_live_allocations; return b+1; }\n'
-                  '    }\n',
+                  '        link=&b->next;\n    }\n',
                   '        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; '
                   '++uni_live_allocations; return b+1; }\n'
-                  '    }\n'
+                  '        link=&b->next;\n    }\n'
                   '    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'),
-                 ('        uni_block *b=*link;\n'
-                  '        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; '
+                 ('        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; '
                   '++uni_live_allocations; return b+1; }\n',
-                  '        uni_block *b=*link;\n'
                   '        if (b->size >= bytes && UNI_MEMORY_FITS(bytes)) { *link=b->next; b->next=0; '
                   'b->free=0; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); UNI_MEMORY_NOTE(b,bytes); '
                   'return b+1; }\n'),

@@ -370,7 +370,7 @@ fn main() {}
         # Fill a three-page instance with 1 KiB blocks, then insert until an add
         # reports allocation failure; every acknowledged key must stay readable.
         # Releasing the filler frees only 1 KiB blocks: both Wasm allocators reuse
-        # blocks first-fit without splitting or coalescing, so rehash preparation
+        # blocks whole, without splitting or coalescing, so rehash preparation
         # (larger outer buffers) keeps failing. Inserting must still continue
         # (failed rehash is non-fatal) until a genuine allocation failure, with
         # every key readable and nothing leaked. Later calls on the same instance

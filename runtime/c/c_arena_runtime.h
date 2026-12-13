@@ -49,8 +49,15 @@ static __attribute__((unused)) uni_arena_slot *uni_arena_lookup(uni_u64 token) {
 #ifndef UNI_REGION_ONLY
 #ifdef __wasm__
 extern unsigned char __heap_base;
-/* Released blocks only, so a search never walks live blocks. */
-UNI_RUNTIME_STORAGE uni_u32 uni_domain_free UNI_RUNTIME_INIT(= 0);
+/* Released blocks only, so a search never walks live blocks. They wait in
+   lists by size: one per multiple of 16 below 256, then one per power of two,
+   [256, 512) up to the limit. Bit i is set while list i may hold a block; a
+   search clears it when it finds the list empty. */
+UNI_RUNTIME_STORAGE uni_u32 uni_domain_free[35] UNI_RUNTIME_INIT(= {0});
+UNI_RUNTIME_STORAGE uni_u64 uni_domain_filled UNI_RUNTIME_INIT(= 0);
+static __attribute__((unused)) uni_u32 uni_domain_list(uni_u32 size) {
+    return size<256 ? size>>4 : 39-(uni_u32)__builtin_clz(size);
+}
 UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 #endif
 static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
@@ -58,12 +65,23 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     bytes=(bytes+15)&~15ULL;
     uni_domain_block *block;
 #ifdef __wasm__
-    for (uni_u32 *link=&uni_domain_free; *link; link=&block->next) {
+    uni_u32 list=uni_domain_list((uni_u32)bytes);
+    for (uni_u32 *link=&uni_domain_free[list];;) {
+        if (!*link) {
+            /* Every block of a later list is large enough. */
+            uni_u64 later=uni_domain_filled&(~1ULL<<list);
+            if (!later) break;
+            list=(uni_u32)__builtin_ctzll(later);
+            link=&uni_domain_free[list];
+            if (!*link) uni_domain_filled&=~(1ULL<<list);
+            continue;
+        }
         block=(uni_domain_block *)(unsigned long)*link;
         if (block->size>=bytes) {
             *link=block->next; block->next=0;
             block->state=0; ++uni_live_allocations; return block+1;
         }
+        link=&block->next;
     }
     uni_u64 start=uni_heap_end;
     if (!start) start=((uni_u64)(unsigned long)&__heap_base+15)&~15ULL;
@@ -101,7 +119,9 @@ static __attribute__((unused)) void uni_release(void *pointer) {
     block->state=1; UNI_COUNT_DOWN(uni_live_allocations);
     UNI_ALLOC_PROFILE_RELEASE(0,block->size);
 #ifdef __wasm__
-    block->next=uni_domain_free; uni_domain_free=(uni_u32)(unsigned long)block;
+    uni_u32 list=uni_domain_list((uni_u32)block->size);
+    if (!uni_domain_free[list]) uni_domain_filled|=1ULL<<list;
+    block->next=uni_domain_free[list]; uni_domain_free[list]=(uni_u32)(unsigned long)block;
 #else
     free(block);
 #endif
