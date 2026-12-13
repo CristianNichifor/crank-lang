@@ -1,0 +1,11 @@
+// expect: E172
+import "core:map"
+import "core:set"
+fn work() -> map.Error!usize {
+    mut names = try set.create(4)
+    let first = try set.insert(mut names, "a")
+    let key = try set.get_ref(names, "a")
+    let second = try set.insert(mut names, "b")
+    return key.len
+}
+fn main() { print(work() catch 0) }

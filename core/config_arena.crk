@@ -169,35 +169,25 @@ fn pair_candidates(input: []u8) -> usize {
     return count
 }
 
-// Bucket request that keeps the index from growing for `pairs` inserts: growth
-// starts at two entries per active bucket. At least the default eight buckets.
-fn index_buckets(pairs: usize) -> usize {
-    let needed = pairs / 2 + pairs % 2
-    if needed < 8 { return 8 }
-    if needed > 1048576 { return 1048576 }
-    return needed
+// Index request that keeps it from growing for `pairs` inserts, at least eight.
+fn index_keys(pairs: usize) -> usize {
+    if pairs < 8 { return 8 }
+    if pairs > 1048576 { return 1048576 }
+    return pairs
 }
 
 fn invalid_utf8() -> utf8.Error!void { fail utf8.Error.InvalidUtf8 }
 fn duplicate_key() -> map.Error!void { fail map.Error.DuplicateKey }
 
-// section + NUL + key. Names never contain NUL, so the pair is injective, and the
-// bytes are valid UTF-8 because names are ASCII. The exact slab becomes the
-// index's stored key, so it is the only copy of the composite bytes.
-fn composite(space: mut Allocator, section: []u8, key: []u8) -> mem.Error!Buffer(u8) {
-    mut bytes = try allocator_reserve(mut space, u8, section.len + 1 + key.len)
-    mut cursor: usize = 0
-    while cursor < section.len {
-        try buffer_push(mut bytes, section[cursor])
-        cursor += 1
-    }
-    try buffer_push(mut bytes, 0 as u8)
-    cursor = 0
-    while cursor < key.len {
-        try buffer_push(mut bytes, key[cursor])
-        cursor += 1
-    }
-    return move bytes
+// section + NUL + key in a scratch buffer. Names never contain NUL, so the pair
+// is injective. The index keeps its own copy, so one buffer serves every pair.
+fn composite(joined: mut Buffer(u8), section: []u8, key: []u8) -> mem.Error!void {
+    while joined.len > 0 { let last = buffer_pop(mut joined) catch 0 }
+    let needed = section.len + 1 + key.len
+    if needed > buffer_capacity(joined) { try buffer_grow(mut joined, needed * 2) }
+    for byte in section { try buffer_push(mut joined, byte) }
+    try buffer_push(mut joined, 0 as u8)
+    for byte in key { try buffer_push(mut joined, byte) }
 }
 
 export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
@@ -207,9 +197,10 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
     mut entries = try owned_list.with_capacity_in(Entry, mut space, 0)
     // Duplicate index: composite key -> entry position. Local to this call.
     // Pre-sized so parsing does not rehash; if that reservation fails, the
-    // default eight-bucket index and its growth path are used instead.
-    let buckets = index_buckets(pair_candidates(input))
-    mut index = map.new_in(usize, mut space, buckets) catch try map.new_in(usize, mut space, 8)
+    // default eight-key index and its growth path are used instead.
+    let expected = index_keys(pair_candidates(input))
+    mut index = map.new_in(usize, mut space, expected) catch try map.new_in(usize, mut space, 8)
+    mut joined = try allocator_reserve(mut space, u8, 64)
     mut section = Span {start: 0, end: 0}
     mut offset: usize = 0
     while offset < input.len {
@@ -235,8 +226,8 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
             Line.Pair(pair) {
                 let section_bytes = input[section.start..section.end]
                 let key_bytes = input[pair.name.start..pair.name.end]
-                let joined = try composite(mut space, section_bytes, key_bytes)
-                let added = map.add_bytes_in(mut space, mut index, move joined, entries.storage.len)
+                try composite(mut joined, section_bytes, key_bytes)
+                let added = map.add(mut index, view(joined), entries.storage.len)
                 if added == duplicate_key() {
                     return ParseResult.Invalid(Diagnostic {
                             kind: DiagnosticKind.DuplicateKey, start: pair.name.start, end: pair.name.end

@@ -1,0 +1,9 @@
+// expect: E171
+import "core:map"
+fn first() -> map.Error![]u8 {
+    mut m = try map.new(u32, 4)
+    try map.add(mut m, "a", 1)
+    for entry in m { return map.key_of(m, entry) }
+    fail map.Error.KeyNotFound
+}
+fn main() { print((first() catch return).len) }

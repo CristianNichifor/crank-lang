@@ -88,7 +88,7 @@ strings, and the hash-consed type table is the rest of migration step 1.
   traversal-independent; they are not yet the compiler's internal keys.
 - Direct Wasm emission builds function bodies by repeated `bytes`
   concatenation.
-- `core/map.crk` uses chained buckets with owned keys.
+- `core/map.crk` keeps entries, key bytes and an open-addressed index in three slabs.
 
 The roadmap's connected-workload profile after #52 still recorded 116 direct
 deep copies from generic-data expansion and 46 from specialization per

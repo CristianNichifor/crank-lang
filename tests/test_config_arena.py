@@ -162,16 +162,16 @@ fn work()->!i32 {
     total+=try rejected(mut space,view([10]u8 {97,61,34,49,34,10,35,32,226,130}))
     total+=try rejected(mut space,view([16]u8 {97,61,34,49,34,10,97,61,34,50,34,10,244,144,128,128}))
     mut index=try map.new_in(usize,mut space,1)
-    assert(map.add_in(usize,mut space,mut index,view([2]u8 {195,40}),1)==invalid_utf8())
-    assert(map.set_in(usize,mut space,mut index,view([1]u8 {128}),2)==invalid_utf8())
+    assert(map.add(usize,mut index,view([2]u8 {195,40}),1)==invalid_utf8())
+    assert(map.set(usize,mut index,view([1]u8 {128}),2)==invalid_utf8())
     let bad=try owned(mut space,195,40,2)
-    assert(map.add_bytes_in(usize,mut space,mut index,move bad,3)==invalid_utf8())
+    assert(map.add(usize,mut index,view(bad),3)==invalid_utf8())
     assert_eq(map.len(usize,mut index),0)
     let first=try owned(mut space,97,0,1)
-    try map.add_bytes_in(usize,mut space,mut index,move first,7)
+    try map.add(usize,mut index,view(first),7)
     let again=try owned(mut space,97,0,1)
-    assert(map.add_bytes_in(usize,mut space,mut index,move again,8)==duplicate())
-    assert(map.add_in(usize,mut space,mut index,view([1]u8 {97}),9)==duplicate())
+    assert(map.add(usize,mut index,view(again),8)==duplicate())
+    assert(map.add(usize,mut index,view([1]u8 {97}),9)==duplicate())
     assert_eq(map.len(usize,mut index),1)
     assert_eq(try map.get(usize,mut index,view([1]u8 {97})),7)
     return total as i32
@@ -196,7 +196,7 @@ export extern "C" fn probe()->i32 {
             fn work()->!void {mut a=try arena(2048)
                 mut table=try map.new_in(Buffer(u8),mut a,1)
                 let child=try arena_reserve(mut a,u8,1)
-                try map.add_in(Buffer(u8),mut a,mut table,[1]u8{97},move child)
+                try map.add(Buffer(u8),mut table,[1]u8{97},move child)
                 let extracted=try map.take(Buffer(u8),mut table,[1]u8{97})
                 arena_reset(mut a) print(extracted.len) return}''',
             '''import "core:arena_text"
@@ -206,7 +206,7 @@ export extern "C" fn probe()->i32 {
                 arena_reset(mut a) print(bytes.len) return}''',
             '''import "core:set"
             fn work()->!void {mut a=try arena(1024) mut words=try set.create_in(mut a,1)
-                assert(try set.insert_in(mut a,mut words,[1]u8{97}))
+                assert(try set.insert(mut words,[1]u8{97}))
                 arena_reset(mut a) assert(set.has(mut words,[1]u8{97})) return}''',
             '''fn work()->!void {mut a=try arena(128) mut rows=try arena_reserve(mut a,i32,1)
                 try buffer_push(mut rows,1)
