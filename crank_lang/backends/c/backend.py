@@ -2648,17 +2648,15 @@ class CBackend(NativeBoundsFacts):
         if "main" in self.ir.functions:
             fn=self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
-                self.fail(fn,"main must take no parameters/capability and return void, i32, !void, !i32, E!void or E!i32")
+                self.fail(fn,"main must take no parameters/capability and return void, i32, E!void or E!i32")
             ret=fn.attrs["return"]
             main_call = self.internal_call("main", self.function_symbols["main"] + "()")
             if ret == VOID: entry=main_call + "; return 0;"
             elif ret.name=="error":
-                # A freestanding program has no output.
-                messages = None if self.profile == "freestanding" else error_messages(self.ir.records, ret)
-                if self.profile == "freestanding": report = ""
+                if self.profile == "freestanding": report = ""  # it has no output
                 else:
-                    # The only reader of the messages: the table exists for a typed main alone.
-                    table = ", ".join(self.text(message) for message in messages)
+                    # The only reader of the messages: the table exists for a fallible main alone.
+                    table = ", ".join(self.text(message) for message in error_messages(self.ir.records, ret))
                     report = (f" static const uni_str messages[] = {{{table}}};"
                               f" uni_write(messages[r.failed - 1]); uni_write({self.text(chr(10))});")
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")

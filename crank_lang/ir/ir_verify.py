@@ -106,11 +106,6 @@ def verify_ir(ir):
             fail('native provider identity collision', provider)
         symbol = provider.attrs['c_symbol']
         if symbol in foreign_symbols: fail('provider symbol collides with foreign function', provider)
-    def native_result(ty):
-        # An error enum and the allocator: mem.Error!NativeAllocator.
-        enum = ir.records.get(ty.size.name) if isinstance(ty, Ty) and isinstance(ty.size, Ty) else None
-        return enum is not None and enum.attrs.get('error_enum') and ty == Ty('error', Ty('NativeAllocator'), ty.size)
-
     def contains_native(ty):
         return isinstance(ty, Ty) and (ty.name == 'NativeAllocator' or (ty.elem is not None and contains_native(ty.elem)) or any(contains_native(t) for t in ty.args))
     for record in ir.records.values():
@@ -237,7 +232,9 @@ def verify_ir(ir):
                         fail('native constructor requires lexical unsafe and immediate try binding', node)
                     if len(args) != 1 or args[0].kind != 'name' or args[0].value not in ir.native_providers:
                         fail('native constructor has no declared descriptor', node)
-                    if node.attrs.get('native_provider_symbol') != ir.native_providers[args[0].value].attrs['c_symbol'] or not native_result(node.attrs.get('resolved')):
+                    result = node.attrs['resolved']
+                    if (node.attrs.get('native_provider_symbol') != ir.native_providers[args[0].value].attrs['c_symbol']
+                            or result.name != 'error' or result.elem != Ty('NativeAllocator')):
                         fail('native constructor descriptor or result mismatch', node)
                 if name in ir.foreign_functions:
                     if not unsafe_depth: fail('foreign call outside lexical unsafe scope', node)

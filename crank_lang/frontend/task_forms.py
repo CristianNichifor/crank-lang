@@ -3,7 +3,7 @@
 The sequential executor runs a task to completion at its spawn, so a scope
 needs no node of its own below the checker: this pass rewrites the three
 forms into statements every backend already compiles. A Task(T) handle is an
-!T local, an explicit join moves it, and the closing brace tries the
+E!T local, an explicit join moves it, and the closing brace tries the
 unjoined handles in spawn order. A program that uses none of the forms never
 reaches this module.
 """
@@ -199,7 +199,7 @@ class _Scope:
         self.probed_first = False  # the first update binds the flag, so it needs no false initializer
         self.tokens = []  # (name, its bind) of task.cancel_token(this scope) bindings still in scope, refreshed after each flag update
         self.spawn_sites = {}  # handle name -> its spawn token, where the closing-brace join reports
-        self.joined_as_value = set()  # handles whose explicit join is used as a value, so a void handle keeps !void
+        self.joined_as_value = set()  # handles whose explicit join is used as a value, so a void handle keeps E!void
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
         self.parallel = []  # handles a native threaded build may run on a pool worker, not yet waited for
         self.last_parallel = False

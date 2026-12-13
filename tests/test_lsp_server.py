@@ -447,7 +447,7 @@ class InProcessTests(unittest.TestCase):
                              [(row, "level: rank"), (row, "rank")])
             unit = next(n for n, line in enumerate(lines) if "repeat Level.Info" in line)
             found = server.definition({**at, "position": {"line": unit, "character": lines[unit].index("Info") + 1}})
-            declared = next(n for n, line in enumerate(lines) if line.startswith("enum Level "))
+            declared = next(n for n, line in enumerate(lines) if line.startswith("enum Level"))
             self.assertEqual(found[0]["range"]["start"], {"line": declared, "character": lines[declared].index("Info")})
 
     def test_control_forms_beside_short_forms(self):

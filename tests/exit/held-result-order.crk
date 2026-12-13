@@ -1,6 +1,6 @@
 // exit: 1
 // output: "7\nfirst failed\n"
-// Two !T results are held in let bindings before either is tried, so the
+// Two E!T results are held in let bindings before either is tried, so the
 // second call's failure must not overwrite the first one's message.
 
 error Error { FirstFailed = "first failed", SecondFailed = "second failed" }

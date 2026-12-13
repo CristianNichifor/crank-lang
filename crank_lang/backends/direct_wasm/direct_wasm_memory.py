@@ -109,11 +109,11 @@ def tag_is(records, ty, tag):
 def enum_payload(layout, tag):
     """Offset of a variant's payload, or of a field of a result held by catch |e|.
 
-    A typed union's failed word is the error code, which is also the whole
+    Its failed word is the error code, which is also the whole
     error enum value, so that value is read in place."""
     if type(tag) is int: return layout.offset("payload", "v_" + str(tag))
     if tag == "value": return layout.offset("value")
-    return layout.offset("error" if any(f.name == "error" for f in layout.fields) else "failed")
+    return layout.offset("failed")
 
 
 def trap_if(condition, trap=OP["unreachable"]):
@@ -312,6 +312,37 @@ def without_frame(code, saved_sp, frame, stack_global):
         out += raw
         index += 1
     return bytes(out)
+
+
+class HeldResult:
+    """An E!T binding kept in locals: the error code, 0 for none, and the value."""
+    def __init__(self, code, value): self.code, self.value = code, value
+
+
+def try_only_bindings(fn):
+    """Bindings of fn read only as try name or try move name."""
+    seen, other = set(), set()
+    def walk(node, under_try):
+        if not hasattr(node, "kind"):
+            return
+        if node.kind == "name" and "binding" in node.attrs:
+            (seen if under_try else other).add(node.attrs["binding"])
+        is_try = node.kind == "prefix" and node.value == "try"
+        moved = node.kind == "prefix" and node.value == "move" and under_try
+        # handle catch literal reads only the failed flag and the value.
+        probed = node.kind == "binary" and node.value == "catch" and node.children[1].kind == "literal"
+        for index, child in enumerate(node.children):
+            walk(child, ((is_try or moved) and child.kind in {"name", "prefix"}) or (probed and index == 0 and child.kind == "name"))
+        for key, value in node.attrs.items():
+            items = value if isinstance(value, list) else value.values() if isinstance(value, dict) else [value]
+            for item in items:
+                if hasattr(item, "kind"):
+                    walk(item, False)
+                elif isinstance(item, list):
+                    for inner in item: walk(inner, False)
+    for statement in fn.children:
+        walk(statement, False)
+    return seen - other
 
 
 def _all_nodes(root):
@@ -992,6 +1023,52 @@ class MemoryEmitter(FunctionEmitter):
             prologue += local_tee(self.frame)
         return prologue + global_set(self.backend.stack_global) + self.setup + body
 
+    def held_in_locals(self, n, ty):
+        """Whether a let of an internal-result call keeps its result in locals.
+
+        Every read of the binding must be try name or try move name, so no
+        reader needs the result's memory layout."""
+        source = n.children[0]
+        if (ty.name != "error" or is_aggregate(ty.elem) or self.owns(ty) or n.attrs.get("mutable")
+                or source.kind != "call" or self.backend.ir.call_parts(source)[0] not in self.backend.internal_results):
+            return False
+        if "try_only" not in self.__dict__:
+            self.try_only = try_only_bindings(self.fn)
+        return n.attrs.get("binding") in self.try_only
+
+    def hold_result(self, n, ty):
+        code, failed = self.capture(self.raw_result(n.children[0]), Ty("i32"))
+        value = None
+        if ty.elem != VOID:
+            part, value = self.capture(global_get(self.backend.result_globals[value_type(ty.elem)]), ty.elem)
+            code += part
+        self.env[n.value] = HeldResult(failed, value)
+        return code
+
+    def raw_result(self, source):
+        """Call an internal-result function: its error code stays on the stack, its value in the result global."""
+        # An argument may hold another try, which takes its own raw call.
+        outer, self.raw_call = self.raw_call, source
+        code = self.invoke(source)
+        if self.raw_call is source:
+            self.backend.fail(source, "internal result call was not lowered")
+        self.raw_call = outer
+        return code
+
+    def held_probe(self, n):
+        """The held result h of (h catch A) != (h catch B) with distinct integer or bool literals A and B, or None."""
+        sides = n.children
+        if not all(s.kind == "binary" and s.value == "catch" and s.children[0].kind == "name"
+                   and s.children[1].kind == "literal" for s in sides):
+            return None
+        names = {s.children[0].value for s in sides}
+        held = self.env.get(sides[0].children[0].value)
+        values = [s.children[1].value for s in sides]
+        if (len(names) != 1 or not isinstance(held, HeldResult) or values[0] == values[1]
+                or not all(type(v) in {int, bool} for v in values) or sides[0].attrs["resolved"].name in {"f32", "f64"}):
+            return None
+        return held
+
     def take_held(self, n, ty):
         """(code, address) binding the success of a catch |e| where it lies, or None.
 
@@ -1665,21 +1742,19 @@ class MemoryEmitter(FunctionEmitter):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "buffer_push":
                     return self.push_buffer(source, args[0].children[0], args[1], error_code=n.attrs["error_code"])
-            if source.kind == "call" and self.backend.ir.call_parts(source)[0] in self.backend.internal_results:
-                # An argument may hold another try, which takes its own raw call.
-                outer, self.raw_call = self.raw_call, source
-                code = self.invoke(source)
-                if self.raw_call is source:
-                    self.backend.fail(source, "internal result call was not lowered")
-                self.raw_call = outer
+            held = source.children[0] if source.kind == "prefix" and source.value == "move" else source
+            held = self.env.get(held.value) if held.kind == "name" else None
+            held = held if isinstance(held, HeldResult) else None
+            if held or source.kind == "call" and self.backend.ir.call_parts(source)[0] in self.backend.internal_results:
                 # The flag is the error code.
-                code, flag = self.capture(code, Ty("i32"))
+                code, flag = (b"", held.code) if held else self.capture(self.raw_result(source), Ty("i32"))
                 code += local_get(flag) + OP["if"] + BLOCK_VOID
                 if reported: code += self.report_failure(n, local_get(flag))
                 if self.ires:
                     code += self.emit_unwind(0) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
                 else: code += self.return_code(self.included_code(n, local_get(flag)))
-                return code + OP["end"] + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
+                return code + OP["end"] + (b"" if ty == VOID else local_get(held.value) if held
+                                           else global_get(self.backend.result_globals[value_type(ty)]))
             if (ty == VOID and source.kind == "call"
                     and self.backend.ir.call_parts(source)[0] == "buffer_push"):
                 # This try reads the status, and the error only after a
@@ -1710,6 +1785,13 @@ class MemoryEmitter(FunctionEmitter):
                 del scope.owners[mark]
                 return code + payload
             return code + self.read(payload, ty) + self.clear(local_get(original), source_type, source)
+        if k == "binary" and n.value == "!=" and self.held_probe(n) is not None:
+            # (h catch A) != (h catch B) with distinct literals A and B: whether h failed.
+            return local_get(self.held_probe(n).code) + const(0, "i32") + OP["i32.ne"]
+        if k == "binary" and n.value == "catch" and n.children[0].kind == "name" and isinstance(self.env.get(n.children[0].value), HeldResult):
+            held = self.env[n.children[0].value]
+            return (local_get(held.code) + OP["if"] + VALTYPE[value_type(ty)] + self.expr(n.children[1])
+                    + OP["else"] + local_get(held.value) + OP["end"])
         if k == "binary" and n.value == "catch":
             left, right = n.children
             source_type = left.attrs["resolved"]
@@ -2883,6 +2965,7 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[n.value] = local_get(pointer)
                 self.frozen.add(n.attrs["binding"])
                 return code
+            if self.held_in_locals(n, ty): return self.hold_result(n, ty)
             hand_over = self.hand_over_binding(n, ty)
             if hand_over:
                 self.reserve_destination = n.children[0].children[0]
@@ -3105,7 +3188,7 @@ def equality_helper(backend, left, right, node):
         code += local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
         code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
     elif left.name == "error" and left != right:
-        # Element-wise equality can compare []!T to []T without fabricating a
+        # Element-wise equality can compare []E!T to []T without fabricating a
         # differently laid-out view: the RHS denotes an implicit success value.
         code += local_get(0) + load(Ty("i32"), layout(left).offset("failed")) + OP["i32.eqz"] + local_set(result)
         code += local_get(result) + OP["if"] + BLOCK_VOID

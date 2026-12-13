@@ -13,8 +13,9 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 has to be the first thing its statement evaluates.
 """
 from dataclasses import replace
+from pathlib import Path
 import re
-from crank_lang.frontend.frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
+from crank_lang.frontend.frontend import ALLOCATOR_TYPES, BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy, lex
 
 HELD = "@catch_"
 CAUGHT = "@caught_"
@@ -280,7 +281,7 @@ def lower_catches(body, records):
     return result
 
 
-def expand_includes(program):
+def expand_includes(program, checker):
     """Replace "include X" in each error enum by X's variants, numbered before its own.
 
     An enum that arrives more than once, directly and through another include,
@@ -307,8 +308,10 @@ def expand_includes(program):
             if name in names:
                 first, code = names[name]
                 if first == origin and origin != enum.value: return code
-                raise Fault("E310", f"Variant {name} of {origin} clashes with {first}.{name}", site,
-                            "An included variant keeps its name, so two enums that declare the same name cannot both arrive.")
+                written = [written_name(checker, declared[value], enum.token)[0] for value in (origin, first)]
+                raise Fault("E310", f"Variant {name} of {written[0]} clashes with {written[1]}.{name}", site,
+                            "An included variant keeps its name, so two enums that declare the same name cannot both arrive. "
+                            "Rename a variant of your own, or remove one include and handle that failure with catch |e|.")
             variants.append(variant)
             names[name] = origin, len(variants)
             return len(variants)
@@ -317,11 +320,14 @@ def expand_includes(program):
             ty = node.attrs["type"]
             source = declared.get(ty.name) if ty == Ty(ty.name) else None
             if source is None or not source.attrs.get("error_enum"):
-                raise Fault("E310", f"include expects an error enum, found {ty}", node.token,
-                            "Declare it with error Name { ... }, or import it.")
+                found = checker.type_name(ty)
+                raise Fault("E310", f"include expects an error enum, found {found}", node.token,
+                            declare_hint(found, source) if source is not None else "Declare it with error Name { ... }, or import it.")
             if source.value in expanding:
                 cycle = [*expanding[expanding.index(source.value):], source.value]
-                raise Fault("E310", "Error enums include each other: " + " -> ".join(cycle), node.token)
+                raise Fault("E310", "Error enums include each other: "
+                            + " -> ".join(written_name(checker, declared[value], enum.token)[0] for value in cycle), node.token,
+                            "Remove one of these includes.")
             expand(source)
             codes = []
             for variant in source.children:
@@ -390,14 +396,85 @@ def _builtin_failure(node):
     return BUILTIN_FAILURES.get(node.children[0].value)
 
 
-# A call of a builtin in a source, which makes the loader read the module of its enum.
-_BUILTIN_CALL = re.compile(r"\b(" + "|".join(map(re.escape, BUILTIN_FAILURES)) + r")\s*\(")
+_BUILTIN_SPELLINGS = tuple((name, name.split(".")) for name in BUILTIN_FAILURES)
 
 
-def failure_modules(source):
-    """The bundled modules that declare how the builtins called in a source fail."""
-    return sorted({BUILTIN_FAILURES[name][0] for name in _BUILTIN_CALL.findall(source)}
-                  | ({"core.mem"} if "closure_in" in source else set()))
+def enums_read(source, tokens):
+    """What the loader reads for the enums a module fails with but does not import, by its tokens.
+
+    The bundled module of each builtin called, "task" for a member of task, and
+    "NAME.Error" for an Error taken from a namespace. source, the text of the
+    tokens, only tells quickly that a name does not occur."""
+    found, texts = set(), None
+    def places(word):
+        nonlocal texts
+        if word not in source: return
+        if texts is None: texts = [token.text for token in tokens]
+        at = -1
+        while True:
+            try: at = texts.index(word, at + 1)
+            except ValueError: return
+            yield at
+    for name, words in _BUILTIN_SPELLINGS:
+        module = BUILTIN_FAILURES[name][0]
+        if module in found: continue
+        for at in places(words[-1]):
+            if texts[at + 1] == "(" and (len(words) == 1 or texts[max(at - 2, 0):at] == [words[0], "."]):
+                found.add(module)
+                break
+    if any(True for _ in places("closure_in")): found.add("core.mem")
+    if any(texts[at + 1] == "." for at in places("task")): found.add("task")
+    for at in places("Error"):
+        if at > 1 and texts[at - 1] == ".": found.add(f"{texts[at - 2]}.Error")
+    return frozenset(found)
+
+
+def written_name(checker, enum, reader):
+    """How the file of the token reader writes an error enum, and the import it lacks for that.
+
+    The import is None when the file can write the name already, and "" when no
+    import gives it the name."""
+    shown = shown_name(enum)
+    if enum.token.file == reader.file: return shown, None
+    namespaces, imported = getattr(checker, "module_scopes", {}).get(reader.file, ({}, {}))
+    for local, declared in imported.items():
+        if declared == enum.value: return local, None
+    for namespace, (_, symbols, package_only, _) in namespaces.items():
+        for exported, declared in symbols.items():
+            if declared == enum.value and exported not in package_only: return f"{namespace}.{exported}", None
+    from crank_lang.frontend.modules import BASE_MODULES
+    module = _bundled_module(enum.token)
+    if module is None: return f"{Path(enum.token.file).stem}.{shown}", ""
+    short = module.rpartition(".")[2]
+    if module == "compiler.task": return f"task.{shown}", None
+    root = "base" if short in BASE_MODULES or module == "compiler.c" else "core"
+    words = {token.text for token in lex(getattr(checker, "source_inputs", {}).get(reader.file, ""))[0]}
+    namespace = short if short not in words else f"{root}_{short}"
+    while namespace in words: namespace += "_"
+    line = f'import "{root}:{short}"' + (f" as {namespace}" if namespace != short else "")
+    return f"{namespace}.{shown}", line
+
+
+def enum_name(checker, ty, node):
+    """written_name of a type at a node; another type under its own name."""
+    enum = checker.records.get(ty.name)
+    if enum is None or not enum.attrs.get("error_enum"): return checker.type_name(ty)
+    return written_name(checker, enum, node.token)[0]
+
+
+def declare_hint(name, declaration):
+    """The help where an error enum is expected and name is something else."""
+    if declaration is None or declaration.kind not in {"enum", "type", "record"}: return "Declare it with error Name { ... }."
+    if declaration.kind != "enum": return f"{name} is a record type. Declare the errors under a free name, with error Name {{ ... }}."
+    return f"{name} is an ordinary enum. Write error {name} {{ ... }} in place of enum {name} {{ ... }}; its variants have no payload."
+
+
+def text_hint(checker, want, got):
+    """The help where a str and the value of an error enum meet, or None."""
+    other = got if want == STRING else want if got == STRING else None
+    enum = checker.records.get(other.name) if other is not None and other.elem is None else None
+    if enum is None or not enum.attrs.get("error_enum"): return None
+    return "Write error_message(e) for the text of an error value e."
 
 
 def failure_enum(checker, module, title):
@@ -441,19 +518,26 @@ def convert_try(checker, node, ty):
             node.attrs["error_code"] = mapped_code(runs, failure_code(checker.records, ty, *failure[2]))
         elif caught != target: node.attrs["error_runs"] = runs
         return
-    if failure is not None:
-        module, title, variants = failure
-        short = module.rpartition(".")[2]
-        hint = (f'This can only fail with {" or ".join(variants.values())}: import "{"base" if short == "mem" else "core"}:{short}" '
-                f"and add include {short}.{title} to error {target}, "
-                f"or handle the failure with catch |_e| and fail with a value of {target}.")
-    else:
-        hint = f"handle the error with catch |e| and fail with a value of {target}."
-        declared = checker.records.get(caught.name)  # absent or no enum: E313 was reported
-        if declared is not None and target.name in declared.attrs.get("included", {}):
-            hint = f"include is one way, from {target} to {caught}; " + hint
-        else: hint = f"Add include {caught} to error {target}, or " + hint
-    checker.fail("E311", f"try would change the error type from {caught} to {target}", node, hint)
+    inner, outer = enum_name(checker, caught, node), enum_name(checker, target, node)
+    hint = (f"handle the failure with catch |_e| and fail with a value of {outer}." if failure is not None
+            else f"handle the error with catch |e| and fail with a value of {outer}.")
+    if ty.elem.name in ALLOCATOR_TYPES:  # catch takes no arena
+        hint = f"open it in a function of its own that fails with {inner}, and catch the error of that call."
+    found = inner
+    declared = checker.records.get(caught.name)  # absent or no enum: E313 was reported
+    if declared is not None and declared.attrs.get("error_enum"):
+        line = written_name(checker, declared, node.token)[1]
+        if line: found = f"{_bundled_module(declared.token).rpartition('.')[2]}.{shown_name(declared)}"  # not yet under an alias
+        own = {v.value: v.attrs.get("origin", enum.value) for v in enum.children}
+        clash = next((v.value for v in declared.children
+                      if own.get(v.value, v.attrs.get("origin", declared.value)) != v.attrs.get("origin", declared.value)), None)
+        if target.name in declared.attrs.get("included", {}):
+            hint = f"include is one way, from {outer} to {inner}; " + hint
+        elif clash is not None: hint = f"include cannot join {inner} and {outer}, which both declare {clash}; " + hint
+        elif enum.token.file == node.token.file and line != "":
+            hint = f"{line + ' and add' if line else 'add'} include {inner} to error {outer}, or {hint}"
+    if failure is not None: hint = f"This can only fail with {' or '.join(failure[2].values())}: {hint}"
+    checker.fail("E311", f"try would change the error type from {found} to {outer}", node, hint[0].upper() + hint[1:])
 
 
 # What a test that uses try returns inside the compiler (SPEC "Tests"). No source

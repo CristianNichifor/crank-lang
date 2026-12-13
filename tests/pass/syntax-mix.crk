@@ -78,7 +78,7 @@ test "try of bodies that end in success" {
     assert(false)
 }
 
-test "an endless loop in a !void body" {
+test "an endless loop in an E!void body" {
     mut rounds: u32 = 0
     try until(3, mut rounds)
     assert_eq(rounds, 3)

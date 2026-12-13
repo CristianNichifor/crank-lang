@@ -165,7 +165,6 @@ INCLUDING_MODULES = {
             if n == 5 { fail Error.First }
             return try io.read(n) + try mem.take(n - 5)
         }
-        fn untyped(n: i32) -> !i32 { return try run(n) }
         fn main() {
             mut n = 1
             while n < 9 {
@@ -177,8 +176,7 @@ INCLUDING_MODULES = {
                         Error.Closed { print(4) }
                         Error.First { print(5) }
                     }
-                    let size = untyped(n) catch |text| text.len as i32
-                    print(error_name(e), error_message(e), size)
+                    print(error_name(e), error_message(e), error_message(e).len)
                     n += 1
                     continue
                 }
@@ -259,6 +257,12 @@ class TypedErrors(unittest.TestCase):
         for name, expected in FIXTURES.items():
             self.agree(ROOT / 'tests' / 'pass' / name, expected)
             self.assertIn(b'tests passed', crank('test', ROOT / 'tests' / 'pass' / name).stdout)
+
+    def test_read_stdin_with_an_allocator_names_its_error(self):
+        source = ROOT / 'tests/pass/error-read-stdin-allocator.crk'
+        for size, expected in ((10, b'10 0 0\n'), (11, b'Failure.Odd Failure.Odd\n'),
+                               (5000, b'Failure.InputTooLarge allocation failed\n')):
+            self.agree(source, expected, b'x' * size)
 
     def test_the_benchmark_agrees_on_four_backends(self):
         for data, status in BENCHMARK_CASES.items():
@@ -404,14 +408,15 @@ class TypedErrors(unittest.TestCase):
             ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
             with self.subTest(name=name):
                 self.assertIn(b'error[E311]', ran.stdout + ran.stderr)
-                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*include.*catch \|e\|')
+                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*[Ii]nclude.*catch \|e\|')
 
     def test_the_hint_of_an_allocating_builtin_names_the_memory_error(self):
-        for name, variant in (('error-memory-not-included', b'BufferFull'), ('error-memory-own-enum', b'BufferFull')):
+        # An enum that declares the same variants cannot include mem.Error.
+        for name, way in (('error-memory-not-included', rb'import "base:mem" and add include mem\.Error to error'),
+                          ('error-memory-own-enum', rb'include cannot join mem\.Error and \w+, which both declare')):
             ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
             with self.subTest(name=name):
-                self.assertRegex(ran.stdout + ran.stderr,
-                                 rb'help: .*' + variant + rb'.*import "base:mem" and add include mem\.Error to error')
+                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*BufferFull: ' + way)
 
     def test_session_reuse_follows_an_included_enum(self):
         with tempfile.TemporaryDirectory() as root:
@@ -489,14 +494,13 @@ class TypedErrors(unittest.TestCase):
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_a_typed_result_is_stored_as_a_code_and_a_value(self):
+    def test_a_result_is_stored_as_a_code_and_a_value(self):
         layouts = BackendLayouts({})
         for target in ('wasm32', 'native64'):
             typed = layouts.layout(Ty('error', Ty('i32'), Ty('ParseError')), target)
-            string = layouts.layout(Ty('error', Ty('i32')), target)
             with self.subTest(target=target):
                 self.assertEqual([field.name for field in typed.fields], ['failed', 'value'])
-                self.assertEqual((typed.size, string.size), (8, 32))
+                self.assertEqual(typed.size, 8)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-"""int.checked_add/sub/mul return !T and agree across every backend at each type's bounds."""
+"""int.checked_add/sub/mul return number.Error!T and agree across every backend at each type's bounds."""
 import ctypes
 import tempfile
 import textwrap
