@@ -60,6 +60,9 @@ RESULT_BY_VALUE = """#if defined(UNI_FREESTANDING) && !defined(__wasm__)
 #define UNI_ERES(T) T
 #define UNI_EPACK(T, x) (x)
 #define UNI_EUNPACK(T, V, x) (x)
+#define UNI_CRES(T) T
+#define UNI_CPACK(T, x) (x)
+#define UNI_CUNPACK(T, V, x) (x)
 #elif !defined(__wasm__)
 """
 

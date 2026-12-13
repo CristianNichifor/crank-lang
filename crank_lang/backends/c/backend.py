@@ -213,13 +213,18 @@ class CBackend(NativeBoundsFacts):
             if name not in external and not fn.attrs.get("c_symbol")
             and fn.attrs["return"].name == "error" and fn.attrs["return"].size is None
             and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in _INTEGER_RESULTS)}
-        # An E!void result is its code alone. A typed scalar stays a struct: packing the code
-        # beside the value cost more at an inlined call than the memory return (word-count).
+        # An E!void result is its code alone.
         self.typed_void_results = {
             name for name, fn in self.ir.functions.items()
             if name not in external and not fn.attrs.get("c_symbol")
             and fn.attrs["return"].name == "error" and fn.attrs["return"].size is not None
             and fn.attrs["return"].elem == VOID}
+        # An E!T result with a value of at most 32 bits; a wider one stays a struct.
+        self.typed_word_results = {
+            name for name, fn in self.ir.functions.items()
+            if name not in external and not fn.attrs.get("c_symbol")
+            and fn.attrs["return"].name == "error" and fn.attrs["return"].size is not None
+            and fn.attrs["return"].elem.name in _INTEGER_RESULTS - {"i64", "u64", "usize"}}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
@@ -421,6 +426,8 @@ class CBackend(NativeBoundsFacts):
             result = f"UNI_IRES({result})"
         elif fn.value in self.typed_void_results:
             result = f"UNI_ERES({result})"
+        elif fn.value in self.typed_word_results:
+            result = f"UNI_CRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     # IR nodes of the largest borrowed lookup that is always inlined.
     LOOKUP_NODES = 96
@@ -571,12 +578,13 @@ class CBackend(NativeBoundsFacts):
     def internal_call(self, name, call):
         if name in self.internal_results: macro = "UNI_IUNPACK"
         elif name in self.typed_void_results: macro = "UNI_EUNPACK"
+        elif name in self.typed_word_results: macro = "UNI_CUNPACK"
         else: return call
         ty = self.ir.functions[name].attrs["return"]
         return f"{macro}({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
         if not self.internal_result: return value
-        macro = "UNI_IPACK" if self.return_type.size is None else "UNI_EPACK"
+        macro = "UNI_IPACK" if self.return_type.size is None else "UNI_EPACK" if self.return_type.elem == VOID else "UNI_CPACK"
         return f"{macro}({self.ctype(self.return_type)}, {value})"
     def below(self, index, bound):
         """Loop condition; a zero-length array loop never runs, and i<0 on
@@ -1061,7 +1069,9 @@ class CBackend(NativeBoundsFacts):
             if n.value == "try":
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
                 if self.return_type.size is not None:
-                    if "error_code" in n.attrs: error = f".failed={n.attrs['error_code']}u"
+                    if "error_code" in n.attrs:
+                        error = f".failed={n.attrs['error_code']}u"
+                        self.line("UNI_FAILURE_PATH();")
                     elif "error_codes" in n.attrs:
                         (_, code), *others = n.attrs["error_codes"]
                         code = f"{code}u"
@@ -1719,7 +1729,9 @@ class CBackend(NativeBoundsFacts):
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))
                 self.line(f"if (!({cond})) {self.trap('R010', 'Assertion failed')};")
                 return "0"
-            if name == "fail" and ty.size is not None: return self.temporary(ty, f"({self.ctype(ty)}){{.failed={values[0]}.tag}}")
+            if name == "fail" and ty.size is not None:
+                self.line("UNI_FAILURE_PATH();")
+                return self.temporary(ty, f"({self.ctype(ty)}){{.failed={values[0]}.tag}}")
             if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
             if not never_negative(args[0], self.nonnegative_bindings):
                 self.line(f"if ({values[0]} < 0) {self.trap('R005', 'sqrt requires a nonnegative argument')};")
@@ -2595,7 +2607,8 @@ class CBackend(NativeBoundsFacts):
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
                 self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
-                self.internal_result = fn.value in self.internal_results or fn.value in self.typed_void_results
+                self.internal_result = (fn.value in self.internal_results or fn.value in self.typed_void_results
+                                        or fn.value in self.typed_word_results)
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"

@@ -173,6 +173,10 @@ static void uni_task_group(uni_task **tasks, unsigned n) {
     }
 }
 #endif
+/* Keeps the constant code of a failure in its own block. Clang would set it
+   before the test, which costs each success an instruction and, in a loop, a
+   register. */
+#define UNI_FAILURE_PATH() __asm__ volatile("")
 #ifndef __wasm__
 typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 #define UNI_IRES(T) uni_ires
@@ -184,6 +188,13 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 #define UNI_ERES(T) T
 #define UNI_EPACK(T, x) (x)
 #define UNI_EUNPACK(T, V, x) (x)
+/* An E!T result with a value of at most 32 bits has the code in a register of
+   its own, like UNI_IRES: as a struct, code and value would share one, and each
+   return would shift them together and each caller apart. */
+#define UNI_CRES(T) uni_ires
+#define UNI_CPACK(T, x) __extension__ ({ T uni_r = (x); (uni_ires){(uni_u64)uni_r.value, uni_r.failed}; })
+#define UNI_CUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); \
+    (T){.failed = (uni_u32)uni_i.failed, .value = (V)uni_i.value}; })
 #define UNI_IUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); T uni_r = {0}; \
     if (uni_i.failed) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
         uni_r.error.len = uni_ires_error.len; } \
@@ -209,6 +220,10 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
 #define UNI_ERES(T) uni_u64
 #define UNI_EPACK(T, x) ((uni_u64)(x).failed << 32)
 #define UNI_EUNPACK(T, V, x) ((T){.failed = (uni_u32)((x) >> 32)})
+#define UNI_CRES(T) uni_u64
+#define UNI_CPACK(T, x) __extension__ ({ T uni_r = (x); (uni_u64)uni_r.failed << 32 | (uni_u32)uni_r.value; })
+#define UNI_CUNPACK(T, V, x) __extension__ ({ uni_u64 uni_i = (x); \
+    (T){.failed = (uni_u32)(uni_i >> 32), .value = (V)uni_i}; })
 #endif
 
 /* UNI_FLOAT_FORMATTER: the C backend puts c_pow5_tables.h and c_float_ryu.h here when the program prints a float. */
