@@ -44,8 +44,10 @@ class TextInternTests(unittest.TestCase):
 
     def test_ids_are_dense_stable_and_survive_growth(self):
         self.compare(f'''
+            import "base:mem"
+            error Error {{ include text_intern.Error, include mem.ArenaError }}
             import "core:text_intern"
-            fn work()->!i32 {{
+            fn work()->Error!i32 {{
                 mut space=try arena(65536)
                 mut t=try text_intern.new(mut space,2,4)
                 mut total: u64 = 0
@@ -73,9 +75,11 @@ class TextInternTests(unittest.TestCase):
 
     def test_empty_name_unknown_lookup_and_invalid_utf8(self):
         self.compare(f'''
+            import "base:mem"
+            error ProgramError {{ include text_intern.Error, include mem.ArenaError }}
             import "core:text_intern"
             fn missing()->text_intern.Error!u32 {{fail text_intern.Error.UnknownSymbol}}
-            fn work()->!i32 {{
+            fn work()->ProgramError!i32 {{
                 mut space=try arena(4096)
                 mut t=try text_intern.new(mut space,4,16)
                 let empty=try text_intern.intern(mut t,[0]u8{{}})
@@ -92,9 +96,12 @@ class TextInternTests(unittest.TestCase):
 
     def test_builder_appends_in_its_domain_and_validates(self):
         self.compare(f'''
+            import "base:mem"
+            import "core:utf8"
+            error Error {{ include mem.Error, include utf8.Error, include mem.ArenaError }}
             import "core:text_builder"
             import "core:text" as core_text
-            fn work()->!i32 {{
+            fn work()->Error!i32 {{
                 mut space=try arena(256)
                 mut b=try text_builder.new(mut space,4)
                 try text_builder.push_slice(mut b,{lit('id=')})
@@ -110,7 +117,7 @@ class TextInternTests(unittest.TestCase):
                 try text_builder.push_byte(mut bad,255 as u8)
                 return take(move bad) catch 2
             }}
-            fn take(b: text_builder.TextBuilder)->!i32 {{let t=try text_builder.finish(move b) return 1}}
+            fn take(b: text_builder.TextBuilder)->Error!i32 {{let t=try text_builder.finish(move b) return 1}}
             export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
         ''', 2)
 

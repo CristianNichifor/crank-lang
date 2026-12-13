@@ -12,12 +12,12 @@ import test_direct_wasm as scalar
 from test_numeric_intrinsics import BITS, INTEGERS, CTYPE, bounds
 
 OPS = ('checked_add', 'checked_sub', 'checked_mul')
-SOURCE = ''
+SOURCE = 'import "core:number"\nerror Error { include number.Error }\n'
 for ty in INTEGERS:
     for op in OPS:
-        SOURCE += (f'fn {op}_{ty}_result(a: {ty}, b: {ty}) -> !{ty} {{ let r = try int.{op}(a, b) return r }}\n'
+        SOURCE += (f'fn {op}_{ty}_result(a: {ty}, b: {ty}) -> Error!{ty} {{ let r = try int.{op}(a, b) return r }}\n'
                    f'export extern "C" fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return {op}_{ty}_result(a, b) catch 0 }}\n'
-                   f'fn {op}_{ty}_status(a: {ty}, b: {ty}) -> !i32 {{ let r = try int.{op}(a, b) return 0 }}\n'
+                   f'fn {op}_{ty}_status(a: {ty}, b: {ty}) -> Error!i32 {{ let r = try int.{op}(a, b) return 0 }}\n'
                    f'export extern "C" fn {op}_{ty}_failed(a: {ty}, b: {ty}) -> i32 {{ return {op}_{ty}_status(a, b) catch 1 }}\n')
 CASES = [(f'{op}_{ty}{suffix}', (a, b)) for ty in INTEGERS for op in OPS for suffix in ('', '_failed')
          for a in bounds(ty) for b in bounds(ty)]
@@ -79,7 +79,7 @@ class WideMultiplyHelperTests(unittest.TestCase):
         # need must live there rather than in a backend flag.
         from crank_lang.backends.c.backend import CBackend, WIDE_MULTIPLY
         for call in ('try int.checked_mul(a, b)', 'int.saturating_mul(a, b)'):
-            source = f'fn mix(a: u64, b: u64) -> !u64 {{ let r = {call} return r }}\nfn main() -> i32 {{ let v = mix(3, 5) catch 0 return 0 }}\n'
+            source = f'import "core:number"\nerror Error {{ include number.Error }}\nfn mix(a: u64, b: u64) -> Error!u64 {{ let r = {call} return r }}\nfn main() -> i32 {{ let v = mix(3, 5) catch 0 return 0 }}\n'
             backend = CBackend(lower(scalar.DirectWasmTests.checked(self, source)))
             c_source, _ = backend.generate()
             self.assertIn(WIDE_MULTIPLY, backend.helpers, call)

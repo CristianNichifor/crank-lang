@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SOURCE = """module tests.field_bounds_facts
 
+error Error { Failed }
+
 type Cursor {
     pos: usize
     count: usize
@@ -65,7 +67,7 @@ fn unclamped_read(source: []u8, state: mut Cursor) -> u8 {
     return source[at]
 }
 
-fn main() -> !i32 {
+fn main() -> Error!i32 {
     let text = [6]u8 {49, 50, 32, 51, 32, 52}
     mut cursor = Cursor { pos: 2, count: 0 }
     print(guarded_field(text, mut cursor), stepped_field(text, mut cursor), cursor.pos)

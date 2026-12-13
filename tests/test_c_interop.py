@@ -172,12 +172,14 @@ int32_t handle_id(const struct H *h) { return h->id; }
 
 NON_NULL_PROGRAM = '''import "base:c"
 
+error Error { include c.Error }
+
 extern "C" type Handle;
 
 extern "C" fn maybe(x: i32) -> NullableMutPtr(Handle);
 extern "C" fn handle_id(h: Ptr(Handle)) -> i32;
 
-fn probe(x: i32) -> !i32 {
+fn probe(x: i32) -> Error!i32 {
     unsafe {
         return handle_id(try c.non_null(maybe(x)))
     }
@@ -202,7 +204,7 @@ class NativeNonNullTest(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['7', '-1'])
 
     def test_a_null_pointer_is_the_variant_of_the_module_enum(self):
-        program = NON_NULL_PROGRAM.replace('-> !i32', '-> Failure!i32').replace(
+        program = NON_NULL_PROGRAM.replace('error Error { include c.Error }\n\n', '').replace('-> Error!i32', '-> Failure!i32').replace(
             'return handle_id(try c.non_null(maybe(x)))', '''let found = c.non_null(maybe(x))
         return handle_id(try found)''').replace('let missing = probe(0) catch -1', '''let missing = probe(0) catch |e| {
         print(e, error_message(e), e == Failure.Null)

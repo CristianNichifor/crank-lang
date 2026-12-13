@@ -109,7 +109,7 @@ class ScheduleTests(unittest.TestCase):
                 '    return 1\n'
                 '}\n'
                 '\n'
-                'fn main() -> !i32 {\n'
+                'fn main() -> Error!i32 {\n'
                 '    with IO = IO {} {\n'
                 '        return work()\n'
                 '    }\n'

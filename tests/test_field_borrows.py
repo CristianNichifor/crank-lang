@@ -12,7 +12,9 @@ from crank_lang.frontend.frontend import Fault
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests' / 'pass' / 'field-borrows.crk'
-TYPES = """type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
+TYPES = """import "base:mem"
+error Error { include mem.Error }
+type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 fn bump(total: mut i32) { total += 1 }
 """
 
@@ -54,7 +56,7 @@ class FieldBorrowTests(unittest.TestCase):
                     self.assertEqual(run.stdout.splitlines()[:len(expected)], expected)
 
     def test_disjoint_fields_are_admitted(self):
-        start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
+        start = 'fn main() -> Error!void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
         for statement in ['item += p.right[0]', 'p.count += item', 'bump(mut p.count)',
                           'p.right[1] = item', 'try buffer_push(mut p.right, 7)',
                           'for mut other in p.right { other += item }', 'for other in p.right { item += other }']:
@@ -63,7 +65,7 @@ class FieldBorrowTests(unittest.TestCase):
         self.compile(start + 'for value in p.left { p.count += value } return }\n')
 
     def test_overlapping_paths_keep_exclusivity(self):
-        start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
+        start = 'fn main() -> Error!void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
         for statement in ['item += p.left[0]', 'print(p.left.len)', 'let q = move p',
                           'try buffer_push(mut p.left, 1)', 'for mut other in p.left { other += 1 }']:
             with self.subTest(statement=statement):
@@ -71,7 +73,7 @@ class FieldBorrowTests(unittest.TestCase):
         self.rejected(start + 'for value in p.left { p.left[0] = value } return }\n')
 
     def test_call_arguments_with_disjoint_paths_are_admitted(self):
-        start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
+        start = 'fn main() -> Error!void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
         for statement in ['bump(mut p.count)', 'try buffer_push(mut p.right, p.left[0])',
                           'for mut item in p.left { try buffer_push(mut p.right, item) }',
                           'for mut item in p.left { add(mut p.count, item) }',
@@ -85,7 +87,7 @@ class FieldBorrowTests(unittest.TestCase):
                              'fn swap(a: mut i32, b: mut i32) { a += b }\n' + start + statement + ' return }\n')
 
     def test_call_arguments_with_overlapping_paths_are_rejected(self):
-        start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
+        start = 'fn main() -> Error!void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
         for statement in ['show(mut p.count, p.count)', 'add(mut p.count, p.left[next(mut p)])',
                           'try buffer_push(mut p.right, buffer_pop(mut p.right) catch 0)',
                           'for mut item in p.left { try buffer_push(mut p.left, item) }']:
@@ -104,13 +106,13 @@ class FieldBorrowTests(unittest.TestCase):
                      'for mut pair in h.items { reset_count(mut pair.count, pair.left[0]) }',
                      'for mut pair in h.items { reset_count(mut pair.count, pair.count) }']:
             with self.subTest(body=body):
-                self.compile(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> !void {{ return }}\n')
+                self.compile(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> Error!void {{ return }}\n')
         for body in ['for pair in h.items { h.tag += pair.count\n reset(mut h) }',
                      'for mut pair in h.items { for mut x in pair.left { x += pair.left[0] } }',
                      'for mut pair in h.items { for mut x in pair.left { x += h.items[0].count } }',
                      'for mut pair in h.items { reset_count(mut pair.count, h.items[0].count) }']:
             with self.subTest(body=body):
-                self.rejected(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> !void {{ return }}\n',
+                self.rejected(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> Error!void {{ return }}\n',
                               ('E112', 'E172'))
 
 

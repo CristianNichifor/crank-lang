@@ -105,8 +105,11 @@ def probe_source(wire):
     """Parses an embedded document in an arena of the given budget."""
     data = ', '.join(map(str, wire))
     return f'''import "core:config_arena"
-fn oom() -> !void {{ fail "allocation failed" }}
-fn ok() -> !void {{ return }}
+import "core:map"
+import "base:mem"
+error Error {{ include map.Error, include mem.ArenaError }}
+fn oom() -> Error!void {{ fail Error.OutOfMemory }}
+fn ok() -> Error!void {{ return }}
 fn input() -> [{len(wire)}]u8 {{ return [{len(wire)}]u8 {{{data}}} }}
 type Outcome {{ value: i64 }}
 fn fold(seed: u32, bytes: []u8) -> u32 {{
@@ -114,7 +117,7 @@ fn fold(seed: u32, bytes: []u8) -> u32 {{
     for byte in bytes {{ digest = (digest * 257 + (byte as u32)) % 65521 }}
     return (digest * 257) % 65521
 }}
-fn attempt(budget: usize, outcome: mut Outcome) -> !void {{
+fn attempt(budget: usize, outcome: mut Outcome) -> Error!void {{
     mut space = try arena(budget)
     let wire = input()
     let parsed = try config_arena.parse(mut space, view(wire))

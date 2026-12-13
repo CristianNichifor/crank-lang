@@ -71,7 +71,7 @@ class EscapingClosureTests(unittest.TestCase):
     def test_only_programs_that_name_escaping_closures_are_searched(self):
         from crank_lang.frontend import frontend
         plain = 'fn main() { print(1) }'
-        created = ('fn run() -> !i32 { mut space = try arena(256)\n'
+        created = ('import "base:mem"\n\nerror Error { include mem.Error, include mem.ArenaError }\n\nfn run() -> Error!i32 { mut space = try arena(256)\n'
                    'let f = try closure_in(mut space, fn [](x: i32) -> i32 { return x })\nreturn f(1) }')
         named = 'type Handler { run: own fn(i32) -> i32 }\nfn main() { print(1) }'
         for source, searched in ((plain, False), (created, True), (named, True)):

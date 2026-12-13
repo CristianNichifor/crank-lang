@@ -50,7 +50,9 @@ class ArenaDomainTests(unittest.TestCase):
                                  [{'value': str(expected)}] * 3)
 
     def test_reset_requires_actual_cleanup(self):
-        self.reject('''fn main() -> !void {
+        self.reject('''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn main() -> Error!void {
             mut a = try arena(128)
             mut b = try arena_reserve(mut a, u8, 2)
             try buffer_push(mut b, 7 as u8)
@@ -60,7 +62,9 @@ class ArenaDomainTests(unittest.TestCase):
         }''')
         # Outer owners are cleaned after the compound statement, not at their
         # last use inside it. Reset inside the branch must not guess otherwise.
-        self.reject('''fn main() -> !void {
+        self.reject('''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn main() -> Error!void {
             mut a = try arena(128)
             mut b = try arena_reserve(mut a, u8, 2)
             try buffer_push(mut b, 7 as u8)
@@ -69,7 +73,9 @@ class ArenaDomainTests(unittest.TestCase):
         }''')
 
     def test_views_pin_arena_until_finished(self):
-        self.reject('''fn main() -> !void {
+        self.reject('''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn main() -> Error!void {
             mut a = try arena(128)
             mut b = try arena_reserve(mut a, u8, 2)
             try buffer_push(mut b, 7 as u8)
@@ -81,36 +87,40 @@ class ArenaDomainTests(unittest.TestCase):
 
     def test_local_domain_cannot_escape_or_be_contained(self):
         for source in [
-            'fn leak() -> !Buffer(u8) { mut a=try arena(128) return try arena_reserve(mut a,u8,1) }',
-            'type Box { bytes:Buffer(u8) } fn leak()->!Box { mut a=try arena(128) let b=try arena_reserve(mut a,u8,1) return Box {bytes:move b} }',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak() -> Error!Buffer(u8) { mut a=try arena(128) return try arena_reserve(mut a,u8,1) }',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\ntype Box { bytes:Buffer(u8) } fn leak()->Error!Box { mut a=try arena(128) let b=try arena_reserve(mut a,u8,1) return Box {bytes:move b} }',
         ]:
             with self.subTest(source=source): self.reject(source, ("E172", "E122", "E160"))
 
     def test_arena_cannot_transfer_or_reset_through_helper(self):
         for source in [
             'fn take(a:Arena) {}',
-            'fn make()->!Arena { return arena(128) }',
+            'error Error { Failed }\nfn make()->Error!Arena { return arena(128) }',
             'type Box { a:Arena }',
             'fn zap(a:mut Arena) { arena_reset(mut a) }',
-            'fn main()->!void { mut a=try arena(128) let b=move a return }',
-            'fn main()->!void { mut a=try arena(128) let b=mut a arena_reset(mut b) return }',
-            'fn main()->!void { mut a=try arena(128) defer arena_reset(mut a) return }',
+            'import "base:mem"\nerror Error { include mem.ArenaError }\nfn main()->Error!void { mut a=try arena(128) let b=move a return }',
+            'import "base:mem"\nerror Error { include mem.ArenaError }\nfn main()->Error!void { mut a=try arena(128) let b=mut a arena_reset(mut b) return }',
+            'import "base:mem"\nerror Error { include mem.ArenaError }\nfn main()->Error!void { mut a=try arena(128) defer arena_reset(mut a) return }',
         ]:
             with self.subTest(source=source): self.reject(source, ("E172", "E122", "E160"))
 
     def test_rooted_defer_and_hidden_store_rejected(self):
-        self.reject('''fn main()->!void {
+        self.reject('''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn main()->Error!void {
             mut a=try arena(128)
             let b=try arena_reserve(mut a,u8,1)
             defer print(b.len)
             return
         }''')
         self.reject('''
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             type Box { bytes:Buffer(u8) }
-            fn stash(dst:mut Buffer(Box), b:Buffer(u8))->!void {
+            fn stash(dst:mut Buffer(Box), b:Buffer(u8))->Error!void {
                 try buffer_push(mut dst,Box{bytes:move b}) return
             }
-            fn main()->!void {
+            fn main()->Error!void {
                 mut dst=try buffer_reserve(Box,1)
                 mut a=try arena(128)
                 let b=try arena_reserve(mut a,u8,1)
@@ -122,7 +132,9 @@ class ArenaDomainTests(unittest.TestCase):
 
     def test_budget_growth_zero_capacity_and_reset(self):
         self.compare('''
-            fn work()->!i32 {
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error, include mem.PopError }
+            fn work()->Error!i32 {
                 mut a=try arena(128)
                 assert_eq(arena_remaining(mut a),128)
                 mut b=try arena_reserve(mut a,u8,2)
@@ -147,8 +159,10 @@ class ArenaDomainTests(unittest.TestCase):
 
     def test_oom_preserves_prefix_and_bump(self):
         self.compare('''
-            fn allocation_error()->!void { fail "allocation failed" }
-            fn work()->!i32 {
+            import "base:mem"
+      error Error { include mem.ArenaError, include mem.PopError }
+      fn allocation_error()->mem.Error!void { fail mem.Error.OutOfMemory }
+            fn work()->Error!i32 {
                 mut a=try arena(64)
                 mut b=try arena_reserve(mut a,u8,8)
                 try buffer_push(mut b,19 as u8)
@@ -168,12 +182,14 @@ class ArenaDomainTests(unittest.TestCase):
 
     def test_helper_return_retains_local_arena(self):
         self.compare('''
-            fn allocate(a:mut Arena)->!Buffer(u8) {
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
+            fn allocate(a:mut Arena)->Error!Buffer(u8) {
                 mut b=try arena_reserve(mut a,u8,1)
                 try buffer_push(mut b,41 as u8)
                 return move b
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut a=try arena(64)
                 let b=try allocate(mut a)
                 return b[0] as i32
@@ -182,8 +198,10 @@ class ArenaDomainTests(unittest.TestCase):
         ''',41)
 
     def test_lazy_move_does_not_discharge_outer_obligation(self):
-        self.reject('''fn independent()->!Buffer(u8) { return buffer(u8,1) }
-            fn main()->!void {
+        self.reject('''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn independent()->Error!Buffer(u8) { return try buffer(u8,1) }
+            fn main()->Error!void {
                 mut a=try arena(128)
                 let x=try arena_reserve(mut a,u8,1)
                 if true {
@@ -197,14 +215,16 @@ class ArenaDomainTests(unittest.TestCase):
 
     def test_recursive_allocation_helper_summary(self):
         self.compare('''
-            fn first(a:mut Arena,n:usize)->!Buffer(u8) {
-                if n==0 { return arena_reserve(mut a,u8,1) }
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
+            fn first(a:mut Arena,n:usize)->Error!Buffer(u8) {
+                if n==0 { return try arena_reserve(mut a,u8,1) }
                 return second(mut a,n-1)
             }
-            fn second(a:mut Arena,n:usize)->!Buffer(u8) {
+            fn second(a:mut Arena,n:usize)->Error!Buffer(u8) {
                 return first(mut a,n)
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut a=try arena(64)
                 mut b=try first(mut a,3)
                 try buffer_push(mut b,29 as u8)
@@ -215,7 +235,9 @@ class ArenaDomainTests(unittest.TestCase):
 
     def test_independent_domains_and_default_clone(self):
         self.compare('''
-            fn work()->!i32 {
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
+            fn work()->Error!i32 {
                 mut a=try arena(64)
                 mut other=try arena(96)
                 mut x=try arena_reserve(mut a,u8,8)
@@ -241,11 +263,13 @@ class ArenaDomainTests(unittest.TestCase):
         declarations='\n'.join(f'mut a{i}=try arena(64)' for i in range(8))
         uses='\n'.join(f'assert_eq(arena_remaining(mut a{i}),64)' for i in range(8))
         self.compare('''
-            fn attempt(n:usize)->!void { mut a=try arena(n) assert_eq(arena_remaining(mut a),n) return }
-            fn invalid()->!void { fail "invalid arena size" }
-            fn oom()->!void { fail "allocation failed" }
-            fn free()->!i32 { mut a=try arena(64) let more=free() catch 0 assert_eq(arena_remaining(mut a),64) return more+1 }
-            fn work()->!i32 {
+            import "base:mem"
+      error Error { include mem.ArenaError, include mem.PopError }
+      fn attempt(n:usize)->Error!void { mut a=try arena(n) assert_eq(arena_remaining(mut a),n) return }
+            fn invalid()->Error!void { fail Error.InvalidArenaSize }
+            fn oom()->Error!void { fail Error.OutOfMemory }
+            fn free()->Error!i32 { mut a=try arena(64) let more=free() catch 0 assert_eq(arena_remaining(mut a),64) return more+1 }
+            fn work()->Error!i32 {
                 assert(attempt(0)==invalid())
                 assert(attempt(67108865)==oom())
                 assert(attempt(18446744073709551615)==oom())
@@ -269,12 +293,14 @@ class ArenaDomainTests(unittest.TestCase):
             backend.native_header = wear(backend.native_header)
             return wear(source), manifest
         fixed = '''
-            fn cycle(i:i32)->!i32 {
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
+            fn cycle(i:i32)->Error!i32 {
                 mut raw=[64]u8 { repeat 1 }
                 mut a=try arena_from_slice(mut raw) mut b=try arena_reserve(mut a,i32,2)
                 try buffer_push(mut b,i) return b[0]
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut first=[64]u8 { repeat 1 } mut second=[64]u8 { repeat 1 }
                 mut a=try arena_from_slice(mut first) mut kept=try arena_reserve(mut a,i32,4) try buffer_push(mut kept,5)
                 mut sum=0 as i32
@@ -304,7 +330,9 @@ class ArenaDomainTests(unittest.TestCase):
 
     def test_freestanding_arena_is_rejected(self):
         ir=self.compile('''
-            fn work()->!i32 { mut a=try arena(64) return arena_remaining(mut a) as i32 }
+            import "base:mem"
+            error Error { include mem.ArenaError }
+            fn work()->Error!i32 { mut a=try arena(64) return arena_remaining(mut a) as i32 }
             export extern "C" fn probe()->i32 { return work() catch -1 }
         ''')
         for engine in ('direct','clang'):
@@ -315,8 +343,10 @@ class ArenaDomainTests(unittest.TestCase):
                 self.assertIn('arena',str(caught.exception).lower())
 
     def test_pending_rooted_address_cannot_hide_in_helper(self):
-        self.reject('''fn inc(x:mut u8) { defer print(x) }
-            fn main()->!void {
+        self.reject('''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn inc(x:mut u8) { defer print(x) }
+            fn main()->Error!void {
                 mut a=try arena(64)
                 mut b=try arena_reserve(mut a,u8,1)
                 try buffer_push(mut b,1 as u8)
@@ -330,7 +360,9 @@ class ArenaDomainTests(unittest.TestCase):
         self.compare(path.read_text(),20)
 
     def test_pending_compound_temporaries_block_reset(self):
-        make='''fn make(a:mut Arena)->!Buffer(u8) {
+        make='''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn make(a:mut Arena)->Error!Buffer(u8) {
             mut b=try arena_reserve(mut a,u8,1)
             try buffer_push(mut b,1 as u8)
             return move b
@@ -342,17 +374,19 @@ class ArenaDomainTests(unittest.TestCase):
             'if (try make(mut a)).len==1 { while true { arena_reset(mut a) break } }',
         ]:
             with self.subTest(statement=statement):
-                self.reject(make+'context C{n:usize} fn main()->!void { mut a=try arena(64) '+statement+' return }')
+                self.reject(make+'context C{n:usize} fn main()->Error!void { mut a=try arena(64) '+statement+' return }')
 
     def test_condition_cleanup_and_early_exit_remain_valid(self):
         self.compare('''
-            fn make(a:mut Arena)->!Buffer(u8) { return arena_reserve(mut a,u8,0) }
-            fn stop()->!void {
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error, Stop = "stop" }
+            fn make(a:mut Arena)->Error!Buffer(u8) { return try arena_reserve(mut a,u8,0) }
+            fn stop()->Error!void {
                 mut a=try arena(64)
-                if (try make(mut a)).len==0 { fail "stop" }
+                if (try make(mut a)).len==0 { fail Error.Stop }
                 return
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut a=try arena(64)
                 while (try make(mut a)).len==0 { arena_reset(mut a) break }
                 assert_eq(arena_remaining(mut a),64)

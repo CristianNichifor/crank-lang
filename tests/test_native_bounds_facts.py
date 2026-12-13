@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SOURCE = """module tests.native_bounds_facts
 
+error Error { Failed }
+
 fn count_spaces(source: []u8) -> usize {
     mut pos: usize = 0
     mut count: usize = 0
@@ -171,7 +173,7 @@ fn unproven(source: []u8, at: usize) -> u8 {
     return source[at]
 }
 
-fn main() -> !i32 {
+fn main() -> Error!i32 {
     let text = [6]u8 {49, 50, 32, 51, 32, 52}
     print(count_spaces(text), skip_digits(text, 0), byte_or_zero(text, 9), pair_sum(text, 0), stepped(text))
     print(checked_once(text, 0), checked_once(text, 1))

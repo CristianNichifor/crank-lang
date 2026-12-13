@@ -9,13 +9,14 @@ from crank_lang.backends.shared.backend_cleanup import DestructionPlans, ForEach
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.frontend.frontend import Fault, Ty, compile_source
 from crank_lang.ir.ir import lower
-from crank_lang.interpreter.runtime import Cell, Interpreter, Result
+from crank_lang.interpreter.runtime import Cell, EnumValue, Interpreter, Result
+from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.backends.direct_wasm.wasm_binary import Module
 import test_direct_wasm as scalar
 
 
 FIXTURES = Path(__file__).parent / 'pass'
-ITEM = 'type Item { id: i32, bytes: Buffer(u8) }'
+ITEM = 'import "base:mem"\nerror Error { include mem.Error, include mem.PopError }\ntype Item { id: i32, bytes: Buffer(u8) }'
 
 
 class OwningBufferTests(unittest.TestCase):
@@ -55,8 +56,10 @@ class OwningBufferTests(unittest.TestCase):
         # Item's sole field occupies 24 bytes on both targets. An empty prefix
         # makes the check independent of element initialization or page touching.
         checker = self.checked("""
+            import "base:mem"
+            error Error { include mem.Error }
             type Item { bytes: Buffer(u8) }
-            fn reserve(n: usize) -> !i32 {
+            fn reserve(n: usize) -> Error!i32 {
                 let b = try buffer_reserve(Item, n)
                 assert_eq(b.len, 0)
                 return (live_allocations() + b.len) as i32
@@ -73,17 +76,19 @@ class OwningBufferTests(unittest.TestCase):
 
     def test_real_growth_failure_with_committed_prefix(self):
         checker = self.checked("""
+            import "base:mem"
+            error Error { include mem.Error }
             type Item { bytes: Buffer(u8) }
-            fn offer(n: usize) -> !Item {
+            fn offer(n: usize) -> Error!Item {
                 mut b = try buffer(u8, n)
                 b[0] = 17
                 return Item {bytes: move b}
             }
-            fn insert(rows: mut Buffer(Item), n: usize) -> !void {
+            fn insert(rows: mut Buffer(Item), n: usize) -> Error!void {
                 try buffer_push(mut rows, try offer(n))
                 return
             }
-            fn work(cap: usize, n: usize) -> !i32 {
+            fn work(cap: usize, n: usize) -> Error!i32 {
                 mut rows = try buffer_reserve(Item, cap)
                 try insert(mut rows, n)
                 let result = insert(mut rows, n)
@@ -93,7 +98,7 @@ class OwningBufferTests(unittest.TestCase):
                 if len == 1 { assert(result == oom()) }
                 return len as i32
             }
-            fn oom() -> !void { fail "allocation failed" }
+            fn oom() -> Error!void { fail Error.OutOfMemory }
             export extern "C" fn probe(cap: usize, n: usize) -> i32 {
                 let value = work(cap, n) catch -1
                 assert_eq(live_allocations(), 0)
@@ -114,9 +119,11 @@ class OwningBufferTests(unittest.TestCase):
         from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 
         checker = self.checked("""
-            type Item { bytes: Buffer(u8) }
-            fn oom() -> !void { fail "allocation failed" }
-            fn work() -> !i32 {
+            import "base:mem"
+      error Error { include mem.ArenaError, include mem.PopError }
+      type Item { bytes: Buffer(u8) }
+            fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
+            fn work() -> Error!i32 {
                 // Both slabs fit separately in the heap of a two-page guest.
                 // With a 16-byte stride their combined size exceeds one page.
                 mut rows = try buffer_reserve(Item, 2000)
@@ -138,7 +145,7 @@ class OwningBufferTests(unittest.TestCase):
                 assert_eq(live_allocations(), 0)
                 return value
             }
-            fn fresh() -> !i32 {
+            fn fresh() -> Error!i32 {
                 mut rows = try buffer_reserve(Item, 0)
                 try buffer_grow(mut rows, 2400)
                 try buffer_push(mut rows, Item {bytes: try buffer(u8, 0)})
@@ -173,19 +180,19 @@ class OwningBufferTests(unittest.TestCase):
                 ('rows:mut Buffer(Item)', f'for row in rows {{ {mutate} }}', 'E172'),
             ]:
                 with self.subTest(name=name, params=params, body=body):
-                    self.assert_rejected(ITEM + f' fn check({params})->!void {{ {body} return }}',
+                    self.assert_rejected(ITEM + f' fn check({params})->Error!void {{ {body} return }}',
                                          expected)
         # rows.len is a plain number, settled before the buffer grows.
-        self.checked(ITEM + ' fn check(rows:mut Buffer(Item))->!void { try buffer_grow(mut rows,rows.len) return }')
+        self.checked(ITEM + ' fn check(rows:mut Buffer(Item))->Error!void { try buffer_grow(mut rows,rows.len) return }')
         for capacity, code in [('shrink(mut rows)', 'E172'), ('2 as i32', 'E103')]:
             with self.subTest(capacity=capacity):
                 self.assert_rejected(ITEM + ' fn shrink(rows:mut Buffer(Item))->usize { return rows.len }'
-                                     ' fn check(rows:mut Buffer(Item))->!void {'
+                                     ' fn check(rows:mut Buffer(Item))->Error!void {'
                                      f'try buffer_grow(mut rows,{capacity}) return }}', code)
 
     def test_grow_uses_padded_stride_at_byte_limit(self):
         checker = self.checked(ITEM + """
-            fn grow(n: usize) -> !i32 {
+            fn grow(n: usize) -> Error!i32 {
                 mut items = try buffer_reserve(Item, 0)
                 try buffer_grow(mut items, n)
                 try buffer_push(mut items, Item {id: 42, bytes: try buffer(u8, 0)})
@@ -203,13 +210,13 @@ class OwningBufferTests(unittest.TestCase):
 
     def test_interpreter_staging_failure_preserves_prefix_and_allows_retry(self):
         checker = self.checked(ITEM + """
-            fn make() -> !Buffer(Item) {
+            fn make() -> Error!Buffer(Item) {
                 mut rows = try buffer_reserve(Item, 2)
                 try buffer_push(mut rows, Item {id: 1, bytes: try buffer(u8, 1)})
                 try buffer_push(mut rows, Item {id: 2, bytes: try buffer(u8, 2)})
                 return move rows
             }
-            fn grow(rows: mut Buffer(Item)) -> !void { return buffer_grow(mut rows, 4) }
+            fn grow(rows: mut Buffer(Item)) -> Error!void { return try buffer_grow(mut rows, 4) }
             fn discard(rows: Buffer(Item)) {}
         """)
         vm = Interpreter(lower(checker))
@@ -227,7 +234,8 @@ class OwningBufferTests(unittest.TestCase):
         rows.data = storage
         def grow():
             return vm.invoke(vm.checker.functions['grow'], {'rows': Cell(rows)})
-        self.assertEqual(grow(), Result(error='allocation failed'))
+        failed = failure_code(vm.checker.records, vm.checker.functions['grow'].attrs['return'], 'allocation failed')
+        self.assertEqual(grow(), Result(error=EnumValue(failed)))
         self.assertFalse(storage.fail)
         self.assertIs(rows.data, storage)
         self.assertEqual((len(rows), len(rows.data), vm.live), (2, 2, 3))
@@ -242,10 +250,10 @@ class OwningBufferTests(unittest.TestCase):
         self.assertTrue(all(owner['bytes'].released for owner in originals))
 
     def test_generic_pop_grow_recheck_copyable_elements(self):
-        for result, body in [('!T', 'buffer_pop(mut rows)'),
-                             ('!void', 'buffer_grow(mut rows, 0)')]:
-            source = (f'fn apply(comptime T:Type, rows:mut Buffer(T))->{result} {{ return {body} }}'
-                      ' fn main()->!void { mut rows=try buffer(i32,1) try apply(i32,mut rows) return }')
+        for result, body in [('T', 'buffer_pop(mut rows)'),
+                             ('void', 'buffer_grow(mut rows, 0)')]:
+            source = (f'import "base:mem"\nerror Error {{ include mem.Error, include mem.PopError }}\nfn apply(comptime T:Type, rows:mut Buffer(T))->Error!{result} {{ return try {body} }}'
+                      ' fn main()->Error!void { mut rows=try buffer(i32,1) try apply(i32,mut rows) return }')
             # Copyable specializations are admitted by the uniform descriptor.
             lower(self.checked(source))
 
@@ -275,7 +283,7 @@ class OwningBufferTests(unittest.TestCase):
             fn use_view(x: []u8) {}
             fn use_view_with_edit(x: []u8, n: i32) {}
             fn inspect(rows: mut Buffer(Item)) -> i32 { return rows.len as i32 }
-            fn check(rows: mut Buffer(Item), item: Item) -> !void {
+            fn check(rows: mut Buffer(Item), item: Item) -> Error!void {
         """
         for statement, code in [
             ('let a = rows[0]', 'E122'), ('let a = move rows[0]', 'E122'),
@@ -302,7 +310,7 @@ class OwningBufferTests(unittest.TestCase):
     def test_readonly_owner_views_are_admitted_without_copying_elements(self):
         declarations = ITEM + """
             fn use_view(x: []u8) {}
-            fn check(rows: mut Buffer(Item)) -> !void {
+            fn check(rows: mut Buffer(Item)) -> Error!void {
         """
         for statement in (
             'let v = view(rows) assert_eq(v.len,rows.len)',
@@ -319,29 +327,29 @@ class OwningBufferTests(unittest.TestCase):
         self.checked(prefix + """
             type Leaf { values: Buffer([2]Data) }
             type Entry { enabled: bool, parts: [2]Leaf }
-            fn make() -> !Buffer(Entry) { return buffer_reserve(Entry, 3) }
-            fn data() -> !Buffer(Data) { return buffer_reserve(Data, 3) }
-            fn bytes() -> !Buffer(u8) { return buffer_reserve(u8, 3) }
+            fn make() -> Error!Buffer(Entry) { return try buffer_reserve(Entry, 3) }
+            fn data() -> Error!Buffer(Data) { return try buffer_reserve(Data, 3) }
+            fn bytes() -> Error!Buffer(u8) { return try buffer_reserve(u8, 3) }
             enum Mode { Off, Level(u8) }
-            fn modes() -> !Buffer(Mode) { return buffer_reserve(Mode, 3) }
+            fn modes() -> Error!Buffer(Mode) { return try buffer_reserve(Mode, 3) }
             type Tagged { mode: Mode, item: Item }
-            fn tagged() -> !Buffer(Tagged) { return buffer_reserve(Tagged, 3) }
+            fn tagged() -> Error!Buffer(Tagged) { return try buffer_reserve(Tagged, 3) }
             // Nested owners are storable since the nested-admission stage; lifetime
             // coverage lives in tests/pass/storage-{owning-enum-elements,nested-*}.crk.
             enum Owned { None, Bytes(Buffer(u8)) }
-            fn owned() -> !Buffer(Owned) { return buffer_reserve(Owned, 3) }
+            fn owned() -> Error!Buffer(Owned) { return try buffer_reserve(Owned, 3) }
             type Field { e: Owned }
-            fn field() -> !Buffer(Field) { return buffer_reserve(Field, 3) }
+            fn field() -> Error!Buffer(Field) { return try buffer_reserve(Field, 3) }
             type Arr { es: [2]Owned, item: Item }
-            fn arr() -> !Buffer(Arr) { return buffer_reserve(Arr, 3) }
+            fn arr() -> Error!Buffer(Arr) { return try buffer_reserve(Arr, 3) }
             type Inner { b: Buffer(u8) }
             enum Wrap { None, Rec(Inner) }
             type Via { w: Wrap }
-            fn via() -> !Buffer(Via) { return buffer_reserve(Via, 3) }
+            fn via() -> Error!Buffer(Via) { return try buffer_reserve(Via, 3) }
             type Outer { b: Buffer(Item) }
-            fn outer() -> !Buffer(Outer) { return buffer_reserve(Outer, 3) }
+            fn outer() -> Error!Buffer(Outer) { return try buffer_reserve(Outer, 3) }
             type Named { name: str, items: Buffer(Item) }
-            fn named() -> !Buffer(Named) { return buffer_reserve(Named, 3) }
+            fn named() -> Error!Buffer(Named) { return try buffer_reserve(Named, 3) }
         """)
         for declarations, ty in [
             ('context C { flag: bool }', 'C'),
@@ -349,7 +357,7 @@ class OwningBufferTests(unittest.TestCase):
             ('context C { flag: bool } type Wrap { cs: [2]C }', 'Wrap'),
             ('context C { flag: bool } enum Holds { None, Ctx(C) }', 'Holds'),
             ('type Text { item: Item, words: [0]ByteBuf }', 'Text'),
-            ('type ErrorField { item: Item, code: !bool }', 'ErrorField'),
+            ('type ErrorField { item: Item, code: Error!bool }', 'ErrorField'),
             ('context C { flag: bool } type Bad { item: Item, c: C }', 'Bad'),
         ]:
             with self.subTest(ty=ty):

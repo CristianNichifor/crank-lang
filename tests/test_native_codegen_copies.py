@@ -8,7 +8,10 @@ from crank_lang.backends.c.backend import CBackend
 from tools.checks.conformance import checked
 
 
-SOURCE = """
+SOURCE = """import "base:mem"
+
+error Error { include mem.Error }
+
 type Pair {
     left: u64
     right: u64
@@ -25,13 +28,13 @@ fn copied(items: mut []Pair, index: usize) -> u64 {
     return item.left
 }
 
-fn owned(n: usize) -> !usize {
+fn owned(n: usize) -> Error!usize {
     let kept = try buffer_fill(n, 1 as u8)
     if n > 2 { return kept.len }
     return n
 }
 
-fn main() -> !i32 {
+fn main() -> Error!i32 {
     mut items = [2]Pair {Pair { left: 1, right: 2 }, Pair { left: 3, right: 4 }}
     let total = left_of(view(items), 1) + copied(mut items, 0)
     let size = try owned(3)

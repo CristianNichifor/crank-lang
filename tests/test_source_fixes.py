@@ -45,8 +45,9 @@ class FixCase(unittest.TestCase):
 
 class StatementRules(FixCase):
     def test_catch_exit(self):
-        self.rewrites("catch-exit", """fn half(n: i32) -> !i32 {
-    if n % 2 == 1 { fail "odd" }
+        self.rewrites("catch-exit", """error Error { Odd = "odd" }
+fn half(n: i32) -> Error!i32 {
+    if n % 2 == 1 { fail Error.Odd }
     return n / 2
 }
 
@@ -57,8 +58,9 @@ fn quarter(n: i32) -> i32 {
     let second = half(first) catch |_e| { return -1 }
     return second
 }
-""", """fn half(n: i32) -> !i32 {
-    if n % 2 == 1 { fail "odd" }
+""", """error Error { Odd = "odd" }
+fn half(n: i32) -> Error!i32 {
+    if n % 2 == 1 { fail Error.Odd }
     return n / 2
 }
 
@@ -70,8 +72,9 @@ fn quarter(n: i32) -> i32 {
 """)
 
     def test_catch_exit_leaves_handlers_that_do_more(self):
-        text = """fn half(n: i32) -> !i32 {
-    if n % 2 == 1 { fail "odd" }
+        text = """error Error { Odd = "odd" }
+fn half(n: i32) -> Error!i32 {
+    if n % 2 == 1 { fail Error.Odd }
     return n / 2
 }
 
@@ -106,46 +109,49 @@ fn turned(x: i32, y: i32) -> Point { return Point { x: y, y: x } }
 """)
 
     def test_final_return(self):
-        self.rewrites("final-return", """fn check(n: i32) -> !void {
-    if n < 0 { fail "negative" }
+        self.rewrites("final-return", """error Error { Negative = "negative" }
+fn check(n: i32) -> Error!void {
+    if n < 0 { fail Error.Negative }
     if n == 0 { return }
     print(n)
 
     return
 }
 
-fn noted() -> !void {
+fn noted() -> Error!void {
     print(1)
     return // done
 }
 
-fn empty() -> !void { return }
+fn empty() -> Error!void { return }
 
 fn plain() { return }
-""", """fn check(n: i32) -> !void {
-    if n < 0 { fail "negative" }
+""", """error Error { Negative = "negative" }
+fn check(n: i32) -> Error!void {
+    if n < 0 { fail Error.Negative }
     if n == 0 { return }
     print(n)
 }
 
-fn noted() -> !void {
+fn noted() -> Error!void {
     print(1)
     // done
 }
 
-fn empty() -> !void { }
+fn empty() -> Error!void { }
 
 fn plain() { return }
 """)
 
 
 class CommandTests(FixCase):
-    BEFORE = """enum Level {
+    BEFORE = """error Error { Negative = "negative" }
+enum Level {
     Info
 }
 
-fn check(n: i32) -> !void {
-    if n < 0 { fail "negative" }
+fn check(n: i32) -> Error!void {
+    if n < 0 { fail Error.Negative }
     print(Level.Info)
     return
 }
@@ -156,12 +162,13 @@ fn show(n: i32) {
 
 test "check" { check(1) catch assert(false) }
 """
-    AFTER = """enum Level {
+    AFTER = """error Error { Negative = "negative" }
+enum Level {
     Info
 }
 
-fn check(n: i32) -> !void {
-    if n < 0 { fail "negative" }
+fn check(n: i32) -> Error!void {
+    if n < 0 { fail Error.Negative }
     print(Level.Info)
 }
 
@@ -181,7 +188,7 @@ test "check" { check(1) catch assert(false) }
         path.write_text(self.BEFORE)
         found = self.crank("fix", "syntax", self.root, "--check")
         self.assertEqual(found.returncode, 1, found.stderr)
-        self.assertEqual(found.stdout.splitlines()[:2], [f"{path}:8: final-return", f"{path}:12: catch-exit"])
+        self.assertEqual(found.stdout.splitlines()[:2], [f"{path}:9: final-return", f"{path}:13: catch-exit"])
         shown = self.crank("fix", "catch-exit", path, "--diff")
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertIn('+    check(n) catch return\n', shown.stdout)
@@ -199,7 +206,7 @@ test "check" { check(1) catch assert(false) }
         for backend in ("native", "wasm", "direct-wasm"): self.assertIn(backend, tested.stdout)
 
     def test_a_file_that_does_not_compile_is_left_alone(self):
-        text = "fn main() {\n    missing()\n}\n\nfn f() -> !void {\n    return\n}\n"
+        text = "error Error { Failed }\nfn main() {\n    missing()\n}\n\nfn f() -> Error!void {\n    return\n}\n"
         path = self.root / "broken.crk"
         path.write_text(text)
         found = self.crank("fix", "syntax", path)
@@ -358,8 +365,9 @@ fn main() { print(total([3]i32 {1, 2, 3}, 1)) }
 """, "nothing here instantiates this function")
 
     def test_a_loop_without_code_does_not_hold_back_its_neighbours(self):
-        text = """fn count(comptime T: Type, items: []T) -> !void {
-    if items.len == 0 { fail "empty" }
+        text = """error Error { Empty = "empty" }
+fn count(comptime T: Type, items: []T) -> Error!void {
+    if items.len == 0 { fail Error.Empty }
     mut i: usize = 0
     while i < items.len {
         print(i)

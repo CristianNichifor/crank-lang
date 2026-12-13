@@ -188,9 +188,11 @@ class NativeIncrementalTests(unittest.TestCase):
 
     def test_runtime_state_and_generic_definitions_are_shared_across_modules(self):
         self.dep.write_text('''
+            import "base:mem"
+            pub error StorageError { include mem.Error }
             export fn keep(comptime T:Type, value:T)->T {return value}
-            export fn allocate()->!Buffer(u8) {return buffer(u8,1)}
-            export fn grow(value:mut Buffer(u8))->!void {
+            export fn allocate()->StorageError!Buffer(u8) {return try buffer(u8,1)}
+            export fn grow(value:mut Buffer(u8))->StorageError!void {
                 assert_eq(live_allocations(),3)
                 try buffer_grow(mut value,8)
                 return
@@ -198,9 +200,11 @@ class NativeIncrementalTests(unittest.TestCase):
         ''')
         (self.root / "other.crk").write_text('''import dep.{keep}
             export fn number()->i32 {return keep(i32,7)}''')
-        self.main.write_text('''import dep.{keep,allocate,grow}
+        self.main.write_text('''import dep.{keep,allocate,grow,StorageError}
             import other.{number}
-            fn work()->!i32 {
+            import "base:mem"
+            error Error { include StorageError, include mem.ArenaError }
+            fn work()->Error!i32 {
                 let bytes=try allocate()
                 assert_eq(live_allocations(),1)
                 mut arena=try arena(128)

@@ -18,6 +18,8 @@ import test_direct_wasm as scalar
 from crank_lang.backends.direct_wasm.wasm_code import decode, LOCAL_SET, LOCAL_TEE
 
 PRELUDE = '''
+import "base:mem"
+error Error { include mem.Error, No = "no" }
 type Pair { a: i32, b: i32 }
 type Wide { head: Pair, items: [3]i32 }
 fn digit(trace: mut i32, d: i32) -> i32 { trace = trace * 10 + d return d }
@@ -186,9 +188,9 @@ class StackOperandTests(unittest.TestCase):
 
     def test_early_exit_with_operands_pending(self):
         self.agree('''
-        fn fails(trace: mut i32) -> !i32 { trace = trace * 10 + 9 fail "no" }
-        fn passes(trace: mut i32) -> !i32 { trace = trace * 10 + 8 return 5 }
-        fn inner(trace: mut i32, ok: bool) -> !i32 {
+        fn fails(trace: mut i32) -> Error!i32 { trace = trace * 10 + 9 fail Error.No }
+        fn passes(trace: mut i32) -> Error!i32 { trace = trace * 10 + 8 return 5 }
+        fn inner(trace: mut i32, ok: bool) -> Error!i32 {
             defer mark(mut trace, 7)
             if ok { return three(digit(mut trace, 1), try passes(mut trace), digit(mut trace, 2)) }
             return three(digit(mut trace, 1), try fails(mut trace), digit(mut trace, 2))
@@ -221,15 +223,15 @@ class StackOperandTests(unittest.TestCase):
             for byte in bytes { total += byte as i32 }
             return total
         }
-        fn filled(count: usize, value: u8) -> !Buffer(u8) { return buffer_fill(count, value) }
+        fn filled(count: usize, value: u8) -> Error!Buffer(u8) { return try buffer_fill(count, value) }
         fn length(bytes: Buffer(u8), extra: i32) -> i32 { return (bytes.len as i32) * 10 + extra }
-        fn measure(fail_second: bool) -> !i32 {
+        fn measure(fail_second: bool) -> Error!i32 {
             mut first = try buffer_fill(3, 2 as u8)
             if fail_second { return three(sum(view(first)), try fails(), 1) }
             let value = three(sum(view(first)), length(try filled(4, 1 as u8), 2), sum(view(first)))
             return value + length(move first, 5)
         }
-        fn fails() -> !i32 { fail "no" }
+        fn fails() -> Error!i32 { fail Error.No }
         export extern "C" fn owners() -> i32 {
             let value = measure(false) catch -1
             assert(live_allocations() == 0)

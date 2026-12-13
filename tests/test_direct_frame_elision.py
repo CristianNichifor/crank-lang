@@ -13,6 +13,7 @@ import test_direct_wasm as scalar
 from tools.profiling import wasm_instruction_profile as profile
 
 SOURCE = """
+pub error Error { Three = "three" }
 type Row { value: u64, calls: u64 }
 fn fold(digest: u64, value: u64) -> u64 { return (digest * 131 + value) % 2147483647 }
 fn mix(digest: u64, byte: u8) -> u64 { return fold(digest, byte as u64) }
@@ -25,8 +26,8 @@ fn sum(bytes: []u8) -> u64 {
 fn at(bytes: []u8, index: usize) -> u8 { return bytes[index] }
 fn pair(x: u8) -> [2]u8 { return [2]u8 {x, x + 1} }
 fn bump(row: mut Row) -> u64 { row.calls += 1  return row.value }
-fn checked(x: u64) -> !u64 { if x == 3 { fail "three" }  return x }
-fn relay(x: u64) -> !u64 { return try checked(x) }
+fn checked(x: u64) -> Error!u64 { if x == 3 { fail Error.Three }  return x }
+fn relay(x: u64) -> Error!u64 { return try checked(x) }
 fn down(n: u64) -> u64 { if n == 0 { return 0 }  return down(n - 1) + 1 }
 fn ping(n: u64) -> u64 { if n == 0 { return 0 }  return pong(n - 1) }
 fn pong(n: u64) -> u64 { if n == 0 { return 1 }  return ping(n - 1) }

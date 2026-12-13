@@ -45,7 +45,7 @@ class DiagnosticFixes(unittest.TestCase):
                    LOOKUP.replace('IMPORT', 'import "core:map"\nimport "core:option"\n').replace('OPTION', 'option.Option'))
 
     def test_buffer_of_a_record_names_the_calls_that_take_one(self):
-        program = 'type Item { line: u32 }\nfn f() -> !void {\n    let items = try CALL\n    return\n}\nfn main() {}\n'
+        program = 'import "base:mem"\nerror Error { include mem.Error }\ntype Item { line: u32 }\nfn f() -> Error!void {\n    let items = try CALL\n    return\n}\nfn main() {}\n'
         self.fixed(program.replace('CALL', 'buffer(Item, 2)'), 'E108', 'buffer_reserve(T, capacity)',
                    program.replace('CALL', 'buffer_reserve(Item, 2)'))
 

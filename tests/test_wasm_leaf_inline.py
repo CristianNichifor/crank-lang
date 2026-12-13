@@ -12,11 +12,12 @@ from crank_lang.backends.direct_wasm.wasm_code import CALL, decode
 from crank_lang.backends.direct_wasm.wasm_inline import Function, inline_calls
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = """
+SOURCE = """pub error Error { Big = "big" }
+
 fn space(byte: u8) -> bool { return byte == 32 or byte == 9 }
 
-fn narrow(value: i64) -> !i32 {
-    if value > 1000 { fail "big" }
+fn narrow(value: i64) -> Error!i32 {
+    if value > 1000 { fail Error.Big }
     return value as i32
 }
 

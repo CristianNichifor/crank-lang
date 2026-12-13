@@ -324,7 +324,7 @@ class SignatureTests(CExportTestCase):
 
 class VisibilityTests(CExportTestCase):
     def test_export_fn_gives_c_and_wasm_nothing(self):
-        source = 'export fn visible(n: i32) -> i32 { return n }\npub fn raw(s: []u8) -> !str { return "" }\n'
+        source = 'pub error Error { Failed }\n\nexport fn visible(n: i32) -> i32 { return n }\npub fn raw(s: []u8) -> Error!str { return "" }\n'
         builds = [('--target', 'wasm', '--wasm-backend', 'direct')] + ([('--target', 'native'), ('--target', 'wasm')] if CLANG else [])
         for options in builds:
             with self.subTest(options=options):

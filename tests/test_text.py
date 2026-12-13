@@ -19,8 +19,11 @@ IMPORT = 'import "core:text"\n'
 
 # Both constructors classify the same bounded bytes; sentinels around the slice
 # expose reads past it. 1 valid, 0 invalid, negative values are contract faults.
-PROBE = IMPORT + """
-fn check(t: mut text.Text, wire: []u8) -> !i32 {
+PROBE = IMPORT + """import "core:utf8"
+import "base:mem"
+pub error Error { include text.Error, include utf8.Error, include mem.Error }
+
+fn check(t: mut text.Text, wire: []u8) -> Error!i32 {
     if text.len(mut t) != wire.len { return -10 }
     if !text.eq_slice(mut t, wire) { return -11 }
     mut i: usize = 0
@@ -31,11 +34,11 @@ fn check(t: mut text.Text, wire: []u8) -> !i32 {
     if (text.byte_at(mut t, wire.len) catch 0) != 0 { return -14 }
     return 1
 }
-fn sliced(wire: []u8) -> !i32 {
+fn sliced(wire: []u8) -> Error!i32 {
     mut t = try text.from_slice(wire)
     return check(mut t, wire) catch -12
 }
-fn consumed(wire: []u8) -> !i32 {
+fn consumed(wire: []u8) -> Error!i32 {
     mut owned = try buffer_reserve(u8, wire.len)
     for b in wire { try buffer_push(mut owned, b) }
     mut t = try text.from_bytes(move owned)
@@ -66,7 +69,10 @@ fn main() {}
 # from_slice reports allocation failure and an invalid one must report invalid
 # UTF-8 without trying to allocate. The source survives intact either way, and
 # repeated calls on one instance recover to zero live owners.
-BUDGET = IMPORT + """
+BUDGET = IMPORT + """import "core:utf8"
+import "base:mem"
+pub error ProgramError { include text.Error, include utf8.Error, include mem.Error }
+
 fn invalid() -> text.Error!void { fail text.Error.InvalidUtf8 }
 fn oom() -> text.Error!void { fail text.Error.OutOfMemory }
 fn adopt(source: Buffer(u8)) -> text.Error!text.Text { return try text.from_bytes(move source) }
@@ -74,7 +80,7 @@ fn status(r: text.Error!text.Text) -> text.Error!void {
     let t = try move r
     return
 }
-fn run(bad: bool) -> !i32 {
+fn run(bad: bool) -> ProgramError!i32 {
     mut big = try buffer_fill(90000, 65 as u8)
     if bad { big[89999] = 255 }
     let result = status(text.from_slice(view(big)))
@@ -157,7 +163,7 @@ class TextTests(unittest.TestCase):
                 self.assertEqual(scalar.DirectWasmTests.execute(self, out, cases), [{'value': '1'}] * 4)
 
     def test_external_code_cannot_reach_private_bytes(self):
-        setup = 'fn main() -> !void {\n    let s = [1]u8 {65}\n    mut t = try text.from_slice(s)\n    '
+        setup = 'error Error { include text.Error }\nfn main() -> Error!void {\n    let s = [1]u8 {65}\n    mut t = try text.from_slice(s)\n    '
         for statement in ['print(t.bytes.len)', 't.bytes[0] = 66', 'let v = view(t.bytes)',
                           'try buffer_push(mut t.bytes, 255)', 'for b in t.bytes { print(b) }',
                           'let text.Text {bytes: raw} = move t',
@@ -169,16 +175,16 @@ class TextTests(unittest.TestCase):
 
     def test_generic_wrappers_do_not_open_text(self):
         # A generic body cannot name the field of an unconstrained T at all.
-        self.rejected('type Wrap(comptime T: Type) { item: T }\n'
+        self.rejected('error Error { include text.Error }\ntype Wrap(comptime T: Type) { item: T }\n'
                       'fn peek(comptime T: Type, w: Wrap(T)) -> usize { return w.item.bytes.len }\n'
-                      'fn main() -> !void { let s = [0]u8 {} let n = peek(text.Text, Wrap(text.Text) {item: try text.from_slice(s)}) return }\n',
+                      'fn main() -> Error!void { let s = [0]u8 {} let n = peek(text.Text, Wrap(text.Text) {item: try text.from_slice(s)}) return }\n',
                       ('E107', 'E206'))
-        self.rejected('type Wrap(comptime T: Type) { item: T }\n'
-                      'fn main() -> !void { let s = [0]u8 {} let a = Wrap(text.Text) {item: try text.from_slice(s)} let b = Wrap(text.Text) {item: try text.from_slice(s)} assert(a == b) return }\n')
+        self.rejected('error Error { include text.Error }\ntype Wrap(comptime T: Type) { item: T }\n'
+                      'fn main() -> Error!void { let s = [0]u8 {} let a = Wrap(text.Text) {item: try text.from_slice(s)} let b = Wrap(text.Text) {item: try text.from_slice(s)} assert(a == b) return }\n')
         # Moving a whole Text through a generic wrapper stays legal.
-        ir = self.source(IMPORT + 'type Wrap(comptime T: Type) { item: T }\n'
+        ir = self.source(IMPORT + 'error Error { include text.Error }\ntype Wrap(comptime T: Type) { item: T }\n'
                                   'fn open(comptime T: Type, w: Wrap(T)) -> T { let Wrap(T) {item: v} = move w return move v }\n'
-                                  'fn main() -> !void { let s = [1]u8 {90} mut t = open(text.Text, Wrap(text.Text) {item: try text.from_slice(s)}) print(text.len(mut t)) return }\n', 'wrap.crk')
+                                  'fn main() -> Error!void { let s = [1]u8 {90} mut t = open(text.Text, Wrap(text.Text) {item: try text.from_slice(s)}) print(text.len(mut t)) return }\n', 'wrap.crk')
         lines = []
         vm = Interpreter(ir, lines.append)
         vm.run('main')

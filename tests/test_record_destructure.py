@@ -11,10 +11,12 @@ from crank_lang.interpreter.runtime import Interpreter
 
 ROOT = Path(__file__).resolve().parents[1]
 
-PRELUDE = """type Pair { a: i32, b: i32 }
+PRELUDE = """import "base:mem"
+error Error { include mem.Error, Stop = "stop" }
+type Pair { a: i32, b: i32 }
 type Row { cells: Buffer(u8), id: i32, tags: Buffer(u8) }
 type Box(comptime T: Type) { item: T, n: i32 }
-fn row(id: i32) -> !Row { return Row {cells: try buffer(u8, 1), id: id, tags: try buffer(u8, 2)} }
+fn row(id: i32) -> Error!Row { return Row {cells: try buffer(u8, 1), id: id, tags: try buffer(u8, 2)} }
 """
 
 
@@ -83,7 +85,7 @@ fn main() {
 
     def test_unused_owners_drop_at_the_destructuring_statement(self):
         lines, live = self.run_main(PRELUDE + """
-fn main() -> !void {
+fn main() -> Error!void {
     let Row {tags: t, id: n, cells: c} = try row(1)
     print(live_allocations())
     let Row {id: m, cells: d, tags: u} = try row(2)
@@ -98,10 +100,10 @@ fn main() -> !void {
 
     def test_exits_after_destructuring_release_every_owner(self):
         lines, live = self.run_main(PRELUDE + """
-fn work(mode: i32) -> !i32 {
+fn work(mode: i32) -> Error!i32 {
     defer print("exit")
     let Row {cells: c, id: n, tags: t} = try row(mode)
-    if mode == 0 { fail "stop" }
+    if mode == 0 { fail Error.Stop }
     if mode == 1 { return n }
     mut k = 0
     mut total = 0
@@ -124,7 +126,7 @@ fn main() {
         self.assertEqual((lines, live), (['exit', '-1', 'exit', '1', 'exit', '6', '0'], 0))
 
     def test_lowered_form_is_one_atomic_operation_in_declaration_order(self):
-        ir = self.compile(PRELUDE + """fn main() -> !void {
+        ir = self.compile(PRELUDE + """fn main() -> Error!void {
     let Row {tags: t, id: n, cells: c} = try row(1)
     print(n)
     return
@@ -187,7 +189,7 @@ export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: 
 
     def test_qualified_pattern_keeps_privacy(self):
         self.rejected('import "core:text"\n'
-                      'fn main() -> !void { let s = [1]u8 {65} let t = try text.from_slice(s) '
+                      'error Error { include text.Error }\nfn main() -> Error!void { let s = [1]u8 {65} let t = try text.from_slice(s) '
                       'let text.Text {bytes: raw} = move t print(raw.len) return }\n', ('E206',))
         self.rejected('import "core:bytes"\nfn main() { let data = [0]u8 {} '
                       'let bytes.Missing {bytes: n} = bytes.inspect(data) print(n) }\n', ('E204',))

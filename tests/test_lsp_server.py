@@ -273,7 +273,7 @@ class InProcessTests(unittest.TestCase):
             self.assertIn("a: ref Point", hover("a, b)"))
 
     def test_try_in_a_test_shows_nothing_generated(self):
-        source = ('fn read(word: []u8) -> !u8 { if word == "go" { return \'g\' } fail "bad" }\n'
+        source = ('error Error { Bad = "bad" }\n\nfn read(word: []u8) -> Error!u8 { if word == "go" { return \'g\' } fail Error.Bad }\n'
                   'test "reads" { let first = try read("go") assert_eq(first, \'g\') }\n')
         with tempfile.TemporaryDirectory() as directory:
             server, uri, _ = self.serve_text(directory, source)

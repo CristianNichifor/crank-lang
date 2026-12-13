@@ -45,15 +45,19 @@ int main(void) {
 }
 '''
 
-ARENA = '''error E { Arena }
-fn fill(space: mut Arena, n: i32) -> !i64 {
+ARENA = '''import "base:mem"
+
+pub error Error { include mem.ArenaError, include mem.Error }
+
+error E { Arena }
+fn fill(space: mut Arena, n: i32) -> Error!i64 {
     mut b = try arena_reserve(mut space, i32, 64)
     for i in 0 as i32..64 { try buffer_push(mut b, n + i) }
     mut s: i64 = 0
     for x in b { s += x as i64 }
     return s
 }
-fn inner(n: i32) -> !i64 {
+fn inner(n: i32) -> Error!i64 {
     mut space = try arena(1024)
     return try fill(mut space, n)
 }

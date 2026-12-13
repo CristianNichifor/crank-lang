@@ -25,7 +25,11 @@ REJECTED = {
 
 QUALIFIED = """import "core:bytebuf" as bytes
 import "base:views"
-fn main() -> !void {
+import "base:mem"
+
+error Error { include mem.Error }
+
+fn main() -> Error!void {
     mut out = try bytes.with_capacity(4)
     try bytes.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
     print(bytes.len(mut out))
@@ -34,7 +38,11 @@ fn main() -> !void {
 """
 SELECTIVE = """import "core:bytebuf"
 import "core:views"
-fn main() -> !void {
+import "base:mem"
+
+error Error { include mem.Error }
+
+fn main() -> Error!void {
     mut out = try bytebuf.with_capacity(4)
     try bytebuf.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
     print(bytebuf.len(mut out))
@@ -126,7 +134,7 @@ class CollectionImportTests(unittest.TestCase):
         record = freshness.capture_resolution(entry)
         self.assertEqual([(i.module, i.symbols, i.probes) for i in record.imports],
                          [('core:bytebuf', (), ()), ('base:mem', (), ()), ('base:views', (), ()),
-                          ('base:iter', (), ())])
+                          ('base:iter', (), ()), ('base:mem', (), ())])
         self.assertEqual(Path(record.imports[0].resolved_path),
                          (modules.BUNDLED_CORE / 'bytebuf.crk').resolve())
         record.revalidate()

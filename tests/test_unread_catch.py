@@ -10,8 +10,9 @@ from crank_lang.frontend.frontend import Fault  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
 from crank_lang.tooling import source_fixes  # noqa: E402
 
-PROGRAM = """fn half(n: i32) -> !i32 {{
-    if n % 2 == 1 {{ fail "odd" }}
+PROGRAM = """error Error {{ Odd = "odd" }}
+fn half(n: i32) -> Error!i32 {{
+    if n % 2 == 1 {{ fail Error.Odd }}
     return n / 2
 }}
 
@@ -48,7 +49,7 @@ class UnreadCatchTests(unittest.TestCase):
         self.assertEqual(unread.direct, short.direct)
 
     def test_an_error_that_is_read_stays(self):
-        short, read = self.compiled("return -1"), self.compiled("|e| { return e.len as i32 }")
+        short, read = self.compiled("return -1"), self.compiled("|e| { return error_message(e).len as i32 }")
         self.assertNotEqual(read.c, short.c)
         self.assertNotEqual(read.direct, short.direct)
 

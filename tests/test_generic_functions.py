@@ -57,8 +57,8 @@ class GenericFunctionTests(unittest.TestCase):
             (IDENTITY, 'fn f(x:Buffer(u8)) { let y=keep(Buffer(u8),move x) }', ('E160',)),
             ('fn rem(comptime T:Type,x:T,y:T)->T{return x%y}',
              'fn f(){let x=rem(f64,3.0,2.0)}', ('E103',)),
-            ('fn fill(comptime T:Type,x:T)->!void{let b=try buffer_fill(1,x) return}',
-             'fn f()->!void{try fill([]u8,view("invalid")) return}', ('E122',)),
+            ('import "base:mem"\nerror Error { include mem.Error }\nfn fill(comptime T:Type,x:T)->Error!void{let b=try buffer_fill(1,x) return}',
+             'fn f()->Error!void{try fill([]u8,view("invalid")) return}', ('E122',)),
             ('type Bin(comptime A:Type){items:[2]A}\n'
              'fn bad_view(comptime T:Type,b:Bin(T))->[]T{return b.items}',
              'fn f()->[]i32{return bad_view(i32,Bin(i32){items:[2]i32{1,2}})}', ('E171',)),
@@ -186,7 +186,7 @@ export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
 
     def test_fixed_buffer_owner_rejections_require_concrete_specialization(self):
         for body in (
-            'fn bad(x:Owner)->!void {let b=try fixed_buffers.filled(Owner,2,move x) return}',
+            'import "base:mem"\nfn bad(x:Owner)->mem.Error!void {let b=try fixed_buffers.filled(Owner,2,move x) return}',
             'fn bad(b:mut fixed_buffers.FixedBuffer(Owner))->fixed_buffers.Error!Owner {return fixed_buffers.get(Owner,mut b,0)}',
         ):
             with self.subTest(body=body), tempfile.TemporaryDirectory() as temp:

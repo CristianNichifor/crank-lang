@@ -42,7 +42,7 @@ class CollectionRemovalTests(unittest.TestCase):
 
     def test_collisions_survive_update_and_swapped_removal(self):
         keys = congruent_keys(32)
-        declarations = ''.join(f'fn key{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n'
+        declarations = 'error Error { include map.Error }\n' + ''.join(f'fn key{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n'
                                for i, k in enumerate(keys))
         body = ''.join(f'try map.add(i32, mut table, view(key{i}()), {i})\n' for i in range(len(keys)))
         for i in range(len(keys)):
@@ -58,7 +58,7 @@ class CollectionRemovalTests(unittest.TestCase):
                 body += f'assert_eq(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
         body += 'assert_eq(map.len(i32, mut table), 0)\nreturn 31\n'
         source = 'import "core:map"\n' + declarations + '''
-fn work() -> !i32 {
+fn work() -> Error!i32 {
     mut table = try map.new(i32, 1)
 ''' + body + '''}
 export extern "C" fn probe() -> i32 {
@@ -79,22 +79,23 @@ fn main() {}
         source = """import "core:map"
 import "core:set"
 import set_removal.{erase}
+error Error { include map.Error, FillerFull = "filler full" }
 type Hog { bytes: Buffer(u8) }
-fn oom() -> !void { fail "allocation failed" }
-fn grab(hogs: mut Buffer(Hog), count: usize) -> !void {
+fn oom() -> Error!void { fail Error.OutOfMemory }
+fn grab(hogs: mut Buffer(Hog), count: usize) -> Error!void {
     let chunk = try buffer(u8, count)
     try buffer_push(mut hogs, Hog {bytes: move chunk})
     return
 }
-fn exhaust(hogs: mut Buffer(Hog)) -> !void {
+fn exhaust(hogs: mut Buffer(Hog)) -> Error!void {
     while hogs.len < 1024 {
         let result = grab(mut hogs, 1)
         if result == oom() { return }
         try result
     }
-    fail "filler full"
+    fail Error.FillerFull
 }
-fn run() -> !i32 {
+fn run() -> Error!i32 {
     mut hogs = try buffer_reserve(Hog, 1024)
     mut table = try map.new(Buffer(u8), 1)
     try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(2, 7 as u8))
@@ -174,14 +175,16 @@ fn main() {}
     def test_successful_mutations_do_not_request_allocation(self):
         # Prepare both the table and offered owner before installing the guard.
         source = '''import "core:map"
-fn make() -> !map.Map(Buffer(u8)) {
+import "base:mem"
+error Error { include map.Error, include mem.Error }
+fn make() -> Error!map.Map(Buffer(u8)) {
     mut table = try map.new(Buffer(u8), 1)
     try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(2, 7 as u8))
     try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(2, 8 as u8))
     return move table
 }
-fn offer() -> !Buffer(u8) { return buffer_fill(2, 9 as u8) }
-fn edit(table:mut map.Map(Buffer(u8)), value:Buffer(u8)) -> !i32 {
+fn offer() -> Error!Buffer(u8) { return try buffer_fill(2, 9 as u8) }
+fn edit(table:mut map.Map(Buffer(u8)), value:Buffer(u8)) -> Error!i32 {
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move value)
     assert_eq(old[0], 7)
     let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))

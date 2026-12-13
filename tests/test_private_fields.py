@@ -7,18 +7,20 @@ from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault, compile_source
 
 LIB = """module lib
+import "base:mem"
+pub error Error { include mem.Error }
 pub enum Kind { Open, Frozen(i32) }
 pub type Account { owner: i32, private balance: i32, private history: Buffer(u8), private kind: Kind }
 pub type Plain { value: i32 }
 fn secret() -> i32 { return 42 }
 type Hidden { x: i32 }
-export fn open(owner: i32) -> !Account {
+export fn open(owner: i32) -> Error!Account {
     return Account {owner: owner, balance: 1, history: try buffer(u8, 1), kind: Kind.Open}
 }
 export fn reveal() -> i32 { return secret() }
 """
 
-PREFIX = "import lib.{Account,Kind,Plain,open,reveal}\nfn bump(v: mut i32) {}\nfn peek(v: u8) {}\nfn look(v: []u8) {}\n"
+PREFIX = "import lib.{Account,Kind,Plain,open,reveal,Error}\nfn bump(v: mut i32) {}\nfn peek(v: u8) {}\nfn look(v: []u8) {}\n"
 
 
 class PrivateFieldTests(unittest.TestCase):
@@ -41,7 +43,7 @@ class PrivateFieldTests(unittest.TestCase):
         self.assertIn(caught.exception.diagnostic.code, codes, caught.exception.diagnostic.message)
 
     def body(self, statements):
-        return PREFIX + ("fn main() -> !void {\n    mut a = try open(1)\n    mut b = try open(2)\n"
+        return PREFIX + ("fn main() -> Error!void {\n    mut a = try open(1)\n    mut b = try open(2)\n"
                          f"    {statements}\n    return\n}}\n")
 
     def test_every_external_access_path_is_rejected(self):
@@ -58,7 +60,7 @@ class PrivateFieldTests(unittest.TestCase):
                 self.rejected(self.body(statement))
 
     def test_constructor_literals_are_controlled(self):
-        self.rejected(PREFIX + 'fn main() -> !void { let a = Account {owner: 1, balance: 2, '
+        self.rejected(PREFIX + 'fn main() -> Error!void { let a = Account {owner: 1, balance: 2, '
                       'history: try buffer(u8, 0), kind: Kind.Open} return }\n')
         # A record of only public fields keeps its literal.
         self.compile(PREFIX + 'fn main() { let p = Plain {value: 1} print(p.value) }\n')
@@ -74,7 +76,7 @@ class PrivateFieldTests(unittest.TestCase):
 
     def test_external_templates_and_specializations_gain_no_access(self):
         self.rejected(PREFIX + 'fn get(comptime T: Type, a: mut Account, x: T) -> i32 { return a.balance }\n'
-                      'fn main() -> !void { mut a = try open(1) print(get(u8, mut a, 1)) return }\n')
+                      'fn main() -> Error!void { mut a = try open(1) print(get(u8, mut a, 1)) return }\n')
         # A diamond of importers: neither intermediate module gains access.
         mid = 'module {0}\nimport lib.{{Account,open}}\nexport fn {0}_peek(a: mut Account) -> i32 {{ return a.balance }}\n'
         self.rejected('import left.{left_peek}\nimport right.{right_peek}\nfn main() {}\n',
@@ -83,7 +85,7 @@ class PrivateFieldTests(unittest.TestCase):
     def test_whole_value_ownership_is_unrestricted(self):
         self.compile(PREFIX + 'type Wrap { a: Account }\n'
                      'fn pass(a: Account) -> Account { return move a }\n'
-                     'fn main() -> !void { let a = try open(1) let w = Wrap {a: pass(move a)} '
+                     'fn main() -> Error!void { let a = try open(1) let w = Wrap {a: pass(move a)} '
                      'mut rows = try buffer_reserve(Wrap, 1) try buffer_push(mut rows, move w) '
                      'print(reveal()) return }\n')
 
