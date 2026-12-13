@@ -168,6 +168,14 @@ static void uni_task_group(uni_task **tasks, unsigned n) {
    before the test, which costs each success an instruction and, in a loop, a
    register. */
 #define UNI_FAILURE_PATH() __asm__ volatile("")
+/* Makes the end of a range loop a plain value. Clang looks through it to the
+   expression that computed it, and when that is long it compares the index in
+   every round instead of counting down. A constant end stays one. */
+#ifndef __wasm__
+#define UNI_LOOP_END(n) do { if (!__builtin_constant_p(n)) __asm__("" : "+r"(n)); } while (0)
+#else
+#define UNI_LOOP_END(n) ((void)0)
+#endif
 #ifndef __wasm__
 typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 /* How an internal (non-exported) function returns an error result. An E!void
