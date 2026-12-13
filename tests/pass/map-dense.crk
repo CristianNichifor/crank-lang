@@ -97,6 +97,21 @@ test "removed keys give their bytes back" {
     assert_eq(live_allocations(), 0)
 }
 
+// An empty key has no bytes to move, so compaction must not leave it behind.
+fn empty_key() -> !bool {
+    mut m = try map.new(u8, 4)
+    try map.add(mut m, "a key that leaves", 1)
+    try map.add(mut m, "", 2)
+    if !map.remove(mut m, "a key that leaves") { return false }
+    // The slab is full of removed bytes, so this compacts it to one byte.
+    try map.add(mut m, "b", 3)
+    mut bytes: usize = 0
+    for entry in m { bytes += map.key_of(m, entry).len }
+    return bytes == 1 and try map.get(mut m, "") == 2 and (try map.get_key_ref(m, "")).len == 0
+}
+
+test "an empty key survives a compaction" { assert(empty_key() catch false) }
+
 fn stored() -> map.Error!usize {
     mut names = try set.create(1)
     assert(try set.insert(mut names, "alpha"))
@@ -110,4 +125,5 @@ fn main() {
     print(churn(16, 60) catch false)
     print(order() catch 0)
     print(bounded() catch false)
+    assert(empty_key() catch false)
 }
