@@ -82,6 +82,7 @@ SINGLE_CALL_INLINE_NODES = 120
 # Largest leaf body, in emitted C lines, copied into the shared native header so
 # callers in other units can inline it.
 NATIVE_HEADER_INLINE_LINES = 200
+C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # C spelling of the types an export may use, in module.h.
 PUBLIC_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in LANGUAGE_INTEGERS} | {
     "bool": "uint8_t", "f32": "float", "f64": "double", "void": "void"}
@@ -2679,9 +2680,7 @@ class CBackend(NativeBoundsFacts):
         # stays hidden with external linkage.
         native_entry = "\n".join(bodies[function_body_count:]) + "\n"
         symbol_names = {self.function_symbols[fn.value]: fn.value for fn in self.ir.functions.values()}
-        identifier = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-        def referenced(text):
-            return {symbol_names[word] for word in identifier.findall(text) if word in symbol_names}
+        def referenced(text): return referenced_functions(text, symbol_names)
         # Host capability functions (core.host) are a few field copies and
         # masks called once per process from main; separate units would keep
         # Clang from inlining them, so every unit gets them as static inline.
@@ -2691,14 +2690,14 @@ class CBackend(NativeBoundsFacts):
         inlined = {fn.value for fn, _, _ in capability_inline}
         native_modules = {name: kept for name, parts in native_modules.items()
                           if (kept := [part for part in parts if part[0].value not in inlined])}
-        shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
-        shared -= inlined
-        for name, parts in native_modules.items():
-            owned = {fn.value for fn, _, _ in parts}
-            for other, other_parts in native_modules.items():
-                if other != name:
-                    for _, body, _ in other_parts:
-                        shared |= referenced(body) & owned
+        # Each text is scanned once: the cost must not grow with units times bodies.
+        prelude_references, entry_references = referenced(prelude), referenced(native_entry)
+        references = {fn.value: referenced(body) for parts in native_modules.values() for fn, body, _ in parts}
+        unit_of = {fn.value: name for name, parts in native_modules.items() for fn, _, _ in parts}
+        pinned = set(self.external_functions) | self.native_shared_functions | prelude_references | entry_references
+        shared = pinned - inlined
+        for caller, names in references.items():
+            shared |= {callee for callee in names if unit_of.get(callee, unit_of[caller]) != unit_of[caller]}
         # Each unit is compiled alone (no LTO by default), so a call into another
         # unit cannot be inlined. A small leaf that other units call is instead
         # defined static inline in the shared header: every caller can inline
@@ -2706,11 +2705,10 @@ class CBackend(NativeBoundsFacts):
         # qualify: every unit includes the header, so a user leaf there would
         # make one body edit recompile every object and would drop the
         # UNI_SINGLE_CALL mark that keeps its inlining under ThinLTO.
-        pinned = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
         leaf_bodies = {fn.value: body for parts in native_modules.values() for fn, body, _ in parts
                        if fn.value in shared and fn.value not in pinned and fn.attrs.get("core_module")}
         header_inline = {name for name, body in leaf_bodies.items()
-                         if referenced(body) <= {name} and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
+                         if references[name] <= {name} and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
         def native_linkage(fn, text):
             thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
             return thunks + end + function_linkage(fn, text)
@@ -2741,21 +2739,25 @@ class CBackend(NativeBoundsFacts):
         inline_text = [native_linkage(fn, body) for parts in native_modules.values()
                        for fn, body, _ in parts if fn.value in header_inline]
         inline_text += [signature + ";" for _, _, signature in capability_inline] + [body for _, body, _ in capability_inline]
-        self.native_header = prelude + "\n".join(declarations(referenced(prelude) | referenced("\n".join(inline_text))) + inline_text) + "\n"
+        self.native_header = prelude + "\n".join(declarations(prelude_references | referenced("\n".join(inline_text))) + inline_text) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
             used = {fn.value for fn, _, _ in parts}
-            for _, body, _ in parts:
-                used |= referenced(body)
+            for fn, _, _ in parts:
+                used |= references[fn.value]
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
             self.native_modules[name] = "\n".join(declarations(used) + local
                                                   + [native_linkage(fn, body) for fn, body, _ in parts
                                                      if fn.value not in header_inline]) + "\n"
-        self.native_entry = "\n".join(declarations(referenced(native_entry))) + "\n" + native_entry
+        self.native_entry = "\n".join(declarations(entry_references)) + "\n" + native_entry
         # A harness that replaces the entry declares the shared functions its own text calls.
         self.declare_shared_for = lambda text: "\n".join(declarations(referenced(text))) + "\n"
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
+
+def referenced_functions(text, symbol_names):
+    """The functions, by IR name, whose C symbol occurs in `text`."""
+    return {symbol_names[word] for word in C_IDENTIFIER.findall(text) if word in symbol_names}
 
 def reject_trapping_operations(checker, profile):
     """Raise E720 for the first operation a no-trap build cannot prove safe.
