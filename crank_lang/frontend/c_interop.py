@@ -254,6 +254,9 @@ def validate_header_names(functions, foreign_symbols, records, library):
         first = names.setdefault(name, (what, node))
         if first[1] is node and first[0] == what: return []
         return [fault(f"{what} has the C name {name}, which {first[0]} has too", node, hint)]
+    if functions:
+        yield from claim(symbols, f"{library}_on_trap", "the trap hook", functions[0], _c_symbol_problem,
+                         f"The trap hook starts with the library name, {library}: pass --library-name, or rename the function.")
     for name, enum in c_error_enums(functions, records, library).items():
         shown = declared_c_name(enum.value)
         hint = f"The C names of an error enum start with the library name, {library}: pass --library-name, or rename the enum or the code."
@@ -544,8 +547,13 @@ def c_export_prototype(fn):
     return _c_and_cxx(foreign_prototype(fn, fn.attrs["c_export"], names)) + ";"
 
 
-def c_export_header(functions, c_records, enums, *, checked=True):
-    """The lines module.h adds for C exports."""
+def c_trap_hook_prototype(library):
+    """The C function with which the host of a native library takes the report of a trap."""
+    return f"void {library}_on_trap(void (*hook)(const char *report))"
+
+
+def c_export_header(functions, c_records, enums, *, checked=True, hook=None):
+    """The lines module.h adds for C exports; hook is the library name of a build whose host may take trap reports."""
     lines = ["#include <stdbool.h>", "#include <stddef.h>"]
     records = c_header_records(c_records_of(functions, c_records))
     slices = any(p.attrs["type"].name == "slice" for fn in functions for p in fn.attrs["params"])
@@ -554,7 +562,10 @@ def c_export_header(functions, c_records, enums, *, checked=True):
         nulls = ["a null pointer with a length other than 0"] * slices + ["a null pointer for the result"] * results
         records.append(f"/* Built with --no-trap: {' or '.join(nulls)} is undefined behavior here. */")
     records.append("/* Threads may call these functions at the same time. Memory that one call can write must not be in use by another. */")
-    return lines, records + c_error_declarations(enums) + [c_export_prototype(fn) for fn in functions]
+    taken = [] if hook is None else [
+        "/* A failed check ends the process. Before that, hook gets the report instead of stderr; it must not call this library.",
+        "   Any thread may call it, several at once. A null hook restores stderr. */", c_trap_hook_prototype(hook) + ";"]
+    return lines, records + c_error_declarations(enums) + [c_export_prototype(fn) for fn in functions] + taken
 
 
 def c_export_wrapper(fn, call, slice_type, guard, trap):

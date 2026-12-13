@@ -241,7 +241,7 @@ class BorrowedResultTests(unittest.TestCase):
                 try core_map.add(Buffer(u8),mut map,[1]u8{97},move empty)
                 let found=try core_map.get_ref(Buffer(u8),map,[1]u8{97})
                 let stored_key=try core_map.get_key_ref(Buffer(u8),map,[1]u8{97})
-                assert_eq(found.len,0) assert_eq(text.as_bytes(stored_key),[1]u8{97})
+                assert_eq(found.len,0) assert_eq(stored_key,[1]u8{97})
                 let missing=core_map.get_ref(Buffer(u8),map,[1]u8{98})
                 let fallback=missing catch try core_map.get_ref(Buffer(u8),map,[1]u8{97})
                 assert_eq(fallback.len,0)

@@ -187,6 +187,9 @@ export runs the module as before and sees a plain `unreachable`. The export is
 not in `module.json`. `trap_report` is refused as the name of a C export, so the
 names cannot meet.
 
+A `--release` module has no `trap_report`, also when it has C exports; only native
+libraries report there (SPEC.md, "C exports").
+
 An exhausted stack is the trap R011, `error[R011]: Stack overflow`, without a
 position. For the C or Direct Wasm stack in linear memory, `trap_report` returns
 that line. The engine's own call stack has no check in the module: the host maps

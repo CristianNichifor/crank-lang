@@ -1,0 +1,8 @@
+// expect: E112
+import "core:map"
+fn work() -> map.Error!void {
+    mut m = try map.new(u32, 4)
+    try map.add(mut m, "a", 1)
+    for entry in m { let gone = map.remove(mut m, "a") }
+}
+fn main() { work() catch return }

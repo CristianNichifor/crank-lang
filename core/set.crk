@@ -1,20 +1,18 @@
 module core.set
 
 import "core:map"
-import "core:text"
 
-// Set of valid UTF-8 keys, stored as owned Text inside a private
-// Map(bool). Inherits the Map's bounds, hash and cost (O(chain) per call, no
-// worst-case or adversarial guarantee).
+// Set of valid UTF-8 keys: the keys of a private Map(bool), with its bounds,
+// hash and cost (no worst-case or adversarial guarantee).
 pub type Set {
     private members: map.Map(bool)
 }
 
 fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 
-// buckets == 0 means one bucket; more than 1048576 is "map too large".
-export fn create(buckets: usize) -> map.Error!Set {
-    return Set { members: try map.new(bool, buckets) }
+// Room in the index for that many keys; more than 1048576 is "map too large".
+export fn create(keys: usize) -> map.Error!Set {
+    return Set { members: try map.new(bool, keys) }
 }
 
 // true: newly inserted. false: already present, nothing allocated or changed.
@@ -41,20 +39,12 @@ export fn size(set: mut Set) -> usize {
     return map.len(mut set.members)
 }
 
-// Fresh storage uses a; grown slabs keep their original allocation domain.
-
-export fn create_in(a: mut Allocator, buckets: usize) -> map.Error!Set {
-    return Set { members: try map.new_in(bool, mut a, buckets) }
+// Every slab stays in a.
+export fn create_in(a: mut Allocator, keys: usize) -> map.Error!Set {
+    return Set { members: try map.new_in(bool, mut a, keys) }
 }
 
-export fn insert_in(a: mut Allocator, set: mut Set, key: []u8) -> map.Error!bool {
-    let added = map.add_in(mut a, mut set.members, key, true)
-    if added == duplicate() { return false }
-    try added
-    return true
-}
-
-// Borrow the stored Text. Missing/invalid query bytes give "key not found".
-export fn get_ref(set: ref Set, key: []u8) -> map.Error!ref text.Text {
+// The stored bytes. Missing/invalid query bytes give "key not found".
+export fn get_ref(set: ref Set, key: []u8) -> map.Error![]u8 {
     return map.get_key_ref(set.members, key)
 }

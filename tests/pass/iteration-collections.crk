@@ -32,7 +32,7 @@ fn main() -> !void {
     mut values: i32 = 0
     mut seen: usize = 0
     for entry in map {
-        keys += core_text.as_bytes(entry.key).len
+        keys += core_map.key_of(map, entry).len
         values += entry.value * entry.value
         seen += 1
     }

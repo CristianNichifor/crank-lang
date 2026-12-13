@@ -19,17 +19,12 @@ EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; UNI_COUNT_DOWN(uni_l
                         '    block->next=0; uni_heap_end=end;\n'
                         '#else\n'
                         '    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'),
-                       ('        }\n    }\n',
-                        '        }\n    }\n    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'),
-                       ('            *link=block->next; block->next=0;\n'
-                        '            block->state=0; ++uni_live_allocations; return block+1;\n',
-                        '            *link=block->next; block->next=0;\n'
-                        '            block->state=0; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); '
+                       ('    uni_u32 reused=uni_domain_recent;\n',
+                        '    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'
+                        '    uni_u32 reused=uni_domain_recent;\n'),
+                       ('        block->state=0; ++uni_live_allocations; return block+1;\n',
+                        '        block->state=0; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); '
                         'UNI_MEMORY_NOTE(block,bytes); return block+1;\n'),
-                       ('        block=(uni_domain_block *)(unsigned long)*link;\n'
-                        '        if (block->size>=bytes) {\n',
-                        '        block=(uni_domain_block *)(unsigned long)*link;\n'
-                        '        if (block->size>=bytes && UNI_MEMORY_FITS(bytes)) {\n'),
                        ('UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);\n',
                         'UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);\n'
                         '#ifndef UNI_MEMORY_FITS\n'
@@ -100,20 +95,12 @@ EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; UNI_COUNT_DOWN(uni_l
                   '    block->size=bytes; block->free=0; block->next=0;\n'
                   '    uni_heap_end=end; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); '
                   'UNI_MEMORY_NOTE(block,bytes);\n'),
-                 ('        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; '
-                  '++uni_live_allocations; return b+1; }\n'
-                  '    }\n',
-                  '        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; '
-                  '++uni_live_allocations; return b+1; }\n'
-                  '    }\n'
-                  '    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'),
-                 ('        uni_block *b=*link;\n'
-                  '        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; '
-                  '++uni_live_allocations; return b+1; }\n',
-                  '        uni_block *b=*link;\n'
-                  '        if (b->size >= bytes && UNI_MEMORY_FITS(bytes)) { *link=b->next; b->next=0; '
-                  'b->free=0; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); UNI_MEMORY_NOTE(b,bytes); '
-                  'return b+1; }\n'),
+                 ('    uni_block *b = uni_free_recent;\n',
+                  '    if (!UNI_MEMORY_FITS(bytes)) return 0;\n'
+                  '    uni_block *b = uni_free_recent;\n'),
+                 ('    if (b) { b->next=0; b->free=0; ++uni_live_allocations; return b+1; }\n',
+                  '    if (b) { b->next=0; b->free=0; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); '
+                  'UNI_MEMORY_NOTE(b,bytes); return b+1; }\n'),
                  ('UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);\n',
                   'UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);\n'
                   '#ifndef UNI_MEMORY_FITS\n'

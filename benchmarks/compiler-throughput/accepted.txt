@@ -4,3 +4,4 @@
 # throughput" job allows its limit plus the percent of the lines a pull request
 # adds here, and prints them in its report. Blank lines and lines starting with
 # # are ignored.
+10.5% [application per-line] core:map and core:config_arena are shorter, so the source falls from 993 to 907 lines; its totals change by +1.2% (check), +1.8% (emit-c) and -3.0% (emit-wasm)
