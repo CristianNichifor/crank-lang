@@ -33,7 +33,7 @@ _SQRT_COST = 20
 # values the task holds alone. Output, identity tokens, live-allocation reads, native providers
 # and the arena slot table are process-wide state, so they are absent.
 TASK_SAFE_INTRINSICS = frozenset({
-    "fail", "error_message", "error_name", "sqrt", "assert", "assert_eq", "view", "wrapping_add", "wrapping_mul", "bytes_move", "load_le", "store_le",
+    "fail", "error_message", "error_name", "sqrt", "assert", "assert_eq", "view", "bytes_move", "load_le", "store_le",
     "buffer", "buffer_capacity", "buffer_push", "buffer_pop", "buffer_grow", "buffer_replace", "buffer_swap_remove", "buffer_swap",
     "bytebuf_len", "bytebuf_capacity", "bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear",
     "slab_reserve", "slab_push", "slab_clear", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",

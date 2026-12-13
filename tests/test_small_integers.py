@@ -77,7 +77,7 @@ def program():
             define(label, ty, f"return a {op} b", checked(op))
         for label, op in COMPARISONS.items():
             define(label, ty, f"return a {op} b", checked(op), "bool")
-        define("wrap", ty, "return wrapping_add(a, b)", lambda a, b, bits=bits, low=low: wrapped(a + b, bits, low))
+        define("wrap", ty, "return int.wrapping_add(a, b)", lambda a, b, bits=bits, low=low: wrapped(a + b, bits, low))
         # A constant operand, a compound assignment and a proven range take other paths.
         define("left", ty, "return a << 3", checked("<<", 3), unary=True)
         define("right", ty, "return a >> 3", checked(">>", 3), unary=True)

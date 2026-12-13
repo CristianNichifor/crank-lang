@@ -1,0 +1,4 @@
+// expect: E384
+fn mix(a: u64, b: u64) -> u64 { return wrapping_mul(a, b) }
+
+fn main() { print(mix(2, 3)) }

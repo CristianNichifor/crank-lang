@@ -6,7 +6,7 @@ enum Next { Line([]u8), End }
 
 fn total(text: []u8) -> u64 {
     mut sum: u64 = 0
-    for round in 0..4 { for i in 0..text.len { sum = wrapping_add(sum, text[i] as u64) } }
+    for round in 0..4 { for i in 0..text.len { sum = int.wrapping_add(sum, text[i] as u64) } }
     return sum
 }
 fn total_entry(entry: Entry) -> u64 { return total(entry.text) + entry.n }

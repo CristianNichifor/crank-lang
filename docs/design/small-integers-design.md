@@ -122,7 +122,7 @@ saturating, checked, rotate, bit counts, floor division, `byte_swap`,
 `min_value`, `max_value`. Bit counts are at the type's width:
 `int.leading_zeros` of a `u16` 1 is 15. `byte_swap` of 8 bits is E380, as it
 would do nothing. `mul_wide` and `add_carry` stay `u32` and `u64`: narrow types
-just widen. `base:wrapping` stays as it is, a helper for `base:atomic`.
+just widen. The helper `base:wrapping` is gone: `base:atomic` calls `int.wrapping_add`.
 
 **S7. `match`, constants, loops, indexing** follow from the range table.
 `match` on an `i8` is complete with `-128..=-1`, `0`, `1..=127`; `0..=200` is E701

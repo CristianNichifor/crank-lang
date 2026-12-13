@@ -130,10 +130,8 @@ is no masked count (unlike Rust's `wrapping_shl`) and no "shift by 64 gives
 literal zero divisor, a literal shift count outside the width, and constant
 arithmetic outside the type.
 
-**I7. Legacy spellings.** Bare `wrapping_add` and `wrapping_mul` keep
-working, mean `int.wrapping_add/mul` at u64, and warn (W380) once qualified
-imports land. They become E384 in a later slice. No existing `core/*.crk` file
-moves for this.
+**I7. Legacy spellings.** Bare `wrapping_add` and `wrapping_mul` are E384, which names
+`int.wrapping_add/mul`.
 
 ## 4. Narrow integers and usize
 
@@ -188,7 +186,7 @@ backends agree bit for bit: `float.sqrt`, `float.abs`, `float.floor`,
 - `float.sqrt` of a negative number is NaN and does not trap. This removes
   the inconsistency in section 2 and removes a branch that can block
   vectorisation where Clang cannot prove the sign. Bare `sqrt` keeps its
-  trap until the W380 migration, so no existing program changes silently.
+  trap, so no existing program changes silently.
 - `float.min/max` are IEEE 754-2019 minimum/maximum: NaN if either operand
   is NaN, and `-0.0 < +0.0`. That is Wasm's `f64.min`; emitted C spells it
   out rather than calling `fmin`, which ignores NaN.
@@ -476,13 +474,13 @@ records it. The block is full: an eleventh error needs a new assignment.
 | E381 | malformed numeric literal, or literal outside its type |
 | E382 | constant operation that always traps (zero divisor, shift count, constant overflow) |
 | E383 | numeric type not admitted in this boundary position |
-| E384 | removed bare spelling (`wrapping_add`, `wrapping_mul`, `sqrt`); reserved for after W380 |
+| E384 | removed bare spelling (`wrapping_add`, `wrapping_mul`) |
 | E385 | invalid vector shape or element type |
 | E386 | lane or shuffle index is not a comptime constant in range |
 | E387 | vector operation not defined for this element type |
 | E388 | vector or mask shape mismatch |
 | E389 | vector in an `extern` or export signature |
-| W380 | deprecated bare numeric intrinsic; use the qualified name |
+| W380 | not used: the bare spellings went without a warning |
 
 Runtime faults reuse R002 (range) and R005 (division, shift); none are added.
 

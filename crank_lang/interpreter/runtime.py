@@ -1594,11 +1594,6 @@ class Interpreter:
                 low = self.expr(args[1]) & ((1 << row.bits) - 1)
                 return low - (1 << row.bits) if low > row.high else low
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
-        if name in {"wrapping_add", "wrapping_mul"}:
-            a, b = [self.expr(arg) for arg in args]
-            row = INTEGER_TYPES[self.resolve(n.attrs["resolved"]).name]
-            value = (a + b if name == "wrapping_add" else a * b) & ((1 << row.bits) - 1)
-            return value - (1 << row.bits) if value > row.high else value
         if name in {"f64_to_bits", "f32_to_bits"}:
             fmt = "<d" if name == "f64_to_bits" else "<f"
             return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")

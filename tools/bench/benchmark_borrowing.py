@@ -71,7 +71,7 @@ def nodes(value):
 
 
 # Scalar key hashing lowers to these pure, allocation-free integer intrinsics.
-READ_KERNEL_INTRINSICS=frozenset({'view','fail','load_le','wrapping_add','wrapping_mul'})
+READ_KERNEL_INTRINSICS=frozenset({'view','fail','load_le','int.wrapping_add','int.wrapping_mul'})
 
 
 def audit_read_kernel(ir,entry='read_phase'):

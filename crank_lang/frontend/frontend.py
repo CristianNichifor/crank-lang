@@ -258,8 +258,7 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
-WRAPPING_INTEGERS = LANGUAGE_INTEGERS - {"u64"}  # wrapping_add checks u64 on its default path
-ATOMIC_CELL_TYPES = WRAPPING_INTEGERS | {"bool", "u64"}
+ATOMIC_CELL_TYPES = LANGUAGE_INTEGERS | {"bool"}
 ATOMIC_ORDERS = frozenset({"relaxed", "seq_cst", "acquire", "release", "acq_rel"})
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "seq_cst"})
 _ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
@@ -345,10 +344,10 @@ NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INT
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "buffer_capacity", "view", "sqrt", "wrapping_add", "wrapping_mul", "load_le", "f64_to_bits", "f32_to_bits",
+    "buffer_capacity", "view", "sqrt", "load_le", "f64_to_bits", "f32_to_bits",
 }
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
+                                 "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -4730,7 +4729,7 @@ class Checker(ViewTypes):
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
             ty = self.value_expr(args[0])
             if ty.name in self.generics and name not in FLOAT_INTRINSICS:
-                # Checked again for each concrete type, as wrapping_add is.
+                # Checked again for each concrete type.
                 for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
                 return Ty("error", ty) if name in INT_CHECKED_INTRINSICS else ty
             domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else LANGUAGE_INTEGERS
@@ -4752,17 +4751,6 @@ class Checker(ViewTypes):
                     self.fail("E382", f"{name} by zero always traps", operand)
             if name in INT_CHECKED_INTRINSICS: return Ty("error", ty)
             return ty
-        if name in {"wrapping_add", "wrapping_mul"}:
-            # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
-            if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)
-            first = self.value_expr(args[0])
-            if name == "wrapping_add" and (first.name in WRAPPING_INTEGERS or first.name in self.generics):
-                # Every integer width wraps modulo its own size (atomic.wrapping_add needs i32, u8, ...).
-                self.expect_type(first, self.value_expr(args[1]), args[1])
-                return first
-            self.expect_type(Ty("u64"), first, args[0])
-            self.expect_type(Ty("u64"), self.value_expr(args[1]), args[1])
-            return Ty("u64")
         if name in {"f64_to_bits", "f32_to_bits"}:
             # The IEEE 754 bit pattern, unchanged; NaN payloads are kept.
             source, bits = ("f64", "u64") if name == "f64_to_bits" else ("f32", "u32")
@@ -4838,6 +4826,7 @@ class Checker(ViewTypes):
         if not fn:
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
+            if name in {"wrapping_add", "wrapping_mul"}: self.fail("E384", f"{name} is spelled int.{name}", n)
             if name == "[]": self.fail("E130", "Type values are only supported as comptime call arguments", n)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if self.index_sink is not None:

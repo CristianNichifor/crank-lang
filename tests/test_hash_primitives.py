@@ -16,9 +16,9 @@ import test_direct_wasm as scalar
 SOURCE = """
 fn word(bytes: []u8, at: usize) -> u64 { return load_le(bytes, u64, at) }
 fn narrow(bytes: []u8, at: usize) -> u64 { return load_le(bytes, u32, at) as u64 }
-export fn add(a: u64, b: u64) -> u64 { return wrapping_add(a, b) }
-export fn mul(a: u64, b: u64) -> u64 { return wrapping_mul(a, b) }
-export fn mix(a: u64, b: u64) -> u64 { return wrapping_mul(wrapping_add(a, b), 11400714819323198485) }
+export fn add(a: u64, b: u64) -> u64 { return int.wrapping_add(a, b) }
+export fn mul(a: u64, b: u64) -> u64 { return int.wrapping_mul(a, b) }
+export fn mix(a: u64, b: u64) -> u64 { return int.wrapping_mul(int.wrapping_add(a, b), 11400714819323198485) }
 export fn load(at: usize) -> u64 {
     let data = [11]u8 {1, 2, 3, 4, 5, 6, 7, 128, 255, 0, 9}
     return word(data, at)
@@ -118,7 +118,7 @@ class HashPrimitiveTests(unittest.TestCase):
                 self.assertEqual({'value': str(f(*args))}, want, (name, args))
 
     def test_rejects_wrong_operand_types(self):
-        for body in ('wrapping_add(1 as i64, 2 as i64)', 'wrapping_mul(1 as u64)',
+        for body in ('int.wrapping_add(1 as i64, 2 as i64)', 'int.wrapping_mul(1 as u64)',
                      'load_le(1 as u64, u64, 0 as usize)', 'load_le(1 as u64, u32, 0 as usize) as u64'):
             with self.subTest(body=body):
                 _, _, _, diagnostics = compile_source(f'export fn f() -> u64 {{ return {body} }}')

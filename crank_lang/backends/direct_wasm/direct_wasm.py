@@ -371,7 +371,7 @@ class DirectWasmBackend:
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
+        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
                      "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
@@ -1186,9 +1186,6 @@ class FunctionEmitter:
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op(row.wasm_load)
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
-            if name == "wrapping_add" and INTEGER_TYPES[ty.name].wasm_value == "i32":
-                return code + OP["i32.add"] + self.narrowed(ty)
-            if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])

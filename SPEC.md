@@ -383,15 +383,6 @@ immutable string whose views are copies. Every write route through `view(s)` or
 declared `const uint8_t *`. A function may therefore return a view of a
 read-only `str` parameter.
 
-### Hash primitives
-
-Three intrinsics exist for hashing. `wrapping_add(a: T, b: T) -> T` takes any
-integer type and keeps the low bits of the sum at its width;
-`wrapping_mul(a: u64, b: u64) -> u64` computes modulo 2^64.
-`load_le(bytes: []u8, T, at: usize) -> T` is the read behind `bytes.read_le`
-below. The other operands are exactly `u64`, `[]u8` and `usize`; all four backends
-agree on every result and trap.
-
 ### Byte search and moves
 
 `core:bytes` works on `[]u8` without allocating:
@@ -1745,7 +1736,7 @@ Collection imports are qualified: `import "core:text"` binds the namespace
 and types written `text.Text`. `core:` and `base:` resolve only in the bundled
 library, never beside the importer; `base:` admits only the freestanding
 modules. Every build, under every profile, checks that no function of
-`base:views`, `base:atomic`, `base:iter` or `base:wrapping` reaches an
+`base:views`, `base:atomic` or `base:iter` reaches an
 intrinsic backed by the OS, libc or the system heap; a violation is E740 with
 the call chain (`CHECKED_BASE_MODULES` in `crank_lang/backends/shared/resource_profile.py`). `base:pool` and
 `base:fixed_buffers` still allocate from the system heap and join the check

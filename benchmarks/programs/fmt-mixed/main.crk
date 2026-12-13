@@ -10,7 +10,7 @@ import "core:text"
 fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
     mut sum = checksum
     for index in 0..used {
-        sum = wrapping_add(sum, wrapping_mul(scratch[index] as u64, (index % 7) as u64 + 1))
+        sum = int.wrapping_add(sum, int.wrapping_mul(scratch[index] as u64, (index % 7) as u64 + 1))
     }
     return sum
 }

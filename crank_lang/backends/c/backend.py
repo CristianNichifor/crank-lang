@@ -1645,10 +1645,6 @@ class CBackend(NativeBoundsFacts):
         if name == "int.truncate":
             return self.temporary(ty, f"({self.ctype(ty)})(uni_u{INTEGER_TYPES[ty.name].bits})({self.expr(args[1])})")
         if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
-        if name in {"wrapping_add", "wrapping_mul"}:
-            a, b = self.eager(args)
-            unsigned = f"uni_u{INTEGER_TYPES[ty.name].bits}"
-            return self.temporary(ty, f"({self.ctype(ty)})(({unsigned})({a}) {'+' if name == 'wrapping_add' else '*'} ({unsigned})({b}))")
         if name in {"f64_to_bits", "f32_to_bits"}:
             (value,) = self.eager(args)
             source = self.ctype(self.ty(args[0]))

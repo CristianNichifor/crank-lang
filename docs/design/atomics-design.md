@@ -467,7 +467,7 @@ outside the module are E764 (`tests/reject/atomic-cell-projection.crk`,
 holding one, from a place is E761 (`atomic-cell-copy.crk`,
 `atomic-cell-field-copy.crk`). The `wrapping_add` intrinsic now wraps at
 every integer width (`tests/pass/wrapping-add-widths.crk`), and
-`atomic.wrapping_add` reaches it through `base/wrapping.crk`. The Wasm
+`atomic.wrapping_add` reaches it as `int.wrapping_add`. The Wasm
 modules for that test decode with `llvm-objdump -d` to no atomic opcode
 and have no shared memory flag (Direct Wasm limits `01 01 01`, Clang Wasm
 `00 01`).
