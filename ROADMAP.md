@@ -7,7 +7,7 @@ The implementation history up to 2026-12-10 is in
 
 ## Status (2026-12-13)
 
-`dev` is at #178 (db8c0ec9). Batch 5 (#179) is open; batch 6 is a branch.
+`dev` is at #179 (35035ca7, batch 5); batch 6 is a branch.
 
 - #143-#153: typed errors, distinct types, labels, inference, real file handles,
   `Drop` and `MustConsume`, the format writer, the `bounded` profile.
@@ -23,23 +23,28 @@ What is left before self-hosting: [docs/status/completeness.md](docs/status/comp
 
 ## Performance
 
-The bar, the newest numbers and their runs are in section 5 of
-[docs/status/completeness.md](docs/status/completeness.md). The newest
-competitor run on `dev` is 48815845550 (26269ac, 2026-12-11); nothing newer has
-wall times. By instructions (cachegrind run 49101125713, #179 at 541c3391) Crank
-is at 0.891x C on packets, 0.924x on nbody, 0.976x on expressions, 1.081x on
-word-count and 1.150x on binary-trees.
+The bar, all numbers and their runs are in section 5 of
+[docs/status/completeness.md](docs/status/completeness.md). Competitor run
+49104860090 (`dev` at 35035ca7, 2026-12-13, one noisy shared runner, 5 rounds,
+config-arena 3):
+
+- Native against C on large input: 0.97x to 1.20x on seven of nine workloads.
+  Above the 1.25x bar: word-count 1.33x and json 1.26x.
+- Direct Wasm against Clang Wasm on large input: 0.74x (nbody) to 1.36x (sort).
+- Build: 0.75-0.94 s for a native release build, 0.06-0.29 s for C.
+
+word-count on large input needs 0.78x the instructions of C but 1.33x its time,
+so instructions alone do not decide there.
 
 Next, in this order:
 
-1. A new competitor run on `dev`.
-2. Map: the shared key buffer (#131, open), for word-count and group-by.
+1. word-count: a wall-time profile on large input, then the map (D1).
+2. json: a wall-time profile.
 3. sort and group-by: profile and fix.
-4. json: a wall-time profile.
-5. binary-trees: needs a language feature (checked handles or arena pointers).
-6. `mut` exclusivity: emit `restrict` or copy to locals where it is proven.
+4. binary-trees: needs a language feature (checked handles or arena pointers).
+5. `mut` exclusivity: emit `restrict` or copy to locals where it is proven.
    Scalar `mut` parameters are done (SPEC.md, "Mutable parameter exclusivity").
-7. Build time: smaller emitted C and fewer repeated scans.
+6. Build time: smaller emitted C and fewer repeated scans.
 
 ## Phases ahead
 
@@ -53,7 +58,7 @@ unused.
 
 | Phase | Scope | Entry | Exit |
 | --- | --- | --- | --- |
-| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Met, except the map key buffer (#131, open) | Allocator and memory bounds selectable per profile; `IO {}` becomes a real capability: #126 binds it from `Host` with `stdio(host)` and makes the literal E141, while its fields are still erased at run time; `core.fs` `File` tokens carry real host handles with streaming `read`/`write` on all four backends ([resource profiles](docs/reference/resource-profiles.md), [bounded memory](docs/reference/bounded-memory.md), [host ABI](HOST-ABI.md)) |
+| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Met, except the map key buffer (#131, closed unmerged) | Allocator and memory bounds selectable per profile; `IO {}` becomes a real capability: #126 binds it from `Host` with `stdio(host)` and makes the literal E141, while its fields are still erased at run time; `core.fs` `File` tokens carry real host handles with streaming `read`/`write` on all four backends ([resource profiles](docs/reference/resource-profiles.md), [bounded memory](docs/reference/bounded-memory.md), [host ABI](HOST-ABI.md)) |
 | 3. Library foundations for self-hosting | Strings and interning, file I/O, collections, compiler data | Phase 2 capabilities for file I/O | Library covers what the compiler needs ([compiler data layout](docs/internals/compiler-data-layout.md)) |
 | 4. Concurrency | Async, cancellation, structured concurrency | Phase 2 host capabilities | Structured tasks with cancellation on all four backends |
 | 5. Interop | WASI, Component Model | Phase 2 capabilities; phase 4 for async interfaces | Programs run under a WASI host and as components (today: env host contract only) |

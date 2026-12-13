@@ -1,7 +1,7 @@
 # Completeness: what Crank needs before self-hosting
 
 Status: decided gate, 2026-12-11, approved by the owner. Statuses checked
-2026-12-13 against batch 5 (#179, open against `dev`; its base is #178). What is
+2026-12-13 against batch 5 (#179, merged into `dev` as 35035ca7). What is
 only in batch 6 (`feat/batch-6`) counts as **branch**. This page turns the gap inventory
 ([docs/status/language-gaps.md](language-gaps.md)) and the [roadmap](../../ROADMAP.md)
 phases 2-5 into one checkable list.
@@ -45,7 +45,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F16 | Per-target file variants for `core` modules | A WASI and a native `core:fs` | designed: language-gaps 4.7 (G7) |
 | F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | **met**: registry in docs/design/design-order.md section 3, `tests/test_diagnostic_registry.py` #155 |
 | F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | partial: b `applications/log_summary` #171 and c `applications/config_check` #177 run on four backends; a, d and e are open |
-| F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: four workloads above 1.25x C in the last wall-time run, which is older than #138 and #153 (section 5) |
+| F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: word-count (1.33x) and json (1.26x) are above 1.25x C on large input, run 49104860090 (section 5) |
 | F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | open: both limits are still 256 (SPEC.md, "Static rules"); no measurement |
 | F21 | Another language can call a Crank library with slices, records and errors: `export extern "C" fn`, then error enums across the border | Replacing a program step by step starts at a C symbol; decided ahead of components (docs/design/language-direction.md section 8, Q1) | **branch**: slices, records and scalars on `feat/c-exports`, error enums on `feat/c-export-errors`; neither is in batch 6. Batch 6 has the C types and `--emit c` |
 | F22 | An independent safety review: someone who did not write the checks attacks ownership, origins, cleanup and the `unsafe` border on four backends; no known hole is open, and each found one is a reject fixture | "Memory safe" is the main claim, and reviews of batch 5 still found holes | open: only reviews within the project so far (reject fixtures `view-drop-*`, `nested-view-*`, `const-table-for-*`, #179) |
@@ -100,7 +100,7 @@ C8, D1, D4, D6. The other steps are open. Section 1 has the evidence.
 
 | Step | Work | Depends on | Reuse | Showcases |
 | --- | --- | --- | --- | --- |
-| D1 | Map key buffer (#131); choose a Swiss-table map or seeded hashing on the count gate | none | #131, `perf/swiss-map-3`, `perf/seeded-hash-2` | b |
+| D1 | Map key buffer (#131, closed unmerged); choose a Swiss-table map or seeded hashing on the count gate | none | #131, `perf/swiss-map-3`, `perf/seeded-hash-2` | b |
 | D2 | json: range proof for the digit loop, then a wall-time profile | none | none | c |
 | D3 | sort and group-by: profile and fix | none | none | b |
 | D4 | Build time: smaller emitted C, artifact reuse, a compiler-throughput count gate | none | `perf/compile-speed-2`, `docs/fast-compiler` | |
@@ -131,7 +131,7 @@ in the C, Rust, Go, Zig, Odin and Swift columns is **(general knowledge)**.
 | Debugger | partial | debug builds name the `.crk` line of a trap; emitted C built with `-g`, no mapping to `.crk` lines (`feat/debug-lines`); no DWARF from Direct Wasm | gdb | gdb, lldb | delve | lldb | debuggers via PDB/DWARF | lldb |
 | Profiler | have | `crank profile --alloc / --functions / --compiler` | perf | perf | pprof | perf | external | Instruments |
 | Standard library breadth | partial | map, set, list, pool, option, sort, text, parse, format, path, dir, fs, io, host; no process, net, random, JSON or regex module | libc | large | very large | large | large | large |
-| Compile speed | missing | about 1.0 s per native build against 0.09-0.15 s for C (run 48815845550, 2026-12-11) | fast | slow | very fast | slow | fast | slow |
+| Compile speed | missing | 0.75-0.94 s per native build against 0.06-0.29 s for C (run 49104860090, 2026-12-13) | fast | slow | very fast | slow | fast | slow |
 | Portability and targets | partial | x86_64 and arm64 Linux in CI (`correctness.yml`), wasm32; no macOS, Windows or cross-target list | everywhere | tiered | many | cross by default | several | Apple, Linux |
 
 ## 4. Showcase programs
@@ -155,26 +155,44 @@ backends (F18).
 - **Target:** **1.0x C or better on every workload.** The starter gate does
   not change this target. It only decides when self-hosting may start.
 
-**Wall time.** The newest competitor run on `dev` is still 48815845550
-(26269ac, 2026-12-11, shared runner, one noisy run, direction only). It is
-older than #138, #147 and #153. A new one starts with
-`gh workflow run "benchmark competitors" --ref dev`.
+**Wall time.** Competitor run 49104860090 (2026-12-13, `dev` at 35035ca7, after
+batch 5): medians of 5 rounds (config-arena 3) on one noisy shared runner, so
+direction only. Native is process time, Wasm is guest time. A new run starts
+with `gh workflow run "benchmark competitors" --ref dev`.
 
-**Instructions.** From cachegrind run 49101125713 (2026-12-13, #179 at 541c3391,
-medium input, Crank release build against the C port). Other workloads are not in that job.
+| Workload | Native vs C, medium | Native vs C, large | Direct vs Clang Wasm, medium | Direct vs Clang Wasm, large | Next lever |
+| --- | ---: | ---: | ---: | ---: | --- |
+| nbody | 1.06x | 0.97x | 1.04x | 0.74x | none |
+| config-arena | 1.06x | 0.97x | 1.09x | 0.78x | none |
+| expressions | 1.26x | 1.00x | 1.16x | 0.97x | none |
+| packets | 1.21x | 1.09x | 0.92x | 0.80x | none |
+| group-by | 1.15x | 1.13x | 1.28x | 1.29x | D1, D3 |
+| sort | 1.00x | 1.14x | 1.13x | 1.36x | D3 |
+| binary-trees | 1.20x | 1.20x | 1.12x | 1.08x | handles or arena pointers (B5) |
+| json | 1.24x | **1.26x** | 1.00x | 1.01x | D2 |
+| word-count | 1.29x | **1.33x** | 0.99x | 1.25x | wall-time profile, D1 |
 
-| Workload | Wall, native vs C (26269ac) | Instructions, native vs C (541c3391) | Direct Wasm vs Clang Wasm (26269ac) | Next lever |
-| --- | ---: | ---: | ---: | --- |
-| packets | 0.84x | 0.891x | 0.90x | none |
-| config-arena | 0.99x | not in the job | 0.83x | none |
-| binary-trees | 1.01x | 1.150x | 1.21x | handles or arena pointers (B5) |
-| nbody | 1.04x | 0.924x | 0.50x | none |
-| expressions | 1.05x | 0.976x | 0.98x | none |
-| sort | 1.39x | not in the job | 1.34x | D3 |
-| group-by | 1.43x | not in the job | 1.07x | D1, D3; #138 came after the wall-time run |
-| word-count | 1.45x | 1.081x | 1.08x | D1 (#131, open) |
-| json | 1.90x | not in the job | 0.97x | wall-time profile; #138 and #153 came after the wall-time run |
+The config-arena Wasm columns are the first call; the fourth call is 1.16x on
+medium and 0.95x on large. On medium, expressions, packets, nbody, json and
+config-arena run for about 1 ms, so process start weighs on the ratio.
 
-Instructions do not show page faults and cache misses, so they do not settle the
-starter gate. Build time (D4) is not part of it; the compiler has its own
-instruction gate, `compiler throughput` (#175, docs/guides/ci.md).
+**Instructions.** They do not show page faults and cache misses, so they do not
+settle the starter gate: word-count on large input needs 0.78x the instructions
+of C (201.9 against 259.0 million, local count at 4fcb7c77) but 1.33x its time.
+Cachegrind run 49101125713 (#179 at 541c3391, medium input) has packets at
+0.891x, nbody at 0.924x, expressions at 0.976x, word-count at 1.081x and
+binary-trees at 1.150x. The other workloads are not in that job.
+
+**Build time**, full command with warm caches, same competitor run. It is not
+part of the starter gate (D4); the compiler has its own instruction gate,
+`compiler throughput` (#175, docs/guides/ci.md).
+
+| Build | Eight programs | config-arena |
+| --- | ---: | ---: |
+| Crank native, release | 0.75-0.87 s | 0.94 s |
+| Crank Direct Wasm | 0.62-0.78 s | 0.91 s |
+| Crank Clang Wasm | 0.74-0.86 s | 0.93 s |
+| C | 0.06-0.11 s | 0.29 s |
+| Rust | 0.12-0.21 s | 0.40 s |
+| Go | 0.03 s | 0.03 s |
+| Zig | 9.9-11.6 s | 11.7 s |
