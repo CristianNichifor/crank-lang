@@ -2246,7 +2246,8 @@ like every C form; the types keep the bare spellings already in the tree.
   fixed arrays, other C-layout records, pointers and `CFn`.
   `module.h` and `module.imports.h` declare the `struct` with the declared
   names, for C and C++, and one file may include those of several modules when a
-  shared name has one definition; `module.c` asserts its size, alignment and every
+  shared name has one definition. Each header has the records that its functions
+  need; two different ones of one name there are **E325**; `module.c` asserts its size, alignment and every
   offset. `--foreign-header H` (repeatable, native only) compiles a probe that
   includes `H` in place of the generated structs, with the generated
   prototypes and an assert for each layout and field type; a differing

@@ -2446,11 +2446,13 @@ class CBackend(NativeBoundsFacts):
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
                               for n in self.native_providers.values())]
-        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_sizes or self.c_records else "")
-        if self.c_records:
+        from crank_lang.frontend.c_interop import c_records_of
+        records = c_records_of(self.foreign_functions.values(), self.c_records)
+        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_sizes or records else "")
+        if records:
             # module.c asserts the layout; C++ has no _Static_assert.
             from crank_lang.frontend.c_interop import c_header_records
-            declarations = [*c_header_records(self.c_records), *declarations]
+            declarations = [*c_header_records(records), *declarations]
         if any("bool" in line for line in declarations): standard_headers += "#include <stdbool.h>\n"
         return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")

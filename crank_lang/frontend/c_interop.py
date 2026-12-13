@@ -226,8 +226,8 @@ def declared_c_name(name):
     return re.sub(r"^m\d+__", "", name)
 
 
-def exported_c_records(functions, c_records):
-    """The records that C needs to call these exports, those behind pointers included."""
+def c_records_of(functions, c_records):
+    """The records that a header needs to declare these functions, those behind pointers included."""
     found = set()
     def visit(ty):
         if not isinstance(ty, Ty): return
@@ -263,7 +263,11 @@ def validate_header_names(functions, foreign_symbols, records, library):
         if symbol in symbols and symbol not in foreign_symbols:
             yield fault(f"C symbol {symbol} is also {symbols[symbol][0]}", fn, "Give the function another name.")
     c_records = c_layout_records(records)
-    for record in exported_c_records(functions, c_records).values():
+    for record, first in clashing_c_records(functions, c_records):
+        name = declared_c_name(record.value)
+        yield fault(f"the record {name} has the C name {name}, which another record in {first.token.file}:{first.token.line} has too", record,
+                    "module.h has one struct of a name: rename one record, or declare the same fields in both.")
+    for record in c_records_of(functions, c_records).values():
         name = declared_c_name(record.value)
         hint = "A C export needs this record in module.h. Give it another name, or pass a record of your own."
         what = f"the record {name}"
@@ -273,18 +277,32 @@ def validate_header_names(functions, foreign_symbols, records, library):
         elif why: yield fault(f"{what} has the C name {name}, which {why}", record, hint)
         else:
             first = tags.setdefault(name, (what, record))
-            if first[1] is not record and not same_c_record(first[1], record):
-                yield fault(f"{what} has the C name {name}, which {first[0]} of {first[1].token.file}:{first[1].token.line} has too", record, hint)
+            if first[1].kind == "enum": yield fault(f"{what} has the C name {name}, which {first[0]} has too", record, hint)
         for field in record.children:
             why = _c_name_problem(field.value)
             if why: yield fault(f"field {name}.{field.value} has a name that {why}", field, hint)
 
 
-def same_c_record(a, b):
-    """Whether two modules declare one C struct: equal fields, and so one definition in module.h."""
+def validate_import_records(functions, records):
+    """E325: module.imports.h cannot define two structs of one name."""
+    for record, first in clashing_c_records(functions, c_layout_records(records)):
+        name = declared_c_name(record.value)
+        yield Fault("E325", f"C imports need two different records named {name}, the other one in {first.token.file}:{first.token.line}", record.token,
+                    "module.imports.h has one struct of a name: rename one record, or declare the same fields in both.").diagnostic
+
+
+def clashing_c_records(functions, c_records):
+    """(record, an earlier one) for each pair that one header would define differently.
+
+    Modules may each declare a C struct for themselves: equal fields are one
+    definition, and an opaque handle agrees with any.
+    """
     def fields(record): return [(f.value, declared_c_type(str(c_field_type(f)))) for f in record.children]
-    return (a.attrs.get("c_layout") and b.attrs.get("c_layout") and a.attrs.get("c_opaque") == b.attrs.get("c_opaque")
-            and fields(a) == fields(b))
+    defined = {}
+    for record in c_records_of(functions, c_records).values():
+        if record.attrs.get("c_opaque"): continue
+        first = defined.setdefault(declared_c_name(record.value), record)
+        if fields(first) != fields(record): yield record, first
 
 
 def declared_c_type(text):
@@ -348,6 +366,11 @@ def c_error_enums(functions, records, library):
     return found
 
 
+def validate_library_name(name):
+    problem = "is not a C name" if not name[:1].isalpha() or name == "main" else _c_symbol_problem(name)
+    if problem: raise ValueError(f"E325: --library-name {name} {problem}")
+
+
 def c_library_name(path):
     """The name of a library in C: the root file without its extension, _ for a character that C does not allow."""
     import re
@@ -366,11 +389,6 @@ def c_error_declarations(enums):
 
 def c_error_messages(enum):
     """The messages by code, and the one for a number that is no code."""
-def validate_library_name(name):
-    problem = "is not a C name" if not name[:1].isalpha() or name == "main" else _c_symbol_problem(name)
-    if problem: raise ValueError(f"E325: --library-name {name} {problem}")
-
-
     return ["success", *(variant.attrs["message"] for variant in enum.children)], "unknown error"
 
 
@@ -516,7 +534,7 @@ def c_export_prototype(fn):
 def c_export_header(functions, c_records, enums, *, checked=True):
     """The lines module.h adds for C exports."""
     lines = ["#include <stdbool.h>", "#include <stddef.h>"]
-    records = c_header_records(exported_c_records(functions, c_records))
+    records = c_header_records(c_records_of(functions, c_records))
     slices = any(p.attrs["type"].name == "slice" for fn in functions for p in fn.attrs["params"])
     results = any(fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID for fn in functions)
     if not checked and (slices or results):
@@ -705,6 +723,7 @@ def reads_c_bools(ir):
                 and any(holds(f.attrs.get("type"), (*seen, ty.name)) for f in record.children))
     if any(holds(f.attrs["type"]) for r in c_layout_records(ir.records).values() for f in r.children): return True
     if not ir.foreign_functions: return False
+    if any(p.attrs.get("mutable") and holds(p.attrs["type"]) for fn in ir.foreign_functions.values() for p in fn.attrs["params"]): return True
     pending = [*ir.functions.values(), *ir.tests]
     while pending:
         node = pending.pop()
@@ -724,7 +743,6 @@ def c_struct_definitions(c_records, array_names):
     asserts show that the layout is still the declared one.
     """
     lines, defined = [], set()
-    if any(p.attrs.get("mutable") and holds(p.attrs["type"]) for fn in ir.foreign_functions.values() for p in fn.attrs["params"]): return True
     def held(ty, name):
         # A bool is a byte, as in every other place of the backend, so its address fits there.
         if ty.name == "bool": return f"unsigned char {name}"

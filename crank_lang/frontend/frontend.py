@@ -2902,6 +2902,9 @@ class Checker(ViewTypes):
                     f"First declaration is at {first.file}:{first.line}."))
             else:
                 foreign_symbols[symbol] = (signature, fn)
+        if foreign_symbols:
+            from crank_lang.frontend.c_interop import validate_import_records
+            self.diagnostics.extend(validate_import_records([fn for _, fn in foreign_symbols.values()], self.records))
         c_exports = {}
         for fn in self.functions.values():
             symbol = fn.attrs.get("c_export")
