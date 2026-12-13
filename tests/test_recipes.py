@@ -72,7 +72,8 @@ class RecipeTests(Workspace):
     def test_cmake(self):
         self.rebuilds(self.recipe('CMake', 'cmake', 'cc', 'make'))
 
-    def test_cargo(self): self.recipe('Cargo', 'cargo', 'cc', 'clang')
+    def test_cargo(self):
+        self.rebuilds(self.recipe('Cargo', 'cargo', 'cc', 'clang'))
 
     def test_zig(self):
         version = subprocess.run(['zig', 'version'], capture_output=True, text=True).stdout if shutil.which('zig') else ''
