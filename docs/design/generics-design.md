@@ -56,7 +56,7 @@ of runtime parameters and the checker infers the whole comptime block.
 Passing some but not all is E108, as today.
 
 ```
-fn index_of(comptime T: Type, items: []T, wanted: ref T) -> !usize where T: Eq
+fn index_of(comptime T: Type, items: []T, wanted: ref T) -> Missing!usize where T: Eq
 let at = try search.index_of(i32, items, ref key)   // explicit, unchanged
 let at = try search.index_of(items, ref key)        // T inferred from items
 ```
@@ -116,7 +116,7 @@ type Ring(comptime T: Type, comptime N: usize) where N >= 1, N <= 65536 {
     head: usize,
     count: usize,
 }
-fn push(comptime T: Type, comptime N: usize, ring: mut Ring(T, N), value: T) -> !void
+fn push(comptime T: Type, comptime N: usize, ring: mut Ring(T, N), value: T) -> RingError!void
 let r = Ring(u8, 256) { items: [0; 256], head: 0, count: 0 }
 try ring.push(mut r, 7)                 // T = u8, N = 256 by G1.5
 ```
@@ -246,7 +246,7 @@ closure whose body needs more than the mode grants is rejected at the
 conversion (E362). This replaces D1's `Fn`/`FnMut`/`FnOnce` (section 9).
 
 **Rule G4.7 (failure and capabilities).** `try` in a closure body returns
-from the closure; its result type must then be `!T` and the caller writes
+from the closure; its result type must then be `E!T` and the caller writes
 `try f(x)`. A closure reads contexts from its caller and says `using C`
 in its signature (D1 3). A closure cannot capture an allocator authority
 by `move` or `copy`: authority cannot be stored (SPEC.md:842); it may be
@@ -338,7 +338,7 @@ environment for C.
 `extern "C" fn` that calls the specialised Crank function. Comptime
 parameters on the callback itself are E215.
 
-**Rule G6.4 (errors).** A callback cannot return `!T`; a fallible body
+**Rule G6.4 (errors).** A callback cannot return `E!T`; a fallible body
 handles the failure and reports through its user data or a C status value.
 A trap aborts (INTEROP-DESIGN section 3).
 

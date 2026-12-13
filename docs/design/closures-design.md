@@ -75,7 +75,7 @@ analysis; they match the explicit-allocator rule.
   captures are immutable bindings; mutation is `mut`), `mut` captures are
   places, `move` captures are owned fields of the environment.
 - `try` inside a closure returns from the closure, never the enclosing
-  function; the closure's result type is `!T` to use it.
+  function; the closure's result type is `E!T` to use it.
 
 ### 3.3 Representation and lowering
 

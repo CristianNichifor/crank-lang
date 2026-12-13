@@ -59,13 +59,13 @@ only by a recorded proof.
 index into one slab. Both are compiler-known generic types, like `Buffer(T)`.
 
 ```text
-slab_reserve(T, capacity: usize) -> !Slab(T)     // allocates; arena form below
-slab_push(mut slab, value: T) -> !Id(T)          // fails "slab full" or on OOM
+slab_reserve(T, capacity: usize) -> mem.Error!Slab(T)     // allocates; arena form below
+slab_push(mut slab, value: T) -> mem.SlabError!Id(T)     // fails with SlabFull
 slab[id]                                         // place: read, write, field access
 slab.len                                         // usize
 slab_clear(mut slab)                             // standalone; see rule H4
 id_index(id) -> usize                            // for printing and hashing
-arena_slab(mut arena, T, capacity) -> !Slab(T)   // same type, arena domain
+arena_slab(mut arena, T, capacity) -> mem.Error!Slab(T)   // same type, arena domain
 ```
 
 There is no pop, remove, truncate or swap-remove, and no way to build an `Id`
@@ -78,7 +78,7 @@ in Crank.
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
 
-fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
+fn build(nodes: mut Slab(Node), depth: i32) -> mem.SlabError!Id(Node) {
     let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
@@ -185,7 +185,7 @@ stores in `build`, each a length load, compare and trap branch. With ids all
 three disappear and the access is the address computation C emits. What
 still differs from C:
 
-- `slab_push` still tests capacity and returns `!Id`; the C port writes into a
+- `slab_push` still tests capacity and returns `mem.SlabError!Id`; the C port writes into a
   preallocated block with no test. This is one compare per node.
 - `Child` is a tagged enum. With today's enum layout `Node` is 16 bytes, the
   same as C. Slice 7 adds a niche for `enum { None, Some(Id(T)) }` (index
@@ -205,7 +205,7 @@ made cheaper and typed. This is a library change to core/pool.crk.
   assertion: in release a foreign handle of the same `T` fails the generation
   compare or reads a live `T` from the wrong pool, a logic error and not
   undefined behaviour. The owner may keep `pool_id` (16 bytes) instead.
-- `get_ref` keeps returning `!ref T`. A new `get(pool, handle) -> T` for
+- `get_ref` keeps returning `E!ref T`. A new `get(pool, handle) -> T` for
   copyable `T` traps on a stale handle, matching checked indexing.
 
 ## 3. `Box(T)`: owning indirection
@@ -215,7 +215,7 @@ enum Expr { Num(i64), Add(Pair), Neg(Box(Expr)) }
 type Pair { left: Box(Expr), right: Box(Expr) }
 ```
 
-- `box(value: T) -> !Box(T)` allocates in the default domain and
+- `box(value: T) -> mem.Error!Box(T)` allocates in the default domain and
   `arena_box(mut arena, value)` in an arena, under the `arena_reserve`
   provenance rules. `unbox(move b) -> T` moves out and frees.
 - A `Box(T)` is never null, has one owner, and is move-only. It converts to
@@ -249,7 +249,7 @@ is **view-carrying** and is treated as a view itself:
 - Mutation or transfer of any backing root is rejected while the record
   lives, by the existing E171 and E172 checks.
 
-**Arena references** fall out of this. `arena_put(mut arena, value: T) -> !ref T`
+**Arena references** fall out of this. `arena_put(mut arena, value: T) -> mem.Error!ref T`
 bump-allocates one immutable `T` and returns a reference whose origin is the
 arena. The region lifetime is the arena binding: `arena_reset` and arena
 destruction are already rejected while a dependent view is live (SPEC
@@ -324,7 +324,7 @@ tree is E212.
   specialisation, nothing in the call ABI.
 - **Errors.** Every allocating operation returns `!`. A failed `slab_push`
   leaves length and existing ids unchanged (the transactional growth rule in
-  docs/reference/arenas.md). `!Id(T)` keeps its brand through `try` and `catch`.
+  docs/reference/arenas.md). `E!Id(T)` keeps its brand through `try` and `catch`.
 - **Capabilities and domains.** No new capability; arena forms take
   `mut Arena` explicitly. crank_lang/semantics/function_effects.py and crank_lang/semantics/allocator_effects.py list
   the new builtins as allocating.

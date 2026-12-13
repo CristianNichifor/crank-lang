@@ -203,7 +203,7 @@ facts as comments, because they are promises the author did not write. Example (
 ```
 pub fn first(a: []u8, b: []u8) -> []u8
     // result: view of a
-pub fn add(list: mut List(Text), item: Text) -> !void
+pub fn add(list: mut List(Text), item: Text) -> mem.Error!void
     // list keeps: item
     // uses: memory of list
 ```

@@ -14,12 +14,12 @@ without a citation is a decision or a plan, not a description of what exists.
 
 | # | Decision |
 | --- | --- |
-| D1 | `base:` holds the allocator primitives that need no OS: the `Allocator` authority, fixed-region `Arena`, `Buffer`, `Slab`/`Id`, slices, `!T`, and a pool over an explicit allocator. |
+| D1 | `base:` holds the allocator primitives that need no OS: the `Allocator` authority, fixed-region `Arena`, `Buffer`, `Slab`/`Id`, slices, `E!T`, and a pool over an explicit allocator. |
 | D2 | The system heap and the hosted `arena(bytes)` are `core:mem`: they need a host or a libc, so `base:` never names them. |
 | D3 | Allocators are explicit arguments, spelled `allocator: mut Allocator`. There is no implicit allocator context and none will be added through `using`. |
 | D4 | A resource profile is chosen at build time. It fixes which providers a program may reach and the memory bound. It never changes which domain releases a live block. |
 | D5 | Three profiles: `hosted`, `bounded`, `freestanding`. One user-facing bound option, `--memory-limit <bytes with units>`, on every backend; `--wasm-memory-pages` stays as an alias. |
-| D6 | One failure rule: every fallible operation returns `!T` and is handled with `try` (or `catch`) at the line where it can fail. There is no sticky or deferred failure state and no verify call. Allocation failure never traps and never aborts. |
+| D6 | One failure rule: every fallible operation returns `E!T` and is handled with `try` (or `catch`) at the line where it can fail. There is no sticky or deferred failure state and no verify call. Allocation failure never traps and never aborts. |
 | D7 | Speed comes from three things, not from deferring failure: a reserve the program states in source, compiler proofs that remove checks the reserve or a brand already covers, and cheap result returns. |
 | D8 | Phase 2 exits on the eight checks under [Phase 2 exit criteria](#phase-2-exit-criteria). |
 
@@ -96,7 +96,7 @@ without a citation is a decision or a plan, not a description of what exists.
 
 ### Failure
 
-- Allocating operations return `!T` (for example `allocator_reserve`,
+- Allocating operations return `E!T` (for example `allocator_reserve`,
   `crank_lang/frontend/frontend.py:1682`); ignoring an error value is rejected (`SPEC.md:506`). Failed growth leaves the old contents,
   descriptor and bump position unchanged (`docs/reference/arenas.md:62`).
 - Language errors unwind and release owners. Traps do not unwind and give no
@@ -126,7 +126,7 @@ the freestanding profile.**
 | `Allocator` (borrowed authority) | `base:` | A type and a calling rule; no storage of its own |
 | `allocator_reserve`, `allocator_bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
 | `Arena`, `arena_from_slice`, `arena_reserve`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
-| `Buffer`, `ByteBuf`, slices, `!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
+| `Buffer`, `ByteBuf`, slices, `E!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
 | Pool | `base:pool` | After it takes an allocator; today it calls `buffer_reserve` (`core/pool.crk:24`), so today it is hosted |
 | `system_allocator()`, `SystemAllocator` | `core:mem` | `malloc` on native, `memory.grow` on Wasm |
 | `arena(bytes)` | `core:mem` | Its backing is a system allocation (`runtime/c/c_arena_runtime.h:93`) |
@@ -254,13 +254,13 @@ next to the named collection roots. No profile is read from the environment.
 ## D6, D7: one failure rule
 
 Owner decision (2026-12-10): one failure rule. Every fallible operation
-returns `!T` and is handled with `try` or `catch` at the line where it can
+returns `E!T` and is handled with `try` or `catch` at the line where it can
 fail.
 
 | Operation | Form |
 | --- | --- |
-| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `allocator_reserve`, `arena_reserve`, `slab_reserve`, every library constructor | `!T`, `try` at the call |
-| Append to an existing container: `buffer_push`, ByteBuf appends, `slab_push`, map and set insert | `!T`, `try` at the call |
+| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `allocator_reserve`, `arena_reserve`, `slab_reserve`, every library constructor | `E!T`, `try` at the call |
+| Append to an existing container: `buffer_push`, ByteBuf appends, `slab_push`, map and set insert | `E!T`, `try` at the call |
 | Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused, unchanged (`docs/reference/arenas.md:77`) |
 
 - Allocation failure is an ordinary error value. It never traps and never

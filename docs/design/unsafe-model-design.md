@@ -354,7 +354,7 @@ construct, upholds P1-P4, A1-A4, U7 and I1-I2. The language helps as follows.
 3. **Allocation is explicit.** A wrapper that allocates takes an
    `Allocator` argument or a D5 `give ... in A` contract. Raw memory never
    carries an implicit allocator.
-4. **Failure is local.** A fallible wrapper returns `!T` and its caller
+4. **Failure is local.** A fallible wrapper returns `E!T` and its caller
    writes `try` on that line. A C status code is converted inside the
    `unsafe` block; nothing is recorded for later.
 5. **Effects stay honest.** A foreign call carries unknown allocation and
@@ -562,7 +562,7 @@ Notes:
   `address`, `equal`, `size_of`, `align_of`.
 - **Typed errors (`docs/typed-errors-design`).** No pointer operation
   returns an error, so there is no interaction beyond wrappers returning
-  `!T`.
+  `E!T`.
 
 ## 12. Comparison
 

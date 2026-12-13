@@ -145,8 +145,8 @@ atomic.compare_exchange(cell: atomic.Cell(T), expected: T, desired: T,
     -> atomic.Exchanged(T)          // record { swapped: bool, observed: T }
 atomic.wrapping_add(cell, value, order) -> T      // previous; integers only
 atomic.wrapping_sub(cell, value, order) -> T
-atomic.checked_add(cell, value, order) -> !T      // fails "overflow", stores nothing
-atomic.checked_sub(cell, value, order) -> !T
+atomic.checked_add(cell, value, order) -> number.Error!T   // fails with Overflow, stores nothing
+atomic.checked_sub(cell, value, order) -> number.Error!T
 atomic.bit_and(cell, value, order) -> T           // previous; integers and bool
 atomic.bit_or(cell, value, order) -> T
 atomic.bit_xor(cell, value, order) -> T
@@ -191,7 +191,7 @@ fn count_matches(part: []u8, needle: u8, hits: atomic.Cell(u64)) {
     }
 }
 
-fn total(executor: task.Executor, data: []u8, needle: u8) -> !u64 {
+fn total(executor: task.Executor, data: []u8, needle: u8) -> task.Error!u64 {
     let hits = atomic.cell(u64, 0)
     let half = data.len / 2
     try task_scope tasks = task.scope(executor, task.Policy.fail_fast) {

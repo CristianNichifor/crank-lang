@@ -56,7 +56,7 @@ user types, identical on four backends, and competitive with C.
 | Safety | Every write is bounds-checked against the scratch; no `%n`, no type/argument mismatch can compile | Reject tests, section 10 |
 | Zero cost when unused | A program that does not import `core:format` emits the same artifact as before; float tables are emitted only when a float is formatted | `cmp` of emitted C and Wasm |
 | Explicit allocators and capabilities | No function here takes or reaches an allocator; the only growing sink is a `ByteBuf` the caller passes; streams are capability values passed as arguments | `crank_lang/tooling/alloc_profile.py` reports 0 allocations |
-| One failure rule | Every write and `flush` returns `!void` and is `try`d at its line. The writer keeps no sticky error | Section 4.3 |
+| One failure rule | Every write and `flush` returns `E!void` and is `try`d at its line. The writer keeps no sticky error | Section 4.3 |
 | Qualified calls | `format.text(mut w, s)`, `Display.format(x, mut w)`; no `x.to_string()`, no `w.print()` | Trait rule, `SPEC.md:864-866` on `feat/traits-2` |
 | No hidden intent in names | A name says its radix, notation and whether it can grow (`integer_hex_lower`, `float_fixed`, `bytebuf_writer`) | Review |
 
@@ -88,15 +88,15 @@ pub const I64_DECIMAL_MAX: usize = 20      // "-9223372036854775808"
 pub const F64_SHORTEST_MAX: usize = 24     // "-2.2250738585072014e-308"
 pub const F32_SHORTEST_MAX: usize = 15     // "-1.17549435e-38"
 
-export fn integer_decimal(comptime T: Type, out: mut []u8, value: T) -> !usize
-export fn integer_hex_lower(comptime T: Type, out: mut []u8, value: T) -> !usize
-export fn integer_hex_upper(comptime T: Type, out: mut []u8, value: T) -> !usize
-export fn integer_binary(comptime T: Type, out: mut []u8, value: T) -> !usize
-export fn integer_octal(comptime T: Type, out: mut []u8, value: T) -> !usize
-export fn float_shortest(comptime T: Type, out: mut []u8, value: T) -> !usize
-export fn float_fixed(comptime T: Type, out: mut []u8, value: T, fraction_digits: u32) -> !usize
-export fn float_exponent(comptime T: Type, out: mut []u8, value: T, fraction_digits: u32) -> !usize
-export fn scalar_utf8(out: mut []u8, scalar: u32) -> !usize
+export fn integer_decimal(comptime T: Type, out: mut []u8, value: T) -> Error!usize
+export fn integer_hex_lower(comptime T: Type, out: mut []u8, value: T) -> Error!usize
+export fn integer_hex_upper(comptime T: Type, out: mut []u8, value: T) -> Error!usize
+export fn integer_binary(comptime T: Type, out: mut []u8, value: T) -> Error!usize
+export fn integer_octal(comptime T: Type, out: mut []u8, value: T) -> Error!usize
+export fn float_shortest(comptime T: Type, out: mut []u8, value: T) -> Error!usize
+export fn float_fixed(comptime T: Type, out: mut []u8, value: T, fraction_digits: u32) -> Error!usize
+export fn float_exponent(comptime T: Type, out: mut []u8, value: T, fraction_digits: u32) -> Error!usize
+export fn scalar_utf8(out: mut []u8, scalar: u32) -> Error!usize
 ```
 
 - Each returns the number of bytes written at the start of `out`. Too small
@@ -147,13 +147,13 @@ export fn slice_writer(scratch: mut []u8) -> Writer
 export fn stream_writer(stream: mut io.Stream, scratch: mut []u8) -> Writer
 export fn bytebuf_writer(target: mut ByteBuf, scratch: mut []u8) -> Writer
 
-export fn flush(out: mut Writer) -> !void
+export fn flush(out: mut Writer) -> Error!void
 export fn written(out: ref Writer) -> []u8          // slice_writer only
-export fn bytes(out: mut Writer, data: []u8) -> !void
-export fn byte(out: mut Writer, value: u8) -> !void
-export fn text(out: mut Writer, value: str) -> !void
-export fn scalar(out: mut Writer, value: u32) -> !void
-export fn repeat(out: mut Writer, value: u8, count: usize) -> !void
+export fn bytes(out: mut Writer, data: []u8) -> Error!void
+export fn byte(out: mut Writer, value: u8) -> Error!void
+export fn text(out: mut Writer, value: str) -> Error!void
+export fn scalar(out: mut Writer, value: u32) -> Error!void
+export fn repeat(out: mut Writer, value: u8, count: usize) -> Error!void
 ```
 
 - `Writer` is one concrete, non-generic type. Its sink is a closed,
@@ -174,7 +174,7 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> !void
 - `bytebuf_writer` is the only growing sink and its name says so. Growth
   can fail with the `ByteBuf`'s own error (`core/bytebuf.crk:21`), at the
   `try` of the append that drains.
-- **One failure rule.** Every append and `flush` is `!void` and is `try`d
+- **One failure rule.** Every append and `flush` is `E!void` and is `try`d
   where it is called. The writer stores no error and has no "check later"
   call. After a failed append the writer is still valid: its scratch holds
   the bytes accepted so far, and the failed item is not partially present
@@ -193,8 +193,8 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> !void
 ### 4.3 Traits: display and debug
 
 ```text
-pub trait Display { fn format(self: ref Self, out: mut Writer) -> !void }
-pub trait Debug   { fn debug(self: ref Self, out: mut Writer) -> !void }
+pub trait Display { fn format(self: ref Self, out: mut Writer) -> Error!void }
+pub trait Debug   { fn debug(self: ref Self, out: mut Writer) -> Error!void }
 ```
 
 Calls are qualified through the trait, as `feat/traits-2` requires
@@ -244,14 +244,14 @@ static and an unused impl emits no code (`SPEC.md:879-880` there).
 pub type Align { Left, Right, Center }
 pub type Padding { width: usize, align: Align, fill: u8 }
 
-export fn integer_hex_lower(comptime T: Type, out: mut Writer, value: T) -> !void
+export fn integer_hex_lower(comptime T: Type, out: mut Writer, value: T) -> Error!void
 // likewise integer_hex_upper, integer_binary, integer_octal
-export fn integer_zero_padded(comptime T: Type, out: mut Writer, value: T, digits: usize) -> !void
-export fn float_fixed(comptime T: Type, out: mut Writer, value: T, fraction_digits: u32) -> !void
-export fn float_exponent(comptime T: Type, out: mut Writer, value: T, fraction_digits: u32) -> !void
-export fn padded_text(out: mut Writer, value: str, padding: Padding) -> !void
-export fn padded_integer(comptime T: Type, out: mut Writer, value: T, padding: Padding) -> !void
-export fn padded_float(comptime T: Type, out: mut Writer, value: T, padding: Padding) -> !void
+export fn integer_zero_padded(comptime T: Type, out: mut Writer, value: T, digits: usize) -> Error!void
+export fn float_fixed(comptime T: Type, out: mut Writer, value: T, fraction_digits: u32) -> Error!void
+export fn float_exponent(comptime T: Type, out: mut Writer, value: T, fraction_digits: u32) -> Error!void
+export fn padded_text(out: mut Writer, value: str, padding: Padding) -> Error!void
+export fn padded_integer(comptime T: Type, out: mut Writer, value: T, padding: Padding) -> Error!void
+export fn padded_float(comptime T: Type, out: mut Writer, value: T, padding: Padding) -> Error!void
 ```
 
 - Padding exists only for types whose length is known before writing
@@ -302,7 +302,7 @@ try format.write(mut w, "{}: {:>8} items, {:.2} ms, {?}\n", name, count, elapsed
 - `format.write` is a compiler-known function, like `print` today
   (`crank_lang/frontend/frontend.py:262`); the language gains no general variadics and no macro
   system. The format must be a string literal (E340). The expansion is a
-  block whose value is `!void`; the first failing call returns, so the one
+  block whose value is `E!void`; the first failing call returns, so the one
   `try` on the line covers a failure at that line.
 - Grammar: `{}` Display; `{?}` Debug; `{:spec}` with
   `spec = [fill? align] [0] [width] [.precision] [x|X|b|o|e]`; `{{` and `}}`
@@ -317,15 +317,13 @@ try format.write(mut w, "{}: {:>8} items, {:.2} ms, {?}\n", name, count, elapsed
 
 ### 4.7 How errors render
 
-- An error's Display is its message, unchanged; its Debug is
-  `error("message")` with 4.5 escapes. With typed errors
-  (`docs/design/typed-errors-design.md` on `docs/typed-errors-design`, lines
-  188-222) Display is `error_message(e)` and Debug is the qualified variant
-  name (`fs.Error.IsDirectory`). Both are static strings: rendering an error
+- An error's Display is its message, unchanged; its Debug is the
+  qualified variant name (`fs.Error.IsDirectory`): `error_message(e)` and
+  `error_name(e)` of [typed errors](typed-errors-design.md). Both are static strings: rendering an error
   never allocates and cannot itself fail except through the writer.
-- `!T` has **no** `Display` or `Debug` impl; E193 stays (`SPEC.md:320-322`).
+- `E!T` has **no** `Display` or `Debug` impl; E193 stays (`SPEC.md:320-322`).
   Handle the error, then format the caught error or the value.
-- `fail` keeps taking a static string. A dynamic message is built by the
+- `fail` takes a variant of an error enum. A dynamic message is built by the
   caller into storage the caller owns and reported through its own stream;
   error values do not carry formatted text. This keeps the failure path free
   of allocation and matches typed errors section 4.6.
@@ -359,7 +357,7 @@ All rows unverified (memory) unless marked.
 | Go `fmt` | Run-time parse, reflection, `Stringer`; `strconv.Append*` into a slice | `fmt`: interface boxing can allocate; `strconv.Append*`: none if capacity suffices | `go vet` only | `%v` shortest (Ryu-style) | `bufio.Writer` keeps a sticky error |
 | Zig `std.fmt` | `comptime` format string; `format` method by convention; writer interface holding its own buffer (0.15) | none; `allocPrint` takes an allocator | compile time | shortest (Ryu-based) | error union per call |
 | Odin `core:fmt` | Run-time parse over `any` and run-time type info; `bprintf` into a buffer | `tprintf`/`aprintf` use the implicit context allocator | `odin vet`-style checks only | `%v` | truncation in `bprintf` |
-| Crank (this design) | Builder calls; checked literal format string as sugar; `Display`/`Debug` traits, static dispatch; concrete `Writer` over caller scratch | none; growth only through a `ByteBuf` the caller passes | compile time (E340-E343) | shortest, bounded 24 bytes | `!void` per call, `try` at the line, no sticky state |
+| Crank (this design) | Builder calls; checked literal format string as sugar; `Display`/`Debug` traits, static dispatch; concrete `Writer` over caller scratch | none; growth only through a `ByteBuf` the caller passes | compile time (E340-E343) | shortest, bounded 24 bytes | `E!void` per call, `try` at the line, no sticky state |
 
 Sources: C <https://en.cppreference.com/w/c/io/fprintf>; C++
 <https://en.cppreference.com/w/cpp/utility/to_chars>,

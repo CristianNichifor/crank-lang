@@ -16,7 +16,7 @@ it; **estimate** is a target, not a measurement.
 | Beat C, Rust, Go and Zig | Checks must be removable by proof, and the escape hatches (wrapping, saturating, vectors) must lower to one machine instruction. |
 | Safety | No operator has undefined or silently wrapped results. Build mode never changes arithmetic. |
 | Zero cost when unused | No helper, flag, header or Wasm feature is emitted for a module that does not use it. |
-| One failure rule | A trap is a bug and aborts. A recoverable numeric failure is a `!T` call written with `try` on the line where it can fail. Nothing is sticky or deferred. |
+| One failure rule | A trap is a bug and aborts. A recoverable numeric failure is an `E!T` call written with `try` on the line where it can fail. Nothing is sticky or deferred. |
 | Qualified calls | `int.wrapping_add(a, b)`, never `a.wrapping_add(b)`. |
 | No hidden intent in naming | The name states the overflow behaviour. No sigil operators, no wrapping types, no mode switches. |
 | Differential parity | Interpreter, native, Clang Wasm and Direct Wasm agree on every result bit and every trap. |
@@ -96,8 +96,8 @@ arguments as `buffer_fill` infers `T` today (SPEC.md:157).
 | `int.wrapping_add/sub/mul(a, b)`, `int.wrapping_neg(a)` | low N bits of the exact result | never |
 | `int.wrapping_shift_left(a, count)` | bits shifted out are dropped | traps unless `count < N` |
 | `int.saturating_add/sub/mul(a, b)` | exact result clamped to the type | never |
-| `try int.checked_add/sub/mul(a, b)` | `!T` | error `"integer overflow"` |
-| `try int.checked_div/rem(a, b)` | `!T` | error on a zero divisor or `MIN / -1` |
+| `try int.checked_add/sub/mul(a, b)` | `number.Error!T` | fails with `Overflow` |
+| `try int.checked_div/rem(a, b)` | `number.Error!T` | error on a zero divisor or `MIN / -1` |
 | `int.add_carry(a, b, carry_in: bool)` | `int.Carry(T) {value, carry}` | never |
 | `int.mul_wide(a, b)` | `int.Wide(T) {low, high}` | never |
 | `int.floor_div(a, b)`, `int.floor_rem(a, b)` | rounds toward negative infinity; remainder has the divisor's sign | traps as `/` does |
@@ -220,9 +220,9 @@ width change. The check on a widening `as` is already proven away.
 | --- | --- |
 | `int.truncate(T, x)` | keep the low bits of an integer (two's complement reinterpretation when widths match) |
 | `int.saturate(T, x)` | clamp an integer into T |
-| `try int.checked_cast(T, x)` | `!T`; error where `as` would trap |
+| `try int.checked_cast(T, x)` | `number.Error!T`; error where `as` would trap |
 | `float.to_int_saturating(T, x)` | truncate toward zero, clamp, NaN gives 0 |
-| `try float.checked_to_int(T, x)` | `!T`; error on NaN, infinity or out of range |
+| `try float.checked_to_int(T, x)` | `number.Error!T`; error on NaN, infinity or out of range |
 | `float.to_bits`, `float.from_bits` | bit reinterpretation, f32 with u32 and f64 with u64 |
 
 **C4. Literals.** Add `0x`, `0o`, `0b` integer literals and `_` digit
@@ -287,7 +287,7 @@ promises it.
 | --- | --- | --- | --- | --- |
 | wrapping | Python int masked to N bits, as crank_lang/interpreter/runtime.py:926 | unsigned arithmetic in the same-width type, cast back (crank_lang/backends/c/backend.py:801 pattern) | same C | bare `iNN.add/sub/mul`, then extend for narrow types (crank_lang/backends/direct_wasm/direct_wasm.py:634 pattern) |
 | saturating | clamp | `__builtin_*_overflow` then select the bound | same C | compare and `select`; no branch |
-| checked `!T` | Result value | overflow flag feeds the existing error result | same C | flag feeds the hidden result slot (SPEC.md:678-680) |
+| checked `E!T` | Result value | overflow flag feeds the existing error result | same C | flag feeds the hidden result slot (SPEC.md:678-680) |
 | `mul_wide` | Python int | `unsigned __int128` | same C plus the existing `__multi3` (crank_lang/backends/c/backend.py:33) | four `i64.mul` on 32-bit halves |
 | bit counts, rotate | Python | `__builtin_popcountll/clzll/ctzll` with the zero case made explicit | same C | `popcnt/clz/ctz/rotl/rotr` |
 | `i8 i16 u16` | bounds in `coerce` (crank_lang/interpreter/runtime.py:245-248) | `int8_t` etc. with `__builtin_*_overflow` into a narrow result | same C | i32 carrier, `load8_s/u`, `load16_s/u`, `store8/16`; overflow as the u8 path (crank_lang/backends/direct_wasm/wasm_numeric.py:211) |
@@ -327,7 +327,7 @@ lane arithmetic and 16 for `f64x2.div/sqrt` (estimate, two scalar f64 ops).
   over the built-in types, not trait methods, and there is no operator
   overloading. A bound such as "any integer" for user generics is a traits
   question (E225 applies when a bound does not provide an operation).
-- **One failure rule.** Only the `checked_*` calls return `!T`, and each
+- **One failure rule.** Only the `checked_*` calls return `number.Error!T`, and each
   fails on its own line. Vectors carry no error state.
 - **C interop.** W5 widens the scalar set; vectors stay out (E389).
 
