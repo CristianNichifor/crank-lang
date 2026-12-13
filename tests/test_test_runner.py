@@ -133,13 +133,13 @@ class CompiledRunnerTests(unittest.TestCase):
         listed = out[out.index("32 failed:"):]
         for backend in BACKENDS:
             for start, name, line, text in (
-                    ("22:1", "typed", "27:16", "Fault.Broken"), ("31:1", "try in a loop", "34:22", "Other.NoLuck"),
-                    ("39:1", "held result", "42:17", "Other.NoLuck"), ("46:1", "owner", "46:27", "Other.TwoLines"),
-                    ("48:1", "builtin", "51:5", "Error.BufferFull"), ("54:1", "slab", "58:18", "SlabError.SlabFull"),
-                    ("62:1", "checked arithmetic", "64:15", "Error.Overflow")):
+                    ("23:1", "typed", "28:16", "Fault.Broken"), ("32:1", "try in a loop", "35:22", "Other.NoLuck"),
+                    ("40:1", "held result", "43:17", "Other.NoLuck"), ("47:1", "owner", "47:27", "Other.TwoLines"),
+                    ("49:1", "builtin", "52:5", "Error.BufferFull"), ("55:1", "slab", "59:18", "SlabError.SlabFull"),
+                    ("63:1", "checked arithmetic", "65:15", "Error.Overflow")):
                 with self.subTest(backend=backend, test=name):
                     self.assertIn(f"  {TRY_FAILURES}:{start}: {name} [{backend}]: {TRY_FAILURES}:{line}: error: {text}\n", listed)
-            self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:69:11: error: Fault.Late\n", listed)
+            self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:70:11: error: Fault.Late\n", listed)
 
     def test_try_changes_only_the_test_that_uses_it(self):
         plain = ('error Error { Failed }\n\nfn value() -> Error!i32 { return 1 }\nfn main() { print(value() catch 2) }\n'
