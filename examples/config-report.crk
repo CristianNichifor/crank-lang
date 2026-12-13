@@ -3,6 +3,10 @@ module examples.config_report
 import "core:config"
 import "core:owned_list"
 import "core:host" as core_host
+import "base:mem"
+import "core:io"
+
+error Error { include mem.Error, include io.Error }
 
 type Summary {
     entries: usize,
@@ -39,7 +43,7 @@ fn summarize(entries: owned_list.List(config.Entry)) -> Summary {
     return summary
 }
 
-fn read_report() -> !ReportResult using IO {
+fn read_report() -> Error!ReportResult using IO {
     let input = try read_stdin()
     let parsed = try config.parse(input)
     match move parsed {
@@ -72,7 +76,7 @@ fn emit(report: ReportResult) -> i32 {
     }
 }
 
-fn main(host: core_host.Host) -> !i32 {
+fn main(host: core_host.Host) -> Error!i32 {
     with IO = core_host.stdio(host) {
         let report = read_report()
         assert_eq(live_allocations(), 0)

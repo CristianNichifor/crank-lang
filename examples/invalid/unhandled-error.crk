@@ -1,3 +1,6 @@
 // expect: E151
-fn risky() -> !i32 { fail "oops" }
+
+error Error { Oops = "oops" }
+
+fn risky() -> Error!i32 { fail Error.Oops }
 fn main() { risky() }

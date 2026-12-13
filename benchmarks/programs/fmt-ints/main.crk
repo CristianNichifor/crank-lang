@@ -5,6 +5,10 @@
 // shift by a constant still loops in emitted C, which would charge the
 // driver, not the kernel.
 import "core:format_digits"
+import "core:io"
+import "base:mem"
+
+error Error { include format_digits.Error, include io.Error, include mem.Error, Failed = "error" }
 
 fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
     mut sum = checksum
@@ -14,7 +18,7 @@ fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
     return sum
 }
 
-fn run(count: usize) -> !u64 {
+fn run(count: usize) -> Error!u64 {
     mut scratch = try buffer(u8, 4096)
     mut used: usize = 0
     mut checksum: u64 = 0
@@ -35,30 +39,30 @@ fn run(count: usize) -> !u64 {
 }
 
 // Decimal digits with optional trailing LF; at most 100,000,000 rounds.
-fn rounds(data: []u8) -> !usize {
+fn rounds(data: []u8) -> Error!usize {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 9 { fail "error" }
+    if end == 0 or end > 9 { fail Error.Failed }
     mut n: usize = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { fail "error" }
+        if byte < 48 or byte > 57 { fail Error.Failed }
         n = n * 10 + ((byte - 48) as usize)
     }
-    if n > 100000000 { fail "error" }
+    if n > 100000000 { fail Error.Failed }
     return n
 }
 
-fn report() -> !i32 using IO {
+fn report() -> Error!i32 using IO {
     let input = try read_stdin()
     let n = try rounds(input)
     print(try run(n))
     return 0
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     with IO = stdio(host) {
         let status = report() catch 1
-        if status != 0 { fail "error" }
+        if status != 0 { fail Error.Failed }
     }
     return 0
 }

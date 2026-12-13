@@ -1,19 +1,23 @@
 module benchmarks.programs.hash_mix
+import "core:io"
+
+error Error { include io.Error, Failed = "error" }
+
 // B1 hash-mix: FNV-1a and an xxhash-style round at u32 and u64 over the
 // byte stream 0, 1, 2, ... The round count arrives on stdin.
-fn rounds(data: []u8) -> !i64 {
+fn rounds(data: []u8) -> Error!i64 {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 9 { fail "error" }
+    if end == 0 or end > 9 { fail Error.Failed }
     mut n: i64 = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { fail "error" }
+        if byte < 48 or byte > 57 { fail Error.Failed }
         n = n * 10 + ((byte - 48) as i64)
     }
-    if n > 100000000 { fail "error" }
+    if n > 100000000 { fail Error.Failed }
     return n
 }
-fn mix() -> !i32 using IO {
+fn mix() -> Error!i32 using IO {
     let input = try read_stdin()
     let n = try rounds(input)
     mut fnv64: u64 = 14695981039346656037
@@ -40,10 +44,10 @@ fn mix() -> !i32 using IO {
     print(fnv64, fnv32, h64, h32)
     return 0
 }
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     with IO = stdio(host) {
         let status = mix() catch 1
-        if status != 0 { fail "error" }
+        if status != 0 { fail Error.Failed }
     }
     return 0
 }

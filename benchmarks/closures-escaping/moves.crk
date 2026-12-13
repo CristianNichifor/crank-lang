@@ -2,6 +2,10 @@
 // through a function every round. The inline lowering copied the largest
 // environment on each move; the arena lowering copies the code word and handle.
 // Profile: python3 tools/profiling/wasm_instruction_profile.py benchmarks/closures-escaping/moves.crk --function moves
+import "base:mem"
+
+pub error Error { include mem.Error, include mem.ArenaError }
+
 fn pass(f: own fn(i64) -> i64) -> own fn(i64) -> i64 {
     return move f
 }
@@ -14,7 +18,7 @@ fn hop(f: own fn(i64) -> i64, n: i64, acc: i64) -> i64 {
     return hop(pass(move f), n - 1, (acc + value) % 1000003)
 }
 
-fn move_rounds(rounds: i64) -> !i64 {
+fn move_rounds(rounds: i64) -> Error!i64 {
     mut space = try arena(1024)
     let weights = [32]i64 {1, 8, 15, 22, 29, 36, 43, 50, 57, 64, 71, 78, 85, 92, 99, 106, 113, 120, 127, 134, 141, 148, 155, 162, 169, 176, 183, 190, 197, 204, 211, 218}
     let small: i64 = 3

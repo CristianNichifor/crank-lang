@@ -1,6 +1,9 @@
 module demo.direct_ownership
+import "base:mem"
 
-fn clone_value(length: usize) -> !i32 {
+pub error Error { include mem.Error, RequestedFailure = "requested failure" }
+
+fn clone_value(length: usize) -> Error!i32 {
     mut original = try buffer(i32, length)
     if original.len == 0 { return 0 }
     original[0] = 31
@@ -16,12 +19,12 @@ export extern "C" fn allocation(length: usize) -> i32 {
 }
 
 fn append(trace: mut i32, digit: i32) { trace = trace * 10 + digit }
-fn scoped(trace: mut i32, fail_now: bool) -> !i32 {
+fn scoped(trace: mut i32, fail_now: bool) -> Error!i32 {
     defer append(mut trace, 9)
     let data = try buffer(u8, 8)
     defer append(mut trace, 2)
     assert_eq(data.len, 8)
-    if fail_now { fail "requested failure" }
+    if fail_now { fail Error.RequestedFailure }
     return 42
 }
 export extern "C" fn cleanup(fail_now: bool) -> i32 {

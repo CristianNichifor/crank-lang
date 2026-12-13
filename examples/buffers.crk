@@ -1,6 +1,9 @@
 module demo.buffers
+import "base:mem"
 
-fn make_values(count: usize) -> !Buffer(f64) {
+error Error { include mem.Error }
+
+fn make_values(count: usize) -> Error!Buffer(f64) {
     mut values = try buffer(f64, count)
     for mut item in values { item = 2.5 }
     return move values
@@ -16,7 +19,7 @@ fn consume(values: Buffer(f64)) -> f64 {
     return total(values)
 }
 
-fn calculation() -> !f64 {
+fn calculation() -> Error!f64 {
     let original = try make_values(4)
     mut copied = try clone(original)
     copied[0] = 9.0
@@ -39,7 +42,7 @@ test "buffers move, clone independently, and clean up" {
     assert(live_allocations() == 0)
 }
 
-fn allocation_failure() -> !i32 {
+fn allocation_failure() -> Error!i32 {
     let first = try buffer(u8, 8)
     let impossible = try buffer(u8, 1000000000)
     return impossible.len as i32

@@ -3,14 +3,16 @@ module examples.borrowed_lookup
 import "core:text"
 import "core:map"
 
-fn missing_error() -> !void { fail "key not found" }
+error Error { include map.Error, include text.Error }
 
-fn check_missing(table: ref map.Map(text.Text)) -> !void {
+fn missing_error() -> Error!void { fail Error.KeyNotFound }
+
+fn check_missing(table: ref map.Map(text.Text)) -> Error!void {
     let absent = try map.get_ref(table, [1]u8 {120})
     assert(text.as_bytes(absent).len == 1000)
 }
 
-fn work() -> !usize {
+fn work() -> Error!usize {
     mut table = try map.new(text.Text, 1)
     let value = try text.from_slice([5]u8 {104, 101, 108, 108, 111})
     try map.add(mut table, [1]u8 {97}, move value)
@@ -29,7 +31,7 @@ fn work() -> !usize {
     return text.as_bytes(first).len
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let length = try work()
     assert_eq(live_allocations(), 0)
     print("borrowed lookup", length)

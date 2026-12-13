@@ -1,6 +1,13 @@
 module selfhost.lexer
 
 import "core:owned_list"
+import "base:mem"
+
+pub error LexerError {
+    include mem.Error,
+    SelfhostLexerSourceExceeds1MiB = "selfhost lexer source exceeds 1 MiB",
+    SelfhostLexerSupportsASCIISourceOnly = "selfhost lexer supports ASCII source only",
+}
 
 // Kinds match frontend.lex's lossless token categories. Spelling remains in the
 // caller's source; Token deliberately stores only scalar byte offsets/position.
@@ -30,11 +37,11 @@ fn has(data: []u8, at: usize, first: u8, second: u8) -> bool {
 
 // Scan bounded ASCII source using the Python frontend's regex ordering and
 // maximal matches. Non-ASCII input is outside this initial self-hosted slice.
-export fn lex(source: []u8) -> !owned_list.List(Token) {
-    if source.len > 1048576 { fail "selfhost lexer source exceeds 1 MiB" }
+export fn lex(source: []u8) -> LexerError!owned_list.List(Token) {
+    if source.len > 1048576 { fail LexerError.SelfhostLexerSourceExceeds1MiB }
     mut checked: usize = 0
     while checked < source.len {
-        if source[checked] >= 128 { fail "selfhost lexer supports ASCII source only" }
+        if source[checked] >= 128 { fail LexerError.SelfhostLexerSupportsASCIISourceOnly }
         checked += 1
     }
     mut tokens = try owned_list.with_capacity(Token, source.len + 1)

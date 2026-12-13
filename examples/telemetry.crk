@@ -1,5 +1,7 @@
 module telemetry.sensor
 
+error Error { NegativeTelemetry = "negative telemetry" }
+
 // Contexts own values. The demo records uploads in memory, without network I/O.
 context DeviceEnv {
     clock: u64
@@ -27,16 +29,16 @@ fn scale_slice(comptime T: Type, items: mut []T, factor: T) {
     }
 }
 
-fn upload(value: f32) -> !u32 using DeviceEnv {
+fn upload(value: f32) -> Error!u32 using DeviceEnv {
     if value < 0.0 {
-        fail "negative telemetry"
+        fail Error.NegativeTelemetry
     }
     context.uploads += 1
     print("upload", value, "at", context.clock)
     return context.uploads
 }
 
-fn process(raw: [4]f32) -> !f32 using DeviceEnv {
+fn process(raw: [4]f32) -> Error!f32 using DeviceEnv {
     mut samples = raw
     scale_slice(f32, mut samples, 1.5)
     let reading = Reading {

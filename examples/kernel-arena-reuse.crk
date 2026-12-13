@@ -1,10 +1,14 @@
 // K3 probe: reset and reuse an embedder-owned region in the kernel target.
+import "base:mem"
+
+pub error Error { include mem.ArenaError, include mem.Error }
+
 export extern "C" fn reuse(base: usize, bytes: usize) -> usize {
     let left = reserve_twice(base, bytes) catch 0
     return left
 }
 
-fn reserve_twice(base: usize, bytes: usize) -> !usize {
+fn reserve_twice(base: usize, bytes: usize) -> Error!usize {
     unsafe {
         mut region = try arena_from_address(base, bytes)
         if bytes > 0 {

@@ -1,9 +1,11 @@
-fn divide(a: f64, b: f64) -> !f64 {
-    if b == 0.0 { fail "division by zero" }
+error Error { DivisionByZero = "division by zero" }
+
+fn divide(a: f64, b: f64) -> Error!f64 {
+    if b == 0.0 { fail Error.DivisionByZero }
     return a / b
 }
 
-fn chained() -> !f64 {
+fn chained() -> Error!f64 {
     defer print("chained cleanup")
     let first = try divide(12.0, 3.0)
     let second = try divide(first, 0.0)

@@ -1,20 +1,23 @@
 // Insert-only Set of UTF-8 keys: duplicates allocate nothing, invalid keys fail.
 import "core:set"
+import "core:map"
+
+error Error { include map.Error }
 
 fn word(id: usize) -> [4]u8 {
     return [4]u8 { 119, (48 + (id / 100) % 10) as u8, (48 + (id / 10) % 10) as u8, (48 + id % 10) as u8 }
 }
 
-fn too_large() -> !void {
+fn too_large() -> Error!void {
     let s = try set.create(2000000)
 }
 
-fn bad_key(s: mut set.Set) -> !void {
+fn bad_key(s: mut set.Set) -> Error!void {
     let bad = [2]u8 { 255, 0 }
     let added = try set.insert(mut s, bad)
 }
 
-fn run() -> !i32 {
+fn run() -> Error!i32 {
     mut s = try set.create(0)
     mut id: usize = 0
     mut fresh: i32 = 0
@@ -39,7 +42,7 @@ fn run() -> !i32 {
     return set.size(mut s) as i32
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     print("size", try run(), "live", live_allocations())
     too_large() catch print("too large")
 }

@@ -1,5 +1,9 @@
 module demo.record_buffer
 import "core:host" as core_host
+import "core:io"
+import "base:mem"
+
+error Error { include io.Error, include mem.Error }
 
 type Bucket {
     count: usize
@@ -7,7 +11,7 @@ type Bucket {
 }
 
 // Group bytes by their high nibble and remember where each group first appeared.
-fn histogram(bytes: []u8) -> !Buffer(Bucket) {
+fn histogram(bytes: []u8) -> Error!Buffer(Bucket) {
     mut buckets = try buffer_fill(16, Bucket { count: 0, first_offset: 0 })
     mut offset: usize = 0
     for byte in bytes {
@@ -19,7 +23,7 @@ fn histogram(bytes: []u8) -> !Buffer(Bucket) {
     return move buckets
 }
 
-fn report() -> !void using IO {
+fn report() -> Error!void using IO {
     let bytes = try read_stdin()
     let buckets = try histogram(bytes)
     mut group: usize = 0
@@ -31,11 +35,11 @@ fn report() -> !void using IO {
     }
 }
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) { try report() }
 }
 
-fn check_histogram() -> !void {
+fn check_histogram() -> Error!void {
     let input = [4]u8 { 16, 255, 31, 0 }
     let buckets = try histogram(input)
     assert_eq(buckets[1].count, 2)

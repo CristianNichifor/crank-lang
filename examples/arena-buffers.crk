@@ -1,12 +1,16 @@
 // Hosted flat arenas: domain-preserving growth, cleanup, and reset.
-fn allocate(space: mut Arena) -> !Buffer(u8) {
+import "base:mem"
+
+error Error { include mem.ArenaError, include mem.Error }
+
+fn allocate(space: mut Arena) -> Error!Buffer(u8) {
     mut bytes = try arena_reserve(mut space, u8, 2)
     try buffer_push(mut bytes, 7 as u8)
     try buffer_push(mut bytes, 11 as u8)
     return move bytes
 }
 
-fn exercise() -> !i32 {
+fn exercise() -> Error!i32 {
     mut space = try arena(128)
     mut bytes = try allocate(mut space)
     try buffer_grow(mut bytes, 8)
@@ -20,7 +24,7 @@ fn exercise() -> !i32 {
     return answer
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let result = exercise()
     assert_eq(live_allocations(), 0)
     print("sum", try result, "live", live_allocations())

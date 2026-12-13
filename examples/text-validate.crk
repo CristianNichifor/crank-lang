@@ -1,22 +1,26 @@
 import "core:text"
+import "core:utf8"
+import "base:mem"
 
-fn bad_slice() -> !void {
+error Error { include text.Error, include utf8.Error, include mem.Error }
+
+fn bad_slice() -> Error!void {
     let raw = [2]u8 { 195, 40 }
     let t = try text.from_slice(raw)
 }
 
-fn bad_bytes() -> !void {
+fn bad_bytes() -> Error!void {
     mut raw = try buffer(u8, 3)
     raw[0] = 226
     raw[1] = 130
     let t = try text.from_bytes(move raw)
 }
 
-fn out_of_range(t: mut text.Text) -> !void {
+fn out_of_range(t: mut text.Text) -> Error!void {
     let b = try text.byte_at(mut t, 99)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     // ASCII, a 2-byte, a 3-byte and a 4-byte sequence, NUL and a BOM.
     let good = [14]u8 { 239, 187, 191, 72, 0, 194, 162, 226, 130, 172, 240, 159, 152, 128 }
     mut t = try text.from_slice(good)

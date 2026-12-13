@@ -1,6 +1,10 @@
 // Escaping closures dispatched by literal flow: one literal, a choice of two,
 // and a parameter reached by five literals (the full dispatcher).
-fn pick(space: mut Arena, double: bool, k: i32) -> !own fn(i32) -> i32 {
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+fn pick(space: mut Arena, double: bool, k: i32) -> Error!own fn(i32) -> i32 {
     if double {
         return try closure_in(mut space, fn [copy k](x) { return x * 2 + k })
     }
@@ -11,7 +15,7 @@ fn apply(f: ref own fn(i32) -> i32, x: i32) -> i32 {
     return f(x)
 }
 
-fn exercise() -> !i32 {
+fn exercise() -> Error!i32 {
     mut space = try arena(1024)
     let one = try closure_in(mut space, fn [](x: i32) -> i32 { return x - 1 })
     print("one", one(10))
@@ -28,6 +32,6 @@ fn exercise() -> !i32 {
     return total
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     print("result", try exercise())
 }

@@ -2,8 +2,17 @@ module workload.evaluator
 import parser.{Node}
 import "core:text"
 import "core:map"
+import "base:mem"
 
-export fn evaluate(nodes: []Node) -> !u64 {
+pub error EvaluatorError {
+    include map.Error,
+    include mem.Error,
+    AdditionOverflow = "addition overflow",
+    MultiplicationOverflow = "multiplication overflow",
+    DuplicateSymbol = "duplicate symbol",
+}
+
+export fn evaluate(nodes: []Node) -> EvaluatorError!u64 {
     mut symbols = try map.new(u32, 8)
     mut values = try buffer_reserve(u32, nodes.len)
     mut digest: u64 = 17
@@ -15,16 +24,16 @@ export fn evaluate(nodes: []Node) -> !u64 {
         } else if node.kind == 3 {
             let a = values[node.left]
             let b = values[node.right]
-            if a > 2147483647 - b { fail "addition overflow" }
+            if a > 2147483647 - b { fail EvaluatorError.AdditionOverflow }
             value = a + b
         } else if node.kind == 4 {
             let a = values[node.left]
             let b = values[node.right]
-            if b != 0 and a > 2147483647 / b { fail "multiplication overflow" }
+            if b != 0 and a > 2147483647 / b { fail EvaluatorError.MultiplicationOverflow }
             value = a * b
         } else if node.kind == 5 {
             let name = text.as_bytes(node.name)
-            if map.contains(mut symbols, name) { fail "duplicate symbol" }
+            if map.contains(mut symbols, name) { fail EvaluatorError.DuplicateSymbol }
             value = values[node.left]
             try map.add(mut symbols, name, value)
             digest = (digest * 131 + value as u64) % 2147483647

@@ -6,6 +6,16 @@
 // checked fold arithmetic would charge the driver, not the writer.
 import "core:format"
 import "core:text"
+import "core:io"
+import "base:mem"
+
+error Error {
+    include format.Error,
+    include text.Error,
+    include io.Error,
+    include mem.Error,
+    Failed = "error",
+}
 
 fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
     mut sum = checksum
@@ -15,7 +25,7 @@ fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
     return sum
 }
 
-fn fill(scratch: mut []u8, count: usize, name: ref text.Text) -> !u64 {
+fn fill(scratch: mut []u8, count: usize, name: ref text.Text) -> Error!u64 {
     mut w = format.Writer {out: scratch, used: 0}
     let column = format.Padding {width: 8, align: format.Align.Right, fill: 32}
     mut checksum: u64 = 0
@@ -43,37 +53,37 @@ fn fill(scratch: mut []u8, count: usize, name: ref text.Text) -> !u64 {
     return fold(w.out, w.used, checksum)
 }
 
-fn run(count: usize) -> !u64 {
+fn run(count: usize) -> Error!u64 {
     mut scratch = try buffer(u8, 4096)
     let name = try text.from_slice([5]u8 {105, 116, 101, 109, 115})
     return fill(mut scratch, count, name)
 }
 
 // Decimal digits with optional trailing LF; at most 100,000,000 rounds.
-fn rounds(data: []u8) -> !usize {
+fn rounds(data: []u8) -> Error!usize {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 9 { fail "error" }
+    if end == 0 or end > 9 { fail Error.Failed }
     mut n: usize = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { fail "error" }
+        if byte < 48 or byte > 57 { fail Error.Failed }
         n = n * 10 + ((byte - 48) as usize)
     }
-    if n > 100000000 { fail "error" }
+    if n > 100000000 { fail Error.Failed }
     return n
 }
 
-fn report() -> !i32 using IO {
+fn report() -> Error!i32 using IO {
     let input = try read_stdin()
     let n = try rounds(input)
     print(try run(n))
     return 0
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     with IO = stdio(host) {
         let status = report() catch 1
-        if status != 0 { fail "error" }
+        if status != 0 { fail Error.Failed }
     }
     return 0
 }

@@ -1,4 +1,8 @@
 // Typed twin of string.uni: a parser failing on one input in eight.
+import "core:io"
+
+error Error { include io.Error, Failed = "error" }
+
 error ParseError {
     BadDigit = "bad digit",
     Empty = "empty field",
@@ -38,10 +42,10 @@ fn rounds(data: []u8) -> ParseError!u32 {
     return n
 }
 
-fn run() -> !i32 using IO {
+fn run() -> Error!i32 using IO {
     let input = try read_stdin()
     let count = rounds(input) catch 0
-    if count == 0 { fail "error" }
+    if count == 0 { fail Error.Failed }
     mut seed: u32 = 1
     mut total: u32 = 0
     mut failures: u32 = 0
@@ -55,7 +59,7 @@ fn run() -> !i32 using IO {
     return 0
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     with IO = stdio(host) {
         return try run()
     }

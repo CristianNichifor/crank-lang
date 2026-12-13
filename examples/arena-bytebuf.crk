@@ -1,7 +1,10 @@
 import "core:arena_bytebuf"
 import "core:bytebuf"
+import "base:mem"
 
-fn exercise() -> !i32 {
+error Error { include mem.Error, include mem.ArenaError }
+
+fn exercise() -> Error!i32 {
     mut space = try arena(128)
     mut bytes = try arena_bytebuf.with_capacity(mut space, 0)
     try bytebuf.append_slice(mut bytes, [2]u8 {7, 11})
@@ -17,7 +20,7 @@ fn exercise() -> !i32 {
     return result
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let result = exercise()
     assert_eq(live_allocations(), 0)
     print("sum", try result)

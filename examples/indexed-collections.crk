@@ -1,8 +1,11 @@
 import "core:owned_list"
 import "core:map"
 import "core:set"
+import "base:mem"
 
-fn list_changes() -> !void {
+error Error { include map.Error, include mem.Error, include mem.PopError }
+
+fn list_changes() -> Error!void {
     mut items = try owned_list.with_capacity(Buffer(u8), 2)
     try owned_list.push(mut items, try buffer_fill(1, 4 as u8))
     try owned_list.push(mut items, try buffer_fill(1, 5 as u8))
@@ -12,7 +15,7 @@ fn list_changes() -> !void {
     print("list old", old[0], "removed", removed[0], "remaining", remaining[0])
 }
 
-fn map_changes() -> !void {
+fn map_changes() -> Error!void {
     mut values = try map.new(Buffer(u8), 1)
     let key = [1]u8 {107} // "k"
     try map.add(mut values, key, try buffer_fill(1, 7 as u8))
@@ -21,7 +24,7 @@ fn map_changes() -> !void {
     print("map old", old[0], "taken", taken[0], "size", map.len(mut values))
 }
 
-fn set_changes() -> !void {
+fn set_changes() -> Error!void {
     mut members = try set.create(1)
     let key = [1]u8 {107}
     assert(try set.insert(mut members, key))
@@ -30,7 +33,7 @@ fn set_changes() -> !void {
     print("set removed", removed, "again", again, "size", set.size(mut members))
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     try list_changes()
     try map_changes()
     try set_changes()

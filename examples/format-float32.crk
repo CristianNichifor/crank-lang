@@ -1,8 +1,12 @@
 module tests.format_float32_driver
 
 import "core:format_float"
+import "base:mem"
+import "core:io"
 
-fn render() -> !void using IO {
+error Error { include mem.Error, include io.Error }
+
+fn render() -> Error!void using IO {
     let input = try read_stdin()
     mut out = try buffer_reserve(u8, input.len / 4 * 24 + 64)
     mut at: usize = 0
@@ -14,7 +18,7 @@ fn render() -> !void using IO {
     try write_stdout(out)
 }
 
-fn main(host: Host) -> !void {
+fn main(host: Host) -> Error!void {
     with IO = stdio(host) {
         try render()
     }

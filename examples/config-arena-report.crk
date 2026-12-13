@@ -3,6 +3,11 @@ module examples.config_arena_report
 import "core:config_arena"
 import "core:owned_list"
 import "core:host" as core_host
+import "core:map"
+import "core:io"
+import "base:mem"
+
+error Error { include map.Error, include io.Error, include mem.ArenaError }
 
 type Summary {
     entries: usize,
@@ -39,7 +44,7 @@ fn summarize(entries: owned_list.List(config_arena.Entry)) -> Summary {
     return summary
 }
 
-fn read_report() -> !ReportResult using IO {
+fn read_report() -> Error!ReportResult using IO {
     let input = try read_stdin()
     mut space = try arena(67108864)
     let parsed = try config_arena.parse(mut space, input)
@@ -73,7 +78,7 @@ fn emit(report: ReportResult) -> i32 {
     }
 }
 
-fn main(host: core_host.Host) -> !i32 {
+fn main(host: core_host.Host) -> Error!i32 {
     with IO = core_host.stdio(host) {
         let report = read_report()
         assert_eq(live_allocations(), 0)

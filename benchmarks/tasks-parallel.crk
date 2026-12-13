@@ -1,6 +1,9 @@
 // CPU-bound fan-out for the threaded native executor (uni build --threads N).
 // Each scope spawns eight effect-free scalar tasks; the result is identical
 // for every thread count.
+
+error Error { include task.Error }
+
 fn mix(seed: i64, rounds: i64) -> i64 {
     mut x: i64 = seed
     mut acc: i64 = 0
@@ -11,7 +14,7 @@ fn mix(seed: i64, rounds: i64) -> i64 {
     return acc
 }
 
-fn fan(base: i64, rounds: i64) -> !i64 {
+fn fan(base: i64, rounds: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, mix(base + 1, rounds)
