@@ -327,7 +327,7 @@ def constant_integer(n):
         if a is None or b is None: return None
         return a + b if n.value == "+" else a - b if n.value == "-" else a * b
     return None
-# Return !T, failing with "integer overflow" where the exact result leaves the type.
+# Return number.Error!T, failing with Overflow where the exact result leaves the type.
 INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
 # Return a checker-owned record per unsigned type: int.Carry(T) {value, carry}, int.Wide(T) {low, high}.
 INT_WIDE_INTRINSICS = frozenset({"int.add_carry", "int.mul_wide"})
@@ -600,7 +600,7 @@ def mentions_arena(ty):
 
 
 def fallible_view(ty):
-    """An error union whose success payload is a read-only view: ![]T."""
+    """An error union whose success payload is a read-only view: E![]T."""
     return isinstance(ty, Ty) and ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "slice"
 
 
@@ -1581,7 +1581,7 @@ class Parser:
                                                   f"Use one of {', '.join(PORTABLE_TRAPS)}.").diagnostic)
             test = Node("test", t, label.text[1:-1], self.block(), attrs)
             from crank_lang.frontend.error_handlers import uses_try
-            if uses_try(test): attrs["body_end"] = self.tokens[self.pos - 1]  # as for a !void function
+            if uses_try(test): attrs["body_end"] = self.tokens[self.pos - 1]  # as for an E!void function
             return test
         raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
     def block(self):
@@ -2523,7 +2523,7 @@ class Checker(ViewTypes):
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
-            # ![]T and !Record with views are admitted only as a function result or an
+            # E![]T and E!Record with views are admitted only as a function result or an
             # immutable local, with the origins of the success value.
             self.valid_type(ty.elem, node, allow_slice=view_result)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:

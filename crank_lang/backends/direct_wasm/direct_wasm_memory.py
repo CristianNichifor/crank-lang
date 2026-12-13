@@ -109,11 +109,11 @@ def tag_is(records, ty, tag):
 def enum_payload(layout, tag):
     """Offset of a variant's payload, or of a field of a result held by catch |e|.
 
-    A typed union's failed word is the error code, which is also the whole
+    Its failed word is the error code, which is also the whole
     error enum value, so that value is read in place."""
     if type(tag) is int: return layout.offset("payload", "v_" + str(tag))
     if tag == "value": return layout.offset("value")
-    return layout.offset("error" if any(f.name == "error" for f in layout.fields) else "failed")
+    return layout.offset("failed")
 
 
 def trap_if(condition, trap=OP["unreachable"]):
@@ -3105,7 +3105,7 @@ def equality_helper(backend, left, right, node):
         code += local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
         code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
     elif left.name == "error" and left != right:
-        # Element-wise equality can compare []!T to []T without fabricating a
+        # Element-wise equality can compare []E!T to []T without fabricating a
         # differently laid-out view: the RHS denotes an implicit success value.
         code += local_get(0) + load(Ty("i32"), layout(left).offset("failed")) + OP["i32.eqz"] + local_set(result)
         code += local_get(result) + OP["if"] + BLOCK_VOID

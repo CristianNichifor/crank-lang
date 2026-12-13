@@ -260,6 +260,12 @@ class TypedErrors(unittest.TestCase):
             self.agree(ROOT / 'tests' / 'pass' / name, expected)
             self.assertIn(b'tests passed', crank('test', ROOT / 'tests' / 'pass' / name).stdout)
 
+    def test_read_stdin_with_an_allocator_names_its_error(self):
+        source = ROOT / 'tests/pass/error-read-stdin-allocator.crk'
+        for size, expected in ((10, b'10 0 0\n'), (11, b'Failure.Odd Failure.Odd\n'),
+                               (5000, b'Failure.InputTooLarge allocation failed\n')):
+            self.agree(source, expected, b'x' * size)
+
     def test_the_benchmark_agrees_on_four_backends(self):
         for data, status in BENCHMARK_CASES.items():
             expected = b'error\n' if status else benchmark_programs.typed_errors_output(int(data))

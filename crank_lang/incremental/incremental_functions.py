@@ -33,7 +33,7 @@ _SOURCE_KINDS = frozenset({'fn', 'param', 'bind', 'name', 'literal', 'binary',
                            'prefix', 'cast', 'return', 'if', 'while', 'assign',
                            'break', 'continue', 'expr', 'call'})
 # Qualified base:int calls with scalar operands and a scalar result. They call no
-# function, so a body using them stays closed; checked_* return !T and stay out.
+# function, so a body using them stays closed; checked_* return E!T and stay out.
 _SCALAR_INT_CALLS = (INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS) - INT_CHECKED_INTRINSICS
 
 

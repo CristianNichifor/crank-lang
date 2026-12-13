@@ -446,11 +446,11 @@ class DirectWasmBackend:
         if "main" in self.ir.functions:
             fn = self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
-                self.fail(fn, "main must take no parameters or capability and return void, i32, !void, !i32, E!void or E!i32")
+                self.fail(fn, "main must take no parameters or capability and return void, i32, E!void or E!i32")
             if fn.attrs["return"].name == "error" and self.profile == "hosted":
                 self.intern_string("\n", fn)
-                # A typed main is the only reader of its enum's messages.
-                for message in error_messages(self.ir.records, fn.attrs["return"]) or ():
+                # A fallible main is the only reader of its enum's messages.
+                for message in error_messages(self.ir.records, fn.attrs["return"]):
                     self.intern_string(message, fn)
         if self.ir.exports and self.profile != "freestanding":
             from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory

@@ -2648,7 +2648,7 @@ class CBackend(NativeBoundsFacts):
         if "main" in self.ir.functions:
             fn=self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
-                self.fail(fn,"main must take no parameters/capability and return void, i32, !void, !i32, E!void or E!i32")
+                self.fail(fn,"main must take no parameters/capability and return void, i32, E!void or E!i32")
             ret=fn.attrs["return"]
             main_call = self.internal_call("main", self.function_symbols["main"] + "()")
             if ret == VOID: entry=main_call + "; return 0;"

@@ -46,7 +46,7 @@ def read_key(name, node, args):
     """What a read-all helper depends on: file or stdin, the result type and, where
     core.io or core.fs name the errors, their codes for the two failures."""
     ty = node.attrs["resolved"]
-    return name == "allocator_read_file", ty, tuple(cause.attrs["tag"] for cause in args[-2:]) if ty.size else ()
+    return name == "allocator_read_file", ty, tuple(cause.attrs["tag"] for cause in args[-2:]) if len(args) > 2 else ()
 
 
 def install_io_imports(backend):
