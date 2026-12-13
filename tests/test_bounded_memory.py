@@ -20,7 +20,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import uleb
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = 65536
-SCALAR = 'export fn twice(n: i32) -> i32 { return n * 2 }'
+SCALAR = 'export extern "C" fn twice(n: i32) -> i32 { return n * 2 }'
 CLANG = shutil.which('clang')
 NODE = shutil.which('node')
 ENGINES = ('direct', 'clang-debug', 'clang-release') if CLANG else ('direct',)
@@ -35,7 +35,7 @@ PUSH = """
         })
         return
     }
-    fn oom() -> !void { return fail("allocation failed") }
+    fn oom() -> !void { fail "allocation failed" }
     fn work() -> !i32 {
         let data = try buffer_fill(40000, 13 as u8)
         mut rows = try buffer_reserve(Row, 2)
@@ -53,7 +53,7 @@ PUSH = """
         assert_eq(rows[1].data[0] as i32, rows[1].id)
         return recovered + rows[1].id
     }
-    export fn probe() -> i32 {
+    export extern "C" fn probe() -> i32 {
         let n = work() catch -1
         assert_eq(live_allocations(), 0)
         return n
@@ -212,7 +212,7 @@ class BoundedMemoryTests(unittest.TestCase):
             out = self.directory / engine
             with self.subTest(engine=engine):
                 def program(size):
-                    return self.checked('export fn send() { print("' + 'X' * size + '") }')
+                    return self.checked('export extern "C" fn send() { print("' + 'X' * size + '") }')
 
                 files, _ = self.build(engine, program(fit), out, wasm_memory_pages=2)
                 self.check_limits(out, 2)
@@ -247,7 +247,7 @@ class BoundedMemoryTests(unittest.TestCase):
 
     def test_published_bundle_and_sidecars_on_rebuild(self):
         first = self.checked(SCALAR)
-        other = self.checked('export fn replacement() -> i32 { return 7 }')
+        other = self.checked('export extern "C" fn replacement() -> i32 { return 7 }')
         for engine in ENGINES:
             out = self.directory / engine
             verifier = ('crank_lang.backends.direct_wasm.direct_wasm' if engine == 'direct' else 'crank_lang.backends.c.backend') + '.verify_wasm_memory'

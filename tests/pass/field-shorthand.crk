@@ -23,7 +23,7 @@ fn visible(data: []u8, limit: i32) -> i32 {
     return window.data.len as i32 + window.limit
 }
 
-export fn total(x: i32) -> i32 {
+export extern "C" fn total(x: i32) -> i32 {
     let y = x + 1
     let point = Point { x, y }
     let mixed = Point { x: point.y, y,}

@@ -79,6 +79,7 @@ TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
 
 class DirectWasmBackend:
     no_trap = False
+    c_bools = None  # whether a bool in memory may hold another byte than 0 and 1
     # Debug builds name the code and source line of a failed check (HOST-ABI.md,
     # "Trap reports"); _build() turns this on before generate().
     trap_reports = False
@@ -371,7 +372,7 @@ class DirectWasmBackend:
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
+        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
                      "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
@@ -442,12 +443,6 @@ class DirectWasmBackend:
                     self.memory = True
                 self.type(p.attrs["type"], p)
             block(fn.children)
-        for name in self.ir.exports.values():
-            fn = self.ir.functions[name]
-            if (fn.attrs.get("using") or is_aggregate(fn.attrs["return"]) or fn.attrs["return"].name == "ref"
-                    or any(p.attrs["mutable"] or p.attrs.get("readonly") or is_aggregate(p.attrs["type"]) or p.attrs["type"].name == "ref"
-                           for p in fn.attrs["params"])):
-                self.fail(fn, "public exports require scalar parameters/results and no using capability; export a scalar adapter")
         if "main" in self.ir.functions:
             fn = self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
@@ -457,6 +452,12 @@ class DirectWasmBackend:
                 # A typed main is the only reader of its enum's messages.
                 for message in error_messages(self.ir.records, fn.attrs["return"]) or ():
                     self.intern_string(message, fn)
+        if self.ir.exports and self.profile != "freestanding":
+            from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
+            self.needs_allocator |= needs_memory(self.ir)  # for crank_alloc
+        if self.ir.exports:
+            from crank_lang.backends.direct_wasm.wasm_c_exports import error_texts
+            list(error_texts(self))
         if self.needs_allocator:
             self.intern_string("allocation failed", next(iter(self.ir.functions.values())))
         if self.arena_enabled:
@@ -512,6 +513,9 @@ class DirectWasmBackend:
         if self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
+            if self.ir.exports and not self.region_only:
+                from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
+                if needs_memory(self.ir): maximum = None  # a freestanding module has no crank_alloc: its host grows the memory
             if self.wasm_memory_pages is not None:
                 if self.wasm_memory_pages < pages:
                     raise ValueError(f"Wasm memory budget of {self.wasm_memory_pages} pages cannot fit static data "
@@ -587,9 +591,9 @@ class DirectWasmBackend:
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
             self.module.define_function(index, tuple(function.locals), thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(fold_offsets(function.code)))))))))
-        for public, name in self.ir.exports.items():
-            fn = self.ir.functions[name]
-            self.export(public, "uni_" + name, self.functions[name], fn)
+        if self.ir.exports:
+            from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
+            define_c_exports(self)
         for i, fn in enumerate(self.ir.tests):
             self.export(f"__test_{i}", "uni_" + fn.value, self.functions[fn.value], fn,
                         test_name=fn.attrs["test_name"])
@@ -661,6 +665,15 @@ class DirectWasmBackend:
         self.manifest[public] = {"symbol": symbol,
             "params": [str(p.attrs["type"]) for p in fn.attrs["params"]],
             "return": str(fn.attrs["return"]), **extra}
+
+    def load(self, ty):
+        """Load a scalar of the program from the address on the stack."""
+        from crank_lang.backends.direct_wasm.direct_wasm_memory import load
+        if ty != BOOL: return load(ty)
+        if self.c_bools is None:
+            from crank_lang.frontend.c_interop import reads_c_bools
+            self.c_bools = reads_c_bools(self.ir)
+        return load(ty) + (const(0, "i32") + OP["i32.ne"] if self.c_bools else b"")
 
     def equality(self, left, right, node):
         key = (left, right)
@@ -1172,12 +1185,11 @@ class FunctionEmitter:
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
-            if name in {"load_u64_le", "load_u32_le", "load_le"}:
+            if name == "load_le":
                 row = INTEGER_TYPES[ty.name]
                 width = row.bits // 8
-                if name == "load_le": args = [args[0], args[2]]
                 layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
-                code, (source, at) = self.eager_slots(args)
+                code, (source, at) = self.eager_slots([args[0], args[2]])
                 length = local_get(source) + memory_op("i64.load", offset=layout.offset("len"))
                 # A length never reaches 2**63, so len - width wraps only below width.
                 code += length + const(width, "i64") + OP["i64.lt_u"]
@@ -1187,9 +1199,6 @@ class FunctionEmitter:
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op(row.wasm_load)
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
-            if name == "wrapping_add" and INTEGER_TYPES[ty.name].wasm_value == "i32":
-                return code + OP["i32.add"] + self.narrowed(ty)
-            if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])

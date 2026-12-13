@@ -7,13 +7,13 @@ from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault, compile_source
 
 LIB = """module lib
-export enum Kind { Open, Frozen(i32) }
-export type Account { owner: i32, private balance: i32, private history: Buffer(u8), private kind: Kind }
-export type Plain { value: i32 }
+pub enum Kind { Open, Frozen(i32) }
+pub type Account { owner: i32, private balance: i32, private history: Buffer(u8), private kind: Kind }
+pub type Plain { value: i32 }
 fn secret() -> i32 { return 42 }
 type Hidden { x: i32 }
 export fn open(owner: i32) -> !Account {
-    return Account {owner: owner, balance: 1, history: try buffer(u8, 1), kind: Kind.Open()}
+    return Account {owner: owner, balance: 1, history: try buffer(u8, 1), kind: Kind.Open}
 }
 export fn reveal() -> i32 { return secret() }
 """
@@ -59,7 +59,7 @@ class PrivateFieldTests(unittest.TestCase):
 
     def test_constructor_literals_are_controlled(self):
         self.rejected(PREFIX + 'fn main() -> !void { let a = Account {owner: 1, balance: 2, '
-                      'history: try buffer(u8, 0), kind: Kind.Open()} return }\n')
+                      'history: try buffer(u8, 0), kind: Kind.Open} return }\n')
         # A record of only public fields keeps its literal.
         self.compile(PREFIX + 'fn main() { let p = Plain {value: 1} print(p.value) }\n')
 
@@ -99,12 +99,12 @@ class PrivateFieldTests(unittest.TestCase):
                 'enum EntryKind { A, B }\ncontext EntryCtx { n: i32 }\nfn main() { print(probe()) }\n')
         # Each body exercises a separate resolution path: call, literal, signature
         # type, type operand, enum arm and capability.
-        for body in ['export fn probe() -> i32 { return entry_secret() }\n',
-                     'export fn probe() -> i32 { let p = EntryHidden {x: 5} return p.x }\n',
-                     'fn take(h: EntryHidden) -> i32 { return 1 }\nexport fn probe() -> i32 { return 1 }\n',
-                     'export fn probe() -> i32 { let r = buffer_reserve(EntryHidden, 0) catch return 0 return 1 }\n',
-                     'fn arm(k: EntryKind) -> i32 { match k { EntryKind.A { return 1 } EntryKind.B { return 2 } } }\nexport fn probe() -> i32 { return 1 }\n',
-                     'fn ctx() -> i32 using EntryCtx { return context.n }\nexport fn probe() -> i32 { return 1 }\n']:
+        for body in ['export extern "C" fn probe() -> i32 { return entry_secret() }\n',
+                     'export extern "C" fn probe() -> i32 { let p = EntryHidden {x: 5} return p.x }\n',
+                     'fn take(h: EntryHidden) -> i32 { return 1 }\nexport extern "C" fn probe() -> i32 { return 1 }\n',
+                     'export extern "C" fn probe() -> i32 { let r = buffer_reserve(EntryHidden, 0) catch return 0 return 1 }\n',
+                     'fn arm(k: EntryKind) -> i32 { match k { EntryKind.A { return 1 } EntryKind.B { return 2 } } }\nexport extern "C" fn probe() -> i32 { return 1 }\n',
+                     'fn ctx() -> i32 using EntryCtx { return context.n }\nexport extern "C" fn probe() -> i32 { return 1 }\n']:
             with self.subTest(body=body):
                 self.rejected(main, ('E101', 'E102', 'E130'), extra={'back.crk': 'module back\n' + body})
 
@@ -114,8 +114,8 @@ class PrivateFieldTests(unittest.TestCase):
         self.compile('fn main() { let private = 3 print(private) }\n')
 
     def test_deep_and_cyclic_private_graphs_fail_safely(self):
-        chain = 'export type P0 { private v: i32 }\n' + ''.join(
-            f'export type P{k} {{ private inner: P{k - 1} }}\n' for k in range(1, 400))
+        chain = 'pub type P0 { private v: i32 }\n' + ''.join(
+            f'pub type P{k} {{ private inner: P{k - 1} }}\n' for k in range(1, 400))
         literal = 'P0 {v: 1}'
         for k in range(1, 400):
             literal = f'P{k} {{inner: {literal}}}'
@@ -125,7 +125,7 @@ class PrivateFieldTests(unittest.TestCase):
             self.rejected(main, ('E206', 'E003', 'E121', 'E183'), extra={'deep.crk': lib})
         except RecursionError:
             self.fail('deep private graph raised a host RecursionError')
-        cyclic = 'module cyc\nexport type A { private b: B }\nexport type B { private a: A }\n'
+        cyclic = 'module cyc\npub type A { private b: B }\npub type B { private a: A }\n'
         self.rejected('import cyc.{A}\nfn main() {}\n', ('E121',), extra={'cyc.crk': cyclic})
 
 

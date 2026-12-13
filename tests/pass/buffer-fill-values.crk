@@ -63,7 +63,7 @@ fn receive(delivery: Delivery) -> !i32 {
         }
     }
 }
-export fn transfer_rows(count: usize) -> i32 {
+export extern "C" fn transfer_rows(count: usize) -> i32 {
     let sum = receive(Delivery.Yes(make_bundle(count))) catch 91
     assert_eq(live_allocations(), 0)
     return sum

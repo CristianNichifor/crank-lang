@@ -1,5 +1,5 @@
 // expect: E214
-export type Cell {
+pub type Cell {
     tag: i32,
     at: MutPtr(u8),
 }

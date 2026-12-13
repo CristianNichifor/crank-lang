@@ -33,7 +33,7 @@ PROVIDER = r'''
 typedef struct allocation { void *base; size_t bytes; struct allocation *next; } allocation;
 typedef struct context { allocation *blocks; unsigned live; } context;
 static uint64_t requests, opens, closes, live, maximum=UINT64_MAX;
-extern int32_t uni_pure_probe(void);
+extern int32_t pure_probe(void);
 extern int uni_run(void);
 extern void uni___test_0(void);
 static void reenter(const char *phase) {
@@ -42,7 +42,7 @@ static void reenter(const char *phase) {
     static unsigned entered;
     if (!selected || strcmp(phase,selected) || entered) return;
     entered=1;
-    if (!entry || !strcmp(entry,"export")) (void)uni_pure_probe();
+    if (!entry || !strcmp(entry,"export")) (void)pure_probe();
     else if (!strcmp(entry,"run")) (void)uni_run();
     else if (!strcmp(entry,"test")) uni___test_0();
     else abort();
@@ -81,7 +81,7 @@ uint64_t fixture_closes(void) { return closes; }
 uint64_t fixture_live(void) { return live; }
 int32_t fixture_foreign_entry(void) { reenter("foreign"); return 42; }
 '''
-ADAPTERS = '''export fn pure_probe()->i32 {return 31}
+ADAPTERS = '''export extern "C" fn pure_probe()->i32 {return 31}
 fn main() {assert_eq(probe(),42)}
 test "provider adapter" {assert_eq(probe(),42)}
 '''
@@ -158,7 +158,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             assert_eq(bytes.len,5) assert_eq(bytes[0],104 as u8) assert_eq(bytes[4],111 as u8)
             return 42
         }}
-        export fn probe(host: Host)->i32 {
+        export extern "C" fn probe(host: Host)->i32 {
             mut n: i32 = -1
             with IO = stdio(host) { n = work() catch -1 }
             assert_eq(live_allocations(),0) return n
@@ -189,7 +189,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             try buffer_push(mut b,42 as u8)
             assert_eq(b[0],42 as u8) return 42
         }}
-        export fn probe()->i32 {
+        export extern "C" fn probe()->i32 {
             let result=work() catch -1
             assert_eq(live_allocations(),0)
             unsafe {assert_eq(fixture_live(),0) assert_eq(fixture_opens(),fixture_closes())}
@@ -219,7 +219,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         source = source.replace('fn main() { print(probe()) }', 'fn main() { assert_eq(probe(),42) }')
         source = DECL + 'extern "C" allocator other_storage;\n' + source
         # C fixture adapter references remain valid even though this test has its own test body.
-        source += '\nexport fn pure_probe()->i32 {return 31}\n'
+        source += '\nexport extern "C" fn pure_probe()->i32 {return 31}\n'
         self.execute(source, optimize=True)
         self.sanitize_output()
 
@@ -245,7 +245,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             assert_eq(fixture_live(),live-1)
             return 39+(buffer_capacity(h.bytes) as i32)
         }}
-        export fn probe()->i32 {
+        export extern "C" fn probe()->i32 {
             let result=work() catch -1
             assert_eq(live_allocations(),0)
             unsafe {assert_eq(fixture_live(),0) assert_eq(fixture_opens(),fixture_closes())}
@@ -258,7 +258,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def test_growth_refusal_preserves_owner_then_retries_exact_minimum(self):
         source = DECL + CONTROL + '''
         import "core:owned_list"
-        fn oom()->!void {return fail("allocation failed")}
+        fn oom()->!void {fail "allocation failed"}
         fn work()->!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             mut list=try owned_list.with_capacity_in(u8,mut p,17)
@@ -281,7 +281,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             fixture_set_limit(18446744073709551615)
             return 42
         }}
-        export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''' + ADAPTERS
         self.execute(source)
         self.sanitize_output()
@@ -289,7 +289,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def test_map_growth_failure_releases_offered_child_and_preserves_entries(self):
         source = DECL + CONTROL + '''
         import "core:map"
-        fn oom()->map.Error!void {return fail(map.Error.OutOfMemory())}
+        fn oom()->map.Error!void {fail map.Error.OutOfMemory}
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
             return map.add_in(Buffer(u8),mut p,mut m,[1]u8{113},move value)
         }
@@ -313,7 +313,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             fixture_set_limit(18446744073709551615)
             return 42
         }}
-        export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''' + ADAPTERS
         self.execute(source)
         self.sanitize_output()
@@ -325,7 +325,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             let b=try allocator_reserve(mut p,u8,0)
             assert_eq(buffer_capacity(b),0) return 42
         }}
-        export fn probe()->i32 {return work() catch -1}
+        export extern "C" fn probe()->i32 {return work() catch -1}
         ''' + ADAPTERS
         self.assemble(source)
         emitted = (self.output / 'module.c').read_text()
@@ -340,7 +340,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_foreign_activity_uses_the_same_provider_guard(self):
         source = DECL + 'extern "C" fn fixture_foreign_entry()->i32;' + '''
-        export fn probe()->i32 {unsafe {return fixture_foreign_entry()}}
+        export extern "C" fn probe()->i32 {unsafe {return fixture_foreign_entry()}}
         ''' + ADAPTERS
         self.assemble(source)
         for entry in ('export', 'run', 'test'):
@@ -352,8 +352,8 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_error_and_loop_cleanup_under_native_sanitizers(self):
         source = DECL + CONTROL + '''
-        fn stop()->!Buffer(u8) {return fail("stop")}
-        fn expected()->!void {return fail("stop")}
+        fn stop()->!Buffer(u8) {fail "stop"}
+        fn expected()->!void {fail "stop"}
         fn consume(a:Buffer(u8),b:Buffer(u8)) {}
         fn early()->!void {unsafe {
             mut p=try native_allocator(custom_storage)
@@ -372,7 +372,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             }}
             return
         }
-        export fn probe()->i32 {
+        export extern "C" fn probe()->i32 {
             assert(early()==expected())
             looping() catch assert(false)
             assert_eq(live_allocations(),0)
@@ -384,7 +384,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         self.sanitize_output()
 
     def test_unused_provider_is_typed_linked_and_native_only(self):
-        source = DECL + '''export fn probe()->i32 {return 42}''' + ADAPTERS
+        source = DECL + '''export extern "C" fn probe()->i32 {return 42}''' + ADAPTERS
         _, artifacts, _ = self.execute(source)
         self.assertIn(self.output / 'uni_allocator_provider.h', artifacts)
         for target in ('wasm', 'both'):
@@ -400,7 +400,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             let b=try allocator_reserve(mut p,u8,0)
             assert_eq(buffer_capacity(b),0) return 42
         }}
-        export fn probe()->i32 {return work() catch -1}
+        export extern "C" fn probe()->i32 {return work() catch -1}
         ''' + ADAPTERS
         ir, _, _ = self.assemble(source)
         self.assertIn('m1__custom_storage', ir.native_providers)
@@ -424,7 +424,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         self.assertTrue(all(unit['reused'] for unit in units))
 
     def test_feature_free_emission_has_no_provider_artifacts(self):
-        ir = self.compile('export fn probe()->i32 {return 42} fn main(){assert_eq(probe(),42)}')
+        ir = self.compile('export extern "C" fn probe()->i32 {return 42} fn main(){assert_eq(probe(),42)}')
         emitted, _ = CBackend(ir).generate()
         self.assertNotIn('uni_provider_', emitted)
         self.assertNotIn('uni_allocator_provider_v1', emitted)

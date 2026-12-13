@@ -1,7 +1,7 @@
 # Design order, interface locks and diagnostic registry
 
 Status: cross-check of the six phase designs against
-[PRINCIPLES.md](PRINCIPLES.md) and [ROADMAP.md](../../ROADMAP.md), 2026-12-10.
+`docs/PRINCIPLES.md` (branch `docs/principles`) and [ROADMAP.md](../../ROADMAP.md), 2026-12-10.
 Design only. The designs live on their own branches until merged:
 
 | Id | Design | Branch | ROADMAP phase |
@@ -144,14 +144,14 @@ overlap. A design takes new codes only from its own range.
 | E140-E149, W140-W149 | capabilities and host (D3) | E141-E144, W140 | none (E140 exists) |
 | E210-E219 | C and component interop (D5) | E213-E219 | none (E210-E212 exist) |
 | E220-E239 | traits and closures (D1) | E220-E231 | none |
-| E240-E249 | handles, boxes, stored views (D2) | E240-E245 | was E220-E225 |
+| E240-E249 | handles, boxes, stored views (D2) | E240-E243, E245 | was E220-E225 |
 | E250-E269 | superseded D4 (`docs/design-concurrency`) | none | **superseded**; left unassigned so old notes keep their meaning |
 | E270-E279 | context sets (X1) | none yet | reserved |
 | E280-E289 | sticky allocation (`docs/design-sticky-alloc`) | none | withdrawn: owner decision "one failure rule" drops deferred failure |
 | E290-E299 | collection imports (`feat/collections`) | E290-E296 | new; E296 (invalid `[collections]` table) is owned here, and `docs/tooling-design` only refers to it. E297-E299 are free: the `crank fix` deprecation warnings `feat/collections` emits as E297-E299 move to E806-E808 |
 | E300-E309 | concurrency (D4, `docs/concurrency-design`) | E300-E308 | new; replaces E250-E269 |
-| E310-E319, W310-W319 | typed errors (TE, `docs/typed-errors-design`) | E310-E317, W310, W311 | new |
-| E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E324 | new; moved from E310-E319, which typed errors owns. D5 also holds E213-E219 |
+| E310-E319, W310-W319 | typed errors (TE, `docs/typed-errors-design`) | E310-E316, W310, W311 | E317 released: C exports return error enums |
+| E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E325 | new; moved from E310-E319, which typed errors owns. D5 also holds E213-E219 |
 | E330-E339, W330-W339 | cleanup (`docs/cleanup-design`) | E330-E334, W330 | new |
 | E340-E349, W340-W349 | text formatting (`docs/text-format-design`) | E340-E345, W340 | new |
 | E350-E359 | free | none | unassigned |
@@ -167,7 +167,7 @@ overlap. A design takes new codes only from its own range.
 | E750-E751 | trap handler (`docs/language-gaps` 4.6) | E750, E751 | new; moved from E713-E714 |
 | E752-E754 | field patterns (`docs/language-gaps` 4.3) | E752-E754 | new; E752 unknown or missing field, E753 field bound twice, E754 fields taken out of a borrowed value |
 | E760-E769 | atomics (`docs/atomics-design`) | E760-E768 | new |
-| E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E800, E802, E805-E818 | E801, E803 and E804 released to the free pool; E806-E808 take the `crank fix` warnings from E297-E299; E818 warns on a `.uni` source during the `.crk` grace period |
+| E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E800, E802, E805-E818 | E801, E803 and E804 released to the free pool; E806-E808 take the `crank fix` warnings from E297-E299; E818 is retired with the `.uni` extension |
 | E900-E909 | self-hosted compiler limits | E900 | none |
 | R011 | stack overflow trap (`docs/language-gaps` 4.6) | R011 | new |
 | R020-R029 | superseded D4 concurrency traps | none | **superseded**; the new D4 has no deadlock trap (no channels) |
@@ -175,15 +175,15 @@ overlap. A design takes new codes only from its own range.
 
 | Design | Codes |
 | --- | --- |
-| D3 | E141 capability constructed, zeroed, cast or compared outside `core.host` (later `IO {}`); E142 `Writer` leaves scope without `flush` or `move`; E143 invalid `main` signature or `Host` in an export; E144 capability in element storage or escaping an export; W140 deprecated `IO {}` |
-| D5 | E213 invalid C layout; E214 raw pointer outside `unsafe` or in a safe signature; E215 invalid callback; E216 `take`/`give` contract violation; E217 WIT construct with no mapping; E218 nullable pointer used where a non-null pointer is required; E219 `c.errno()` not directly after the foreign call it reports on; E320 malformed or duplicate `extern "wasm"` import; E321 user Wasm import on an engine that cannot supply it; E322 foreign bitcode does not match the pinned compiler, target or data layout, or is supplied without `--native-lto`; E323 vendor manifest invalid, or a listed input is missing, unlisted or has the wrong hash; E324 generated bindings do not match their recorded header, compiler or flags |
-| TE | E310 malformed error enum; E311 `try` would change the error type; E312 `fail` argument is not a value of the function's error type; E313 `E!T` where E is not an error enum; E314 `catch` block can fall through, or the binding escapes; E315 invalid `via` target; E316 `!T` in an exported signature of `base:` or `core:`; E317 error enum in a C signature, reported when a build exports it; W310 as E316, during migration |
+| D3 | E141 capability constructed, zeroed, cast or compared outside `core.host` (later `IO {}`); E142 `Writer` leaves scope without `flush` or `move`; E143 invalid `main` signature; E144 capability in element storage; W140 deprecated `IO {}` |
+| D5 | E213 invalid C layout; E214 raw pointer outside `unsafe` or in a safe signature; E215 invalid callback; E216 `take`/`give` contract violation; E217 WIT construct with no mapping; E218 nullable pointer used where a non-null pointer is required; E219 `c.errno()` not directly after the foreign call it reports on; E320 malformed or duplicate `extern "wasm"` import; E321 user Wasm import on an engine that cannot supply it; E322 foreign bitcode does not match the pinned compiler, target or data layout, or is supplied without `--native-lto`; E323 vendor manifest invalid, or a listed input is missing, unlisted or has the wrong hash; E324 generated bindings do not match their recorded header, compiler or flags ; E325 C export signature or symbol that C cannot have|
+| TE | E310 malformed error enum; E311 `try` would change the error type; E312 `fail` argument is not a value of the function's error type; E313 `E!T` where E is not an error enum; E314 `catch` block can fall through, or the binding escapes; E315 invalid `via` target; E316 `!T` in an exported signature of `base:` or `core:`; W310 as E316, during migration |
 | D1 | E220 malformed trait or impl; E221 impl signature mismatch; E222 missing or extra impl method; E223 type does not implement trait; E224 ambiguous method; E225 operation not provided by bounds; E226 conflicting impls; E227 orphan impl; E228 not object-safe; E229 local missing from capture list; E230 closure or `dyn` view outlives a capture's origin; E231 erased owning closure or `dyn` needs an allocator |
-| D2 | E240 id not of this slab or brand ambiguous (was E220); E241 stored value links outside its slab or arena (E221); E242 id used after slab cleared, moved or destroyed (E222); E243 ids cannot be stored here (E223); E244 export must declare each id's slab (E224); E245 view-carrying record mutated (E225) |
-| Collections | E290 malformed collection import, including a selective form; E291 unknown collection; E292 module is not part of `base:`; E293 namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it; E294 namespace used as a value, or `ns.Type` names an unbound namespace; E295 reserved: `value.method()` call syntax (calls are qualified); E296 invalid `[collections]` table in `crank.toml` |
+| D2 | E240 id not of this slab or brand ambiguous (was E220); E241 stored value links outside its slab or arena (E221); E242 id used after slab cleared, moved or destroyed (E222); E243 ids cannot be stored here (E223); E245 view-carrying record mutated (E225) |
+| Collections | E290 malformed collection import, including a selective form; E291 unknown collection; E292 module is not part of `base:`; E293 namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it; E294 namespace used as a value, or `ns.Type` names an unbound namespace; E295 a function called on a value (calls are qualified); E296 invalid `[collections]` table in `crank.toml` |
 | D4 | E300 `spawn` outside a `task_scope` block or naming a scope not in lexical scope; E301 `spawn` of anything but a direct call to a named function; E302 spawned function declares `using C`; E303 `Task(T)` handle or `task.Scope` escapes its block; E304 `spawn` argument not copyable, moved, a read-only view, an exclusive `mut` lend nor a capability; E305 spawned function reaches an `extern "C"` function not declared safe for concurrent calls; E306 ignored `task_scope` result; E307 `return`, `break` or `continue` leaving a `task_scope` block; E308 (reserved, slice C2) place lent `mut` to a task of a failed scope read before reassignment |
 | D4, superseded | E250 `spawn` outside `scope` (was E220); E251 `scope` requires `using Spawn` (E221); E252 `Task` leaves its scope (E222); E253 value borrowed by a task until scope end (E223); E254 type cannot be moved into or lent to a task (E224); E255 unshareable context or foreign call in a spawned function (E225); E256 atomic needs explicit ordering (E226); E257 invalid ordering (E227); E258 `Atomic` copied, moved, returned or passed `mut` (E228); E259 needs the Wasm threads profile (E229); E260 borrowed or arena provenance crosses a task boundary (E230); R020 deadlock trap (was R010) |
-| D6 | E800 invalid `crank.toml` outside `[collections]`; E802 lock missing, stale or a file digest differs; E805 `unsafe` or `extern` in a pinned root not listed in `allow-unsafe`; E806 warning: legacy selective `core.*` import (`crank fix imports`); E807 warning: `export` or `export(core)` (`crank fix visibility`); E808 warning: `value.method()` call (`crank fix method-calls`); E809 invalid profile, target or profile and backend combination; E810 `bounded` without a valid memory limit, or conflicting limit flags; E811 `vendor.toml` invalid or a vendored file digest differs; E812 vendor binding has no artifact for this target or backend; E813 invalid test declaration; E814 test context not grantable under the profile; E815 `core:testing` reachable from a non-test entry point; E816 `crank fix` left a site unchanged; E817 `--reproduce-check` found differing artifacts. E801, E803 and E804 are released |
+| D6 | E800 invalid `crank.toml` outside `[collections]`; E802 lock missing, stale or a file digest differs; E805 `unsafe` or `extern` in a pinned root not listed in `allow-unsafe`; E806 retired (a selective import of a bundled module is E203); E807 retired (`export` on a type is E002); E808 retired (`value.method()` is E295); E809 invalid profile, target or profile and backend combination; E810 `bounded` without a valid memory limit, or conflicting limit flags; E811 `vendor.toml` invalid or a vendored file digest differs; E812 vendor binding has no artifact for this target or backend; E813 invalid test declaration; E814 test context not grantable under the profile; E815 `core:testing` reachable from a non-test entry point; E816 `crank fix` left a site unchanged; E817 `--reproduce-check` found differing artifacts. E801, E803 and E804 are released |
 | Atomics | E760 `atomic.Cell(T)` with an unsupported `T`; E761 copy or `clone` of a cell; E762 ordering not a compile-time `atomic.Order` constant; E763 ordering not valid for the operation, or a non-safe ordering outside `unsafe`; E764 cell value accessed other than through `base:atomic`; E765 raw pointer to a cell; E766 cell not lock-free on the target; E767 `base:atomic` in the kernel target or mixed with `vendor:linux` marked accesses; E768 cell in an `extern "C"` signature or C-ABI record field; E769 reserved |
 
 Codes assigned before the design ranges, one row each. The test
@@ -278,6 +278,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | R005 | division by zero, or shift amount out of range |
 | R006 | invalid enum payload access |
 | R010 | assertion failed |
+| R012 | a C caller passed a null pointer with a length other than 0 to a C export |
 | R099 | unsupported runtime expression or unknown operator (interpreter internal) |
 | W001 | unsupported lowering on Direct Wasm; never a silent fallback |
 

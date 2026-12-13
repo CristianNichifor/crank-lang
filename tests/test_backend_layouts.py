@@ -12,7 +12,7 @@ from crank_lang.frontend.frontend import Ty, VOID
 
 
 def record(kind, *fields):
-    return SimpleNamespace(kind=kind, children=[
+    return SimpleNamespace(kind=kind, attrs={}, children=[
         SimpleNamespace(value=name, attrs={'type': ty}) for name, ty in fields])
 
 

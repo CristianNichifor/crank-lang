@@ -20,7 +20,7 @@ EXPECTED_TEXT = (
     '\ufeffhé\0🙂 true false 255 -2147483648 4294967295\n'
     '-9223372036854775808 18446744073709551615 42\n'
     '-0.0 1.5 1e-08 1e+20 1.0019531 1.0000076293945312\n'
-    '[] [0, 255] [0, 255] Entry {flag: true, nums: [-7, 42]} Item.Empty() '
+    '[] [0, 255] [0, 255] Entry {flag: true, nums: [-7, 42]} Item.Empty '
     'Item.Value(Entry {flag: true, nums: [-7, 42]})\n\n'
 )
 
@@ -60,7 +60,7 @@ class WasmHostIOTests(unittest.TestCase):
         self.engines("""
             const chunks = [];
             const instance = await create(s => chunks.push(s));
-            instance.exports.uni_format_values();
+            instance.exports.format_values();
             assert.equal(chunks.join(''), EXPECTED);
         """.replace('EXPECTED', json.dumps(EXPECTED_TEXT)))
 
@@ -87,14 +87,14 @@ class WasmHostIOTests(unittest.TestCase):
                 Buffer.concat([Buffer.from('before 4103\\n'), input, Buffer.from('after\\n')]));
             for (let i = 0; i < 3; i++) {
                 position = 0; fail = true;
-                assert.equal(guest.uni_length(), -1n);
+                assert.equal(guest.length(), -1n);
                 position = 0; fail = false;
-                assert.equal(guest.uni_length(), 4103n);
-                assert.equal(guest.uni_length(), 0n);
+                assert.equal(guest.length(), 4103n);
+                assert.equal(guest.length(), 0n);
             }
             const absent = (await create(() => {})).exports;
-            assert.equal(absent.uni_write_failed(), 1);
-            assert.equal(absent.uni_length(), -1n);
+            assert.equal(absent.write_failed(), 1);
+            assert.equal(absent.length(), -1n);
         """)
 
     def test_read_boundary_and_growth_failure(self):
@@ -109,12 +109,12 @@ class WasmHostIOTests(unittest.TestCase):
             }})).exports;
             for (const [probe, expected] of [[0, BigInt(limit)], [1, -2n], [-1, -1n]]) {
                 total = 0; extra = probe;
-                assert.equal(guest.uni_length(), expected);
+                assert.equal(guest.length(), expected);
                 assert.equal(total, limit);
             }
             total = 0; extra = 2;
-            assert.throws(() => guest.uni_length(), WebAssembly.RuntimeError);
-            assert.equal(guest.uni_probe(), 73);
+            assert.throws(() => guest.length(), WebAssembly.RuntimeError);
+            assert.equal(guest.probe(), 73);
         """)
         self.engines("""
             let fill = true, readBytes = 0;
@@ -125,10 +125,10 @@ class WasmHostIOTests(unittest.TestCase):
             }})).exports;
             for (let i = 0; i < 3; i++) {
                 fill = true;
-                assert.equal(guest.uni_length(), -2n);
+                assert.equal(guest.length(), -2n);
                 assert.ok(readBytes > 0);
                 fill = false; readBytes = 0;
-                assert.equal(guest.uni_length(), 0n);
+                assert.equal(guest.length(), 0n);
             }
         """, flags=['--wasm-max-mem-pages=8'])
 
@@ -137,33 +137,33 @@ class WasmHostIOTests(unittest.TestCase):
             for (const bad of [() => undefined, () => 1.5, () => NaN, () => true,
                                () => 1n, () => 2 ** 32, () => Promise.reject(Error())]) {
                 const guest = (await create(bad, {read: bad, write: bad})).exports;
-                for (const invoke of [guest.uni_write_failed, guest.uni_length])
+                for (const invoke of [guest.write_failed, guest.length])
                     assert.throws(() => invoke(), TypeError);
-                assert.equal(guest.uni_probe(), 73);
+                assert.equal(guest.probe(), 73);
             }
             const deferred = (await create(() => Promise.reject(Error()))).exports;
-            assert.throws(() => deferred.uni_text(), TypeError);
+            assert.throws(() => deferred.text(), TypeError);
             const thrown = Error('host callback failed');
             const failing = (await create(() => { throw thrown; })).exports;
-            assert.throws(() => failing.uni_text(), error => error === thrown);
-            assert.equal(failing.uni_probe(), 73);
+            assert.throws(() => failing.text(), error => error === thrown);
+            assert.equal(failing.probe(), 73);
             const other = (await create(() => {})).exports;
             let reenter = true, cached;
             const host = () => {
-                assert.equal(other.uni_probe(), 73);
+                assert.equal(other.probe(), 73);
                 if (reenter) cached();
                 return 0;
             };
             const e = (await create(host, {read: host, write: host})).exports;
-            cached = e.uni_probe;
-            for (const callback of [e.uni_text, e.uni_length, e.uni_write_failed]) {
+            cached = e.probe;
+            for (const callback of [e.text, e.length, e.write_failed]) {
                 assert.throws(() => callback(), WebAssembly.RuntimeError);
                 assert.equal(cached(), 73);
             }
             reenter = false;
-            assert.equal(e.uni_write_failed(), 0);
+            assert.equal(e.write_failed(), 0);
             const oversized = (await create(() => {}, {read: target => target.length + 1})).exports;
-            assert.throws(() => oversized.uni_length(), WebAssembly.RuntimeError);
+            assert.throws(() => oversized.length(), WebAssembly.RuntimeError);
             await new Promise(resolve => setImmediate(resolve));
         """)
 
@@ -183,7 +183,7 @@ class WasmHostIOTests(unittest.TestCase):
             const expected = 'before 8\n' + input + 'after\n';
             assert.equal(reply.stdout, expected);
             assert.deepEqual(Buffer.from(reply.stdoutBytes), Buffer.from(expected));
-            manifest.split = {symbol:'uni_split_text', params:[], return:'void'};
+            manifest.split = {symbol:'split_text', params:[], return:'void'};
             await self.onmessage({data: {bytes, manifest, name:'split'}});
             assert.equal(reply.ok, true, reply.error);
             assert.equal(reply.stdout, '\uFEFF🙂!\n');
@@ -205,8 +205,8 @@ class WasmHostIOTests(unittest.TestCase):
             for (const final of [false, true]) {
                 finalProbe = final;
                 const guest = new WebAssembly.Instance(module, imports).exports;
-                assert.throws(() => guest.uni_length(), WebAssembly.RuntimeError);
-                assert.equal(guest.uni_probe(), 73);
+                assert.throws(() => guest.length(), WebAssembly.RuntimeError);
+                assert.equal(guest.probe(), 73);
             }
             assert.equal(consumed, 64 * 1024 * 1024);
         """)

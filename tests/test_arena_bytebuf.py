@@ -63,14 +63,14 @@ class ArenaByteBufTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut space),128)
                 return answer
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',17)
 
     def test_clear_empty_transfer_does_not_allocate_or_release_exhausted_slab(self):
         self.compare('''
             import "core:arena_bytebuf"
             import "core:bytebuf"
-            fn oom()->!void {return fail("allocation failed")}
+            fn oom()->!void {fail "allocation failed"}
             fn work()->!i32 {
                 mut space=try arena(32)
                 mut builder=try arena_bytebuf.with_capacity(mut space,8)
@@ -89,7 +89,7 @@ class ArenaByteBufTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut space),32)
                 return 1
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',1)
 
     def test_growth_uses_original_domain_and_exact_fallback(self):
@@ -97,7 +97,7 @@ class ArenaByteBufTests(unittest.TestCase):
             import "core:arena_bytebuf"
             import "core:bytebuf"
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->!i32 {
                 mut space=try arena(96)
                 mut builder=try arena_bytebuf.with_capacity(mut space,24)
@@ -118,12 +118,12 @@ class ArenaByteBufTests(unittest.TestCase):
                 arena_reset(mut space)
                 return answer
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',7)
 
     def test_header_only_constructor_can_fail_without_changing_budget(self):
         self.compare('''
-            fn oom()->!void {return fail("allocation failed")}
+            fn oom()->!void {fail "allocation failed"}
             fn attempt(space:mut Arena)->!void {
                 let builder=try bytebuf_with_capacity_in(mut space,0)
                 assert_eq(bytebuf_capacity(builder),0)
@@ -136,7 +136,7 @@ class ArenaByteBufTests(unittest.TestCase):
                 arena_reset(mut space)
                 return 1
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',1)
 
     def test_local_escape_reset_and_deferred_uses_remain_rejected(self):

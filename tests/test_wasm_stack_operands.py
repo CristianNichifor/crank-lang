@@ -60,23 +60,23 @@ class StackOperandTests(unittest.TestCase):
 
     def test_operands_run_once_in_source_order(self):
         self.agree('''
-        export fn call_order() -> i32 {
+        export extern "C" fn call_order() -> i32 {
             mut trace = 0
             let value = three(digit(mut trace, 1), digit(mut trace, 2), digit(mut trace, 3))
             return trace * 1000 + value
         }
-        export fn binary_order() -> i32 {
+        export extern "C" fn binary_order() -> i32 {
             mut trace = 0
             let value = digit(mut trace, 4) - digit(mut trace, 1) * digit(mut trace, 2)
             return trace * 10 + value
         }
-        export fn constructor_order() -> i32 {
+        export extern "C" fn constructor_order() -> i32 {
             mut trace = 0
             let built = Pair {b: digit(mut trace, 1), a: digit(mut trace, 2)}
             let items = [3]i32 {digit(mut trace, 3), digit(mut trace, 4), digit(mut trace, 5)}
             return trace * 100 + built.a * 10 + built.b + items[0] + items[2]
         }
-        export fn store_order() -> i32 {
+        export extern "C" fn store_order() -> i32 {
             mut trace = 0
             mut items = [3]i32 {0, 0, 0}
             items[digit(mut trace, 1)] = digit(mut trace, 2) * 7
@@ -90,16 +90,16 @@ class StackOperandTests(unittest.TestCase):
         self.agree('''
         fn replace(p: mut Pair) -> i32 { p = Pair {a: 70, b: 80} return 9 }
         fn first(p: Pair, ignored: i32) -> i32 { return p.a }
-        export fn scalar_argument() -> i32 {
+        export extern "C" fn scalar_argument() -> i32 {
             mut x = 1
             return three(x, bump(mut x), x)
         }
-        export fn aggregate_argument() -> i32 {
+        export extern "C" fn aggregate_argument() -> i32 {
             mut p = Pair {a: 1, b: 2}
             let before = first(p, replace(mut p))
             return before * 100 + p.a
         }
-        export fn compound() -> i32 {
+        export extern "C" fn compound() -> i32 {
             mut x = 5
             x += x * 2
             x = x - 3
@@ -107,7 +107,7 @@ class StackOperandTests(unittest.TestCase):
             y += bump(mut y) * 10
             return x * 100 + y
         }
-        export fn left_operand() -> i32 {
+        export extern "C" fn left_operand() -> i32 {
             mut y = 3
             return y * 100 + bump(mut y) * 10 + y
         }
@@ -117,7 +117,7 @@ class StackOperandTests(unittest.TestCase):
     def test_values_built_from_their_own_destination(self):
         self.agree('''
         fn swapped(p: Pair) -> Pair { return Pair {a: p.b, b: p.a} }
-        export fn self_assignment() -> i32 {
+        export extern "C" fn self_assignment() -> i32 {
             mut p = Pair {a: 1, b: 2}
             p = Pair {a: p.b, b: p.a}
             p = swapped(swapped(swapped(p)))
@@ -127,7 +127,7 @@ class StackOperandTests(unittest.TestCase):
             w.items[w.head.b] = w.items[0] + w.items[2]
             return w.head.a * 10000 + w.head.b * 1000 + w.items[0] * 100 + w.items[1] + w.items[2]
         }
-        export fn loop_reuse() -> i32 {
+        export extern "C" fn loop_reuse() -> i32 {
             mut p = Pair {a: 0, b: 1}
             mut i = 0
             while i < 10 {
@@ -141,7 +141,7 @@ class StackOperandTests(unittest.TestCase):
             for value in values { total = total * 10 + value }
             return total
         }
-        export fn views() -> i32 {
+        export extern "C" fn views() -> i32 {
             mut items = [4]i32 {1, 2, 3, 4}
             let middle = sum(items[1..3])
             items[0] = sum(items[2..4])
@@ -151,26 +151,26 @@ class StackOperandTests(unittest.TestCase):
 
     def test_traps_and_their_order(self):
         source = '''
-        export fn load(i: i32) -> i32 {
+        export extern "C" fn load(i: i32) -> i32 {
             let items = [4]i32 {1, 2, 3, 4}
             return items[i]
         }
-        export fn store(i: i32) -> i32 {
+        export extern "C" fn store(i: i32) -> i32 {
             mut items = [4]i32 {1, 2, 3, 4}
             items[i] = 9
             items[i] += 1
             return items[i]
         }
-        export fn window(low: i32, high: i32) -> i32 {
+        export extern "C" fn window(low: i32, high: i32) -> i32 {
             let items = [4]i32 {1, 2, 3, 4}
             let part = items[low..high]
             return part.len as i32
         }
-        export fn argument(x: i32) -> i32 {
+        export extern "C" fn argument(x: i32) -> i32 {
             mut trace = 0
             return three(digit(mut trace, 1), x + digit(mut trace, 1), trace)
         }
-        export fn narrowing(x: i32) -> i32 {
+        export extern "C" fn narrowing(x: i32) -> i32 {
             mut small: u8 = 250
             small += x as u8
             return small as i32
@@ -186,19 +186,19 @@ class StackOperandTests(unittest.TestCase):
 
     def test_early_exit_with_operands_pending(self):
         self.agree('''
-        fn fails(trace: mut i32) -> !i32 { trace = trace * 10 + 9 return fail("no") }
+        fn fails(trace: mut i32) -> !i32 { trace = trace * 10 + 9 fail "no" }
         fn passes(trace: mut i32) -> !i32 { trace = trace * 10 + 8 return 5 }
         fn inner(trace: mut i32, ok: bool) -> !i32 {
             defer mark(mut trace, 7)
             if ok { return three(digit(mut trace, 1), try passes(mut trace), digit(mut trace, 2)) }
             return three(digit(mut trace, 1), try fails(mut trace), digit(mut trace, 2))
         }
-        export fn propagate() -> i32 {
+        export extern "C" fn propagate() -> i32 {
             mut trace = 0
             let value = inner(mut trace, false) catch -1
             return trace * 10 + value + 1
         }
-        export fn complete() -> i32 {
+        export extern "C" fn complete() -> i32 {
             mut trace = 0
             let value = inner(mut trace, true) catch -1
             return trace * 1000 + value
@@ -207,7 +207,7 @@ class StackOperandTests(unittest.TestCase):
             defer mark(mut x, 4)
             return x + bump(mut x)
         }
-        export fn result_before_cleanup() -> i32 {
+        export extern "C" fn result_before_cleanup() -> i32 {
             mut x = 1
             let value = late(mut x)
             return x * 100 + value
@@ -225,12 +225,12 @@ class StackOperandTests(unittest.TestCase):
         fn length(bytes: Buffer(u8), extra: i32) -> i32 { return (bytes.len as i32) * 10 + extra }
         fn measure(fail_second: bool) -> !i32 {
             mut first = try buffer_fill(3, 2 as u8)
-            if fail_second { return three(sum(first.view()), try fails(), 1) }
-            let value = three(sum(first.view()), length(try filled(4, 1 as u8), 2), sum(first.view()))
+            if fail_second { return three(sum(view(first)), try fails(), 1) }
+            let value = three(sum(view(first)), length(try filled(4, 1 as u8), 2), sum(view(first)))
             return value + length(move first, 5)
         }
-        fn fails() -> !i32 { return fail("no") }
-        export fn owners() -> i32 {
+        fn fails() -> !i32 { fail "no" }
+        export extern "C" fn owners() -> i32 {
             let value = measure(false) catch -1
             assert(live_allocations() == 0)
             let failed = measure(true) catch -1
@@ -262,7 +262,7 @@ class StackOperandShapeTests(unittest.TestCase):
         source = '''
         fn fold(digest: u64, value: u64) -> u64 { return (digest * 131 + value) % 2147483647 }
         fn step(a: i32, b: i32) -> i32 { mut x = a x += fold(1, 2) as i32 x = x * b return x }
-        export fn run(a: i32, b: i32) -> i32 { return step(a, b) + step(b, a) }
+        export extern "C" fn run(a: i32, b: i32) -> i32 { return step(a, b) + step(b, a) }
         '''
         # A check expanded in place reads its operands more than once. Only a
         # computed operand is spilled: constants and parameters are read again.
@@ -284,7 +284,7 @@ class StackOperandShapeTests(unittest.TestCase):
         bodies = self.bodies(PRELUDE + '''
         fn pick(p: Pair, i: i32) -> i32 { return three(p.a, p.b, i) }
         fn build(a: i32, b: i32) -> Pair { return Pair {a: b, b: a} }
-        export fn run(a: i32, b: i32) -> i32 { return pick(build(a, b), three(a, b, a)) }
+        export extern "C" fn run(a: i32, b: i32) -> i32 { return pick(build(a, b), three(a, b, a)) }
         ''')
         for name in ('pick', 'build', 'run'):
             locals_, instructions = bodies[name]

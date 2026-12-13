@@ -727,9 +727,9 @@ class EmittedCReuseTests(unittest.TestCase):
                         tuple(result.native_modules.items()), result.native_entry)
             session = CEmissionSession()
             assert session.compile(path).body_hits == 0
-            path.write_text(source.replace('fn mode(', 'export fn mode('))
+            path.write_text(source.replace('fn mode(', 'export extern "C" fn mode('))
             exported = session.compile(path)
-            assert exported.body_hits == 0
+            assert exported.body_hits == 0  # the first C export brings the runtime for threads
             assert bundle(exported) == fresh()
             exported_source = path.read_text().replace(
                 'leaf(x:i32)', 'leaf(y:i32)').replace('return x+1', 'return y+1')

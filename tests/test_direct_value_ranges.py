@@ -61,22 +61,22 @@ fn mask_sum(value: i32) -> i32 { return (value & 1023) + 1 }
 fn cut(value: i64) -> i16 { return int.truncate(i16, value) }
 fn wide_mask(value: i32) -> u8 { return (value & 256) as u8 }
 fn negative_mask(value: i32) -> i32 { return (value & -2) + 2 }
-export fn masked_at(a: i32, b: i32) -> i32 { return masked(a) as i32 }
-export fn mask_sum_at(a: i32, b: i32) -> i32 { return mask_sum(a) }
-export fn cut_at(a: i32, b: i32) -> i32 { return cut((a as i64) * (b as i64)) as i32 }
-export fn wide_mask_at(a: i32, b: i32) -> i32 { return wide_mask(a) as i32 }
-export fn negative_mask_at(a: i32, b: i32) -> i32 { return negative_mask(a) }
-export fn inside_at(a: i32, b: i32) -> i32 { return inside(a) + inside(b) }
-export fn open_low_at(a: i32, b: i32) -> i32 { return open_low(a) }
-export fn other_arm_at(a: i32, b: i32) -> i32 { return other_arm(a) }
-export fn rewritten_at(a: i32, b: i32) -> i32 { return rewritten(a) }
-export fn widened_at(a: i32, b: i32) -> i32 { return (widened(a, b) % 1000003) as i32 }
-export fn scaled_at(a: i32, b: i32) -> i32 { return (scaled(a, b) % 1000003) as i32 }
-export fn narrow_at(a: i32, b: i32) -> i32 { return narrow(a, b) }
-export fn guarded_at(a: i32, b: i32) -> i32 { return guarded((a as i64) * (b as i64)) }
-export fn half_at(a: i32, b: i32) -> i32 { return half((a as i64) * (b as i64)) }
-export fn rebound_at(a: i32, b: i32) -> i32 { return rebound((a as i64) * (b as i64)) }
-export fn outer_at(a: i32, b: i32) -> i32 { return outer((a as i64) * (b as i64)) }
+export extern "C" fn masked_at(a: i32, b: i32) -> i32 { return masked(a) as i32 }
+export extern "C" fn mask_sum_at(a: i32, b: i32) -> i32 { return mask_sum(a) }
+export extern "C" fn cut_at(a: i32, b: i32) -> i32 { return cut((a as i64) * (b as i64)) as i32 }
+export extern "C" fn wide_mask_at(a: i32, b: i32) -> i32 { return wide_mask(a) as i32 }
+export extern "C" fn negative_mask_at(a: i32, b: i32) -> i32 { return negative_mask(a) }
+export extern "C" fn inside_at(a: i32, b: i32) -> i32 { return inside(a) + inside(b) }
+export extern "C" fn open_low_at(a: i32, b: i32) -> i32 { return open_low(a) }
+export extern "C" fn other_arm_at(a: i32, b: i32) -> i32 { return other_arm(a) }
+export extern "C" fn rewritten_at(a: i32, b: i32) -> i32 { return rewritten(a) }
+export extern "C" fn widened_at(a: i32, b: i32) -> i32 { return (widened(a, b) % 1000003) as i32 }
+export extern "C" fn scaled_at(a: i32, b: i32) -> i32 { return (scaled(a, b) % 1000003) as i32 }
+export extern "C" fn narrow_at(a: i32, b: i32) -> i32 { return narrow(a, b) }
+export extern "C" fn guarded_at(a: i32, b: i32) -> i32 { return guarded((a as i64) * (b as i64)) }
+export extern "C" fn half_at(a: i32, b: i32) -> i32 { return half((a as i64) * (b as i64)) }
+export extern "C" fn rebound_at(a: i32, b: i32) -> i32 { return rebound((a as i64) * (b as i64)) }
+export extern "C" fn outer_at(a: i32, b: i32) -> i32 { return outer((a as i64) * (b as i64)) }
 """
 VALUES = (-2147483648, -65536, -3, -1, 0, 1, 2, 46341, 65536, 2147483647)
 

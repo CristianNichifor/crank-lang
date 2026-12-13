@@ -5,8 +5,8 @@
 fn at(i: usize) -> usize { print(i) return i }
 fn val(v: u8) -> u8 { print("v") return v }
 fn cap(n: usize) -> !usize { print("c") return n }
-fn bad_u8() -> !u8 { print("v!") return fail("late") }
-fn bad_cap() -> !usize { print("c!") return fail("late") }
+fn bad_u8() -> !u8 { print("v!") fail "late" }
+fn bad_cap() -> !usize { print("c!") fail "late" }
 fn late_grow(slots: mut [2]Buffer(u8)) -> !void {
     try buffer_grow(mut slots[at(1)], try bad_cap())
     return

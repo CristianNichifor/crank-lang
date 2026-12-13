@@ -1,0 +1,104 @@
+// A bool field of a C record is written, lent and read like any other bool (tests/test_c_bool_fields.py
+// calls the exports from C with bytes that are neither 0 nor 1).
+extern "C" type In { k: bool, n: i32 }
+extern "C" type R { z: i8, a: bool, b: [2]bool, c: In, d: [2]In }
+type Own { on: bool, pair: [2]bool }
+enum Flag { Held(bool), None }
+
+fn flip(x: mut bool) { x = x == false }
+fn flip_all(xs: mut [2]bool) { for mut x in xs { x = !x } }
+fn peek(x: ref bool) -> bool { return x == true }
+fn count(xs: []bool) -> i32 {
+    mut n: i32 = 0
+    for x in xs { if x == true { n += 1 } }
+    return n
+}
+
+export extern "C" fn set_all(v: mut []R) {
+    for mut q in v {
+        q.a = true
+        q.b[1] = true
+        q.c.k = q.a
+        q.c.k = q.c.k and q.b[1]
+        q.d[1].k = true
+        q.d[0] = In { k: true, n: 5 }
+        flip(mut q.b[0])
+        flip(mut q.d[1].k)
+        flip_all(mut q.b)
+        for mut e in q.d { e.k = !e.k }
+    }
+}
+
+export extern "C" fn changed(p: R) -> R {
+    mut q = p
+    q.a = true
+    q.b = [2]bool { true, false }
+    q.c = In { k: true, n: 7 }
+    flip(mut q.a)
+    let i = p.z as usize
+    q.b[i] = q.b[i] == false
+    return q
+}
+
+// One bit for each way to read a bool, so that a byte other than 0 and 1 shows everywhere.
+export extern "C" fn ways(v: []R) -> i32 {
+    let p = v[0]
+    mut bits: i32 = 0
+    if p.a == true { bits += 1 }
+    if v[0].a == true { bits += 2 }
+    if p.b[1] == true { bits += 4 }
+    if count(v[0].b[0..2]) == 2 { bits += 8 }
+    if peek(v[0].c.k) { bits += 16 }
+    let own = Own { on: p.a, pair: p.b }
+    let full = [2]bool { true, true }
+    if own == (Own { on: true, pair: full }) { bits += 32 }
+    let In { k, n } = p.c
+    if k == true { bits += 64 }
+    match Flag.Held(p.d[1].k) {
+        Flag.Held(x) { if x == true { bits += 128 } }
+        Flag.None {}
+    }
+    match p.a {
+        true { bits += 256 }
+        false {}
+    }
+    if p.c == (In { k: true, n }) { bits += 512 }
+    mut q = p
+    flip(mut q.a)
+    if q.a == false { bits += 1024 }
+    if p.b == full { bits += 2048 }
+    for x in p.b { if x == true { bits += 4096 } }
+    mut m: i32 = 0
+    for e in v[0].d { if e.k == true { m += 1 } }
+    if m == 2 { bits += 16384 }
+    return bits
+}
+
+fn show(q: ref R) {
+    print(q.a, q.b[0], q.b[1], q.c.k, q.c.n)
+    print(q.d[0].k, q.d[0].n, q.d[1].k, q.d[1].n, q.z)
+}
+
+fn make(on: bool) -> R {
+    let inner = In { k: on, n: 1 }
+    return R { z: 1, a: on, b: [2]bool { on, on }, c: inner, d: [2]In { inner, inner } }
+}
+
+fn main() {
+    mut rows = [2]R { make(false), make(true) }
+    set_all(mut rows[0..])
+    show(rows[0])
+    show(rows[1])
+    show(changed(rows[0]))
+    let on = [1]R { make(true) }
+    let off = [1]R { make(false) }
+    print(ways(on[0..]), ways(off[0..]))
+}
+
+test "bool fields of a C record" {
+    mut rows = [1]R { make(false) }
+    set_all(mut rows[0..])
+    assert(rows[0].a and rows[0].c.k)
+    let on = [1]R { make(true) }
+    assert_eq(ways(on[0..]), 28671)
+}

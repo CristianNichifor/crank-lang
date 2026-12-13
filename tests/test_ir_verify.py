@@ -113,7 +113,7 @@ class IRVerifyTests(unittest.TestCase):
                 mut a=try arena(64) let p=try arena_reserve(mut a,u8,1)
                 return read(p)
             }
-            fn empty()->!void {return fail("expected")}
+            fn empty()->!void {fail "expected"}
             fn main(){empty() catch assert(true)}
         ''')
 

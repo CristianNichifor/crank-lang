@@ -4,7 +4,7 @@ error ReadError {
 }
 
 fn read(index: usize) -> ReadError!i32 {
-    if index > 2 { return fail(ReadError.Closed()) }
+    if index > 2 { fail ReadError.Closed }
     return 7
 }
 
@@ -12,7 +12,7 @@ fn main() {
     let values = [1]i32 {7}
     mut index = 3 as usize
     let value = read(index) catch |e| {
-        assert(e == ReadError.Closed())
+        assert(e == ReadError.Closed)
         print(values[index])
         return
     }

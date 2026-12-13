@@ -93,7 +93,7 @@ class BorrowedAccessTests(unittest.TestCase):
                 let batch = try parse(input)
                 return consume(move batch) as i32
             }
-            fn problem(message:str) -> !i32 { return fail(message) }
+            fn problem(message:str) -> !i32 { fail message }
             test "visitor parser rolls back truncated rows and reports the failing field" {
                 assert_eq(count([0]u8 {}), 0)
                 assert_eq(count([3]u8 {1,1,7}), 1)
@@ -201,7 +201,7 @@ class BorrowedAccessTests(unittest.TestCase):
         self.rejected(ROWS + FORWARD + 'fn bad(rows:Buffer(Row),fallback:[]u8)->[]u8 { '
                       'for row in rows { return forward(row.bytes) } return fallback }', 'E171')
         source = (FIXTURES / 'borrowed-access-origins.crk').read_text()
-        for change in ('words[0]=Word.Skip()', 'fallback[0]=0'):
+        for change in ('words[0]=Word.Skip', 'fallback[0]=0'):
             with self.subTest(change=change):
                 self.rejected(source + '''
                     fn conflict(words:mut [2]Word, fallback:mut [1]u8) {

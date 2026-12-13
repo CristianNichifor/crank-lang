@@ -1,6 +1,6 @@
 module core.fs
 
-import core.host.{File, Files, files_can_read, files_can_write, file_from_handle, file_handle, file_can_read, file_can_write}
+import "core:host"
 
 // The Files token is the authority: each call checks the right it uses
 // before the path reaches the host.
@@ -11,7 +11,7 @@ import core.host.{File, Files, files_can_read, files_can_write, file_from_handle
 // Why a call of core.fs or core.dir failed, the same on every backend. The
 // names are kept apart from io.Error and parse.Error, so one error enum can
 // include all three; core.dir fails with this enum too.
-export error Error {
+pub error Error {
     NotFound = "no such file or directory",
     PermissionDenied = "permission denied",
     AlreadyExists = "file already exists",
@@ -35,7 +35,7 @@ export error Error {
 }
 
 // The cause behind a negative status of file_open or dir_open (HOST-ABI.md).
-export(core) fn open_error(status: i32) -> Error {
+pub(package) fn open_error(status: i32) -> Error {
     if status == -2 { return Error.Unavailable }
     if status == -3 { return Error.SymbolicLink }
     if status == -4 { return Error.NotFound }
@@ -49,73 +49,73 @@ export(core) fn open_error(status: i32) -> Error {
 }
 
 // Open an existing file for reading. A directory is refused here.
-export fn open_read(files: ref Files, path: []u8) -> Error!File {
-    if !files_can_read(files) { fail Error.NoReadRight }
+export fn open_read(files: ref host.Files, path: []u8) -> Error!host.File {
+    if !host.files_can_read(files) { fail Error.NoReadRight }
     let handle = host_file_open(path, 0)
     if handle < 0 { fail open_error(handle) }
-    return file_from_handle(handle, 1)
+    return host.file_from_handle(handle, 1)
 }
 
 // Create a file, or truncate an existing one, for writing.
-export fn create(files: ref Files, path: []u8) -> Error!File {
+export fn create(files: ref host.Files, path: []u8) -> Error!host.File {
     return open_write(files, path, 1)
 }
 
 // Create a file for writing; AlreadyExists if the path names anything, and
 // what it names is untouched.
-export fn create_new(files: ref Files, path: []u8) -> Error!File {
+export fn create_new(files: ref host.Files, path: []u8) -> Error!host.File {
     return open_write(files, path, 2)
 }
 
-fn open_write(files: ref Files, path: []u8, mode: i32) -> Error!File {
-    if !files_can_write(files) { fail Error.NoWriteRight }
+fn open_write(files: ref host.Files, path: []u8, mode: i32) -> Error!host.File {
+    if !host.files_can_write(files) { fail Error.NoWriteRight }
     let handle = host_file_open(path, mode)
     if handle < 0 { fail open_error(handle) }
-    return file_from_handle(handle, 2)
+    return host.file_from_handle(handle, 2)
 }
 
 // Read at most into.len bytes; 0 means end of file.
-export fn read(file: mut File, into: mut []u8) -> Error!usize {
-    if !file_can_read(file) { fail Error.NoReadRight }
-    let count = host_file_read(file_handle(file), mut into)
+export fn read(file: mut host.File, into: mut []u8) -> Error!usize {
+    if !host.file_can_read(file) { fail Error.NoReadRight }
+    let count = host_file_read(host.file_handle(file), mut into)
     if count < 0 { fail Error.ReadFailed }
     return count as usize
 }
 
 // Read the rest of the file into space, with no temporary copy
 // (SPEC.md, "Reading into an allocator").
-export fn read_all(file: mut File, space: mut Allocator) -> Error!Buffer(u8) {
-    if !file_can_read(file) { fail Error.NoReadRight }
-    return allocator_read_file(mut space, file_handle(file), Error.ReadFailed, Error.ReadTooLarge)
+export fn read_all(file: mut host.File, space: mut Allocator) -> Error!Buffer(u8) {
+    if !host.file_can_read(file) { fail Error.NoReadRight }
+    return allocator_read_file(mut space, host.file_handle(file), Error.ReadFailed, Error.ReadTooLarge)
 }
 
 // Write every byte or fail.
-export fn write(file: mut File, data: []u8) -> Error!void {
-    if !file_can_write(file) { fail Error.NoWriteRight }
-    if host_file_write(file_handle(file), data) != 0 { fail Error.WriteFailed }
+export fn write(file: mut host.File, data: []u8) -> Error!void {
+    if !host.file_can_write(file) { fail Error.NoWriteRight }
+    if host_file_write(host.file_handle(file), data) != 0 { fail Error.WriteFailed }
 }
 
 // Close the handle and report the host's status.
-export fn close(file: File) -> Error!void {
-    if host_file_close(file_handle(file)) != 0 { fail Error.CloseFailed }
+export fn close(file: host.File) -> Error!void {
+    if host_file_close(host.file_handle(file)) != 0 { fail Error.CloseFailed }
 }
 
 // Close the handle and ignore the host's status, for a file that was only
 // read or whose work already failed: defer fs.discard(move file).
-export fn discard(file: File) {
-    let ignored = host_file_close(file_handle(file))
+export fn discard(file: host.File) {
+    let ignored = host_file_close(host.file_handle(file))
 }
 
 // Whole-file helpers over the handle API. The caller chooses where the
 // result lives: read_file reads straight into space.
-export fn read_file(files: ref Files, space: mut Allocator, path: []u8) -> Error!Buffer(u8) {
+export fn read_file(files: ref host.Files, space: mut Allocator, path: []u8) -> Error!Buffer(u8) {
     mut file = try open_read(files, path)
     let bytes = read_all(mut file, mut space)
     discard(move file)
     return move bytes
 }
 
-export fn write_file(files: ref Files, path: []u8, bytes: []u8) -> Error!void {
+export fn write_file(files: ref host.Files, path: []u8, bytes: []u8) -> Error!void {
     mut file = try create(files, path)
     let wrote = write(mut file, bytes)
     let closed = close(move file)

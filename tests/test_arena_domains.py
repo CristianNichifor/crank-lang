@@ -1,11 +1,15 @@
 """Independent static lifetime and four-engine hosted arena checks."""
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault
-from crank_lang.backends.c.backend import build, native_call
+from crank_lang.backends.c.backend import CBackend, build, native_call
+from crank_lang.backends.direct_wasm import wasm_arena
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
@@ -25,7 +29,7 @@ class ArenaDomainTests(unittest.TestCase):
             self.compile(source)
         self.assertIn(caught.exception.diagnostic.code, codes)
 
-    def compare(self, source, expected, pages=3):
+    def compare(self, source, expected, pages=3, native=None):
         ir = self.compile(source)
         vm = Interpreter(ir, limit=2000000)
         for _ in range(3):
@@ -34,7 +38,7 @@ class ArenaDomainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             build(ir, directory, target='native', optimize=True)
             for _ in range(3):
-                self.assertEqual(native_call(directory, 'probe', []), expected)
+                self.assertEqual(native_call(directory, 'probe', []), native or expected)
         for engine in ('direct', 'clang'):
             with tempfile.TemporaryDirectory() as directory:
                 if engine == 'direct':
@@ -69,7 +73,7 @@ class ArenaDomainTests(unittest.TestCase):
             mut a = try arena(128)
             mut b = try arena_reserve(mut a, u8, 2)
             try buffer_push(mut b, 7 as u8)
-            let v = b.view()
+            let v = view(b)
             arena_reset(mut a)
             assert_eq(v[0], 7 as u8)
             return
@@ -138,12 +142,12 @@ class ArenaDomainTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut a),128)
                 return value as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''', 7)
 
     def test_oom_preserves_prefix_and_bump(self):
         self.compare('''
-            fn allocation_error()->!void { return fail("allocation failed") }
+            fn allocation_error()->!void { fail "allocation failed" }
             fn work()->!i32 {
                 mut a=try arena(64)
                 mut b=try arena_reserve(mut a,u8,8)
@@ -159,7 +163,7 @@ class ArenaDomainTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut a),64)
                 return result as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''', 19)
 
     def test_helper_return_retains_local_arena(self):
@@ -174,7 +178,7 @@ class ArenaDomainTests(unittest.TestCase):
                 let b=try allocate(mut a)
                 return b[0] as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',41)
 
     def test_lazy_move_does_not_discharge_outer_obligation(self):
@@ -206,7 +210,7 @@ class ArenaDomainTests(unittest.TestCase):
                 try buffer_push(mut b,29 as u8)
                 return b[0] as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',29)
 
     def test_independent_domains_and_default_clone(self):
@@ -230,7 +234,7 @@ class ArenaDomainTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut other),96)
                 return result
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',24)
 
     def test_creation_errors_slot_exhaustion_and_reuse(self):
@@ -238,25 +242,70 @@ class ArenaDomainTests(unittest.TestCase):
         uses='\n'.join(f'assert_eq(arena_remaining(mut a{i}),64)' for i in range(8))
         self.compare('''
             fn attempt(n:usize)->!void { mut a=try arena(n) assert_eq(arena_remaining(mut a),n) return }
-            fn invalid()->!void { return fail("invalid arena size") }
-            fn oom()->!void { return fail("allocation failed") }
+            fn invalid()->!void { fail "invalid arena size" }
+            fn oom()->!void { fail "allocation failed" }
+            fn free()->!i32 { mut a=try arena(64) let more=free() catch 0 assert_eq(arena_remaining(mut a),64) return more+1 }
             fn work()->!i32 {
                 assert(attempt(0)==invalid())
                 assert(attempt(67108865)==oom())
                 assert(attempt(18446744073709551615)==oom())
                 DECLARATIONS
-                assert(attempt(64)==oom())
+                let more=free() catch 0
+                if more==0 { assert(attempt(64)==oom()) }
                 USES
                 try attempt(64)
-                return 8
+                return 8+more
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
-        '''.replace('DECLARATIONS',declarations).replace('USES',uses),8)
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+        '''.replace('DECLARATIONS',declarations).replace('USES',uses),8,native=256)  # a native library has more slots
+
+    def test_generations_wrap_while_other_slots_are_live(self):
+        # With three generations, 40 arenas in the same slots go around many times.
+        generate = CBackend.generate
+        def worn(backend):
+            source, manifest = generate(backend)
+            wear = lambda text: re.sub(r'(#define UNI_ARENA_GENERATION_MAX) 0x7f+U', r'\1 3U', text)
+            self.assertNotEqual(wear(source), source)
+            backend.native_header = wear(backend.native_header)
+            return wear(source), manifest
+        fixed = '''
+            fn cycle(i:i32)->!i32 {
+                mut raw=[64]u8 { repeat 1 }
+                mut a=try arena_from_slice(mut raw) mut b=try arena_reserve(mut a,i32,2)
+                try buffer_push(mut b,i) return b[0]
+            }
+            fn work()->!i32 {
+                mut first=[64]u8 { repeat 1 } mut second=[64]u8 { repeat 1 }
+                mut a=try arena_from_slice(mut first) mut kept=try arena_reserve(mut a,i32,4) try buffer_push(mut kept,5)
+                mut sum=0 as i32
+                for i in 0 as i32..40 { sum+=try cycle(i) }
+                mut c=try arena_from_slice(mut second) mut late=try arena_reserve(mut c,i32,4)
+                for i in 0 as i32..40 { sum+=try cycle(i) }
+                try buffer_push(mut kept,6) try buffer_push(mut late,7)
+                return sum+kept[0]+kept[1]+late[0]
+            }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 return n }
+        '''
+        hosted = (fixed.replace('mut raw=[64]u8 { repeat 1 }', '').replace('mut first=[64]u8 { repeat 1 } mut second=[64]u8 { repeat 1 }', '')
+                  .replace('arena_from_slice(mut raw)', 'arena(64)').replace('arena_from_slice(mut first)', 'arena(64)')
+                  .replace('arena_from_slice(mut second)', 'arena(64)') + 'fn main()->i32 { return probe()-1578 }')
+        with patch.object(CBackend, 'generate', worn), patch.object(wasm_arena, 'GENERATION_MASK', 3):
+            for source in (fixed, hosted): self.compare(source, 1578)
+            with tempfile.TemporaryDirectory() as directory:
+                build(self.compile(hosted), directory, target='native', native_artifact='exe')
+                self.assertIn('uni_arenas[8];', (Path(directory) / 'module.c').read_text())
+                self.assertEqual(subprocess.run([Path(directory) / 'program']).returncode, 0)
+            ir = self.compile(fixed)
+            for engine in ('direct', 'clang'):
+                with tempfile.TemporaryDirectory() as directory:
+                    if engine == 'direct': build_direct(ir, directory, profile='freestanding', wasm_memory_pages=2)
+                    else: build(ir, directory, target='wasm', profile='freestanding', wasm_memory_pages=2)
+                    self.assertEqual(self.execute(Path(directory), [('probe', [])] * 3), [{'value': '1578'}] * 3)
 
     def test_freestanding_arena_is_rejected(self):
         ir=self.compile('''
             fn work()->!i32 { mut a=try arena(64) return arena_remaining(mut a) as i32 }
-            export fn probe()->i32 { return work() catch -1 }
+            export extern "C" fn probe()->i32 { return work() catch -1 }
         ''')
         for engine in ('direct','clang'):
             with tempfile.TemporaryDirectory() as directory:
@@ -300,7 +349,7 @@ class ArenaDomainTests(unittest.TestCase):
             fn make(a:mut Arena)->!Buffer(u8) { return arena_reserve(mut a,u8,0) }
             fn stop()->!void {
                 mut a=try arena(64)
-                if (try make(mut a)).len==0 { return fail("stop") }
+                if (try make(mut a)).len==0 { fail "stop" }
                 return
             }
             fn work()->!i32 {
@@ -310,7 +359,7 @@ class ArenaDomainTests(unittest.TestCase):
                 if (try make(mut a)).len==0 { return 37 }
                 return 0
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 stop() catch assert(true)
                 assert_eq(live_allocations(),0)
                 let n=work() catch -1

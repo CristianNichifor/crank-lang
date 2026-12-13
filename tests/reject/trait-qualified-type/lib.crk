@@ -1,1 +1,1 @@
-export type Plain { x: i32 }
+pub type Plain { x: i32 }

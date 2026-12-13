@@ -29,7 +29,7 @@ RECORD = 'type Rec { x: i32, y: i64, z: u8, a: i8, b: i16, c: u16 }'
 ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
 # A fallible helper (fail/try) and its caller, called from main through catch.
 FALLIBLE = '''fn check(value: i32, limit: i32) -> !i32 {
-    if value > limit { return fail("over limit") }
+    if value > limit { fail "over limit" }
     return value
 }
 fn checked_pair(a: i32, b: i32) -> !i64 {
@@ -277,7 +277,7 @@ class Gen:
                     continue
                 lines.append(f'{pad}{r.choice(arrays)}[{self.index(env, 1)}] = {self.expr(env, "i32", 2)}')
             elif kind == 'match':
-                variant = r.choice(('Keep()', 'Add', 'Scale', 'Mark'))
+                variant = r.choice(('Keep', 'Add', 'Scale', 'Mark'))
                 if variant == 'Add':
                     variant = f'Add({self.expr(env, "i32", 2)})'
                 elif variant == 'Scale':

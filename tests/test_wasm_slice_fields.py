@@ -23,12 +23,12 @@ fn checked(input:[]u8,trace:mut i32,bad:bool)->!i32 {
     defer note(mut trace,input.len as i32)
     mut i:usize=0 mut total:i32=0
     while i<input.len {
-        if bad and i==1 {return fail("expected")}
+        if bad and i==1 {fail "expected"}
         total+=input[i] as i32 i+=1
     }
     return total
 }
-export fn probe()->i32 {
+export extern "C" fn probe()->i32 {
     let input=[3]u8{1,2,3}
     assert_eq(scan(view([0]u8{})),0)
     assert_eq(scan(view(input)),12)
@@ -78,7 +78,7 @@ class SliceFieldTests(unittest.TestCase):
                 assert_eq(trace,4)
                 return first[0] as i32+second[2] as i32+trace
             }
-            export fn probe()->i32 {return run() catch 0}
+            export extern "C" fn probe()->i32 {return run() catch 0}
         ''',20)
 
     def test_returned_view_writes_descriptor_without_frame_or_copy(self):
@@ -91,7 +91,7 @@ class SliceFieldTests(unittest.TestCase):
                 let bytes=try buffer(u8,0)
                 return borrow_bytes(bytes).len as i32
             }
-            export fn probe()->i32 {return run() catch 0}
+            export extern "C" fn probe()->i32 {return run() catch 0}
         ''')
         counts=Counter()
         active=False
@@ -133,7 +133,7 @@ class SliceFieldTests(unittest.TestCase):
                 }
                 return total
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 mut input=[3]u8{1,2,3} let other=[2]u8{8,9}
                 let result=redirected(mut input,view(other))
                 assert_eq(input[0],7 as u8) return result
@@ -148,7 +148,7 @@ class SliceFieldTests(unittest.TestCase):
                 if true {let input=[1]u8{9} total+=input[0] as i32}
                 return total
             }
-            export fn probe()->i32 {return sum([3]u8{1,2,3}.view())}
+            export extern "C" fn probe()->i32 {return sum(view([3]u8{1,2,3}))}
         ''',15)
 
     def test_descriptor_cache_keeps_fresh_instance_bounds_traps(self):
@@ -157,7 +157,7 @@ class SliceFieldTests(unittest.TestCase):
                 mut i:usize=0 while i<input.len {i+=1}
                 return input[index]
             }
-            export fn bounds()->u8 {let bytes=[1]u8{7} return at(view(bytes),1)}
+            export extern "C" fn bounds()->u8 {let bytes=[1]u8{7} return at(view(bytes),1)}
         ''')
         with self.assertRaises(Fault):Interpreter(ir).run('bounds')
         with tempfile.TemporaryDirectory() as temporary:
@@ -171,7 +171,7 @@ class SliceFieldTests(unittest.TestCase):
                 while i<input.len {total+=input[i] as i32 i+=1}
                 return total
             }
-            export fn probe()->i32 {return sum([3]u8{1,2,3}.view())}
+            export extern "C" fn probe()->i32 {return sum(view([3]u8{1,2,3}))}
         '''
         self.compare(source,6)
         ir=self.compile(source)
@@ -228,7 +228,7 @@ class SliceFieldTests(unittest.TestCase):
                 if n==0 {return total}
                 return total+recurse(bytes,n-1)
             }
-            export fn probe()->i32 {return recurse(view([1]u8{9}),3)}
+            export extern "C" fn probe()->i32 {return recurse(view([1]u8{9}),3)}
         '''
         self.compare(source,36)
         ir=self.compile(source)
@@ -256,7 +256,7 @@ class SliceFieldTests(unittest.TestCase):
                 export fn probe()->!i32 {
                     mut owner=try buffer(u8,2)
                     try buffer_push(mut owner,3 as u8)
-                    return observe(owner.view(),try grow(mut owner))
+                    return observe(view(owner),try grow(mut owner))
                 }
             ''')
         self.assertEqual(caught.exception.diagnostic.code,'E172')
@@ -273,12 +273,12 @@ class SliceFieldTests(unittest.TestCase):
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
                 mut bytes=try allocator_reserve(mut a,u8,1)
                 try buffer_push(mut bytes,9 as u8)
-                assert_eq(sum(bytes.view()),9)
+                assert_eq(sum(view(bytes)),9)
                 arena_reset(mut a)
                 assert_eq(live_allocations(),0)
-                return sum(raw.view())
+                return sum(view(raw))
             }
-            export fn probe()->i32 {return work() catch -1}
+            export extern "C" fn probe()->i32 {return work() catch -1}
         '''.replace('BACKING',raw),32*85)
 
     def test_address_taken_and_mutable_parameters_do_not_cache_descriptors(self):

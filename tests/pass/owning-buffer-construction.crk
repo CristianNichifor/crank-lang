@@ -62,7 +62,7 @@ fn check_partial_offer() -> !i32 {
     assert_eq(rows.len, 1)
     return rows[0].number
 }
-export fn rollback(count: usize) -> i32 {
+export extern "C" fn rollback(count: usize) -> i32 {
     mut seen: usize = 33
     mut calls = 0
     assert(stop_after(count, mut seen, mut calls) == item_error())

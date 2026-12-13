@@ -82,9 +82,9 @@ class IncrementalFunctionTests(unittest.TestCase):
                              'fn read(i: usize) -> u64 { return ROWS[i].n }\\nfn name() -> str { return OWN[0].name }\\n'
                              'fn main() { print(read(1), name()) }\\n')
             def write(n):
-                table.write_text('export type Row { name: str, n: u64 }\\n'
+                table.write_text('pub type Row { name: str, n: u64 }\\n'
                                  'const LAST: Row = Row { name: "b", n: %d }\\n'
-                                 'export const ROWS: [2]Row = [2]Row { Row { name: "a", n: 1 }, LAST }\\n' % n)
+                                 'pub const ROWS: [2]Row = [2]Row { Row { name: "a", n: 1 }, LAST }\\n' % n)
             session = SESSION()
             for n in (2, 3, 3, 2):
                 write(n)

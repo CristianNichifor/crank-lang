@@ -1,10 +1,10 @@
 module core.io
 
-import core.host.{Stream, can_read, can_write, stream_handle}
+import "core:host"
 
 // The names are kept apart from fs.Error and parse.Error, so one error enum
 // can include all three.
-export error Error {
+pub error Error {
     // The token lacks the right, or names the wrong stream.
     NoInputRight = "stream is not readable",
     NoOutputRight = "stream is not writable",
@@ -27,22 +27,22 @@ export fn write_all(data: []u8) -> Error!void using IO {
 // Each call checks the right it uses before touching the host.
 // The caller chooses where the result lives: read_stream reads straight into
 // space, with no temporary copy (SPEC.md, "Reading into an allocator").
-export fn read_stream(input: ref Stream, space: mut Allocator) -> Error!Buffer(u8) {
-    if !can_read(input) or stream_handle(input) != 0 { fail Error.NoInputRight }
+export fn read_stream(input: ref host.Stream, space: mut Allocator) -> Error!Buffer(u8) {
+    if !host.can_read(input) or host.stream_handle(input) != 0 { fail Error.NoInputRight }
     return allocator_read_stdin(mut space, Error.InputFailed, Error.InputTooLarge)
 }
 
 // One read of at most into.len bytes from the stream; 0 means end of input.
-export fn read(input: ref Stream, into: mut []u8) -> Error!usize {
-    if !can_read(input) or stream_handle(input) != 0 { fail Error.NoInputRight }
+export fn read(input: ref host.Stream, into: mut []u8) -> Error!usize {
+    if !host.can_read(input) or host.stream_handle(input) != 0 { fail Error.NoInputRight }
     let count = host_stdin_read(mut into)
     if count < 0 { fail Error.InputFailed }
     return count as usize
 }
 
-export fn write_stream(output: ref Stream, data: []u8) -> Error!void {
-    if !can_write(output) { fail Error.NoOutputRight }
-    let handle = stream_handle(output)
+export fn write_stream(output: ref host.Stream, data: []u8) -> Error!void {
+    if !host.can_write(output) { fail Error.NoOutputRight }
+    let handle = host.stream_handle(output)
     if handle == 1 {
         write_stdout(data) catch fail Error.OutputFailed
         return

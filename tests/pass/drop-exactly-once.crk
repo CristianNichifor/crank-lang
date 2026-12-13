@@ -1,11 +1,11 @@
 // One destruction per value where an early exit, a container or an unfinished
 // statement holds it.
-import base.drop.{Drop}
+import "base:drop"
 
 type Lock { id: i32 }
-impl Drop for Lock { fn drop(self: mut Self) { print("unlock", self.id) } }
+impl drop.Drop for Lock { fn drop(self: mut Self) { print("unlock", self.id) } }
 type File { id: i32, data: Buffer(i32) }
-impl Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
+impl drop.Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
 type Job { lock: Lock, n: i32 }
 enum Slot { Free, Held(File) }
 

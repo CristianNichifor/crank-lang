@@ -66,7 +66,7 @@ class BufferFoundationTests(unittest.TestCase):
     def test_symbolic_buffer_signatures_recheck_specialized_element(self):
         source = """
             fn consume(comptime T:Type, b:Buffer(T)) {}
-            fn empty(comptime T:Type)->!Buffer(T) { return fail("empty") }
+            fn empty(comptime T:Type)->!Buffer(T) { fail "empty" }
             fn use(comptime T:Type)->!void {
                 let b = try empty(T)
                 consume(T, move b)
@@ -109,7 +109,7 @@ class BufferFoundationTests(unittest.TestCase):
                 assert_eq(b[n - 1].len, 0)
                 return b.len as i32
             }
-            export fn probe(n: usize) -> i32 {
+            export extern "C" fn probe(n: usize) -> i32 {
                 let result = capacity(n) catch -1
                 assert_eq(live_allocations(), 0)
                 return result
@@ -227,7 +227,7 @@ class BufferFoundationTests(unittest.TestCase):
                 assert_eq(a[n - 1].key, 12345)
                 return v + a[0].data[0]
             }
-            export fn value(n: usize) -> i32 {
+            export extern "C" fn value(n: usize) -> i32 {
                 let res = attempt(n) catch 2
                 assert_eq(live_allocations(), 0)
                 return res

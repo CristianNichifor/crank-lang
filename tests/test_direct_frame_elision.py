@@ -25,28 +25,28 @@ fn sum(bytes: []u8) -> u64 {
 fn at(bytes: []u8, index: usize) -> u8 { return bytes[index] }
 fn pair(x: u8) -> [2]u8 { return [2]u8 {x, x + 1} }
 fn bump(row: mut Row) -> u64 { row.calls += 1  return row.value }
-fn checked(x: u64) -> !u64 { if x == 3 { return fail("three") }  return x }
+fn checked(x: u64) -> !u64 { if x == 3 { fail "three" }  return x }
 fn relay(x: u64) -> !u64 { return try checked(x) }
 fn down(n: u64) -> u64 { if n == 0 { return 0 }  return down(n - 1) + 1 }
 fn ping(n: u64) -> u64 { if n == 0 { return 0 }  return pong(n - 1) }
 fn pong(n: u64) -> u64 { if n == 0 { return 1 }  return ping(n - 1) }
 fn above(n: u64) -> u64 { return down(n) + 1 }
-export fn digest(x: u8) -> u64 {
+export extern "C" fn digest(x: u8) -> u64 {
     let data = pair(x)
     return bucket_of(sum(data), 1000003)
 }
-export fn element(index: usize) -> u8 { return at(pair(40), index) }
-export fn zero_buckets(hash: u64) -> u64 { return bucket_of(hash, 0) }
-export fn overflow(x: u64) -> u64 { return fold(x, 1) }
-export fn effects(x: u64) -> u64 {
+export extern "C" fn element(index: usize) -> u8 { return at(pair(40), index) }
+export extern "C" fn zero_buckets(hash: u64) -> u64 { return bucket_of(hash, 0) }
+export extern "C" fn overflow(x: u64) -> u64 { return fold(x, 1) }
+export extern "C" fn effects(x: u64) -> u64 {
     mut row = Row {value: x, calls: 0}
     let total = fold(bump(mut row), bump(mut row)) + bump(mut row)
     assert_eq(row.calls, 3 as u64)
     return total
 }
-export fn recovered(x: u64) -> u64 { return relay(x) catch 99 }
-export fn depth(n: u64) -> u64 { return above(n) }
-export fn parity(n: u64) -> u64 { return ping(n) }
+export extern "C" fn recovered(x: u64) -> u64 { return relay(x) catch 99 }
+export extern "C" fn depth(n: u64) -> u64 { return above(n) }
+export extern "C" fn parity(n: u64) -> u64 { return ping(n) }
 """
 # bump writes through its caller's address and owns no storage of its own.
 # pair builds its array literal straight into the caller's result slot.

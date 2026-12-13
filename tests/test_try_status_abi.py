@@ -13,7 +13,7 @@ SOURCE = textwrap.dedent('''\
     module scratch.try_status
 
     fn step(value: i32) -> !void {
-        if value < 0 { return fail("negative step") }
+        if value < 0 { fail "negative step" }
         return
     }
     fn level(value: i32) -> !void {
@@ -29,7 +29,7 @@ SOURCE = textwrap.dedent('''\
         let w = try wide(value)
         return (w / 1000000000) as i32
     }
-    export fn probe(value: i32) -> i32 {
+    export extern "C" fn probe(value: i32) -> i32 {
         return small(value) catch -7
     }
     fn main() -> !void {
@@ -46,7 +46,7 @@ TYPED = textwrap.dedent('''\
     error High { include Other, include Low }
 
     fn low(value: i32) -> Low!void {
-        if value < 0 { return fail(Low.Bad) }
+        if value < 0 { fail Low.Bad }
     }
     fn high(value: i32) -> High!i32 {
         try low(value)

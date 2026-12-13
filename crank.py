@@ -269,17 +269,6 @@ def profile(args):
     else: print("\n\n".join(render(report) for report in reports))
     return 0
 
-def print_deprecations(sink, entry):
-    """Print the warnings the command's own compile collected; they never fail it."""
-    from crank_lang.frontend import modules
-    modules.DEPRECATION_SINK = None
-    source = None
-    for diagnostic in sink.warnings():
-        if source is None and not diagnostic.token.file:
-            source = Path(entry).read_text()
-        print("warning: " + diagnostic.render(source or "", entry), file=sys.stderr)
-
-
 class DeferredColorHelpFormatter(argparse.HelpFormatter):
     """Resolve the help colour theme only when help or an error is rendered.
 
@@ -299,11 +288,6 @@ class DeferredColorHelpFormatter(argparse.HelpFormatter):
 def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
-    parser.add_argument("--deprecations", action="store_true",
-                        help="Also warn about export and export(core) (E807); legacy selective core.* "
-                             "imports (E806) and value.method() calls (E808) always warn")
-    parser.add_argument("--no-deprecations", action="store_true",
-                        help="Silence every deprecation warning (E806, E807, E808, E818)")
 
 def main():
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
@@ -336,10 +320,19 @@ def main():
                    help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
                    help="Deprecated, use --memory-limit. Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
-    s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
-                   help="Select native link products (default: shared library plus executable when main exists)")
+    s.add_argument("--native-artifact", choices=["exe", "shared", "both", "static"],
+                   help="Select native link products (default: shared library plus executable when main exists); "
+                        "static writes libmodule.a and module.d, and requires a program without main")
+    s.add_argument("--emit", choices=["c"],
+                   help="Write only module.c, module.h and the make dependency file module.d, for another build "
+                        "system to compile; runs no C compiler")
+    s.add_argument("--library-name", metavar="NAME",
+                   help="Start the C names of exported error enums with NAME (default: the name of the source file); "
+                        "two libraries in one program need different names")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--link-library", action="append", default=[], metavar="NAME",
+                   help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, native only)")
     s.add_argument("--foreign-header", action="append", default=[], metavar="PATH",
                    help="Check the generated C declarations against this C header (repeatable, native only)")
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
@@ -382,11 +375,6 @@ def main():
     s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
     s.add_argument("--json", action="store_true")
     s.add_argument("--steps", type=int, default=50_000_000)
-    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
-    s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
-    s.add_argument("--calls", action="store_true",
-                   help="Also rewrite every value.method(...) call (E808) into method(value, ...)")
     s = sub.add_parser("fix", help="Rewrite old spellings by a named rule, only where the emitted code stays the same", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("rule", nargs="?", help="A rule of --list, or syntax for all the new syntax forms")
     s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
@@ -403,7 +391,6 @@ def main():
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
     args = p.parse_args()
-    sink = None
     try:
         if args.command == "fmt":
             from crank_lang.tooling.source_formatter import format_file
@@ -419,9 +406,6 @@ def main():
             from tools.checks.conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "profile": return profile(args)
-        if args.command == "fix-imports":
-            from crank_lang.tooling.fix_imports import fix_imports
-            return fix_imports(args.paths, check=args.check, calls=args.calls)
         if args.command == "fix":
             from crank_lang.tooling.source_fixes import fix, list_rules
             if args.list: return list_rules()
@@ -429,10 +413,6 @@ def main():
             if args.rule == "permissions":
                 from crank_lang.tooling.fix_permissions import fix_permissions
                 return fix_permissions(args.paths, check=args.check, diff=args.diff)
-            if args.rule in {"imports", "method-calls"}:
-                if args.diff: p.error(f"the {args.rule} rule has no --diff; use --check")
-                from crank_lang.tooling.fix_imports import fix_imports
-                return fix_imports(args.paths, check=args.check, calls=args.rule == "method-calls")
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
@@ -466,25 +446,31 @@ def main():
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
         source = Path(args.file).read_text()
-        if not args.no_deprecations:
-            from crank_lang.frontend import modules
-            sink = modules.DEPRECATION_SINK = modules.DeprecationSink(exports=args.deprecations)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
         if args.command == "build":
             # The build never reads the AST and lowers the checker once.
             from crank_lang.frontend.modules import _compile_path_owned
-            checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            if args.library_name is not None:
+                from crank_lang.frontend.c_interop import validate_library_name
+                validate_library_name(args.library_name)
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name)
             checker.include_tests = False
             report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
+            if args.emit:
+                if args.target == "wasm" or args.threads: raise ValueError("--emit c writes C for a native build: drop --target wasm and --threads")
+                args.target = "native"
+            if args.native_artifact == "static": args.target = "native"
             if args.foreign_header and args.target != "native":
                 raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
+            if args.link_library and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("--link-library requires --target native with the Clang backend")
             if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
@@ -499,7 +485,7 @@ def main():
                 from crank_lang.backends.direct_wasm.direct_wasm import build
 
                 def recompile(implicit_modules):
-                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules)
+                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules, args.library_name)
                     if diagnostics:
                         raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
                     checker.include_tests = False
@@ -524,7 +510,7 @@ def main():
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
-                                     foreign_bitcode=args.foreign_bitcode,
+                                     foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0
@@ -590,9 +576,6 @@ def main():
         print(f"error: {e}", file=sys.stderr); return 1
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
-    finally:
-        if sink is not None:
-            print_deprecations(sink, args.file)
 
 def run():
     """Run the command line and exit with its status (the crank entry script calls this)."""

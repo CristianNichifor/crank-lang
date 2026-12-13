@@ -1,8 +1,8 @@
 // expect: E206
-import core.set.{Set, create, size}
+import "core:set"
 
 fn main() -> !void {
-    mut s = try create(1)
+    mut s = try set.create(1)
     let inner = s.members
     return
 }

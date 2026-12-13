@@ -1,6 +1,6 @@
 # Formatter (`crank fmt`)
 
-Slice 1 of [the tooling plan](TOOLING-SELFHOST-PLAN.md) section 2: one layout,
+Slice 1 of [the tooling design](../design/tooling-design.md) section 6: one layout,
 no options, printed from the lossless token stream of `frontend.lex`.
 Implementation: `crank_lang/tooling/source_formatter.py`.
 

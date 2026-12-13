@@ -114,7 +114,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
     def test_no_return_storage_embedding_or_generic_authorities(self):
         sources = ['fn leak()->!NativeAllocator { unsafe { return native_allocator(pool) } }',
                    'type Box { a:NativeAllocator }', 'fn take(a:NativeAllocator) {}',
-                   'export fn take(a:mut NativeAllocator) {}',
+                   'export extern "C" fn take(a:mut NativeAllocator) {}',
                    'type Box(T) { value:T } fn take(a:Box(NativeAllocator)) {}',
                    'fn generic(comptime T:Type) {} fn probe() { generic(NativeAllocator) }',
                    'fn leak()->!Buffer(u8) { unsafe { '+OPEN+'return allocator_reserve(mut a,u8,1) } }']
@@ -145,7 +145,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
         self.reject('extern "C" allocator pool; extern "C" fn pool();')
         self.reject('import one.{open}\nimport two.{call}\nfn main() {}',
                     {'one.crk': 'extern "C" allocator same; export fn open() {}',
-                     'two.crk': 'extern "C" fn same(); export fn call() {}'})
+                     'two.crk': 'extern "C" fn same(); export extern "C" fn call() {}'})
         for name in ('main', 'uni_pool', 'UNI_pool', 'u_function_pool', 'int'):
             with self.subTest(name=name): self.reject('extern "C" allocator '+name+';')
 

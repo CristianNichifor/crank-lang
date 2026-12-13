@@ -17,8 +17,9 @@ class ResidentParserContractTests(unittest.TestCase):
         cls.temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.output = Path(cls.temporary.name) / 'native'
-        subprocess.run(resident.build_command(resident.ROOT,resident.WRAPPER,cls.output),
-                       check=True,capture_output=True,timeout=60)
+        build = subprocess.run(resident.build_command(resident.ROOT,resident.WRAPPER,cls.output),
+                               capture_output=True,text=True,timeout=60)
+        if build.returncode: raise AssertionError(f'resident build exited {build.returncode}:\n{build.stderr}')
         cls.parser = resident.ResidentLibrary(cls.output)
 
     def expected(self,status,wire):

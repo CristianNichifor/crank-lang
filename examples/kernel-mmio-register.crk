@@ -3,7 +3,7 @@
 // freestanding build emits one volatile access of the register's width.
 import "base:ptr"
 
-export fn toggle(base: usize, mask: u32) -> u32 {
+export extern "C" fn toggle(base: usize, mask: u32) -> u32 {
     unsafe {
         let status = ptr.from_address(u32, base)
         let value = ptr.read_volatile(status)

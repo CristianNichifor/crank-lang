@@ -59,10 +59,9 @@ ELF-object staging and change checks; there is no dynamic symbol lookup or
 implicit object discovery. Changed provider objects change the link receipt;
 unchanged generated units can still reuse their content-addressed native cache.
 
-The runtime has eight slots with FREE, RESERVED, OPEN, BUSY, CLOSING and RETIRED
+The runtime has eight slots with FREE, RESERVED, OPEN, BUSY and CLOSING
 phases. It consumes a generation before open, including failed attempts. The
-27-bit generation never wraps; the final successful lifetime can finish, then
-retires. Slot exhaustion and open/allocation refusal become ordinary
+27-bit generation wraps to 1, as that of an arena slot does (arenas.md). Slot exhaustion and open/allocation refusal become ordinary
 `allocation failed` errors. Malformed ABI/authority/state/status, misalignment,
 count underflow or close with live blocks abort with no cleanup guarantee.
 
@@ -132,6 +131,11 @@ share one runtime instance. Scalar foreign activity uses that instance's
 `foreign_active` field. These markers detect synchronous public-entry reentry;
 they are not locks or protection against malicious C/internal generated calls.
 
+In a program with C exports the markers are per thread, the slots are claimed
+atomically and the counts are atomic, so several threads may use providers at
+once. The provider's C functions must then be safe to call from several threads; one
+`state` is used by one call at a time.
+
 The standalone `runtime/c/c_provider_runtime.h` remains independently usable by trusted C
 with an explicitly zero-initialized, stable, noncopied instance. Its allocate API
 accepts an initialized-byte prefix to zero; its raw grow API accepts a valid
@@ -151,7 +155,7 @@ python -m unittest tests.test_native_provider_integration -v
 
 The standalone suite has three tests: non-null context identity and exactly-once
 free, null-state success, failed-open generation consumption, eight-slot
-exhaustion/retirement, physical size/alignment/zero semantics, failure atomicity,
+exhaustion, generation wrap, physical size/alignment/zero semantics, failure atomicity,
 release metadata capture and 17 isolated abort cases.
 
 All ten integration tests passed. They cover executable/shared execution;

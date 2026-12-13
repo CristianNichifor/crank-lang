@@ -6,7 +6,7 @@ import "core:option"
 import "core:text" as core_text
 import "core:utf8"
 
-export error Error {
+pub error Error {
     include key_error.Error,
     // A key must be valid UTF-8 to be stored.
     include utf8.Error,
@@ -24,7 +24,7 @@ type Entry(comptime V: Type) { key: core_text.Text, hash: u64, value: V }
 type Bucket(comptime V: Type) { items: Buffer(Entry(V)) }
 
 // Buckets are always a power of two in [1, 1048576].
-export type Map(comptime V: Type) {
+pub type Map(comptime V: Type) {
     private buckets: Buffer(Bucket(V)),
     private active: usize,
     private count: usize
@@ -425,9 +425,9 @@ export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
 
 // Iteration: every entry once, in unspecified bucket order. The cursor is a
 // bucket and a position in its chain; it never rests on an empty bucket.
-import base.iter.{Iter, IterMut}
+import "base:iter"
 
-export type Position { bucket: usize, index: usize }
+pub type Position { bucket: usize, index: usize }
 
 fn occupied_from(comptime V: Type, map: ref Map(V), from: usize) -> Position {
     mut bucket = from
@@ -435,7 +435,7 @@ fn occupied_from(comptime V: Type, map: ref Map(V), from: usize) -> Position {
     return Position { bucket, index: 0 }
 }
 
-impl(comptime V: Type) Iter for Map(V) {
+impl(comptime V: Type) iter.Iter for Map(V) {
     fn start(self: ref Map(V)) -> Position { return occupied_from(self, 0) }
     fn has_item(self: ref Map(V), cursor: Position) -> bool { return cursor.bucket < self.active }
     fn item(self: ref Map(V), cursor: Position) -> ref Entry(V) {
@@ -451,7 +451,7 @@ impl(comptime V: Type) Iter for Map(V) {
 
 // for mut v in map: each value as a mutable alias. Keys are not offered:
 // changing one would leave its entry in the wrong bucket.
-impl(comptime V: Type) IterMut for Map(V) {
+impl(comptime V: Type) iter.IterMut for Map(V) {
     fn start(self: ref Map(V)) -> Position { return occupied_from(self, 0) }
     fn has_item(self: ref Map(V), cursor: Position) -> bool { return cursor.bucket < self.active }
     fn item(self: mut Map(V), cursor: Position) -> mut V {

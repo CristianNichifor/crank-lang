@@ -1,5 +1,5 @@
 import "core:option"
-import base.atomic.{Order, cell, load, store}
+import "base:atomic"
 
 enum Level { Debug, Info, Text(str) }
 error Broken { Empty = "nothing here", Full }
@@ -17,8 +17,8 @@ fn rank(level: Level) -> i32 {
 
 fn pick(code: i32) -> Broken!Level {
     if code == 0 { return Level.Debug }
-    if code == 1 { return fail(Broken.Empty) }
-    if code == 2 { return fail(Broken.Full()) }
+    if code == 1 { fail Broken.Empty }
+    if code == 2 { fail Broken.Full }
     return Level.Info
 }
 
@@ -36,7 +36,7 @@ fn absent(value: option.Option(i32)) -> bool {
     }
 }
 
-export fn total(code: i32) -> i32 {
+export extern "C" fn total(code: i32) -> i32 {
     let found = pick(code) catch Level.Text("bad")
     let levels = [3]Level { Level.Debug, Level.Info, found }
     mut sum = 0
@@ -54,9 +54,9 @@ test "a variant without payload needs no parentheses" {
 }
 
 test "a qualified enum and an atomic ordering take the short form" {
-    mut flag = cell(u64, 4)
-    store(mut flag, 9, Order.relaxed)
-    assert_eq(load(flag, Order.seq_cst), 9)
+    mut flag = atomic.cell(u64, 4)
+    atomic.store(mut flag, 9, atomic.Order.relaxed)
+    assert_eq(atomic.load(flag, atomic.Order.seq_cst), 9)
     assert_eq(POW5.len, 4)
 }
 

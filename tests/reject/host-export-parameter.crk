@@ -1,7 +1,7 @@
-// expect: E143
-import core.host.{Stream, can_read}
-export fn readable(s: ref Stream) -> i32 {
-    if can_read(s) { return 1 }
+// expect: E325
+import "core:host"
+export extern "C" fn readable(s: ref host.Stream) -> i32 {
+    if host.can_read(s) { return 1 }
     return 0
 }
 fn main() { }

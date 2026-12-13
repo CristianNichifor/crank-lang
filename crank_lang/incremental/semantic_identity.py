@@ -218,8 +218,7 @@ def build_module_identity(path, source, program, *, source_sha256=None, _tokens=
         while index:
             if tokens[index - 1].text in ('export', 'pub'):
                 index -= 1
-            elif [t.text for t in tokens[max(index - 4, 0):index]] in (
-                    ['export', '(', 'core', ')'], ['pub', '(', 'package', ')']):
+            elif [t.text for t in tokens[max(index - 4, 0):index]] == ['pub', '(', 'package', ')']:
                 index -= 4  # The visibility scope belongs to this declaration's signature
             else:
                 break

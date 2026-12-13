@@ -61,7 +61,7 @@ def adapter_source(emitter):
         assertions.append(f'_Static_assert(sizeof({emitter.ctype(ty)})=={layout.size}, "resident adapter size");')
         assertions.append(f'_Static_assert(_Alignof({emitter.ctype(ty)})=={layout.alignment}, "resident adapter alignment");')
     printer = ','.join('\\"' + name + '\\":%llu' for name in FIELDS)
-    values = ','.join(f"resident_field({i})" for i in range(len(FIELDS)))
+    values = ','.join(f"(unsigned long long)resident_field({i})" for i in range(len(FIELDS)))
     source = f'''
 #include <time.h>
 #include <errno.h>
@@ -114,7 +114,8 @@ int main(int argc,char **argv) {{
         for(int i=0;i<{len(FIELDS)};++i) if(resident_field(i)!=expected[i]) return 68;
         uni_u64 ns=measured ? (uni_u64)((finish.tv_sec-start.tv_sec)*1000000000LL+finish.tv_nsec-start.tv_nsec) : 0;
         printf("{{\\"call\\":%llu,\\"warmup\\":%s,\\"timed\\":%s,\\"elapsed_ns\\":%llu,{printer},\\"live\\":%llu}}\\n",
-               call,call<warmups ? "true":"false",measured ? "true":"false",ns,{values},resident_live());
+               (unsigned long long)call,call<warmups ? "true":"false",measured ? "true":"false",
+               (unsigned long long)ns,{values},(unsigned long long)resident_live());
     }}
     free(input); return 0;
 }}

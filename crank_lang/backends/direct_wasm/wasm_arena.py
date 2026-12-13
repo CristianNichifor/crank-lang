@@ -49,7 +49,6 @@ def install_arena(module, allocator, table, *, region_only=False):
         c+=const(table,'i32')+S(slot)+OP['block']+BLOCK_VOID+OP['loop']+BLOCK_VOID
         c+=L(slot)+const(table+256,'i32')+OP['i32.ge_u']+OP['br_if']+b'\x01'
         c+=L(slot)+M('i32.load',2,0)+OP['i32.eqz']
-        c+=generation(slot)+const(GENERATION_MASK,'i32')+OP['i32.lt_u']+OP['i32.and']
         c+=OP['if']+BLOCK_VOID
         if not is_region:
             c+=L(budget)+call(allocator.allocate)+T(backing)+OP['i32.eqz']+OP['if']+BLOCK_VOID+retzero('i64')+OP['end']
@@ -57,7 +56,9 @@ def install_arena(module, allocator, table, *, region_only=False):
         c+=L(slot)+L(budget)+M('i64.store',3,8)
         c+=L(slot)+const(0,'i64')+M('i64.store',3,16)
         c+=L(slot)+const(0,'i32')+M('i32.store',2,24)
-        c+=L(slot)+generation(slot)+const(1,'i32')+OP['i32.add']+T(gen)
+        # After the last generation comes 1 again (c_arena_runtime.h).
+        c+=L(slot)+generation(slot)+T(gen)+const(1,'i32')+OP['i32.add']+const(1,'i32')
+        c+=L(gen)+const(GENERATION_MASK,'i32')+OP['i32.ne']+OP['select']+T(gen)
         if not is_region: c+=const(OWNED_BACKING,'i32')+OP['i32.or']
         c+=M('i32.store',2,28)
         c+=L(gen)+const(4,'i32')+OP['i32.shl']

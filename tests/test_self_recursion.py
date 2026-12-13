@@ -13,7 +13,7 @@ from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parent.parent
-HELPERS = """fn spend(n: i32) -> !i32 { if n == 0 { return fail("spent") } return n - 1 }
+HELPERS = """fn spend(n: i32) -> !i32 { if n == 0 { fail "spent" } return n - 1 }
 fn note(n: i32) {}
 """
 # Each body belongs to fn f(n: i32) -> !i32.

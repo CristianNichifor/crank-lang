@@ -66,7 +66,12 @@ then releases the old slab only after success. Both slabs therefore consume
 bump space until reset. `clone` produces independent default-domain storage.
 
 There are eight live arena slots per instance. Tokens use four slot bits and
-27 generation bits; a slot retires rather than wrapping its generation.
+27 generation bits.
+A native build with C exports has 256 slots (64 when freestanding),
+which threads claim atomically, with eight slot bits and 23 generation bits.
+A generation wraps to 1 after the last one, so slots never wear out. The check of a
+token that unsafe or provider code kept past the arena's release may therefore miss
+once in a full cycle; no safe program can keep one.
 Tokens and block headers route live allocations. They cannot establish temporal
 validity after an address has been reused. Static provenance is the safety proof.
 

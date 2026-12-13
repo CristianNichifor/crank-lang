@@ -61,7 +61,7 @@ fn many_rounds(rounds: i64, k: i32) -> !i32 {
     return total
 }
 
-export fn direct_many(rounds: i64) -> i32 {
+export extern "C" fn direct_many(rounds: i64) -> i32 {
     mut total = 0
     mut which: i32 = 0
     while which < 8 {
@@ -75,7 +75,7 @@ export fn direct_many(rounds: i64) -> i32 {
     return total
 }
 
-export fn through_many(rounds: i64) -> i32 {
+export extern "C" fn through_many(rounds: i64) -> i32 {
     return many_rounds(rounds, 7) catch -1
 }
 

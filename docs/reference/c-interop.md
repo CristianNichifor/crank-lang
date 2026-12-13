@@ -1,7 +1,8 @@
 # Native C imports and borrowed byte slices
 
-The native backend supports explicit C function imports with fixed scalar and
-borrowed byte-slice parameters. This is an unsafe boundary into trusted native
+The native backend supports explicit C function imports with scalars, borrowed
+slices, pointers, C records and callbacks. This page covers scalars, slices and
+build inputs; SPEC.md "base:c types, pointers and callbacks" covers the rest. This is an unsafe boundary into trusted native
 code. It does not provide a sandbox or extend the language's memory-safety
 guarantees to C.
 
@@ -51,7 +52,7 @@ part of the process.
 ```uni
 extern "C" fn example_add(a: i32, b: i32) -> i32;
 
-export fn add(a: i32, b: i32) -> i32 {
+export extern "C" fn add(a: i32, b: i32) -> i32 {
     unsafe {
         return example_add(a, b)
     }
@@ -63,17 +64,19 @@ An extern declaration has no body and ends with a required semicolon. Only the
 
 | Uni type | C prototype type |
 | --- | --- |
-| `i32` | `int32_t` |
-| `u32` | `uint32_t` |
-| `i64` | `int64_t` |
-| `u64` | `uint64_t` |
+| `i8`, `i16`, `i32`, `i64` | `int8_t`, `int16_t`, `int32_t`, `int64_t` |
+| `u8`, `u16`, `u32`, `u64` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` |
+| `usize` | `size_t` |
+| `bool` | `_Bool` |
 | `f32` | `float` |
 | `f64` | `double` |
-| `[]u8` parameter | `const uint8_t *`, followed by `size_t` length |
-| `mut []u8` parameter | `uint8_t *`, followed by `size_t` length |
+| `Ptr(c.Char)`, `MutPtr(c.Char)` | `const char *`, `char *` |
+| `Ptr(c.Opaque)`, `MutPtr(c.Opaque)` | `const void *`, `void *` |
+| `[]u8` parameter | `const uint8_t *`, followed by `size_t` length; other numbers alike |
+| `mut []u8` parameter | `uint8_t *`, followed by `size_t` length; other numbers alike |
 | `void` (result only) | `void` |
 
-Byte slices are borrowed only for the duration of the call. The backend captures
+Slices are borrowed only for the duration of the call. The backend captures
 each slice descriptor once, in left-to-right argument order, then passes its
 pointer and length as adjacent C arguments. It adds no allocation, byte copy or
 null terminator. A zero-length slice is valid and may have a null pointer; C
@@ -81,12 +84,10 @@ must use the length and must not retain or use the pointer after returning.
 Mutable slices require writable backing and remain subject to ordinary
 mutability, overlapping-access and loan checks.
 
-No other types cross this boundary: this excludes bool, u8 and other narrow
-integer values, usize, raw pointers, references, non-byte slices, strings,
-arrays as ABI values, records, owners, error unions and allocation authorities.
-Slice results, comptime parameters, constraints, capabilities (`using`),
-variadics, function values and callbacks are unavailable. Only `[]u8` and
-`mut []u8` parameters are admitted; scalar parameters keep their existing ABI.
+References, slices of `bool`, strings, arrays by value, owners, error unions and
+allocation authorities do not cross this boundary. Slice results, comptime
+parameters, constraints, capabilities (`using`), variadics and function values
+are unavailable; a C callback is `CFn`.
 
 Every direct foreign call must occur lexically inside `unsafe { ... }` in its own
 function. A caller's unsafe block does not authorize a callee's body. A guest
@@ -105,20 +106,78 @@ break and continue retain normal cleanup behavior. A foreign call registered by
 Arguments evaluate once, from left to right, before entering C. An early try
 failure prevents later argument evaluation and the foreign invocation.
 
+## Calling Crank from C and other languages
+
+`export extern "C" fn` with a body is the opposite direction. No shim is needed:
+
+```uni
+export extern "C" fn checksum(data: []u8) -> u32 {
+    mut low: u32 = 1
+    mut high: u32 = 0
+    for byte in data {
+        low = (low + (byte as u32)) % 65521
+        high = (high + low) % 65521
+    }
+    return high * 65536 + low
+}
+```
+
+```sh
+./crank build checksum.crk --target native --release -o out
+cc main.c -Iout out/module.so -Wl,-rpath,"$PWD/out" -o main
+```
+
+`out/module.h` has `uint32_t checksum(const uint8_t *data, size_t data_len);`.
+`out/module.c` also compiles with Clang or GCC inside another build. To replace a
+C function, pass its old header with `--foreign-header`: the build fails when the
+new definition differs. `tests/test_c_exports.py` calls this library from C, C++,
+Rust, Zig, Go and Python. The rules are in SPEC.md, "C exports".
+
+A function that can fail returns an error enum. C gets a code and a message:
+
+```uni
+error ParseError { Empty, BadDigit = "not a decimal digit" }
+
+export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
+```
+
+```c
+uint32_t value;
+int32_t code = parse(data, length, &value);
+if (code == text_ParseError_Empty) return 0;
+if (code) fprintf(stderr, "%s\n", text_ParseError_message(code));
+```
+
+The file is `text.crk`: the C names of its error enums start with `text_`, so a
+program can use two libraries that each have a `ParseError`. Two libraries in one
+program need different names. When a root file has a common name such as `lib.crk`,
+give the library its own: `crank build lib.crk --library-name text ...`.
+
+Any number of threads may call the exports at once, in `module.so` and in a program
+that compiles `module.c`: the runtime claims arena slots atomically, counts with
+atomics and keeps the error of a call per thread. Memory that one call can write must
+not be passed to another call that runs at the same time. An executable built alone
+(`--native-artifact exe`) with no C code linked in keeps the plain runtime, so do not
+take its `module.c` for a library. With `--threads`, `module.so` stays loaded after
+`dlclose`, because its worker threads never end; link a shared library of your own
+from that `module.c` with `-Wl,-z,nodelete`.
+
+A symbol that the C library also has, such as `write` or `index`, is refused
+(E325): the runtime and the host program would call the Crank function instead.
+
 ## Names and module visibility
 
 The declaration spelling is the exact C linker symbol, preserved when Uni modules
 rename their internal function identities. Selective imports and normal module
 privacy apply. `export extern "C" fn ...;` makes the declaration visible to Uni
-importers; it does not create a callable guest export adapter. Export a guest
-wrapper when an adapter is needed.
+importers; without a body it creates no C symbol.
 
 Declarations of the same C symbol across modules may share an identical
 signature, including whether each byte-slice parameter is read-only or mutable;
 their native prototypes are coalesced. Conflicting signatures are rejected.
 Reserved C identifiers, `main`, and generated `uni_`, `UNI_`, and
 `u_function_` names are rejected. The generated `module.imports.h` records the C
-prototypes; `module.h` describes guest exports.
+prototypes; `module.h` declares the C exports.
 
 The unsafe author must ensure the linked definition actually matches its declared
 prototype, calling convention and behavioral preconditions. Object format and
@@ -147,10 +206,30 @@ bitcode write none of these fields. Measured with
 `python3 tools/interop_call_overhead.py`: the scalar extern loop costs the
 same instructions per iteration as the kernel written in Crank.
 
+## System libraries
+
+`--link-library NAME` links a library of the system, as `-lNAME` does. With the
+real header given, the build also compares every declaration with it (E213):
+
+```sh
+./crank build sum.crk --target native --link-library z \
+  --foreign-header /usr/include/zlib.h -o outputs/sum
+```
+
+```crank
+extern "C" fn crc32(start: u64, data: Ptr(u8), count: u32) -> u64;   // zlib.h
+extern "C" fn strlen(text: Ptr(c.Char)) -> usize;                    // string.h
+```
+
+Functions of libc need `--link-library c`, so that no import goes unannounced.
+`module.native.json` lists each library under `link_libraries` with its path and
+SHA-256. The library is not copied: the program loads the system's own file.
+Worked examples, with `qsort`: `tests/test_c_types.py`.
+
 ## Native objects and build evidence
 
 Use one `--foreign-object PATH` per input, in the intended link order. Imports
-require at least one explicit native input. The Python build API takes the same
+require at least one explicit native input or system library. The Python build API takes the same
 ordered inputs through `foreign_objects=`. Paths are object/archive inputs, not
 linker flags. Accepted inputs are regular `.o` files with a matching native Linux
 ELF relocatable (`ET_REL`) header, class, machine and byte order, or regular GNU
@@ -184,9 +263,9 @@ Foreign calls have unknown allocation and side effects, propagated through guest
 wrappers and recursion. They cannot establish allocation-free read-kernel evidence
 or qualify for the freestanding resource profile.
 
-C must return normally. Longjmp across guest frames, foreign exceptions, callbacks,
-same-runtime reentry and concurrent/background access to the guest runtime are
-unsupported. The native runtime marks an active foreign call after evaluating its
+C must return normally. Longjmp across guest frames, foreign exceptions and
+reentry on the thread that is inside a foreign call are unsupported. Other threads
+may call the C exports meanwhile. The native runtime marks an active foreign call after evaluating its
 arguments, captures its result, then clears the marker. Public guest entry while
 that marker is set traps. This catches synchronous reentry through generated
 public entry points; it is not thread synchronization, a malicious-code defense,

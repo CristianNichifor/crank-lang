@@ -2,7 +2,7 @@ module core.bytes
 // Searching, splitting and moving byte slices; no allocation.
 // Trimming ASCII blanks is trim_ascii in core/views.crk.
 
-import base.iter.{Iter}
+import "base:iter"
 import "core:option"
 
 const LOW_BITS: u64 = 72340172838076673
@@ -12,7 +12,7 @@ fn is_digit(value: u8) -> bool {
     return value >= 48 and value <= 57
 }
 
-export type Statistics {
+pub type Statistics {
     bytes: usize
     lines: usize
     digits: usize
@@ -44,7 +44,7 @@ fn scan(data: []u8, byte: u8, from: usize) -> usize {
         let last = count - 8
         let pattern = byte as u64 * LOW_BITS
         while at <= last {
-            let word = load_u64_le(data, at) ^ pattern
+            let word = load_le(data, u64, at) ^ pattern
             let hits = int.wrapping_sub(word, LOW_BITS) & (word ^ int.max_value(u64)) & HIGH_BITS
             if hits != 0 { return at + (int.trailing_zeros(hits) >> 3) as usize }
             at += 8
@@ -96,12 +96,12 @@ export fn write_be(comptime T: Type, data: mut []u8, at: usize, value: T) { stor
 // least one part: n separators give n + 1 parts and any of them may be empty.
 //     let fields = bytes.split(line, ',')
 //     for field in fields { ... }
-export type Split { data: []u8, separator: u8 }
-export type Part { start: usize, end: usize }
+pub type Split { data: []u8, separator: u8 }
+pub type Part { start: usize, end: usize }
 
 export fn split(data: []u8, separator: u8) -> Split { return Split { data, separator } }
 
-impl Iter for Split {
+impl iter.Iter for Split {
     fn start(self: ref Split) -> Part { return Part { start: 0, end: scan(self.data, self.separator, 0) } }
     fn has_item(self: ref Split, cursor: Part) -> bool { return cursor.start <= self.data.len }
     fn item(self: ref Split, cursor: Part) -> []u8 { return self.data[cursor.start..cursor.end] }

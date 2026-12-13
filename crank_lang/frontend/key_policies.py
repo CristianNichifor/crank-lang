@@ -2,7 +2,7 @@
 from crank_lang.frontend.frontend import BOOL, VOID, Fault, Node, Ty, expression_children, type_operand, NUMERIC_INTRINSICS
 
 INTRINSICS = frozenset({'key_hash', 'key_equal', 'key_policy_check'})
-PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'load_le', 'f64_to_bits', 'f32_to_bits', 'view'}) | NUMERIC_INTRINSICS
+PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'load_le', 'f64_to_bits', 'f32_to_bits', 'view'}) | NUMERIC_INTRINSICS
 
 
 def parse_declaration(parser, token):
@@ -17,7 +17,9 @@ def parse_declaration(parser, token):
         if member.text not in {'hash', 'equal'} or member.text in functions:
             raise Fault('E184', 'A key policy declares hash and equal exactly once', member)
         parser.expect(':')
-        functions[member.text] = parser.ident().text
+        function = parser.ident().text
+        if parser.accept('.'): function += '.' + parser.ident().text
+        functions[member.text] = function
         parser.accept(','); parser.accept(';')
     parser.expect('}')
     if set(functions) != {'hash', 'equal'}:

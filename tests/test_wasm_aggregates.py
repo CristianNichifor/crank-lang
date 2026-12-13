@@ -51,7 +51,7 @@ class WasmAggregateTests(unittest.TestCase):
         }
         fn copy(value: Row) -> Row { return value }
         fn alter(value: Row) -> Row { mut result = value result.cells[0].count = 99 return result }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             let original = make(7)
             let result = alter(copy(original))
             assert_eq(original.cells[0].count, 7)
@@ -60,8 +60,8 @@ class WasmAggregateTests(unittest.TestCase):
             assert_eq(original.cells[0].small, 1.5)
             return (result.flag as i32) + (result.tail as i32) + (result.cells[1].byte as i32)
         }
-        export fn zero64() -> f64 { let row = copy(make(1)) return row.cells[0].real }
-        export fn zero32() -> f32 { let row = copy(make(1)) return row.cells[1].small }
+        export extern "C" fn zero64() -> f64 { let row = copy(make(1)) return row.cells[0].real }
+        export extern "C" fn zero32() -> f32 { let row = copy(make(1)) return row.cells[1].small }
         '''
         self.assertEqual(self.differential(self.checked(source),
                          [('value', []), ('zero64', []), ('zero32', [])]),
@@ -77,7 +77,7 @@ class WasmAggregateTests(unittest.TestCase):
         fn rhs(box: mut Box, count: mut i32) -> i32 {
             count += 10 box.values[0] = 100 return 2
         }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             mut box = Box {values: [2]i32 {3,4}}
             let a = read(box, mutate(mut box))
             box.values[0] = 5
@@ -98,12 +98,12 @@ class WasmAggregateTests(unittest.TestCase):
         type Build { a: i32, b: i32, before: [2]i32 }
         fn mutate(values: mut [2]i32) -> i32 { values[0] = 9 return 1 }
         fn replace(values: mut [2]i32) -> [2]i32 { values[0] = 9 return values }
-        export fn construction() -> i32 {
+        export extern "C" fn construction() -> i32 {
             mut values = [2]i32 {3,4}
             let built = Build {before: values, b: mutate(mut values), a: values[0]}
             return built.a * 100 + built.b * 10 + built.before[0]
         }
-        export fn equality() -> bool {
+        export extern "C" fn equality() -> bool {
             mut values = [2]i32 {3,4}
             let equal = values == replace(mut values)
             assert_eq(values[0], 9)
@@ -119,7 +119,7 @@ class WasmAggregateTests(unittest.TestCase):
 
     def test_readonly_for_snapshot_and_mutable_backing(self):
         source = """
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             mut values = [3]i32 {1,2,3}
             mut total = 0
             mut index = 0
@@ -142,7 +142,7 @@ class WasmAggregateTests(unittest.TestCase):
     def test_layout_larger_than_memory32_is_rejected(self):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         checker = self.checked('fn unused(value: [1048576][1048576]i32) {} '
-                               'export fn value() -> i32 { return 42 }')
+                               'export extern "C" fn value() -> i32 { return 42 }')
         for program in (checker, lower(checker)):
             with self.subTest(input=type(program).__name__):
                 with self.assertRaises(Fault) as caught:
@@ -157,7 +157,7 @@ class WasmAggregateTests(unittest.TestCase):
         fn change(value: mut [2]i32) { bump(mut value[1]) }
         fn empty(value: Empty) -> Empty { return value }
         fn nothing(value: [0]i32) -> [0]i32 { return value }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             mut box = Box {empty: Empty {}, values: [2][2]i32 {[2]i32 {1,2}, [2]i32 {3,4}}}
             change(mut box.values[1])
             assert(box.empty == empty(Empty {}))
@@ -182,10 +182,10 @@ class WasmAggregateTests(unittest.TestCase):
                 Choice.Values(v) { return v[0] + v[1] }
             }
         }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             mut a = Choice.Data(Payload {byte: 255, value: 123.5})
             mut b = Choice.Values([2]i32 {99,88})
-            a = Choice.Empty() b = Choice.Empty()
+            a = Choice.Empty b = Choice.Empty
             assert(a == b)
             assert(Outer.Inner(a) == Outer.Inner(b))
             assert(a != Choice.Number(0))
@@ -202,7 +202,7 @@ class WasmAggregateTests(unittest.TestCase):
             mut state = Choice.Number(8)
             match state {
                 Choice.Empty { assert(false) }
-                Choice.Number(n) { state = Choice.Empty() assert_eq(n, 8) }
+                Choice.Number(n) { state = Choice.Empty assert_eq(n, 8) }
                 Choice.Data(_) { assert(false) }
                 Choice.Values(_) { assert(false) }
             }
@@ -249,18 +249,18 @@ class WasmAggregateTests(unittest.TestCase):
     def test_active_enum_nan_payload_is_not_equal(self):
         source = """
         enum Value { Empty, Number(f64) }
-        export fn same(number: f64) -> bool {
+        export extern "C" fn same(number: f64) -> bool {
             let value = Value.Number(number)
             return value == value
         }
-        export fn different(number: f64) -> bool {
+        export extern "C" fn different(number: f64) -> bool {
             let value = Value.Number(number)
             return value != value
         }
-        export fn cleared(number: f64) -> bool {
+        export extern "C" fn cleared(number: f64) -> bool {
             mut value = Value.Number(number)
-            value = Value.Empty()
-            return value == Value.Empty()
+            value = Value.Empty
+            return value == Value.Empty
         }
         """
         cases = [('same', ['NaN']), ('different', ['NaN']), ('cleared', ['NaN']),
@@ -276,7 +276,7 @@ class WasmAggregateTests(unittest.TestCase):
             for value in values { if value == 12 { continue } if value == 14 { break } result += value }
             return result
         }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             mut values = [5]i32 {1,2,3,4,5}
             fill(mut values)
             let view = middle(values)
@@ -291,23 +291,23 @@ class WasmAggregateTests(unittest.TestCase):
 
     def test_bounds_and_recovery_after_repeated_traps(self):
         source = '''
-        export fn read(index: usize) -> i32 { let values = [3]i32 {10,20,30} return values[index] }
-        export fn negative(index: i32) -> i32 { let values = [3]i32 {10,20,30} return values[index] }
-        export fn store_at(index: usize) -> i32 { mut values = [3]i32 {10,20,30} values[index] = 7 return values[0] }
-        export fn empty(index: usize) -> i32 { let values = [0]i32 {} return values[index] }
-        export fn span_length(start: usize, end: usize) -> usize {
+        export extern "C" fn element(index: usize) -> i32 { let values = [3]i32 {10,20,30} return values[index] }
+        export extern "C" fn negative(index: i32) -> i32 { let values = [3]i32 {10,20,30} return values[index] }
+        export extern "C" fn store_at(index: usize) -> i32 { mut values = [3]i32 {10,20,30} values[index] = 7 return values[0] }
+        export extern "C" fn empty(index: usize) -> i32 { let values = [0]i32 {} return values[index] }
+        export extern "C" fn span_length(start: usize, end: usize) -> usize {
             let values = [3]i32 {10,20,30} return values[start..end].len
         }
         '''
-        cases = [('read', ['2']), ('store_at', ['0']), ('span_length', ['3', '3'])]
+        cases = [('element', ['2']), ('store_at', ['0']), ('span_length', ['3', '3'])]
         values = [30, 7, 0]
-        bad = [('read', ['3']), ('read', ['4294967296']), ('read', ['18446744073709551615']),
+        bad = [('element', ['3']), ('element', ['4294967296']), ('element', ['18446744073709551615']),
                ('negative', ['-1']), ('store_at', ['3']), ('store_at', ['4294967296']),
                ('empty', ['0']), ('span_length', ['0', '4']), ('span_length', ['2', '1']),
                ('span_length', ['0', '4294967296'])]
         # The shared runner keeps one instance across all calls.
         for _ in range(20):
-            cases += bad + [('read', ['1'])]
+            cases += bad + [('element', ['1'])]
             values += [None] * len(bad) + [20]
         self.assert_values(source, cases, values)
 
@@ -319,7 +319,7 @@ class WasmAggregateTests(unittest.TestCase):
             if n == 0 { return box }
             return make(n - 1)
         }
-        export fn sum(count: i32) -> i32 {
+        export extern "C" fn sum(count: i32) -> i32 {
             mut total = 0
             mut i = 0
             while i < count {
@@ -350,7 +350,7 @@ class WasmAggregateTests(unittest.TestCase):
             let result = descend(n - 1)
             return result + frame[1]
         }}
-        export fn depth(n: i32) -> i32 {{ return descend(n) }}
+        export extern "C" fn depth(n: i32) -> i32 {{ return descend(n) }}
         '''
         checker = self.checked(source)
         cases = [('depth', ['0'])]
@@ -371,8 +371,8 @@ class WasmAggregateTests(unittest.TestCase):
         console.log(JSON.stringify({imports: WebAssembly.Module.imports(module).length,
                                     bytes: memory ? memory.buffer.byteLength : 0}));
         '''
-        for source, size in [('export fn value() -> i32 { return 42 }', 0),
-                             ('export fn value(i: usize) -> i32 { let a = [2]i32 {1,2} return a[i] }', 65536)]:
+        for source, size in [('export extern "C" fn value() -> i32 { return 42 }', 0),
+                             ('export extern "C" fn value(i: usize) -> i32 { let a = [2]i32 {1,2} return a[i] }', 65536)]:
             with self.subTest(bytes=size), tempfile.TemporaryDirectory() as temp:
                 binary, _ = self.generate(self.checked(source))
                 path = Path(temp) / 'module.wasm'
@@ -381,20 +381,6 @@ class WasmAggregateTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {'imports': 0, 'bytes': size})
-
-    def test_public_owner_and_context_abi_rejected(self):
-        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-        sources = [
-            'type Owner { data: Buffer(u8) } export fn consume(value: Owner) {}',
-            'context C { x: i32 } export fn get() -> i32 using C { return context.x }',
-        ]
-        for source in sources:
-            with self.subTest(source=source):
-                checker = self.checked(source + ' export fn value() -> i32 { return 42 }')
-                for program in (checker, lower(checker)):
-                    with self.assertRaises(Fault) as caught:
-                        DirectWasmBackend(program).generate()
-                    self.assertEqual(caught.exception.diagnostic.code, 'W001')
 
 
 if __name__ == '__main__':

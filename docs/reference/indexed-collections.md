@@ -41,13 +41,13 @@ still allocate or return an ordinary error before the operation runs. If you
 do not need the extracted value, call `remove` directly.
 
 ```uni
-import core.map.{new,add,remove}
+import "core:map"
 
 fn discard_payload() -> !bool {
-    mut values = try new(Buffer(u8), 1)
+    mut values = try map.new(Buffer(u8), 1)
     let key = [1]u8 {107}
-    try add(Buffer(u8), mut values, key, try buffer_fill(1, 7 as u8))
-    return remove(Buffer(u8), mut values, key)
+    try map.add(Buffer(u8), mut values, key, try buffer_fill(1, 7 as u8))
+    return map.remove(Buffer(u8), mut values, key)
 }
 ```
 

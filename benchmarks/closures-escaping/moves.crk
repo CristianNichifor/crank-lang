@@ -23,7 +23,7 @@ fn move_rounds(rounds: i64) -> !i64 {
     return hop(move f, rounds, 0) + g(1)
 }
 
-export fn moves(rounds: i64) -> i64 {
+export extern "C" fn moves(rounds: i64) -> i64 {
     return move_rounds(rounds) catch -1
 }
 

@@ -26,21 +26,21 @@ fn whole(ps: ref Buffer(P), i: usize)->usize {
 }
 fn run()->!usize {
     mut ps=try buffer_reserve(P,2)
-    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None()})
+    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None})
     try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
     let copied=whole(ps,1)
     let kept=(ps[1].a as usize)+(ps[1].inner.y as usize)
     let one=ps[0]
     return copied+kept*10000000+field(one)*1000000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 BUFFER_EXPECTED = 106 + 9 * 1000 + 8 * 10000 + 2 * 100000 + 3 * 1000000 + 14 * 10000000 + 42 * 1000000000
 SLAB = '''
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
 fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
-    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
         let right = try build(mut nodes, depth - 1)
@@ -66,7 +66,7 @@ fn run()->!usize {
     let root=try build(mut nodes,4)
     return check(nodes,root)+nodes.len*1000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 OWNING = '''
 type Inner { x: i32, y: i32 }
@@ -103,12 +103,12 @@ fn sum(ps: ref Buffer(P))->usize {
 }
 fn run()->!usize {
     mut ps=try buffer_reserve(P,2)
-    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None()})
+    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None})
     try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
     let b=Box.Full(ps[1])
     return sum(ps)+get(b)*1000+(ps[0].a as usize)*1000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 MATCH_FOR_EXPECTED = (3 + 40 + 200) + (8 + 90 + 700) + (7 + 20 + 300) * 1000 + 1000000
 OWNING_FIELD = '''
@@ -121,7 +121,7 @@ fn run()->!i32 {
     let local=rows[0].inner
     return idx(rows)*10+alias(rows)+local.x*100000
 }
-export fn probe()->i32 {return run() catch 0}
+export extern "C" fn probe()->i32 {return run() catch 0}
 '''
 
 

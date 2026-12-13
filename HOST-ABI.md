@@ -5,13 +5,7 @@ core-Wasm integration contract, not WASI or the Component Model canonical ABI.
 Guest `usize` values remain 64-bit; host buffer pointers and lengths below are
 unsigned wasm32 offsets/counts carried in i32 values.
 
-## Scalar export adapters
-
-Public generated exports currently accept and return plain scalar values only;
-owners, aggregate/reference parameters and context-bearing functions need scalar
-adapters. The generated `module.h` uses fixed-width C integers, including a
-64-bit `usize` and an 8-bit `bool`. Public aggregate layout and raw-pointer FFI
-are not established by this internal layout machinery.
+## Argument checks
 
 `native_call` and `runtime/js/wasm-call.mjs` validate integer arguments before loading or
 invoking the module: decimal strings must denote values in the declared integer
@@ -97,6 +91,57 @@ a UTF-8 decoder before delivery. Formatted output and byte output preserve their
 program order. `print` retains its existing capability-free diagnostic behavior;
 `read_stdin` and `write_stdout` require the language's `IO` context.
 
+## C exports
+
+`export extern "C" fn name` is exported as `name`, with the same signature from
+both Wasm backends:
+
+| Crank | Core signature |
+|---|---|
+| `i8` to `u32`, `bool` | i32, in the range of the type |
+| `i64`, `u64`, `usize` | i64 |
+| `f32`, `f64` | the same |
+| `[]T`, `mut []T` | i32 address, i32 count of elements |
+| an `extern "C" type` parameter | i32 address; the guest copies the record |
+| an `extern "C" type` result | a leading i32 address that the guest fills; no result |
+| an `E!T` result | i32 code, 0 for success; a trailing i32 address that receives the `T` on success; none for `E!void` |
+
+For each such error enum the module also exports `LIBRARY_E_message: (i32 code) -> i32`,
+the address of the NUL-terminated UTF-8 message in static data. SPEC.md, "C
+exports", has the codes and says what LIBRARY is.
+
+Elements and records have their C layout, little-endian, with `usize` 8 bytes
+wide. This differs from clang's wasm32 `size_t`, so a guest written in C must
+declare `uint64_t` there. A null address for a nonempty slice or for a record
+traps (R012), except in a `--no-trap` build, which does not check. Other addresses, their alignment and the ranges of small integers
+are the host's responsibility.
+
+A hosted module with such an address in a signature also exports
+
+    crank_alloc: (i32 size) -> i32
+    crank_free: (i32 address) -> void
+
+`crank_alloc` returns 16-byte aligned memory, or 0 when there is none or the size
+is 0. The host writes arguments there and frees the block after the call, when it
+likes. It must not grow the memory itself: the guest allocator would use the same
+pages. Growth inside a call detaches JavaScript views, so make them again after
+each call. A freestanding module has no allocator and exports neither function:
+there the host grows the memory and owns the new pages.
+
+```js
+const at = exports.crank_alloc(bytes.length);
+new Uint8Array(exports.memory.buffer, at, bytes.length).set(bytes);
+const sum = exports.checksum(at, bytes.length) >>> 0;
+exports.crank_free(at);
+```
+
+Calls follow the no-reentry rule below. `module.json` lists these exports with
+`"c_export": true`. `module.h` describes the native library only.
+
+A Wasm instance is for one thread. Any number of threads may call a native library
+at once; memory that one call can write must not be passed to another call that runs
+at the same time.
+
 ## JavaScript integration
 
 `instantiate(bytes, write, io)` in `runtime/js/wasm-runtime.mjs` accepts a text callback and
@@ -139,8 +184,8 @@ line is `file:line:col: error[CODE]: message` and a newline, with the code and
 position the interpreter gives the same fault, cut at 999 bytes. Call it after a
 trap; it returns each line once. Nothing is imported, so a host that ignores the
 export runs the module as before and sees a plain `unreachable`. The export is
-not in `module.json`. A program's own exports start with `uni_`, so the names
-cannot meet.
+not in `module.json`. `trap_report` is refused as the name of a C export, so the
+names cannot meet.
 
 An exhausted stack is the trap R011, `error[R011]: Stack overflow`, without a
 position. For the C or Direct Wasm stack in linear memory, `trap_report` returns

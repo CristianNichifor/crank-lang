@@ -23,7 +23,7 @@ fn twice(pos: mut usize) {
 }
 
 fn down(pos: mut usize, depth: i64) -> !i64 {
-    if depth > 20 { return fail("deep") }
+    if depth > 20 { fail "deep" }
     if depth <= 0 { return pos as i64 }
     pos += 3
     twice(mut pos)
@@ -32,7 +32,7 @@ fn down(pos: mut usize, depth: i64) -> !i64 {
     return got + (pos as i64)
 }
 
-export fn run(value: i64) -> i64 {
+export extern "C" fn run(value: i64) -> i64 {
     mut pos: usize = 1
     twice(mut pos)
     let got = down(mut pos, value) catch -7
@@ -103,7 +103,7 @@ class ForwardLoadsModule(unittest.TestCase):
         script = ("const m=new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));"
                   "const e=new WebAssembly.Instance(m,{}).exports;const out=[];"
                   "for(const v of [0n,1n,3n,5n,19n,20n,21n,40n,-2n])"
-                  "{try{out.push(String(e.uni_run(v)))}catch(error){out.push('trap:'+error.message)}}"
+                  "{try{out.push(String(e.run(v)))}catch(error){out.push('trap:'+error.message)}}"
                   "console.log(JSON.stringify(out))")
         seen, binaries = [], []
         for forward in (False, True):

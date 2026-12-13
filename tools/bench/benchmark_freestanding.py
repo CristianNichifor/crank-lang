@@ -134,7 +134,7 @@ def checked(actual, case):
 
 def native_worker(artifact, request):
     library = ctypes.CDLL(str(artifact))
-    checksum = library.uni_checksum
+    checksum = library.checksum
     checksum.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
     checksum.restype = ctypes.c_uint32
     if request["mode"] == "verify":

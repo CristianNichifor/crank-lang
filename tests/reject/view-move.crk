@@ -2,7 +2,7 @@
 fn consume(data: Buffer(u8)) {}
 fn main() -> !void {
     let data = try buffer(u8, 2)
-    let borrowed = data.view()
+    let borrowed = view(data)
     consume(move data)
     print(borrowed)
     return

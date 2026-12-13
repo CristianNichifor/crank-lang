@@ -1,0 +1,55 @@
+// A handler may move the storage in an arm of a match on the error: the failed call made no value.
+import "base:drop"
+
+error Reason { Closed, Busy }
+
+type Guard { name: []u8, n: u64 }
+
+impl drop.Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.name[0]) }
+}
+
+fn open(text: []u8, good: bool) -> Reason!Guard {
+    if good { return Guard { name: text, n: 1 } }
+    fail Reason.Closed
+}
+
+fn eat(bytes: Buffer(u8)) { print("eat", bytes.len) }
+
+fn work(good: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    let guard = open(view(bytes), good) catch |e| {
+        match e {
+            Reason.Closed {
+                eat(move bytes)
+                return
+            }
+            Reason.Busy { return }
+        }
+    }
+    print(guard.n)
+}
+
+fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
+
+fn looped() {
+    mut bytes = [2]u8 { 1, 2 }
+    for i in 0..3 {
+        let guard = open(bytes[0..], i != 1) catch |e| {
+            match e {
+                Reason.Closed {
+                    poke(mut bytes)
+                    continue
+                }
+                Reason.Busy { break }
+            }
+        }
+        print(i, guard.n)
+    }
+}
+
+fn main() -> !void {
+    looped()
+    try work(true)
+    try work(false)
+}

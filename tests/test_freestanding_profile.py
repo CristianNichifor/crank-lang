@@ -48,7 +48,7 @@ PURE = """
         return pair.data[1] + context.n
     }
     fn answer(x: i32) -> !i32 {
-        if x < 0 { return fail("@@") }
+        if x < 0 { fail "@@" }
         with Offset = Offset {n: 2} {
             return adjusted(Pair {data: [2]i32 {3, x}})
         }
@@ -57,7 +57,7 @@ PURE = """
         if n == 0 { return 0 }
         return count(n - 1) + 1
     }
-    export fn probe(x: i32) -> i32 { return (answer(x) catch -64) + count(2) }
+    export extern "C" fn probe(x: i32) -> i32 { return (answer(x) catch -64) + count(2) }
     fn main() -> !i32 { return try answer(-1) }
     test "pure export" { assert_eq(probe(38), 42) }
     fn __test_unreachable() { print(live_allocations()) }
@@ -89,15 +89,15 @@ class FreestandingProfileTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_drop_bodies_are_reachable(self):
-        source = """import base.drop.{Drop}
+        source = """import "base:drop"
 type Noisy { id: i32 }
-impl Drop for Noisy { fn drop(self: mut Self) { BODY } }
+impl drop.Drop for Noisy { fn drop(self: mut Self) { BODY } }
 type Holder { inner: Noisy }
 fn leaf() -> i32 {
     let held = Holder { inner: Noisy { id: 3 } }
     return held.inner.id
 }
-export fn probe() -> i32 { return leaf() }
+export extern "C" fn probe() -> i32 { return leaf() }
 """
         def program(body):
             path = self.directory / 'main.crk'
@@ -112,7 +112,7 @@ export fn probe() -> i32 { return leaf() }
             with self.subTest(target=name):
                 with self.assertRaises(Fault) as caught: build(program('print(self.id)'), self.directory / f'loud-{name}')
                 self.assertEqual(caught.exception.diagnostic.code, 'P001')
-                self.assertIn('probe -> leaf -> Drop__Noisy__drop -> print', caught.exception.diagnostic.message)
+                self.assertIn('probe -> leaf -> drop__Drop__Noisy__drop -> print', caught.exception.diagnostic.message)
                 out = self.directory / name
                 build(program('self.id = 0'), out)
                 if name != 'native': self.assertEqual(self.inspect(out, [('probe', [])]), {'imports': [], 'values': [3]})
@@ -159,7 +159,7 @@ export fn probe() -> i32 { return leaf() }
 
     def test_all_reachable_paths_are_checked_before_codegen(self):
         cases = {
-            'export-only root': 'fn side() { print(1) } export fn entry() { side() }',
+            'export-only root': 'fn side() { print(1) } export extern "C" fn entry() { side() }',
             'embedded test root': 'fn side() { print(1) } test "side" { defer side() }',
             'defer record field': """
                 type Row { n: usize }
@@ -175,12 +175,12 @@ export fn probe() -> i32 { return leaf() }
                 type Row { b: Buffer(u8) }
                 enum Delivery { Empty, Value([2]Row) }
                 fn consume(d: Delivery) {}
-                fn main() { consume(Delivery.Empty()) }
+                fn main() { consume(Delivery.Empty) }
             """,
             'match arm': """
                 enum E { A, B }
                 fn get(e: E) { match e { E.A {} E.B { print(2) } } }
-                fn main() { get(E.A()) }
+                fn main() { get(E.A) }
             """,
         }
         for label, source in cases.items():
@@ -206,7 +206,7 @@ export fn probe() -> i32 { return leaf() }
                 self.assertEqual(caught.exception.diagnostic.code, 'P001')
 
     def test_artifact_rejection_preserves_previous_verified_build(self):
-        first = self.checked('export fn original() -> i32 { return 12 }')
+        first = self.checked('export extern "C" fn original() -> i32 { return 12 }')
         next_ir = self.checked('export fn replacement() -> i32 { return 99 }')
         for engine in ENGINES:
             with self.subTest(engine=engine):
@@ -252,7 +252,7 @@ export fn probe() -> i32 { return leaf() }
         for noisy in (False, True):
             main.write_text('import calculations.{noisy,pure}\n'
                             + ('fn main() { noisy() }' if noisy else
-                               'export fn total(x: i32) -> i32 { return pure(x) }'))
+                               'export extern "C" fn total(x: i32) -> i32 { return pure(x) }'))
             _, checker, diagnostics, _ = compile_path(main)
             self.assertEqual(diagnostics, [])
             ir = lower(checker)

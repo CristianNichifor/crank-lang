@@ -105,14 +105,14 @@ class DirCapabilityTests(unittest.TestCase):
 import "core:dir"
 fn main(host: core_host.Host) -> !void {
     mut space = try arena(4096)
-    let root = dir.open_working(host.files) catch |e| { return fail(error_message(e)) }
+    let root = dir.open_working(host.files) catch |e| { fail error_message(e) }
     defer dir.discard(move root)
     let before = arena_remaining(mut space)
-    let list = dir.entries(root, mut space) catch |e| { return fail(error_message(e)) }
+    let list = dir.entries(root, mut space) catch |e| { fail error_message(e) }
     print(dir.count(list), before > arena_remaining(mut space))
     mut small = try arena(32)
     let missed = dir.entries(root, mut small)
-    let none = move missed catch |e| { return fail(error_message(e)) }
+    let none = move missed catch |e| { fail error_message(e) }
     return
 }
 '''

@@ -15,7 +15,7 @@ from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 
 EXPORT = """
-export fn at(start: i32) -> i32 { let data = [6]u8 {1, 2, 3, 4, 5, 6}  return f(data, start as usize) as i32 }
+export extern "C" fn at(start: i32) -> i32 { let data = [6]u8 {1, 2, 3, 4, 5, 6}  return f(data, start as usize) as i32 }
 """
 CASES = {
     'exit_test_then_write': """
@@ -132,7 +132,7 @@ TRAPPING = ('exit_test_then_write', 'loop_test_then_write', 'chained_and_write',
             'stale_remaining_alias', 'exit_body_breaks')
 STARTS = range(9)
 ARRAY_EXPORT = """
-export fn at(start: i32) -> i32 { let data = [6]u8 {1, 2, 3, 4, 5, 6}  return f(data, start as usize) as i32 }
+export extern "C" fn at(start: i32) -> i32 { let data = [6]u8 {1, 2, 3, 4, 5, 6}  return f(data, start as usize) as i32 }
 """
 # The same writes against a literal bound that proves a fixed-array index.
 ARRAY_CASES = {

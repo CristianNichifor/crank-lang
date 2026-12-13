@@ -3,7 +3,7 @@ module core.mem
 // Running out of storage: the one error enum of every bundled module that
 // allocates. An error enum includes it once, however many of them it uses,
 // and a try of a builtin that allocates fails with it too.
-export error Error {
+pub error Error {
     // The allocator, the arena or the memory limit has no room.
     OutOfMemory = "allocation failed",
     // A push into a buffer at its capacity; buffer_push never grows it.
@@ -12,13 +12,13 @@ export error Error {
 
 // The builtins that fail in one way of their own, or in one more than running
 // out of storage. buffer_pop, and the pop of every collection:
-export error PopError { BufferEmpty = "buffer empty" }
+pub error PopError { BufferEmpty = "buffer empty" }
 
 // slab_push: a slab never grows.
-export error SlabError { SlabFull = "slab full" }
+pub error SlabError { SlabFull = "slab full" }
 
 // arena, arena_from_slice and arena_from_address.
-export error ArenaError {
+pub error ArenaError {
     include Error,
     // An arena of no bytes.
     InvalidArenaSize = "invalid arena size",

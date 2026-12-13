@@ -1,0 +1,69 @@
+// A variable that holds views of static bytes takes any other value whose views are static:
+// a row of a constant table, also as a loop variable, or a local built from literals.
+type Word { text: []u8, digits: [2]u8, n: u64 }
+
+const WORDS: [3]Word = [3]Word {
+    Word { text: "one", digits: [2]u8 { 1, 2 }, n: 1 },
+    Word { text: "three", digits: [2]u8 { 3, 4 }, n: 3 },
+    Word { text: "two", digits: [2]u8 { 5, 6 }, n: 2 },
+}
+
+type Pair { word: Word, n: u64 }
+
+enum Token { Held(Word), End }
+
+const TOKENS: [2]Token = [2]Token { Token.Held(WORD), Token.End }
+
+const WORD: Word = Word { text: "word", digits: [2]u8 { 7, 8 }, n: 9 }
+
+const PAIRS: [1]Pair = [1]Pair { Pair { word: WORD, n: 1 } }
+
+// The text is static and may leave; the digits are copied into best.
+fn longest() -> []u8 {
+    mut best = WORDS[0]
+    for word in WORDS { if word.n > best.n { best = word } }
+    return best.text
+}
+
+fn largest(best: mut Word) { for word in WORDS { if word.n > best.n { best = word } } }
+
+fn last() -> Word {
+    mut best = WORDS[0]
+    for token in TOKENS {
+        match token {
+            Token.Held(word) { best = word }
+            Token.End {}
+        }
+    }
+    return best
+}
+
+fn literal(n: u64) -> Word { return Word { text: "literal", digits: [2]u8 { 0, 1 }, n } }
+
+// Writes over the stack that the calls before it used.
+fn fill(value: u64) -> u64 {
+    mut block = [64]u64 { repeat 0 }
+    for i in 0..64 { block[i] = value }
+    return block[9]
+}
+
+fn main() {
+    let text = longest()
+    let held = last()
+    print(fill(7), text.len, text[0], held.text[0], held.digits[1])
+    mut best = WORDS[0]
+    largest(mut best)
+    print(best.text[1], best.digits[0])
+    best.digits[0] = 99
+    print(WORDS[1].digits[0])
+    for pair in PAIRS { best = pair.word }
+    print(best.text[0], best.digits[0])
+    let made = literal(4)
+    best = made
+    print(best.text[0], best.n)
+    let bytes = [2]u8 { 50, 51 }
+    mut local = Word { text: bytes[0..], digits: [2]u8 { 0, 0 }, n: 0 }
+    print(local.text[1])
+    for word in WORDS { local = word }
+    print(local.text[1])
+}

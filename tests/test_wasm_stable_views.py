@@ -43,10 +43,10 @@ fn note(trace:mut i32,bytes:[]u8){trace+=bytes.len as i32}
 fn early(bytes:[]u8,trace:mut i32,bad:bool)->!i32 {
     defer note(mut trace,bytes)
     let view=bytes
-    if bad {return fail("bad")}
+    if bad {fail "bad"}
     return total(view)
 }
-export fn probe()->i32 {
+export extern "C" fn probe()->i32 {
     mut data=[4]u8{1,2,3,4}
     let other=[2]u8{9,8}
     let view=view(data)
@@ -67,7 +67,7 @@ export fn probe()->i32 {
     assert_eq(data[0],5 as u8)
     return written+trace
 }
-export fn bounds()->u8 {let bytes=[2]u8{7,8} let view=view(bytes) return at(first(view),2)}
+export extern "C" fn bounds()->u8 {let bytes=[2]u8{7,8} let view=view(bytes) return at(first(view),2)}
 '''
 
 LOOKUP = '''
@@ -82,7 +82,7 @@ fn lookup(key:[]u8,stored:[]u8)->u64 {
     if stored==key {return b}
     return 99
 }
-export fn probe()->u64 {let key=[3]u8{1,2,3} return lookup(view(key),view(key))}
+export extern "C" fn probe()->u64 {let key=[3]u8{1,2,3} return lookup(view(key),view(key))}
 '''
 
 
@@ -177,7 +177,7 @@ class StableViewTests(unittest.TestCase):
                 export fn probe()->!i32 {
                     mut owner=try buffer(u8,2)
                     try buffer_push(mut owner,3 as u8)
-                    let view=owner.view()
+                    let view=view(owner)
                     return observe(view,try grow(mut owner))
                 }
             ''')

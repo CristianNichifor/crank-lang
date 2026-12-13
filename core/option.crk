@@ -2,7 +2,7 @@ module core.option
 
 // One shared optional value. Match it with Option.None and Option.Some(v); the
 // arms take the type argument from the matched value.
-export enum Option(comptime T: Type) { None, Some(T) }
+pub enum Option(comptime T: Type) { None, Some(T) }
 
 export fn is_some(comptime T: Type, value: ref Option(T)) -> bool {
     match borrow value {

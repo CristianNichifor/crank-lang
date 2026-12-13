@@ -51,7 +51,7 @@ fn put_digits(out: mut []u8, value: u32) -> usize {
     return n
 }
 
-export fn probe() -> usize {
+export extern "C" fn probe() -> usize {
     mut buf = [8]u8 {0, 0, 0, 0, 0, 0, 0, 0}
     mut at: usize = 1
     at += put_digits(mut buf[at..], 42)
@@ -104,7 +104,7 @@ fn render(scratch: mut []u8, text: []u8) -> usize {
     return w.at
 }
 
-export fn probe() -> usize {
+export extern "C" fn probe() -> usize {
     mut buf = [8]u8 {0, 0, 0, 0, 0, 0, 0, 0}
     let text = [6]u8 {65, 195, 169, 226, 130, 172}
     let n = render(mut buf, text)
@@ -135,7 +135,7 @@ fn peek(c: Cursor) -> u8 {
     return c.text[c.at]
 }
 
-export fn probe() -> usize {
+export extern "C" fn probe() -> usize {
     mut buf = [4]u8 {0, 0, 0, 0}
     let text = [5]u8 {10, 20, 30, 40, 50}
     mut w = Writer {out: buf[0..], at: 0}
@@ -168,7 +168,7 @@ fn copy_into(out: mut []u8, src: []u8) {
     }
 }
 
-export fn probe() -> usize {
+export extern "C" fn probe() -> usize {
     mut buf = [6]u8 {1, 2, 3, 4, 5, 6}
     let k: usize = 3
     swap_halves(mut buf[0..k], mut buf[k..])
@@ -194,7 +194,7 @@ fn put(w: mut Writer, b: u8) {
     w.at += 1
 }
 
-export fn probe() -> usize {
+export extern "C" fn probe() -> usize {
     mut buf = [6]u8 {0, 0, 0, 0, 0, 0}
     let label = [1]u8 {10}
     mut w = writer_at(mut buf[0..], label[0..], 2)
@@ -237,7 +237,7 @@ fn sink_at(out: mut []u32, at: usize) -> Sink(u32) {
     return Sink(u32) {out: out[at..], at: 0}
 }
 
-export fn probe() -> usize {
+export extern "C" fn probe() -> usize {
     let bytes = [3]u8 {7, 8, 9}
     let words = [3]u32 {100, 200, 300}
     mut out = [4]u32 {0, 0, 0, 0}

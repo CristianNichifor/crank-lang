@@ -14,7 +14,7 @@ TREE = '''
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
 fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
-    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
         let right = try build(mut nodes, depth - 1)
@@ -38,7 +38,7 @@ fn check(nodes: ref Slab(Node), id: Id(Node)) -> usize {
 // A writable slab keeps the copy: the binding must not see the later store.
 fn detach(nodes: mut Slab(Node), id: Id(Node)) -> usize {
     let before = nodes[id]
-    nodes[id].left = Child.None()
+    nodes[id].left = Child.None
     mut seen: usize = 0
     match before.left { Child.None {} Child.Some(left) { seen = 10 } }
     match nodes[id].left { Child.None { seen += 1 } Child.Some(left) { seen += 100 } }
@@ -56,8 +56,8 @@ fn overflow() -> !usize {
     let root = try build(mut nodes, 2)
     return check(nodes, root)
 }
-export fn probe() -> usize { return run() catch 0 }
-export fn full() -> usize { return overflow() catch 77 }
+export extern "C" fn probe() -> usize { return run() catch 0 }
+export extern "C" fn full() -> usize { return overflow() catch 77 }
 export fn both() -> usize { return (run() catch 0) + (overflow() catch 77) }
 '''
 EXPECTED = 31 + 31 * 1000 + 11 * 100000 + 1 * 10000000
@@ -72,8 +72,8 @@ class SlabPlaceTests(unittest.TestCase):
         self.compare(TREE, EXPECTED)
 
     def test_full_slab_propagates_from_the_fused_push(self):
-        self.compare(TREE.replace('export fn probe() -> usize { return run() catch 0 }', '')
-                     .replace('export fn full()', 'export fn probe()').replace('export fn both() -> usize { return (run() catch 0) + (overflow() catch 77) }', ''), 77)
+        self.compare(TREE.replace('export extern "C" fn probe() -> usize { return run() catch 0 }', '')
+                     .replace('export extern "C" fn full()', 'export extern "C" fn probe()').replace('export fn both() -> usize { return (run() catch 0) + (overflow() catch 77) }', ''), 77)
 
     def test_copied_elements_produce_identical_results(self):
         ir = self.compile(TREE)

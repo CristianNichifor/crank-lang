@@ -254,7 +254,7 @@ class SourceCheckReuseTests(unittest.TestCase):
             policy = root / 'policies.crk'
             original = ('fn hash_key(k:i32)->u64 { return k as u64 }\n'
                         'fn equal_key(a:i32,b:i32)->bool { return a == b }\n'
-                        'export keypolicy Key(i32) { hash:hash_key, equal:equal_key }\n')
+                        'pub keypolicy Key(i32) { hash:hash_key, equal:equal_key }\n')
             policy.write_text(original)
             path = root / 'main.crk'
             path.write_text('import policies.{Key}\n'

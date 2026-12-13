@@ -23,8 +23,8 @@ fn main()->!i32 {
 }
 ''',
     'model.crk': '''
-export enum State { Idle, Ready(i32) }
-export type Row { id:i32, bytes:Buffer(u8), state:State }
+pub enum State { Idle, Ready(i32) }
+pub type Row { id:i32, bytes:Buffer(u8), state:State }
 export fn identity(comptime T:Type, value:T)->T { return value }
 ''',
     'worker.crk': '''

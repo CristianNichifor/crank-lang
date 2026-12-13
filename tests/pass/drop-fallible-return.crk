@@ -1,12 +1,12 @@
-import base.drop.{Drop}
+import "base:drop"
 
 error OpenError { Negative }
 type File { id: i32, data: Buffer(i32) }
-impl Drop for File {
+impl drop.Drop for File {
     fn drop(self: mut Self) { print("close", self.id) }
 }
 type Lock { id: i32 }
-impl Drop for Lock {
+impl drop.Drop for Lock {
     fn drop(self: mut Self) { print("unlock", self.id) }
 }
 type Session { file: File, n: i32 }

@@ -44,7 +44,7 @@ fn consumed(wire: []u8) -> !i32 {
     if back.len != wire.len { return -22 }
     return result
 }
-export fn probe(word: u32, length: usize) -> i32 {
+export extern "C" fn probe(word: u32, length: usize) -> i32 {
     if length > 4 { return -2 }
     let bytes = [6]u8 {
         255, (word & 255) as u8, ((word >> 8) & 255) as u8,
@@ -67,8 +67,8 @@ fn main() {}
 # UTF-8 without trying to allocate. The source survives intact either way, and
 # repeated calls on one instance recover to zero live owners.
 BUDGET = IMPORT + """
-fn invalid() -> text.Error!void { return fail(text.Error.InvalidUtf8()) }
-fn oom() -> text.Error!void { return fail(text.Error.OutOfMemory()) }
+fn invalid() -> text.Error!void { fail text.Error.InvalidUtf8 }
+fn oom() -> text.Error!void { fail text.Error.OutOfMemory }
 fn adopt(source: Buffer(u8)) -> text.Error!text.Text { return try text.from_bytes(move source) }
 fn status(r: text.Error!text.Text) -> text.Error!void {
     let t = try move r
@@ -92,8 +92,8 @@ fn run(bad: bool) -> !i32 {
     if live_allocations() != 0 { return -7 }
     return 1
 }
-export fn valid() -> i32 { return run(false) catch -100 }
-export fn malformed() -> i32 { return run(true) catch -100 }
+export extern "C" fn valid() -> i32 { return run(false) catch -100 }
+export extern "C" fn malformed() -> i32 { return run(true) catch -100 }
 fn main() {}
 """
 
@@ -158,7 +158,7 @@ class TextTests(unittest.TestCase):
 
     def test_external_code_cannot_reach_private_bytes(self):
         setup = 'fn main() -> !void {\n    let s = [1]u8 {65}\n    mut t = try text.from_slice(s)\n    '
-        for statement in ['print(t.bytes.len)', 't.bytes[0] = 66', 'let v = t.bytes.view()',
+        for statement in ['print(t.bytes.len)', 't.bytes[0] = 66', 'let v = view(t.bytes)',
                           'try buffer_push(mut t.bytes, 255)', 'for b in t.bytes { print(b) }',
                           'let text.Text {bytes: raw} = move t',
                           'let u = text.Text {bytes: try buffer(u8, 1)}',

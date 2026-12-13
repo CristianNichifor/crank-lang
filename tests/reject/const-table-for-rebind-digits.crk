@@ -1,0 +1,17 @@
+// expect: E171
+// The copied row takes its digits along: they live in best, not in the table.
+type Word { text: []u8, digits: [2]u8, n: u64 }
+
+const WORDS: [3]Word = [3]Word {
+    Word { text: "one", digits: [2]u8 { 1, 2 }, n: 1 },
+    Word { text: "three", digits: [2]u8 { 3, 4 }, n: 3 },
+    Word { text: "two", digits: [2]u8 { 5, 6 }, n: 2 },
+}
+
+fn digits() -> []u8 {
+    mut best = WORDS[0]
+    for word in WORDS { best = word }
+    return best.digits[0..]
+}
+
+fn main() { print(digits()[0]) }

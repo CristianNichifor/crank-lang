@@ -1,6 +1,6 @@
 #include <stdint.h>
 
-uint32_t uni_checksum(uint32_t seed, uint32_t count) {
+uint32_t checksum(uint32_t seed, uint32_t count) {
     const uint32_t mask = UINT32_C(16777215);
     uint32_t remaining = count > UINT32_C(1048576) ? UINT32_C(1048576) : count;
     uint32_t sample = ((seed ^ (seed >> 24)) & mask) | 1;

@@ -39,7 +39,7 @@ fn first_error() -> !usize {
         }
     }
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     assert_eq(inspect() catch -2, 1)
     assert_eq(live_allocations(), 0)
     assert_eq(first_error() catch 0, 6)

@@ -89,7 +89,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                         EXPRESSION
                         return
                     }
-                    export fn probe() { work() catch print("caught") }
+                    export extern "C" fn probe() { work() catch print("caught") }
                 '''.replace('EXPRESSION', expression), '', fault_code=code)
 
     def test_traps_abandon_pending_argument_and_condition_owners(self):
@@ -106,7 +106,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                         STATEMENT
                         return
                     }
-                    export fn probe() { work() catch print("caught") }
+                    export extern "C" fn probe() { work() catch print("caught") }
                 '''.replace('STATEMENT', statement), '', live=2, fault_code='R010')
 
     def test_nested_callee_trap_skips_every_callers_cleanup(self):
@@ -125,7 +125,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                 try inner()
                 return
             }
-            export fn probe() {
+            export extern "C" fn probe() {
                 defer print("entry")
                 outer() catch print("caught")
             }
@@ -139,9 +139,9 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                 defer print("skipped")
                 defer assert(false)
                 defer print("first")
-                return fail("ordinary error")
+                fail "ordinary error"
             }
-            export fn probe() {
+            export extern "C" fn probe() {
                 defer print("entry")
                 work() catch print("caught")
             }
@@ -154,7 +154,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                 defer assert_eq(data.len, 1)
                 defer print("inner first")
                 defer print("inner second")
-                return fail("ordinary error")
+                fail "ordinary error"
             }
             fn outer() -> !void {
                 let data = try buffer(u8, 1)
@@ -163,7 +163,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                 try inner()
                 return
             }
-            export fn probe() {
+            export extern "C" fn probe() {
                 outer() catch print("caught")
                 assert_eq(live_allocations(), 0)
             }
@@ -178,7 +178,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                 print("abort")
                 return
             }
-            export fn probe() { work() catch print("caught") }
+            export extern "C" fn probe() { work() catch print("caught") }
         '''))
         lines = []
         def output(line):

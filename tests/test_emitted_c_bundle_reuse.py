@@ -101,9 +101,9 @@ class BundleReuseTests(unittest.TestCase):
     def test_unchanged_inputs_return_the_bundle_and_every_edit_invalidates_it(self):
         self.run_client('''
             replace('main.crk', 'import worker.{make, score}',
-                    'import worker.{make, score}\\nimport core.shapes.{array_sum}')
+                    'import worker.{make, score}\\nimport "core:shapes"')
             replace('main.crk', 'scalar_adjust(record.id)',
-                    'scalar_adjust(record.id) + array_sum(2, [2]i32 {1, 2})')
+                    'scalar_adjust(record.id) + shapes.array_sum(2, [2]i32 {1, 2})')
             session = CEmissionSession()
             previous = None
 
@@ -173,17 +173,6 @@ class BundleReuseTests(unittest.TestCase):
             # A comment moves no declaration, yet it is a different input.
             replace('scalar.crk', 'export fn identity', '// provenance\\nexport fn identity')
             miss(different=False)
-            hit()
-
-            # A new local file ahead of the builtin changes a negative probe.
-            shadow = project / 'core' / 'shapes.crk'
-            shadow.parent.mkdir()
-            shadow.write_text((Path(modules.__file__).parents[2] / 'core' / 'shapes.crk')
-                              .read_text().replace('result += value', 'result += value + 1'))
-            miss()
-            hit()
-            shadow.unlink()
-            miss()
             hit()
 
             # A failed request publishes nothing and keeps the last success.

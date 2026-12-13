@@ -18,10 +18,10 @@ import test_direct_wasm as scalar
 ROOT = Path(__file__).resolve().parents[1]
 SET = 'import "core:set"\n'
 ERRORS = """import "core:map" as maps
-fn invalid() -> maps.Error!bool { return fail(maps.Error.InvalidUtf8()) }
-fn oom_b() -> maps.Error!bool { return fail(maps.Error.OutOfMemory()) }
-fn too_large() -> !void { return fail("map too large") }
-fn oom() -> !void { return fail("allocation failed") }
+fn invalid() -> maps.Error!bool { fail maps.Error.InvalidUtf8 }
+fn oom_b() -> maps.Error!bool { fail maps.Error.OutOfMemory }
+fn too_large() -> !void { fail "map too large" }
+fn oom() -> !void { fail "allocation failed" }
 fn ok() -> !void { return }
 """
 
@@ -75,26 +75,26 @@ fn run() -> !i64 {
     mut s = try set.create(2)
     mut i: u32 = 0
     while i < 40 {
-        if !(try set.insert(mut s, key(i).view())) { return -1 }
+        if !(try set.insert(mut s, view(key(i)))) { return -1 }
         i += 1
     }
     let live = live_allocations()
     i = 0
     while i < 40 {
-        if try set.insert(mut s, key(i).view()) { return -2 }
+        if try set.insert(mut s, view(key(i))) { return -2 }
         if live_allocations() != live { return -3 }
         i += 1
     }
     if set.size(mut s) != 40 { return -4 }
     // Empty key, then its duplicate.
-    if !(try set.insert(mut s, [0]u8 {}.view())) { return -5 }
+    if !(try set.insert(mut s, view([0]u8 {}))) { return -5 }
     let after = live_allocations()
-    if try set.insert(mut s, [0]u8 {}.view()) { return -6 }
+    if try set.insert(mut s, view([0]u8 {})) { return -6 }
     if live_allocations() != after or set.size(mut s) != 41 { return -7 }
-    if !set.has(mut s, [0]u8 {}.view()) or set.has(mut s, key(40).view()) { return -8 }
+    if !set.has(mut s, view([0]u8 {})) or set.has(mut s, view(key(40))) { return -8 }
     return set.size(mut s) as i64
 }
-export fn probe() -> i64 { return run() catch -100 }
+export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> !void {
     print(try run())
     print(live_allocations())
@@ -112,7 +112,7 @@ fn main() -> !void {
         ir = self.source(SET + ERRORS + """
 fn run() -> !i64 {
     mut s = try set.create(0)
-    if !(try set.insert(mut s, [2]u8 {104, 105}.view())) { return -1 }
+    if !(try set.insert(mut s, view([2]u8 {104, 105}))) { return -1 }
     let live = live_allocations()
     let bad = [6]u8 {195, 40, 192, 128, 104, 255}
     mut i: usize = 0
@@ -124,15 +124,15 @@ fn run() -> !i64 {
         i += 2
     }
     // A lone surrogate and an overlong form are also rejected.
-    if set.insert(mut s, [3]u8 {237, 160, 128}.view()) != invalid() { return -5 }
-    if set.insert(mut s, [4]u8 {244, 144, 128, 128}.view()) != invalid() { return -6 }
+    if set.insert(mut s, view([3]u8 {237, 160, 128})) != invalid() { return -5 }
+    if set.insert(mut s, view([4]u8 {244, 144, 128, 128})) != invalid() { return -6 }
     if live_allocations() != live or set.size(mut s) != 1 { return -7 }
     // Valid multibyte keys work.
-    if !(try set.insert(mut s, [3]u8 {226, 130, 172}.view())) { return -8 }
-    if try set.insert(mut s, [3]u8 {226, 130, 172}.view()) { return -9 }
+    if !(try set.insert(mut s, view([3]u8 {226, 130, 172}))) { return -8 }
+    if try set.insert(mut s, view([3]u8 {226, 130, 172})) { return -9 }
     return set.size(mut s) as i64
 }
-export fn probe() -> i64 { return run() catch -100 }
+export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> !void {
     print(try run())
     return
@@ -168,7 +168,7 @@ fn run() -> !i64 {
     if !(try set.insert(mut s, view([4]u8 {97, 98, 99, 0}))) { return -6 }
     return set.size(mut s) as i64
 }
-export fn probe() -> i64 { return run() catch -100 }
+export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> !void {
     print(try run())
     return
@@ -208,10 +208,10 @@ fn run() -> !i64 {{
         i += 1
     }}
     if live_allocations() != live {{ return -4 }}
-    if set.has(mut s, {array(absent)}.view()) {{ return -5 }}
+    if set.has(mut s, view({array(absent)})) {{ return -5 }}
     return set.size(mut s) as i64
 }}
-export fn probe() -> i64 {{ return run() catch -100 }}
+export extern "C" fn probe() -> i64 {{ return run() catch -100 }}
 fn main() -> !void {{
     print(try run())
     print(live_allocations())
@@ -228,18 +228,18 @@ fn main() -> !void {{
         ir = self.source(SET + ERRORS + """
 fn made(n: usize) -> !void {
     mut s = try set.create(n)
-    if set.size(mut s) != 0 { return fail("bad") }
-    if !(try set.insert(mut s, [1]u8 {120}.view())) { return fail("bad") }
+    if set.size(mut s) != 0 { fail "bad" }
+    if !(try set.insert(mut s, view([1]u8 {120}))) { fail "bad" }
     return
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     if made(0) != ok() or made(3) != ok() { return -1 }
     if made(1048577) != too_large() { return -2 }
     if made(18446744073709551615) != too_large() { return -3 }
     if live_allocations() != 0 { return -4 }
     return 1
 }
-export fn biggest() -> i32 {
+export extern "C" fn biggest() -> i32 {
     if made(1048576) == ok() { return 1 }
     return 0
 }
@@ -264,9 +264,9 @@ fn key(i: u32) -> [5]u8 {
 fn fill(s: mut set.Set, from: u32) -> !u32 {
     mut i = from
     while i < 9999 {
-        let added = set.insert(mut s, key(i).view())
+        let added = set.insert(mut s, view(key(i)))
         if added == oom_b() { return i }
-        if !(try added) { return fail("duplicate") }
+        if !(try added) { fail "duplicate" }
         i += 1
     }
     return i
@@ -274,15 +274,15 @@ fn fill(s: mut set.Set, from: u32) -> !u32 {
 fn check(s: mut set.Set, count: u32) -> !void {
     mut i: u32 = 0
     while i < count {
-        if !set.has(mut s, key(i).view()) { return fail("lost") }
+        if !set.has(mut s, view(key(i))) { fail "lost" }
         i += 1
     }
-    if set.has(mut s, key(count).view()) { return fail("phantom") }
-    if set.size(mut s) != count as usize { return fail("size") }
+    if set.has(mut s, view(key(count))) { fail "phantom" }
+    if set.size(mut s) != count as usize { fail "size" }
     // Duplicates still answer false without allocating, even when full.
     let live = live_allocations()
-    if count > 0 and (try set.insert(mut s, key(0).view())) { return fail("dup") }
-    if live_allocations() != live { return fail("dup alloc") }
+    if count > 0 and (try set.insert(mut s, view(key(0)))) { fail "dup" }
+    if live_allocations() != live { fail "dup alloc" }
     return
 }
 fn run() -> !i64 {
@@ -295,7 +295,7 @@ fn run() -> !i64 {
     if again < first { return -1 }
     return first as i64
 }
-export fn probe() -> i64 {
+export extern "C" fn probe() -> i64 {
     let got = run() catch -100
     if live_allocations() != 0 { return -200 }
     return got
@@ -317,7 +317,7 @@ export fn probe() -> i64 {
                             '    let s = set.Set {members: try map.new(bool, 1)}\n'
                             '    return\n'
                             '}\n', {'E206'})
-        self.rejected('import core.set.{duplicate}\nfn main() -> void { return }\n', {'E204'})
+        self.rejected('import "core:set"\nfn main() { let private = set.duplicate() }\n', {'E204'})
 
     def test_only_duplicate_key_maps_to_false(self):
         # Every other Map.add error (allocation failed, map too large) must

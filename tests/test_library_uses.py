@@ -36,7 +36,7 @@ pub fn maker(space: mut Arena) -> !own fn(i32) -> i32 {
     })
 }
 '''
-HEAD = 'import "codec:codec"\nimport base.drop.{Drop}\n'
+HEAD = 'import "codec:codec"\nimport "base:drop"\n'
 
 
 class LibraryUsesTests(unittest.TestCase):
@@ -116,12 +116,12 @@ fn main() -> !void {
         self.assertEqual((set(both['codec']), set(both['project'])), ({'output'}, {'output'}))
 
     def test_a_drop_body_counts_for_who_chose_the_type(self):
-        noisy = 'type N { n: i32 }\nimpl Drop for N { fn drop(self: mut Self) { print(self.n) } }\n'
+        noisy = 'type N { n: i32 }\nimpl drop.Drop for N { fn drop(self: mut Self) { print(self.n) } }\n'
         for callee in ('swallow', 'pass_on'):
             with self.subTest(callee=callee):
                 uses = self.uses(noisy + 'fn main() { codec.' + callee + '(N, N { n: 1 }) }')
                 self.assertEqual((uses['codec'], set(uses['project'])), ({}, {'output'}))
-        codec = 'import base.drop.{Drop}\n' + CODEC + noisy.replace('type N', 'pub type N') + 'pub fn own() { swallow(N, N { n: 1 }) }\n'
+        codec = 'import "base:drop"\n' + CODEC + noisy.replace('type N', 'pub type N') + 'pub fn own() { swallow(N, N { n: 1 }) }\n'
         self.assertEqual(set(self.uses('fn main() { codec.own() }', codec)['codec']), {'output'})
 
     def test_tasks_and_unreached_code(self):

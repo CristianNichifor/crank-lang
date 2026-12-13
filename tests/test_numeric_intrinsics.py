@@ -26,22 +26,22 @@ LITERAL = {'left3': 'rotate_left', 'right3': 'rotate_right', 'shift3': 'wrapping
 FAILED = 77  # what a failed checked operation is turned into
 # (target, source) of every int.truncate.
 CUTS = [(to, ty) for ty in INTEGERS for to in INTEGERS if BITS[to] <= BITS[ty]]
-SOURCE = ''.join(f'export fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return int.{op}(a, b) }}\n'
+SOURCE = ''.join(f'export extern "C" fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return int.{op}(a, b) }}\n'
                  for ty in INTEGERS for op in BINARY)
-SOURCE += ''.join(f'export fn {op}_{ty}(a: {ty}) -> {ty} {{ return int.{op}(a) }}\n' for ty in INTEGERS for op in UNARY
+SOURCE += ''.join(f'export extern "C" fn {op}_{ty}(a: {ty}) -> {ty} {{ return int.{op}(a) }}\n' for ty in INTEGERS for op in UNARY
                   if op != 'byte_swap' or BITS[ty] > 8)
 SOURCE += ''.join(f'fn try_{op}_{ty}(a: {ty}, b: {ty}) -> !{ty} {{ let r = try int.{op}(a, b) return r }}\n'
-                  f'export fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return try_{op}_{ty}(a, b) catch {FAILED} }}\n'
+                  f'export extern "C" fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return try_{op}_{ty}(a, b) catch {FAILED} }}\n'
                   for ty in INTEGERS for op in CHECKED)
 # A literal count leaves out the range check.
-SOURCE += ''.join(f'export fn {name}_{ty}(a: {ty}) -> {ty} {{ return int.{op}(a, 3) }}\n'
+SOURCE += ''.join(f'export extern "C" fn {name}_{ty}(a: {ty}) -> {ty} {{ return int.{op}(a, 3) }}\n'
                   for ty in INTEGERS for name, op in LITERAL.items())
-SOURCE += ''.join(f'export fn truncate_{to}_from_{ty}(a: {ty}) -> {to} {{ return int.truncate({to}, a) }}\n' for to, ty in CUTS)
-SOURCE += ''.join(f'export fn {op}_{ty}() -> {ty} {{ return int.{op}({ty}) }}\n'
+SOURCE += ''.join(f'export extern "C" fn truncate_{to}_from_{ty}(a: {ty}) -> {to} {{ return int.truncate({to}, a) }}\n' for to, ty in CUTS)
+SOURCE += ''.join(f'export extern "C" fn {op}_{ty}() -> {ty} {{ return int.{op}({ty}) }}\n'
                   for ty in INTEGERS for op in ('min_value', 'max_value'))
-SOURCE += 'export fn root(x: f64) -> f64 { return float.sqrt(x) }\n'
-SOURCE += 'export fn root_is_nan(x: f64) -> i32 { let r = float.sqrt(x) if r != r { return 1 } return 0 }\n'
-SOURCE += 'export fn root_f32(x: f32) -> f32 { return float.sqrt(x) }\n'
+SOURCE += 'export extern "C" fn root(x: f64) -> f64 { return float.sqrt(x) }\n'
+SOURCE += 'export extern "C" fn root_is_nan(x: f64) -> i32 { let r = float.sqrt(x) if r != r { return 1 } return 0 }\n'
+SOURCE += 'export extern "C" fn root_f32(x: f32) -> f32 { return float.sqrt(x) }\n'
 
 
 def bounds(ty):

@@ -1,11 +1,11 @@
-import core.host.{Host}
-import core.io.{read_stream}
+import "core:host" as core_host
+import "core:io"
 
 // Reads all of stdin into an arena, then prints its length and end bytes.
 // The read dominates, so the count gate sees any copy of the input.
-fn main(host: Host) -> !void {
+fn main(host: core_host.Host) -> !void {
     mut space = try arena(16777216)
-    let bytes = read_stream(host.stdin, mut space) catch |e| { fail error_message(e) }
+    let bytes = io.read_stream(host.stdin, mut space) catch |e| { fail error_message(e) }
     if bytes.len == 0 { fail "error" }
     print(bytes.len, bytes[0], bytes[bytes.len - 1])
 }

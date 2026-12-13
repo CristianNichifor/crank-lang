@@ -20,7 +20,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
                 assert_eq(first(bytes),7 as u8)
                 return 31
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',31)
 
     def test_owned_buffer_policy_borrows_both_operands(self):
@@ -40,7 +40,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
                 assert_eq(a[0],9 as u8) assert_eq(b[0],9 as u8)
                 return 37
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',37)
 
     def test_ref_rejects_mutation_transfer_returned_alias_and_pending_write(self):
@@ -69,7 +69,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut a),96)
                 return 43
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         '''
         self.compare(source,43)
         ir=self.compile(source)
@@ -85,7 +85,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
             fn number(p:ref u64)->u64 {return p}
             fn bump(n:mut i32)->i32 {n+=1 return n}
             fn integer(p:ref i32)->i32 {return p}
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 assert_eq(sum(Pair{a:1,b:2}),3)
                 assert_eq(number(42),42 as u64)
                 mut n:u64=17 assert_eq(number(n),17 as u64)
@@ -94,7 +94,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
             }''',47)
 
     def test_public_ref_abi_and_owned_temporaries_are_rejected(self):
-        self.reject('export fn read(p:ref i32)->i32{return p}',('E172',))
+        self.reject('export extern "C" fn look(p:ref i32)->i32{return p}',('E325',))
         self.reject('''fn read(p:ref Buffer(u8))->usize{return p.len}
             fn main()->!void {print(read(try buffer_fill(1,1 as u8))) return}''',('E122','E160'))
         self.reject('fn write(p:ref i32){p=2}',('E110',))
@@ -117,7 +117,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
             fn inspect(raw:ref [64]u8)->i32 {
-                let copy=raw let view=raw.view()
+                let copy=raw let view=view(raw)
                 return copy[0] as i32+view[63] as i32
             }
             fn work()->!i32 {
@@ -126,7 +126,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut a),32)
                 return inspect(raw)
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         '''.replace('BACKING',raw),85)
 
     def test_synthetic_lengths_and_capacities_are_value_snapshots(self):
@@ -145,5 +145,5 @@ class ReadonlyOwnerTests(unittest.TestCase):
                 assert_eq(read(buffer_capacity(bytes)),5)
                 return 53
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',53)

@@ -41,7 +41,7 @@ fn side(shape: shapes.Shape) -> i32 {
 fn main() -> !void {
     print(shapes.area(shapes.Shape.Circle(2)))
     print(side(shapes.Shape.Square(5)))
-    print(side(shapes.Shape.Empty()))
+    print(side(shapes.Shape.Empty))
     let point = shapes.Point { x: 3, y: 4 }
     print(point.x + point.y)
     let pair = shapes.Pair(i32) { first: 5, second: 6 }
@@ -131,33 +131,6 @@ class CollectionRootTests(unittest.TestCase):
             self.assertIn('only to modules in its package', message)
         entry = self.write('app/src/scope.crk', 'pub(core) fn f() {}\nfn main() {}\n')
         self.assertEqual(self.code(entry), ('E002', 'The only pub scope is pub(package)'))
-
-    def test_pub_and_export_lower_to_the_same_program(self):
-        from crank_lang.backends.c.backend import CBackend
-        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-        self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
-        def emitted():
-            ir = checked(self.entry)
-            return CBackend(ir).generate(), DirectWasmBackend(ir).generate()
-        with_pub = emitted()
-        self.write('packages/shapes.crk', SHAPES.replace('pub(package) type', 'pub type')
-                   .replace('pub(package) fn', 'pub fn').replace('pub ', 'export '))
-        self.write('packages/nested/inner.crk', INNER.replace('pub ', 'export '))
-        self.assertEqual(emitted(), with_pub)
-
-    def test_selective_core_imports_are_deprecated_with_e297(self):
-        entry = self.write('legacy.crk', 'import core.utf8.{validate}\nimport "core:text"\n'
-                           'fn main() -> !void { try validate([1]u8 {65})\n return }\n')
-        loader = modules.ModuleLoader()
-        loader.discover(entry)
-        warning, = loader.deprecations()
-        self.assertEqual((warning.code, warning.token.line), ('E806', 1))
-        self.assertIn('import "core:utf8"', warning.hint)
-        self.assertIn('utf8.validate', warning.hint)
-        default = self.run_cli('check', entry=entry)
-        self.assertEqual((default.returncode, default.stderr.count('E806')), (0, 1), default.stderr)
-        quiet = self.run_cli('check', '--no-deprecations', entry=entry)
-        self.assertEqual((quiet.returncode, 'E806' in quiet.stderr), (0, False), quiet.stderr)
 
     def test_semantic_session_hits_after_a_named_root_moves(self):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')

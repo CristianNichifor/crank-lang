@@ -78,9 +78,9 @@ Gaps of the record convention, each a reason for this design:
 
 ```
 distinct type UserId = u64
-export distinct type SafePath = Buffer(u8) { base }
-export distinct type Meters = f64 { wrap, unwrap }
-export distinct type RowId(comptime T: Type) = u64 { unwrap }
+pub distinct type SafePath = Buffer(u8) { base }
+pub distinct type Meters = f64 { wrap, unwrap }
+pub distinct type RowId(comptime T: Type) = u64 { unwrap }
 ```
 
 - `distinct type Name = Base` reads like the alias form (SPEC.md:314) with one
@@ -93,7 +93,7 @@ export distinct type RowId(comptime T: Type) = u64 { unwrap }
   name.
 - The optional brace list names which of the operations of section 4 are
   exported with the type. Without it they are all module-private. The list
-  is legal only on `export distinct type` (E403 otherwise).
+  is legal only on `pub distinct type` (E403 otherwise).
 - A cycle through `Base` is E709, as for aliases.
 - A generic distinct type takes `comptime` parameters like a generic record
   (SPEC.md:1242). A phantom parameter (`RowId(Order)` against `RowId(User)`)
@@ -132,7 +132,7 @@ Rules:
   call `wrap` on it unless B exports it.
 
 **The audit point.** For any distinct type, one line answers "who can create
-this value": its declaration. `export distinct type SafePath = Buffer(u8)
+this value": its declaration. `pub distinct type SafePath = Buffer(u8)
 { base }` means only its own module creates a `SafePath`, so a reviewer reads
 that module and nothing else, and every `SafePath.wrap` call in the tree is
 in that file. Slice 4 adds a listing to `crank dev effects` (the `effects`
@@ -231,11 +231,11 @@ token slice did, SPEC.md:792-796).
 
 ```
 // core/path.crk (proposal)
-export distinct type SafePath = Buffer(u8) { base }
+pub distinct type SafePath = Buffer(u8) { base }
 export fn parse(space: mut Allocator, raw: []u8) -> !SafePath
 
 // core/untrusted.crk (proposal)
-export distinct type UntrustedText = text.Text
+pub distinct type UntrustedText = text.Text
 export fn escape_html(space: mut Allocator, t: ref UntrustedText) -> !text.Text
 ```
 
@@ -254,9 +254,9 @@ Today `time.now(clock)` returns monotonic nanoseconds as `i64`
 (SPEC.md:1484-1485). Proposal for that module:
 
 ```
-export distinct type MonotonicInstant = i64
-export distinct type WallInstant = i64
-export distinct type Duration = i64 { wrap, unwrap }
+pub distinct type MonotonicInstant = i64
+pub distinct type WallInstant = i64
+pub distinct type Duration = i64 { wrap, unwrap }
 export fn now(clock: ref MonotonicClock) -> MonotonicInstant
 export fn since(later: MonotonicInstant, earlier: MonotonicInstant) -> Duration
 export fn wall_now(clock: ref WallClock) -> WallInstant
@@ -271,7 +271,7 @@ unchanged.
 ### 8.3 SqlQuery and ShellCmd builders (later)
 
 ```
-export distinct type SqlQuery = text.Text
+pub distinct type SqlQuery = text.Text
 export fn query(comptime fragment: str) -> SqlQuery
 export fn bind_text(q: SqlQuery, value: ref UntrustedText) -> !SqlQuery
 export fn bind_i64(q: SqlQuery, value: i64) -> !SqlQuery

@@ -3,7 +3,7 @@ module core.text
 import "base:mem"
 import "core:utf8"
 
-export error Error {
+pub error Error {
     include mem.Error,
     include utf8.Error,
     IndexOutOfRange = "index out of range",
@@ -12,13 +12,13 @@ export error Error {
 // Valid UTF-8 owned by this module. The field is private and every constructor
 // validates, so an imported Text always holds valid bytes. There is no mutation,
 // writable slice or append.
-export type Text {
+pub type Text {
     private bytes: Buffer(u8)
 }
 
 // Validates, then takes the buffer. Invalid input drops the consumed buffer once.
 export fn from_bytes(source: Buffer(u8)) -> utf8.Error!Text {
-    try utf8.validate(source.view())
+    try utf8.validate(view(source))
     return Text { bytes: move source }
 }
 
@@ -33,10 +33,10 @@ export fn from_slice(source: []u8) -> Error!Text {
 }
 
 // Library-only copies for tables that validate a slice key before their
-// duplicate check and growth and copy it after them. export(core) makes them
+// duplicate check and growth and copy it after them. pub(package) makes them
 // importable only by bundled core.* modules, so user code cannot reach a Text
 // that skipped validation.
-export(core) fn copy_valid(source: []u8) -> mem.Error!Text {
+pub(package) fn copy_valid(source: []u8) -> mem.Error!Text {
     mut copy = try buffer(u8, source.len)
     for i in 0..source.len {
         copy[i] = source[i]
@@ -44,7 +44,7 @@ export(core) fn copy_valid(source: []u8) -> mem.Error!Text {
     return Text { bytes: move copy }
 }
 
-export(core) fn copy_valid_in(a: mut Allocator, source: []u8) -> mem.Error!Text {
+pub(package) fn copy_valid_in(a: mut Allocator, source: []u8) -> mem.Error!Text {
     mut owned = try allocator_reserve(mut a, u8, source.len)
     for byte in source { try buffer_push(mut owned, byte) }
     return Text { bytes: move owned }
@@ -57,7 +57,7 @@ export fn len(text: mut Text) -> usize {
 // Borrow validated bytes. The view pins this Text and its allocation domain;
 // it cannot mutate the bytes or outlive the caller's owner.
 export fn as_bytes(text: ref Text) -> []u8 {
-    return text.bytes.view()
+    return view(text.bytes)
 }
 
 // Borrow the UTF-8 bytes of a str without copying them; same as view(s).
@@ -73,14 +73,14 @@ export fn byte_at(text: mut Text, index: usize) -> Error!u8 {
 // Compares raw bytes; the other side need not be valid UTF-8.
 export fn eq_slice(text: mut Text, other: []u8) -> bool {
     if text.bytes.len != other.len { return false }
-    return text.bytes.view() == other
+    return view(text.bytes) == other
 }
 
 // Seeded multiply-mix. The seed is a fixed default until the host seed import
 // of docs/KEYED-HASH.md lands. A multiply only carries upwards, so each step
 // folds the high product bits into the low ones that pick a bucket.
 fn mix(h: u64, word: u64) -> u64 {
-    let x = wrapping_mul(h ^ word, 11400714819323198485)
+    let x = int.wrapping_mul(h ^ word, 11400714819323198485)
     return x ^ (x >> 32)
 }
 
@@ -100,13 +100,13 @@ export fn hash_bytes_unstable(data: []u8) -> u64 {
         // i < last <= n - 8, so the wrapping step cannot wrap.
         mut i: u64 = 0
         while i < last as u64 {
-            h = mix(h, load_u64_le(data, i as usize))
-            i = wrapping_add(i, 8)
+            h = mix(h, load_le(data, u64, i as usize))
+            i = int.wrapping_add(i, 8)
         }
-        word = load_u64_le(data, last)
+        word = load_le(data, u64, last)
     } else {
         if n >= 4 {
-            word = (load_u32_le(data, n - 4) as u64 << 32) | load_u32_le(data, 0) as u64
+            word = (load_le(data, u32, n - 4) as u64 << 32) | load_le(data, u32, 0) as u64
         } else {
             if n > 0 { word = (data[0] as u64 << 16) | (data[n / 2] as u64 << 8) | data[n - 1] as u64 }
         }
@@ -116,7 +116,7 @@ export fn hash_bytes_unstable(data: []u8) -> u64 {
 }
 
 export fn hash_unstable(text: mut Text) -> u64 {
-    return hash_bytes_unstable(text.bytes.view())
+    return hash_bytes_unstable(view(text.bytes))
 }
 
 export fn into_bytes(text: Text) -> Buffer(u8) {
@@ -127,9 +127,9 @@ export fn into_bytes(text: Text) -> Buffer(u8) {
 // Read-only key-policy adapters. They borrow the owner without transferring its
 // bytes; their scalar results retain no view into the Text.
 export fn hash_readonly(text: ref Text) -> u64 {
-    return hash_bytes_unstable(text.bytes.view())
+    return hash_bytes_unstable(view(text.bytes))
 }
 
 export fn eq_readonly(a: ref Text, b: ref Text) -> bool {
-    return a.bytes.view() == b.bytes.view()
+    return view(a.bytes) == view(b.bytes)
 }

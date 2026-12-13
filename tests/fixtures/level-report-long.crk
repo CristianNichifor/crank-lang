@@ -15,17 +15,17 @@ type Entry { level: Level, millis: u32 }
 type Total { count: u64, millis: u64 }
 
 fn level_of(word: []u8) -> LineError!Level {
-    if word == view("INFO") { return Level.Info() }
-    if word == view("WARN") { return Level.Warn() }
-    if word == view("ERROR") { return Level.Error() }
-    return fail(LineError.BadLevel())
+    if word == view("INFO") { return Level.Info }
+    if word == view("WARN") { return Level.Warn }
+    if word == view("ERROR") { return Level.Error }
+    fail LineError.BadLevel
 }
 
 fn parse_line(line: []u8) -> LineError!Entry {
     mut end: usize = 0
     while end < line.len and line[end] != 32 { end += 1 }
     let level = try level_of(line[0..end])
-    if end == line.len { return fail(LineError.NoDuration()) }
+    if end == line.len { fail LineError.NoDuration }
     let millis = try parse.value(u32, line[end + 1..line.len])
     return Entry { level: level, millis: millis }
 }

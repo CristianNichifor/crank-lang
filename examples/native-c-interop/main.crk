@@ -1,7 +1,7 @@
 // Native only; see docs/reference/c-interop.md for the explicit object build command.
 extern "C" fn example_add(a: i32, b: i32) -> i32;
 
-export fn add(a: i32, b: i32) -> i32 {
+export extern "C" fn add(a: i32, b: i32) -> i32 {
     unsafe {
         return example_add(a, b)
     }

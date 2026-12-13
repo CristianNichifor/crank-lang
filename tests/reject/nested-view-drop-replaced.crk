@@ -1,13 +1,13 @@
 // expect: E715
 // Replacing the field destroys the old Guard, whose Drop reads the moved bytes.
-import base.drop.{Drop}
+import "base:drop"
 
 type Entry { name: []u8, count: u64 }
 
 type Out { entry: Entry, tag: u64 }
 
 type Guard { entry: Entry }
-impl Drop for Guard {
+impl drop.Drop for Guard {
     fn drop(self: mut Self) { print(self.entry.name[0]) }
 }
 type Job { guard: Guard, n: u64 }

@@ -1,12 +1,12 @@
 module core.text_builder
 
 import "base:mem"
-import core.text.{Text, from_bytes}
+import "core:text"
 import "core:utf8"
 
 // Appends bytes into one buffer from an explicit allocation domain and
 // validates UTF-8 once, in finish. Growth stays in that domain.
-export type TextBuilder {
+pub type TextBuilder {
     private bytes: Buffer(u8)
 }
 
@@ -57,7 +57,7 @@ export fn push_u64(builder: mut TextBuilder, value: u64) -> mem.Error!void {
 }
 
 // Validates the bytes and moves them into a Text; invalid UTF-8 drops them once.
-export fn finish(builder: TextBuilder) -> utf8.Error!Text {
+export fn finish(builder: TextBuilder) -> utf8.Error!text.Text {
     let TextBuilder { bytes: bytes } = move builder
-    return from_bytes(move bytes)
+    return text.from_bytes(move bytes)
 }

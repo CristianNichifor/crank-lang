@@ -122,7 +122,7 @@ class StableFunctionIdentityTests(unittest.TestCase):
             other = root / "other.crk"
             entry = root / "main.crk"
             lib.write_text('''
-                export type Pair { value:i32 }
+                pub type Pair { value:i32 }
                 export fn identity(comptime T:Type, value:T)->T { return value }
             ''')
             other.write_text('export fn unused()->i32 { return 3 }')

@@ -22,7 +22,7 @@ def backing(size, byte=85):
 
 def probe(body, extra=''):
     return extra + '\nfn work()->!i32 {\n' + body + '''\n}
-export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
 '''
 
 
@@ -91,8 +91,8 @@ class FixedRegionTests(unittest.TestCase):
         """,extra),43)
 
     def test_boundary_budgets_zero_headers_and_empty_constructor(self):
-        source = 'fn oom()->!void {return fail("allocation failed")}\n'
-        source += 'fn invalid()->!void {return fail("invalid arena size")}\n'
+        source = 'fn oom()->!void {fail "allocation failed"}\n'
+        source += 'fn invalid()->!void {fail "invalid arena size"}\n'
         source += 'fn attempt(a:mut Arena,n:usize)->!void {let b=try arena_reserve(mut a,u8,n) return}\n'
         source += 'fn empty()->!void {mut raw=[0]u8{} mut a=try arena_from_slice(mut raw) return}\n'
         names = []
@@ -126,7 +126,7 @@ class FixedRegionTests(unittest.TestCase):
             mut raw={backing(128)}
             mut a=try arena_from_slice(mut raw)
             mut bytes=try bytebuf_with_capacity_in(mut a,1)
-            try bytebuf_append_slice(mut bytes,[3]u8{{65,66,67}}.view())
+            try bytebuf_append_slice(mut bytes,view([3]u8{{65,66,67}}))
             let result=bytebuf_into_bytes(move bytes)
             assert_eq(result[2],67 as u8)
             arena_reset(mut a)
@@ -139,29 +139,29 @@ class FixedRegionTests(unittest.TestCase):
         ''',source), 29)
 
     def test_hosted_nested_collections_share_fixed_region_storage(self):
-        extra="""import core.map.{new_in,add_in,get,len}
-            import core.owned_list.{with_capacity_in,push,pop}
-            import core.set.{create_in,insert_in,has,size}
-            import core.arena_text.{from_slice}
-            import core.text.{into_bytes}
+        extra="""import "core:map"
+            import "core:owned_list"
+            import "core:set"
+            import "core:arena_text"
+            import "core:text" as core_text
         """
         self.compare_without_optimization(probe(f"""
             mut raw={backing(1024)} mut a=try arena_from_slice(mut raw)
-            mut table=try new_in(i32,mut a,1)
+            mut table=try map.new_in(i32,mut a,1)
             mut key:u8=0 while key<3 {{
-                try add_in(i32,mut a,mut table,[1]u8{{97+key}}.view(),key as i32)
+                try map.add_in(i32,mut a,mut table,view([1]u8{{97+key}}),key as i32)
                 key+=1
             }}
-            assert_eq(len(i32,mut table),3)
-            assert_eq(try get(i32,mut table,[1]u8{{99}}.view()),2)
-            mut list=try with_capacity_in(Buffer(u8),mut a,0)
-            try push(Buffer(u8),mut list,try buffer_fill(1,11 as u8))
-            let item=try pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
-            mut words=try create_in(mut a,1)
-            assert(try insert_in(mut a,mut words,[1]u8{{120}}.view()))
-            assert(has(mut words,[1]u8{{120}}.view())) assert_eq(size(mut words),1)
-            let text=try from_slice(mut a,[2]u8{{65,66}}.view())
-            let bytes=into_bytes(move text) assert_eq(bytes[1],66 as u8)
+            assert_eq(map.len(i32,mut table),3)
+            assert_eq(try map.get(i32,mut table,view([1]u8{{99}})),2)
+            mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,0)
+            try owned_list.push(Buffer(u8),mut list,try buffer_fill(1,11 as u8))
+            let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
+            mut words=try set.create_in(mut a,1)
+            assert(try set.insert_in(mut a,mut words,view([1]u8{{120}})))
+            assert(set.has(mut words,view([1]u8{{120}}))) assert_eq(set.size(mut words),1)
+            let text=try arena_text.from_slice(mut a,view([2]u8{{65,66}}))
+            let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)
             let used=1024-arena_remaining(mut a)
             arena_reset(mut a)
             assert_eq(arena_remaining(mut a),1024)
@@ -174,11 +174,11 @@ class FixedRegionTests(unittest.TestCase):
         bodies=[
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) raw[0]=1 print(arena_remaining(mut a))',
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) print(raw[0]) print(arena_remaining(mut a))',
-            f'mut raw={raw} mut a=try arena_from_slice(mut raw) let v=raw.view() print(v[0]) print(arena_remaining(mut a))',
-            f'mut raw={raw} let v=raw.view() mut a=try arena_from_slice(mut raw) print(v[0]) print(arena_remaining(mut a))',
+            f'mut raw={raw} mut a=try arena_from_slice(mut raw) let v=view(raw) print(v[0]) print(arena_remaining(mut a))',
+            f'mut raw={raw} let v=view(raw) mut a=try arena_from_slice(mut raw) print(v[0]) print(arena_remaining(mut a))',
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) mut b=try arena_from_slice(mut raw) print(arena_remaining(mut a)) print(arena_remaining(mut b))',
             f'mut raw={raw} defer print(raw[0]) mut a=try arena_from_slice(mut raw) let b=try arena_reserve(mut a,u8,1) print(b.len)',
-            f'mut raw={raw} defer print(raw.view()) mut a=try arena_from_slice(mut raw) if true {{let b=try arena_reserve(mut a,u8,1) print(b.len)}}',
+            f'mut raw={raw} defer print(view(raw)) mut a=try arena_from_slice(mut raw) if true {{let b=try arena_reserve(mut a,u8,1) print(b.len)}}',
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) if true {{defer print(raw[0]) print(arena_remaining(mut a))}}',
         ]
         for body in bodies:
@@ -187,12 +187,12 @@ class FixedRegionTests(unittest.TestCase):
             'fn leak(raw:mut [64]u8)->!void {mut a=try arena_from_slice(mut raw) return}',
             'fn leak()->!Buffer(u8) {mut raw='+raw+' mut a=try arena_from_slice(mut raw) return arena_reserve(mut a,u8,1)}',
             'fn bad()->!void {let raw='+raw+' mut a=try arena_from_slice(mut raw) return}',
-            'fn bad()->!void {mut raw='+raw+' let v=raw.view() mut a=try arena_from_slice(mut v) return}',
+            'fn bad()->!void {mut raw='+raw+' let v=view(raw) mut a=try arena_from_slice(mut v) return}',
         ]:
             with self.subTest(source=source[:60]): self.reject(source, ('E172','E110'))
 
     def test_prior_defer_is_safe_after_actual_drops_and_on_early_exits(self):
-        extra='fn later()->!void {return fail("later")}\nfn discard(value:!Buffer(u8)) {}\n'
+        extra='fn later()->!void {fail "later"}\nfn discard(value:!Buffer(u8)) {}\n'
         body=f'''mut raw={backing(64)}
             defer assert_eq(raw[0],0 as u8)
             mut a=try arena_from_slice(mut raw)
@@ -203,7 +203,7 @@ class FixedRegionTests(unittest.TestCase):
             return 0'''
         # The error is expected and all cleanup must precede the adapter's live0.
         source=extra+'\nfn work()->!i32 {\n'+body+'''\n}
-            export fn probe()->i32 {let n=work() catch 31 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch 31 assert_eq(live_allocations(),0) return n}
         '''
         self.compare(source,31)
         source=probe(f'''
@@ -279,8 +279,8 @@ class FixedRegionTests(unittest.TestCase):
             with self.subTest(bytebuf=bytebuf):
                 if bytebuf:
                     setup='''mut b=try bytebuf_with_capacity_in(mut a,2)
-                        try bytebuf_append_slice(mut b,[2]u8{7,8}.view())
-                        assert(bytebuf_append_slice(mut b,[1]u8{9}.view())==oom())
+                        try bytebuf_append_slice(mut b,view([2]u8{7,8}))
+                        assert(bytebuf_append_slice(mut b,view([1]u8{9}))==oom())
                         assert_eq(bytebuf_len(b),2)
                         let bytes=bytebuf_into_bytes(move b)
                         assert_eq(bytes[0],7 as u8) assert_eq(bytes[1],8 as u8)'''
@@ -294,7 +294,7 @@ class FixedRegionTests(unittest.TestCase):
                     {setup}
                     assert_eq(arena_remaining(mut a),96)
                     {canaries(128,32)}
-                    return 41''','fn oom()->!void {return fail("allocation failed")}')
+                    return 41''','fn oom()->!void {fail "allocation failed"}')
                 ir=self.compile(source)
                 original=RegionData.__setitem__
                 failures=[]

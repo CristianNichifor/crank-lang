@@ -16,9 +16,9 @@ SOURCE = ''
 for ty in INTEGERS:
     for op in OPS:
         SOURCE += (f'fn {op}_{ty}_result(a: {ty}, b: {ty}) -> !{ty} {{ let r = try int.{op}(a, b) return r }}\n'
-                   f'export fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return {op}_{ty}_result(a, b) catch 0 }}\n'
+                   f'export extern "C" fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return {op}_{ty}_result(a, b) catch 0 }}\n'
                    f'fn {op}_{ty}_status(a: {ty}, b: {ty}) -> !i32 {{ let r = try int.{op}(a, b) return 0 }}\n'
-                   f'export fn {op}_{ty}_failed(a: {ty}, b: {ty}) -> i32 {{ return {op}_{ty}_status(a, b) catch 1 }}\n')
+                   f'export extern "C" fn {op}_{ty}_failed(a: {ty}, b: {ty}) -> i32 {{ return {op}_{ty}_status(a, b) catch 1 }}\n')
 CASES = [(f'{op}_{ty}{suffix}', (a, b)) for ty in INTEGERS for op in OPS for suffix in ('', '_failed')
          for a in bounds(ty) for b in bounds(ty)]
 
@@ -123,11 +123,11 @@ class ContextTypedConstantTests(unittest.TestCase):
             self.assertEqual([d.code for d in diagnostics][:1], ['E382'], ('argument', ty, expression))
 
     def test_wide_constants_at_the_limits_agree_on_four_backends(self):
-        source = ''.join(f'export fn c{i}() -> {ty} {{ let x: {ty} = {e} return x }}\n'
-                         f'export fn r{i}() -> {ty} {{ return {e} }}\n'
-                         f'export fn a{i}() -> {ty} {{ mut x: {ty} = 0 x = {e} return x }}\n'
+        source = ''.join(f'export extern "C" fn c{i}() -> {ty} {{ let x: {ty} = {e} return x }}\n'
+                         f'export extern "C" fn r{i}() -> {ty} {{ return {e} }}\n'
+                         f'export extern "C" fn a{i}() -> {ty} {{ mut x: {ty} = 0 x = {e} return x }}\n'
                          f'fn same{i}(v: {ty}) -> {ty} {{ return v }}\n'
-                         f'export fn p{i}() -> {ty} {{ return same{i}({e}) }}\n' for i, (ty, e) in enumerate(CONSTANTS))
+                         f'export extern "C" fn p{i}() -> {ty} {{ return same{i}({e}) }}\n' for i, (ty, e) in enumerate(CONSTANTS))
         checker = scalar.DirectWasmTests.checked(self, source)
         ir = lower(checker)
         vm = Interpreter(ir, limit=1000)

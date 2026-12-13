@@ -4,7 +4,7 @@ import "base:mem"
 import "core:key_error"
 
 // The failures of every keyed table; map.Error includes the same ones.
-export error Error { include key_error.Error }
+pub error Error { include key_error.Error }
 
 // hash caches key_hash(P,key): growth never rehashes keys, and the miss-prone
 // probes (contains, insert, removal) compare it before key_equal. Value lookups,
@@ -12,7 +12,7 @@ export error Error { include key_error.Error }
 type Entry(comptime K: Type, comptime V: Type, comptime P: Type) { key: K, hash: u64, value: V }
 type Bucket(comptime K: Type, comptime V: Type, comptime P: Type) { items: Buffer(Entry(K, V, P)) }
 
-export type Map(comptime K: Type, comptime V: Type, comptime P: Type) {
+pub type Map(comptime K: Type, comptime V: Type, comptime P: Type) {
     private buckets: Buffer(Bucket(K, V, P)),
     private active: usize,
     private count: usize

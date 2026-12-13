@@ -4,7 +4,7 @@ import "core:key_map"
 
 // Every function fails with key_map.Error.
 
-export type Set(comptime K: Type, comptime P: Type) {
+pub type Set(comptime K: Type, comptime P: Type) {
     private members: key_map.Map(K, bool, P)
 }
 

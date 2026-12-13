@@ -1,0 +1,302 @@
+"""Names of C that module.h cannot declare.
+
+C_LIBRARY_NAMES are functions and variables that an export extern "C" fn may not
+replace. A definition of the same name either conflicts with the libc headers that the
+runtime includes or, worse, links and takes the calls that the runtime and the
+host make. The list is what glibc declares in the ISO C headers and in
+unistd.h, fcntl.h, sys/stat.h, dirent.h, sched.h and strings.h; names that
+start with pthread_ are refused by that prefix.
+"""
+
+C_LIBRARY_NAMES = frozenset("""
+abort abs access acct acos acosf acosh acoshf acoshl acosl acospi acospif acospil alarm aligned_alloc alloca alphasort
+arc4random arc4random_buf arc4random_uniform asctime asctime_r asin asinf asinh asinhf asinhl asinl asinpi asinpif
+asinpil asprintf at_quick_exit atan atan2 atan2f atan2l atan2pi atan2pif atan2pil atanf atanh atanhf atanhl atanl
+atanpi atanpif atanpil atexit atof atoi atol atoll basename bcmp bcopy brk bsearch btowc bzero call_once calloc
+canonicalize canonicalize_file_name canonicalizef canonicalizel cbrt cbrtf cbrtl ceil ceilf ceill chdir chmod chown
+chroot clearenv clearerr clearerr_unlocked clock clock_adjtime clock_getcpuclockid clock_getres clock_gettime
+clock_nanosleep clock_settime clone close close_range closedir closefrom compoundn compoundnf compoundnl confstr
+copy_file_range copysign copysignf copysignl cos cosf cosh coshf coshl cosl cospi cospif cospil creat crypt ctermid
+ctime ctime_r cuserid daddl daemon daylight ddivl dfmal difftime dirfd div dmull dprintf drand48 drand48_r drem dremf
+dreml dsqrtl dsubl dup dup2 dup3 duplocale dysize eaccess ecvt ecvt_r endusershell environ erand48 erand48_r erf erfc
+erfcf erfcl erff erfl euidaccess execl execle execlp execv execve execveat execvp execvpe exit exp exp10 exp10f exp10l
+exp10m1 exp10m1f exp10m1l exp2 exp2f exp2l exp2m1 exp2m1f exp2m1l expf expl explicit_bzero expm1 expm1f expm1l fabs
+fabsf fabsl faccessat fadd faddl fallocate fchdir fchmod fchmodat fchown fchownat fclose fcloseall fcntl fcvt fcvt_r
+fdatasync fdim fdimf fdiml fdiv fdivl fdopen fdopendir feclearexcept fedisableexcept feenableexcept fegetenv
+fegetexcept fegetexceptflag fegetmode fegetround feholdexcept feof feof_unlocked feraiseexcept ferror ferror_unlocked
+fesetenv fesetexcept fesetexceptflag fesetmode fesetround fetestexcept fetestexceptflag feupdateenv fexecve fflush
+fflush_unlocked ffma ffmal ffs ffsl ffsll fgetc fgetc_unlocked fgetpos fgets fgets_unlocked fgetwc fgetwc_unlocked
+fgetws fgetws_unlocked fileno fileno_unlocked finite finitef finitel flockfile floor floorf floorl fma fmaf fmal fmax
+fmaxf fmaximum fmaximum_mag fmaximum_mag_num fmaximum_mag_numf fmaximum_mag_numl fmaximum_magf fmaximum_magl
+fmaximum_num fmaximum_numf fmaximum_numl fmaximumf fmaximuml fmaxl fmaxmag fmaxmagf fmaxmagl fmemopen fmin fminf
+fminimum fminimum_mag fminimum_mag_num fminimum_mag_numf fminimum_mag_numl fminimum_magf fminimum_magl fminimum_num
+fminimum_numf fminimum_numl fminimumf fminimuml fminl fminmag fminmagf fminmagl fmod fmodf fmodl fmul fmull fopen
+fopencookie fork fpathconf fprintf fputc fputc_unlocked fputs fputs_unlocked fputwc fputwc_unlocked fputws
+fputws_unlocked fread fread_unlocked free free_aligned_sized free_sized freelocale freopen frexp frexpf frexpl fromfp
+fromfpf fromfpl fromfpx fromfpxf fromfpxl fscanf fseek fseeko fsetpos fsqrt fsqrtl fstat fstatat fsub fsubl fsync
+ftell ftello ftruncate ftrylockfile funlockfile futimens fwide fwprintf fwrite fwrite_unlocked fwscanf gamma gammaf
+gammal gcvt get_current_dir_name getc getc_unlocked getchar getchar_unlocked getcontext getcpu getcwd getdate
+getdate_err getdate_r getdelim getdirentries getdomainname getdtablesize getegid getentropy getenv geteuid getgid
+getgroups gethostid gethostname getline getloadavg getlogin getlogin_r getopt getpagesize getpass getpayload
+getpayloadf getpayloadl getpgid getpgrp getpid getppid getpt getresgid getresuid getsid getsubopt gettid getuid
+getumask getusershell getw getwc getwc_unlocked getwchar getwchar_unlocked getwd gmtime gmtime_r grantpt group_member
+gsignal hypot hypotf hypotl ilogb ilogbf ilogbl imaxabs imaxdiv index initstate initstate_r isalnum isalpha isascii
+isatty isblank iscntrl isctype isdigit isgraph isinf isinff isinfl islower isnan isnanf isnanl isprint ispunct isspace
+isupper iswalnum iswalpha iswblank iswcntrl iswctype iswdigit iswgraph iswlower iswprint iswpunct iswspace iswupper
+iswxdigit isxdigit j0 j0f j0l j1 j1f j1l jn jnf jnl jrand48 jrand48_r kill killpg labs lchmod lchown lcong48 lcong48_r
+ldexp ldexpf ldexpl ldiv lgamma lgamma_r lgammaf lgammaf_r lgammal lgammal_r link linkat llabs lldiv llogb llogbf
+llogbl llrint llrintf llrintl llround llroundf llroundl localeconv localtime localtime_r lockf log log10 log10f log10l
+log10p1 log10p1f log10p1l log1p log1pf log1pl log2 log2f log2l log2p1 log2p1f log2p1l logb logbf logbl logf logl logp1
+logp1f logp1l longjmp lrand48 lrand48_r lrint lrintf lrintl lround lroundf lroundl lseek lstat makecontext malloc
+mblen mbrlen mbrtowc mbsinit mbsnrtowcs mbsrtowcs mbstowcs mbtowc memalignment memccpy memchr memcmp memcpy memfrob
+memmem memmove mempcpy memrchr memset memset_explicit mkdir mkdirat mkdtemp mkfifo mkfifoat mknod mknodat mkostemp
+mkostemps mkstemp mkstemps mktemp mktime modf modff modfl mrand48 mrand48_r name_to_handle_at nan nanf nanl nanosleep
+nearbyint nearbyintf nearbyintl newlocale nextafter nextafterf nextafterl nextdown nextdownf nextdownl nexttoward
+nexttowardf nexttowardl nextup nextupf nextupl nice nrand48 nrand48_r obstack_printf obstack_vprintf on_exit open
+open_by_handle_at open_memstream open_wmemstream openat openat2 opendir optarg opterr optind optopt pathconf pause
+pclose perror pipe pipe2 popen posix_fadvise posix_fallocate posix_memalign posix_openpt pow powf powl pown pownf
+pownl powr powrf powrl pread printf profil program_invocation_name program_invocation_short_name pselect psiginfo
+psignal ptsname ptsname_r putc putc_unlocked putchar putchar_unlocked putenv puts putw putwc putwc_unlocked putwchar
+putwchar_unlocked pwrite qecvt qecvt_r qfcvt qfcvt_r qgcvt qsort qsort_r quick_exit raise rand rand_r random random_r
+rawmemchr read readahead readdir readdir_r readlink readlinkat realloc reallocarray realpath remainder remainderf
+remainderl remove remquo remquof remquol rename renameat renameat2 revoke rewind rewinddir rindex rint rintf rintl
+rmdir rootn rootnf rootnl round roundeven roundevenf roundevenl roundf roundl rpmatch rsqrt rsqrtf rsqrtl sbrk scalb
+scalbf scalbl scalbln scalblnf scalblnl scalbn scalbnf scalbnl scandir scandirat scanf sched_get_priority_max
+sched_get_priority_min sched_getaffinity sched_getattr sched_getcpu sched_getparam sched_getscheduler
+sched_rr_get_interval sched_setaffinity sched_setattr sched_setparam sched_setscheduler sched_yield secure_getenv
+seed48 seed48_r seekdir select setbuf setbuffer setcontext setdomainname setegid setenv seteuid setgid sethostid
+sethostname setjmp setlinebuf setlocale setlogin setns setpayload setpayloadf setpayloadl setpayloadsig setpayloadsigf
+setpayloadsigl setpgid setpgrp setregid setresgid setresuid setreuid setsid setstate setstate_r setuid setusershell
+setvbuf sigabbrev_np sigaction sigaddset sigaltstack sigandset sigblock sigdelset sigdescr_np sigemptyset sigfillset
+siggetmask sighold sigignore siginterrupt sigisemptyset sigismember siglongjmp signal signgam significand significandf
+significandl sigorset sigpause sigpending sigprocmask sigqueue sigrelse sigreturn sigset sigsetmask sigstack
+sigsuspend sigtimedwait sigwait sigwaitinfo sin sincos sincosf sincosl sinf sinh sinhf sinhl sinl sinpi sinpif sinpil
+sleep snprintf splice sprintf sqrt sqrtf sqrtl srand srand48 srand48_r srandom srandom_r sscanf ssignal stat statx
+stderr stdin stdout stpcpy stpncpy strcasecmp strcasestr strcat strchr strchrnul strcmp strcoll strcpy strcspn strdup
+strerror strerror_r strerrordesc_np strerrorname_np strfromd strfromf strfroml strfry strftime strlcat strlcpy strlen
+strncasecmp strncat strncmp strncpy strndup strnlen strpbrk strptime strrchr strsep strsignal strspn strstr strtod
+strtof strtoimax strtok strtok_r strtol strtold strtoll strtoq strtoul strtoull strtoumax strtouq strverscmp strxfrm
+swab swapcontext swprintf swscanf symlink symlinkat sync sync_file_range syncfs syscall sysconf system sysv_signal tan
+tanf tanh tanhf tanhl tanl tanpi tanpif tanpil tcgetpgrp tcsetpgrp tee telldir tempnam tgamma tgammaf tgammal tgkill
+time timegm timelocal timer_create timer_delete timer_getoverrun timer_gettime timer_settime timespec_get
+timespec_getres timezone tmpfile tmpnam tmpnam_r toascii tolower totalorder totalorderf totalorderl totalordermag
+totalordermagf totalordermagl toupper towctrans towlower towupper trunc truncate truncf truncl ttyname ttyname_r
+ttyslot tzname tzset uabs ualarm ufromfp ufromfpf ufromfpl ufromfpx ufromfpxf ufromfpxl ulabs ullabs umask umaxabs
+ungetc ungetwc unlink unlinkat unlockpt unsetenv unshare uselocale usleep utimensat valloc vasprintf vdprintf
+versionsort vfork vfprintf vfscanf vfwprintf vfwscanf vhangup vmsplice vprintf vscanf vsnprintf vsprintf vsscanf
+vswprintf vswscanf vwprintf vwscanf wcpcpy wcpncpy wcrtomb wcscasecmp wcscat wcschr wcschrnul wcscmp wcscoll wcscpy
+wcscspn wcsdup wcsftime wcslcat wcslcpy wcslen wcsncasecmp wcsncat wcsncmp wcsncpy wcsnlen wcsnrtombs wcspbrk wcsrchr
+wcsrtombs wcsspn wcsstr wcstod wcstof wcstoimax wcstok wcstol wcstold wcstoll wcstombs wcstoq wcstoul wcstoull
+wcstoumax wcstouq wcswcs wcswidth wcsxfrm wctob wctomb wctrans wctype wcwidth wmemchr wmemcmp wmemcpy wmemmove
+wmempcpy wmemset wprintf write wscanf y0 y0f y0l y1 y1f y1l yn ynf ynl
+""".split())
+
+# Macros of the ISO C headers to C23, of unistd.h, fcntl.h, pthread.h, sys/stat.h, sys/time.h and sys/types.h, and of
+# the compiler itself, in glibc with and without its extensions. One of them in module.h is replaced before C reads it.
+C_HEADER_MACROS = frozenset("""
+ACCESSPERMS ADJ_ESTERROR ADJ_FREQUENCY ADJ_MAXERROR ADJ_MICRO ADJ_NANO ADJ_OFFSET ADJ_OFFSET_SINGLESHOT
+ADJ_OFFSET_SS_READ ADJ_SETOFFSET ADJ_STATUS ADJ_TAI ADJ_TICK ADJ_TIMECONST AIO_PRIO_DELTA_MAX ALLPERMS
+ATOMIC_BOOL_LOCK_FREE ATOMIC_CHAR16_T_LOCK_FREE ATOMIC_CHAR32_T_LOCK_FREE ATOMIC_CHAR8_T_LOCK_FREE ATOMIC_CHAR_LOCK_FREE
+ATOMIC_FLAG_INIT ATOMIC_INT_LOCK_FREE ATOMIC_LLONG_LOCK_FREE ATOMIC_LONG_LOCK_FREE ATOMIC_POINTER_LOCK_FREE
+ATOMIC_SHORT_LOCK_FREE ATOMIC_VAR_INIT ATOMIC_WCHAR_T_LOCK_FREE AT_EACCESS AT_EMPTY_PATH AT_EXECVE_CHECK AT_FDCWD
+AT_HANDLE_CONNECTABLE AT_HANDLE_FID AT_HANDLE_MNT_ID_UNIQUE AT_NO_AUTOMOUNT AT_RECURSIVE AT_REMOVEDIR AT_RENAME_EXCHANGE
+AT_RENAME_NOREPLACE AT_RENAME_WHITEOUT AT_STATX_DONT_SYNC AT_STATX_FORCE_SYNC AT_STATX_SYNC_AS_STAT AT_STATX_SYNC_TYPE
+AT_SYMLINK_FOLLOW AT_SYMLINK_NOFOLLOW BC_BASE_MAX BC_DIM_MAX BC_SCALE_MAX BC_STRING_MAX BIG_ENDIAN BITINT_MAXWIDTH
+BOOL_MAX BOOL_WIDTH BUFSIZ BUS_ADRALN BUS_ADRERR BUS_MCEERR_AO BUS_MCEERR_AR BUS_OBJERR BYTE_ORDER CHARCLASS_NAME_MAX
+CHAR_BIT CHAR_MAX CHAR_MIN CHAR_WIDTH CLD_CONTINUED CLD_DUMPED CLD_EXITED CLD_KILLED CLD_STOPPED CLD_TRAPPED
+CLOCKS_PER_SEC CLOCK_BOOTTIME CLOCK_BOOTTIME_ALARM CLOCK_MONOTONIC CLOCK_MONOTONIC_COARSE CLOCK_MONOTONIC_RAW
+CLOCK_PROCESS_CPUTIME_ID CLOCK_REALTIME CLOCK_REALTIME_ALARM CLOCK_REALTIME_COARSE CLOCK_TAI CLOCK_THREAD_CPUTIME_ID
+CLONE_CHILD_CLEARTID CLONE_CHILD_SETTID CLONE_DETACHED CLONE_FILES CLONE_FS CLONE_IO CLONE_NEWCGROUP CLONE_NEWIPC
+CLONE_NEWNET CLONE_NEWNS CLONE_NEWPID CLONE_NEWTIME CLONE_NEWUSER CLONE_NEWUTS CLONE_PARENT CLONE_PARENT_SETTID
+CLONE_PIDFD CLONE_PTRACE CLONE_SETTLS CLONE_SIGHAND CLONE_SYSVSEM CLONE_THREAD CLONE_UNTRACED CLONE_VFORK CLONE_VM
+CLOSE_RANGE_CLOEXEC CLOSE_RANGE_UNSHARE COLL_WEIGHTS_MAX CPU_ALLOC CPU_ALLOC_SIZE CPU_AND CPU_AND_S CPU_CLR CPU_CLR_S
+CPU_COUNT CPU_COUNT_S CPU_EQUAL CPU_EQUAL_S CPU_FREE CPU_ISSET CPU_ISSET_S CPU_OR CPU_OR_S CPU_SET CPU_SETSIZE CPU_SET_S
+CPU_XOR CPU_XOR_S CPU_ZERO CPU_ZERO_S CSIGNAL DBL_DECIMAL_DIG DBL_DIG DBL_EPSILON DBL_HAS_SUBNORM DBL_IS_IEC_60559
+DBL_MANT_DIG DBL_MAX DBL_MAX_10_EXP DBL_MAX_EXP DBL_MIN DBL_MIN_10_EXP DBL_MIN_EXP DBL_NORM_MAX DBL_SNAN DBL_TRUE_MIN
+DEC128_EPSILON DEC128_MANT_DIG DEC128_MAX DEC128_MAX_EXP DEC128_MIN DEC128_MIN_EXP DEC128_SNAN DEC128_TRUE_MIN
+DEC32_EPSILON DEC32_MANT_DIG DEC32_MAX DEC32_MAX_EXP DEC32_MIN DEC32_MIN_EXP DEC32_SNAN DEC32_TRUE_MIN DEC64_EPSILON
+DEC64_MANT_DIG DEC64_MAX DEC64_MAX_EXP DEC64_MIN DEC64_MIN_EXP DEC64_SNAN DEC64_TRUE_MIN DECIMAL_DIG DEC_EVAL_METHOD
+DEC_INFINITY DEC_NAN DEFFILEMODE DELAYTIMER_MAX DN_ACCESS DN_ATTRIB DN_CREATE DN_DELETE DN_MODIFY DN_MULTISHOT DN_RENAME
+E2BIG EACCES EADDRINUSE EADDRNOTAVAIL EADV EAFNOSUPPORT EAGAIN EALREADY EBADE EBADF EBADFD EBADMSG EBADR EBADRQC EBADSLT
+EBFONT EBUSY ECANCELED ECHILD ECHRNG ECOMM ECONNABORTED ECONNREFUSED ECONNRESET EDEADLK EDEADLOCK EDESTADDRREQ EDOM
+EDOTDOT EDQUOT EEXIST EFAULT EFBIG EFSBADCRC EFSCORRUPTED EFTYPE EHOSTDOWN EHOSTUNREACH EHWPOISON EIDRM EILSEQ
+EINPROGRESS EINTR EINVAL EIO EISCONN EISDIR EISNAM EKEYEXPIRED EKEYREJECTED EKEYREVOKED EL2HLT EL2NSYNC EL3HLT EL3RST
+ELIBACC ELIBBAD ELIBEXEC ELIBMAX ELIBSCN ELNRNG ELOOP EMEDIUMTYPE EMFILE EMLINK EMSGSIZE EMULTIHOP ENAMETOOLONG ENAVAIL
+ENETDOWN ENETRESET ENETUNREACH ENFILE ENOANO ENOBUFS ENOCSI ENODATA ENODEV ENOENT ENOEXEC ENOKEY ENOLCK ENOLINK
+ENOMEDIUM ENOMEM ENOMSG ENONET ENOPKG ENOPROTOOPT ENOSPC ENOSR ENOSTR ENOSYS ENOTBLK ENOTCONN ENOTDIR ENOTEMPTY ENOTNAM
+ENOTRECOVERABLE ENOTSOCK ENOTSUP ENOTTY ENOTUNIQ ENXIO EOF EOPNOTSUPP EOVERFLOW EOWNERDEAD EPERM EPFNOSUPPORT EPIPE
+EPROTO EPROTONOSUPPORT EPROTOTYPE ERANGE EREMCHG EREMOTE EREMOTEIO ERESTART ERFKILL EROFS ESHUTDOWN ESOCKTNOSUPPORT
+ESPIPE ESRCH ESRMNT ESTALE ESTRPIPE ETIME ETIMEDOUT ETOOMANYREFS ETXTBSY EUCLEAN EUNATCH EUSERS EWOULDBLOCK EXDEV EXFULL
+EXIT_FAILURE EXIT_SUCCESS EXPR_NEST_MAX FALLOC_FL_ALLOCATE_RANGE FALLOC_FL_COLLAPSE_RANGE FALLOC_FL_INSERT_RANGE
+FALLOC_FL_KEEP_SIZE FALLOC_FL_NO_HIDE_STALE FALLOC_FL_PUNCH_HOLE FALLOC_FL_UNSHARE_RANGE FALLOC_FL_WRITE_ZEROES
+FALLOC_FL_ZERO_RANGE FAPPEND FASYNC FD_CLOEXEC FD_CLR FD_ISSET FD_NSFS_ROOT FD_PIDFS_ROOT FD_SET FD_SETSIZE FD_ZERO
+FE_ALL_EXCEPT FE_DFL_ENV FE_DFL_MODE FE_DIVBYZERO FE_DOWNWARD FE_INEXACT FE_INVALID FE_NOMASK_ENV FE_OVERFLOW
+FE_TONEAREST FE_TOWARDZERO FE_UNDERFLOW FE_UPWARD FFSYNC FILENAME_MAX FLT_DECIMAL_DIG FLT_DIG FLT_EPSILON
+FLT_EVAL_METHOD FLT_HAS_SUBNORM FLT_IS_IEC_60559 FLT_MANT_DIG FLT_MAX FLT_MAX_10_EXP FLT_MAX_EXP FLT_MIN FLT_MIN_10_EXP
+FLT_MIN_EXP FLT_NORM_MAX FLT_RADIX FLT_ROUNDS FLT_SNAN FLT_TRUE_MIN FNDELAY FNONBLOCK FOPEN_MAX FPE_CONDTRAP FPE_FLTDIV
+FPE_FLTINV FPE_FLTOVF FPE_FLTRES FPE_FLTSUB FPE_FLTUND FPE_FLTUNK FPE_INTDIV FPE_INTOVF FP_ILOGB0 FP_ILOGBNAN
+FP_INFINITE FP_INT_DOWNWARD FP_INT_TONEAREST FP_INT_TONEARESTFROMZERO FP_INT_TOWARDZERO FP_INT_UPWARD FP_LLOGB0
+FP_LLOGBNAN FP_NAN FP_NORMAL FP_SUBNORMAL FP_XSTATE_MAGIC1 FP_XSTATE_MAGIC2 FP_XSTATE_MAGIC2_SIZE FP_ZERO F_ADD_SEALS
+F_CREATED_QUERY F_DUPFD F_DUPFD_CLOEXEC F_DUPFD_QUERY F_EXLCK F_GETDELEG F_GETFD F_GETFL F_GETLEASE F_GETLK F_GETLK64
+F_GETOWN F_GETOWN_EX F_GETPIPE_SZ F_GETSIG F_GET_FILE_RW_HINT F_GET_RW_HINT F_GET_SEALS F_LOCK F_NOTIFY F_OFD_GETLK
+F_OFD_SETLK F_OFD_SETLKW F_OK F_RDLCK F_SEAL_EXEC F_SEAL_FUTURE_WRITE F_SEAL_GROW F_SEAL_SEAL F_SEAL_SHRINK F_SEAL_WRITE
+F_SETDELEG F_SETFD F_SETFL F_SETLEASE F_SETLK F_SETLK64 F_SETLKW F_SETLKW64 F_SETOWN F_SETOWN_EX F_SETPIPE_SZ F_SETSIG
+F_SET_FILE_RW_HINT F_SET_RW_HINT F_SHLCK F_TEST F_TLOCK F_ULOCK F_UNLCK F_WRLCK HOST_NAME_MAX HUGE_VAL HUGE_VALF
+HUGE_VALL HUGE_VAL_F128 HUGE_VAL_F32 HUGE_VAL_F32X HUGE_VAL_F64 HUGE_VAL_F64X ILL_BADIADDR ILL_BADSTK ILL_COPROC
+ILL_ILLADR ILL_ILLOPC ILL_ILLOPN ILL_ILLTRP ILL_PRVOPC ILL_PRVREG INFINITY INT16_C INT16_MAX INT16_MIN INT16_WIDTH
+INT32_C INT32_MAX INT32_MIN INT32_WIDTH INT64_C INT64_MAX INT64_MIN INT64_WIDTH INT8_C INT8_MAX INT8_MIN INT8_WIDTH
+INTMAX_C INTMAX_MAX INTMAX_MIN INTMAX_WIDTH INTPTR_MAX INTPTR_MIN INTPTR_WIDTH INT_FAST16_MAX INT_FAST16_MIN
+INT_FAST16_WIDTH INT_FAST32_MAX INT_FAST32_MIN INT_FAST32_WIDTH INT_FAST64_MAX INT_FAST64_MIN INT_FAST64_WIDTH
+INT_FAST8_MAX INT_FAST8_MIN INT_FAST8_WIDTH INT_LEAST16_MAX INT_LEAST16_MIN INT_LEAST16_WIDTH INT_LEAST32_MAX
+INT_LEAST32_MIN INT_LEAST32_WIDTH INT_LEAST64_MAX INT_LEAST64_MIN INT_LEAST64_WIDTH INT_LEAST8_MAX INT_LEAST8_MIN
+INT_LEAST8_WIDTH INT_MAX INT_MIN INT_WIDTH IOV_MAX ITIMER_PROF ITIMER_REAL ITIMER_VIRTUAL LC_ADDRESS LC_ADDRESS_MASK
+LC_ALL LC_ALL_MASK LC_COLLATE LC_COLLATE_MASK LC_CTYPE LC_CTYPE_MASK LC_GLOBAL_LOCALE LC_IDENTIFICATION
+LC_IDENTIFICATION_MASK LC_MEASUREMENT LC_MEASUREMENT_MASK LC_MESSAGES LC_MESSAGES_MASK LC_MONETARY LC_MONETARY_MASK
+LC_NAME LC_NAME_MASK LC_NUMERIC LC_NUMERIC_MASK LC_PAPER LC_PAPER_MASK LC_TELEPHONE LC_TELEPHONE_MASK LC_TIME
+LC_TIME_MASK LDBL_DECIMAL_DIG LDBL_DIG LDBL_EPSILON LDBL_HAS_SUBNORM LDBL_IS_IEC_60559 LDBL_MANT_DIG LDBL_MAX
+LDBL_MAX_10_EXP LDBL_MAX_EXP LDBL_MIN LDBL_MIN_10_EXP LDBL_MIN_EXP LDBL_NORM_MAX LDBL_SNAN LDBL_TRUE_MIN LINE_MAX
+LITTLE_ENDIAN LLONG_MAX LLONG_MIN LLONG_WIDTH LOCK_EX LOCK_MAND LOCK_NB LOCK_READ LOCK_RW LOCK_SH LOCK_UN LOCK_WRITE
+LOGIN_NAME_MAX LONG_BIT LONG_LONG_MAX LONG_LONG_MIN LONG_MAX LONG_MIN LONG_WIDTH L_INCR L_SET L_XTND L_ctermid L_cuserid
+L_tmpnam MATH_ERREXCEPT MATH_ERRNO MAXFLOAT MAX_CANON MAX_HANDLE_SZ MAX_INPUT MB_CUR_MAX MB_LEN_MAX MINSIGSTKSZ MOD_CLKA
+MOD_CLKB MOD_ESTERROR MOD_FREQUENCY MOD_MAXERROR MOD_MICRO MOD_NANO MOD_OFFSET MOD_STATUS MOD_TAI MOD_TIMECONST
+MQ_PRIO_MAX M_1_PI M_1_PIf M_1_PIf128 M_1_PIf32 M_1_PIf32x M_1_PIf64 M_1_PIf64x M_1_PIl M_2_PI M_2_PIf M_2_PIf128
+M_2_PIf32 M_2_PIf32x M_2_PIf64 M_2_PIf64x M_2_PIl M_2_SQRTPI M_2_SQRTPIf M_2_SQRTPIf128 M_2_SQRTPIf32 M_2_SQRTPIf32x
+M_2_SQRTPIf64 M_2_SQRTPIf64x M_2_SQRTPIl M_E M_Ef M_Ef128 M_Ef32 M_Ef32x M_Ef64 M_Ef64x M_El M_LN10 M_LN10f M_LN10f128
+M_LN10f32 M_LN10f32x M_LN10f64 M_LN10f64x M_LN10l M_LN2 M_LN2f M_LN2f128 M_LN2f32 M_LN2f32x M_LN2f64 M_LN2f64x M_LN2l
+M_LOG10E M_LOG10Ef M_LOG10Ef128 M_LOG10Ef32 M_LOG10Ef32x M_LOG10Ef64 M_LOG10Ef64x M_LOG10El M_LOG2E M_LOG2Ef M_LOG2Ef128
+M_LOG2Ef32 M_LOG2Ef32x M_LOG2Ef64 M_LOG2Ef64x M_LOG2El M_PI M_PI_2 M_PI_2f M_PI_2f128 M_PI_2f32 M_PI_2f32x M_PI_2f64
+M_PI_2f64x M_PI_2l M_PI_4 M_PI_4f M_PI_4f128 M_PI_4f32 M_PI_4f32x M_PI_4f64 M_PI_4f64x M_PI_4l M_PIf M_PIf128 M_PIf32
+M_PIf32x M_PIf64 M_PIf64x M_PIl M_SQRT1_2 M_SQRT1_2f M_SQRT1_2f128 M_SQRT1_2f32 M_SQRT1_2f32x M_SQRT1_2f64 M_SQRT1_2f64x
+M_SQRT1_2l M_SQRT2 M_SQRT2f M_SQRT2f128 M_SQRT2f32 M_SQRT2f32x M_SQRT2f64 M_SQRT2f64x M_SQRT2l NAME_MAX NAN NFDBITS
+NGREG NGROUPS_MAX NL_ARGMAX NL_LANGMAX NL_MSGMAX NL_NMAX NL_SETMAX NL_TEXTMAX NSIG NULL NZERO ONCE_FLAG_INIT
+OPENAT2_REGULAR O_ACCMODE O_APPEND O_ASYNC O_CLOEXEC O_CREAT O_DIRECT O_DIRECTORY O_DSYNC O_EXCL O_FSYNC O_LARGEFILE
+O_NDELAY O_NOATIME O_NOCTTY O_NOFOLLOW O_NONBLOCK O_PATH O_RDONLY O_RDWR O_RSYNC O_SYNC O_TMPFILE O_TRUNC O_WRONLY
+PATH_MAX PDP_ENDIAN PIPE_BUF POLL_ERR POLL_HUP POLL_IN POLL_MSG POLL_OUT POLL_PRI POSIX_FADV_DONTNEED POSIX_FADV_NOREUSE
+POSIX_FADV_NORMAL POSIX_FADV_RANDOM POSIX_FADV_SEQUENTIAL POSIX_FADV_WILLNEED PRIB16 PRIB32 PRIB64 PRIB8 PRIBFAST16
+PRIBFAST32 PRIBFAST64 PRIBFAST8 PRIBLEAST16 PRIBLEAST32 PRIBLEAST64 PRIBLEAST8 PRIBMAX PRIBPTR PRIX16 PRIX32 PRIX64
+PRIX8 PRIXFAST16 PRIXFAST32 PRIXFAST64 PRIXFAST8 PRIXLEAST16 PRIXLEAST32 PRIXLEAST64 PRIXLEAST8 PRIXMAX PRIXPTR PRIb16
+PRIb32 PRIb64 PRIb8 PRIbFAST16 PRIbFAST32 PRIbFAST64 PRIbFAST8 PRIbLEAST16 PRIbLEAST32 PRIbLEAST64 PRIbLEAST8 PRIbMAX
+PRIbPTR PRId16 PRId32 PRId64 PRId8 PRIdFAST16 PRIdFAST32 PRIdFAST64 PRIdFAST8 PRIdLEAST16 PRIdLEAST32 PRIdLEAST64
+PRIdLEAST8 PRIdMAX PRIdPTR PRIi16 PRIi32 PRIi64 PRIi8 PRIiFAST16 PRIiFAST32 PRIiFAST64 PRIiFAST8 PRIiLEAST16 PRIiLEAST32
+PRIiLEAST64 PRIiLEAST8 PRIiMAX PRIiPTR PRIo16 PRIo32 PRIo64 PRIo8 PRIoFAST16 PRIoFAST32 PRIoFAST64 PRIoFAST8 PRIoLEAST16
+PRIoLEAST32 PRIoLEAST64 PRIoLEAST8 PRIoMAX PRIoPTR PRIu16 PRIu32 PRIu64 PRIu8 PRIuFAST16 PRIuFAST32 PRIuFAST64 PRIuFAST8
+PRIuLEAST16 PRIuLEAST32 PRIuLEAST64 PRIuLEAST8 PRIuMAX PRIuPTR PRIx16 PRIx32 PRIx64 PRIx8 PRIxFAST16 PRIxFAST32
+PRIxFAST64 PRIxFAST8 PRIxLEAST16 PRIxLEAST32 PRIxLEAST64 PRIxLEAST8 PRIxMAX PRIxPTR
+PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP PTHREAD_ATTR_NO_SIGMASK_NP PTHREAD_BARRIER_SERIAL_THREAD PTHREAD_CANCELED
+PTHREAD_CANCEL_ASYNCHRONOUS PTHREAD_CANCEL_DEFERRED PTHREAD_CANCEL_DISABLE PTHREAD_CANCEL_ENABLE
+PTHREAD_COND_INITIALIZER PTHREAD_CREATE_DETACHED PTHREAD_CREATE_JOINABLE PTHREAD_DESTRUCTOR_ITERATIONS
+PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP PTHREAD_EXPLICIT_SCHED PTHREAD_INHERIT_SCHED PTHREAD_KEYS_MAX
+PTHREAD_MUTEX_INITIALIZER PTHREAD_ONCE_INIT PTHREAD_PROCESS_PRIVATE PTHREAD_PROCESS_SHARED
+PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RWLOCK_INITIALIZER PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP
+PTHREAD_SCOPE_PROCESS PTHREAD_SCOPE_SYSTEM PTHREAD_STACK_MIN PTRDIFF_MAX PTRDIFF_MIN PTRDIFF_WIDTH P_tmpdir RAND_MAX
+REG_CR2 REG_CSGSFS REG_EFL REG_ERR REG_OLDMASK REG_R10 REG_R11 REG_R12 REG_R13 REG_R14 REG_R15 REG_R8 REG_R9 REG_RAX
+REG_RBP REG_RBX REG_RCX REG_RDI REG_RDX REG_RIP REG_RSI REG_RSP REG_TRAPNO RENAME_EXCHANGE RENAME_NOREPLACE
+RENAME_WHITEOUT RESOLVE_BENEATH RESOLVE_CACHED RESOLVE_IN_ROOT RESOLVE_NO_MAGICLINKS RESOLVE_NO_SYMLINKS RESOLVE_NO_XDEV
+RE_DUP_MAX RTSIG_MAX RWF_WRITE_LIFE_NOT_SET RWH_WRITE_LIFE_EXTREME RWH_WRITE_LIFE_LONG RWH_WRITE_LIFE_MEDIUM
+RWH_WRITE_LIFE_NONE RWH_WRITE_LIFE_NOT_SET RWH_WRITE_LIFE_SHORT R_OK SA_INTERRUPT SA_NOCLDSTOP SA_NOCLDWAIT SA_NODEFER
+SA_NOMASK SA_ONESHOT SA_ONSTACK SA_RESETHAND SA_RESTART SA_SIGINFO SA_STACK SCHAR_MAX SCHAR_MIN SCHAR_WIDTH
+SCHED_ATTR_SIZE_VER0 SCHED_ATTR_SIZE_VER1 SCHED_BATCH SCHED_DEADLINE SCHED_EXT SCHED_FIFO SCHED_FLAG_DL_OVERRUN
+SCHED_FLAG_KEEP_ALL SCHED_FLAG_KEEP_PARAMS SCHED_FLAG_KEEP_POLICY SCHED_FLAG_RECLAIM SCHED_FLAG_RESET_ON_FORK
+SCHED_FLAG_UTIL_CLAMP SCHED_FLAG_UTIL_CLAMP_MAX SCHED_FLAG_UTIL_CLAMP_MIN SCHED_GETATTR_FLAG_DL_DYNAMIC SCHED_IDLE
+SCHED_ISO SCHED_NORMAL SCHED_OTHER SCHED_RESET_ON_FORK SCHED_RR SCNb16 SCNb32 SCNb64 SCNb8 SCNbFAST16 SCNbFAST32
+SCNbFAST64 SCNbFAST8 SCNbLEAST16 SCNbLEAST32 SCNbLEAST64 SCNbLEAST8 SCNbMAX SCNbPTR SCNd16 SCNd32 SCNd64 SCNd8
+SCNdFAST16 SCNdFAST32 SCNdFAST64 SCNdFAST8 SCNdLEAST16 SCNdLEAST32 SCNdLEAST64 SCNdLEAST8 SCNdMAX SCNdPTR SCNi16 SCNi32
+SCNi64 SCNi8 SCNiFAST16 SCNiFAST32 SCNiFAST64 SCNiFAST8 SCNiLEAST16 SCNiLEAST32 SCNiLEAST64 SCNiLEAST8 SCNiMAX SCNiPTR
+SCNo16 SCNo32 SCNo64 SCNo8 SCNoFAST16 SCNoFAST32 SCNoFAST64 SCNoFAST8 SCNoLEAST16 SCNoLEAST32 SCNoLEAST64 SCNoLEAST8
+SCNoMAX SCNoPTR SCNu16 SCNu32 SCNu64 SCNu8 SCNuFAST16 SCNuFAST32 SCNuFAST64 SCNuFAST8 SCNuLEAST16 SCNuLEAST32
+SCNuLEAST64 SCNuLEAST8 SCNuMAX SCNuPTR SCNx16 SCNx32 SCNx64 SCNx8 SCNxFAST16 SCNxFAST32 SCNxFAST64 SCNxFAST8 SCNxLEAST16
+SCNxLEAST32 SCNxLEAST64 SCNxLEAST8 SCNxMAX SCNxPTR SEEK_CUR SEEK_DATA SEEK_END SEEK_HOLE SEEK_SET SEGV_ACCADI
+SEGV_ACCERR SEGV_ADIDERR SEGV_ADIPERR SEGV_BNDERR SEGV_CPERR SEGV_MAPERR SEGV_MTEAERR SEGV_MTESERR SEGV_PKUERR
+SEM_VALUE_MAX SHRT_MAX SHRT_MIN SHRT_WIDTH SIGABRT SIGALRM SIGBUS SIGCHLD SIGCLD SIGCONT SIGEV_NONE SIGEV_SIGNAL
+SIGEV_THREAD SIGEV_THREAD_ID SIGFPE SIGHUP SIGILL SIGINT SIGIO SIGIOT SIGKILL SIGPIPE SIGPOLL SIGPROF SIGPWR SIGQUIT
+SIGRTMAX SIGRTMIN SIGSEGV SIGSTKFLT SIGSTKSZ SIGSTOP SIGSYS SIGTERM SIGTRAP SIGTSTP SIGTTIN SIGTTOU SIGURG SIGUSR1
+SIGUSR2 SIGVTALRM SIGWINCH SIGXCPU SIGXFSZ SIG_ATOMIC_MAX SIG_ATOMIC_MIN SIG_ATOMIC_WIDTH SIG_BLOCK SIG_DFL SIG_ERR
+SIG_HOLD SIG_IGN SIG_SETMASK SIG_UNBLOCK SIZE_MAX SIZE_WIDTH SI_ASYNCIO SI_ASYNCNL SI_DETHREAD SI_KERNEL SI_MESGQ
+SI_QUEUE SI_SIGIO SI_TIMER SI_TKILL SI_USER SNAN SNANF SNANF128 SNANF32 SNANF32X SNANF64 SNANF64X SNANL SPLICE_F_GIFT
+SPLICE_F_MORE SPLICE_F_MOVE SPLICE_F_NONBLOCK SSIZE_MAX SS_DISABLE SS_ONSTACK STATX_ALL STATX_ATIME STATX_ATTR_APPEND
+STATX_ATTR_AUTOMOUNT STATX_ATTR_COMPRESSED STATX_ATTR_DAX STATX_ATTR_ENCRYPTED STATX_ATTR_IMMUTABLE
+STATX_ATTR_MOUNT_ROOT STATX_ATTR_NODUMP STATX_ATTR_VERITY STATX_ATTR_WRITE_ATOMIC STATX_BASIC_STATS STATX_BLOCKS
+STATX_BTIME STATX_CTIME STATX_DIOALIGN STATX_DIO_READ_ALIGN STATX_GID STATX_INO STATX_MNT_ID STATX_MNT_ID_UNIQUE
+STATX_MODE STATX_MTIME STATX_NLINK STATX_SIZE STATX_SUBVOL STATX_TYPE STATX_UID STATX_WRITE_ATOMIC STATX__RESERVED
+STA_CLK STA_CLOCKERR STA_DEL STA_FLL STA_FREQHOLD STA_INS STA_MODE STA_NANO STA_PLL STA_PPSERROR STA_PPSFREQ
+STA_PPSJITTER STA_PPSSIGNAL STA_PPSTIME STA_PPSWANDER STA_RONLY STA_UNSYNC STDERR_FILENO STDIN_FILENO STDOUT_FILENO
+SYNC_FILE_RANGE_WAIT_AFTER SYNC_FILE_RANGE_WAIT_BEFORE SYNC_FILE_RANGE_WRITE SYNC_FILE_RANGE_WRITE_AND_WAIT SYS_SECCOMP
+SYS_USER_DISPATCH S_BLKSIZE S_IEXEC S_IFBLK S_IFCHR S_IFDIR S_IFIFO S_IFLNK S_IFMT S_IFREG S_IFSOCK S_IREAD S_IRGRP
+S_IROTH S_IRUSR S_IRWXG S_IRWXO S_IRWXU S_ISBLK S_ISCHR S_ISDIR S_ISFIFO S_ISGID S_ISLNK S_ISREG S_ISSOCK S_ISUID
+S_ISVTX S_IWGRP S_IWOTH S_IWRITE S_IWUSR S_IXGRP S_IXOTH S_IXUSR S_TYPEISMQ S_TYPEISSEM S_TYPEISSHM TEMP_FAILURE_RETRY
+TIMER_ABSTIME TIMESPEC_TO_TIMEVAL TIMEVAL_TO_TIMESPEC TIME_ACTIVE TIME_MONOTONIC TIME_THREAD_ACTIVE TIME_UTC TMP_MAX
+TRAP_BRANCH TRAP_BRKPT TRAP_HWBKPT TRAP_PERF TRAP_TRACE TRAP_UNK TTY_NAME_MAX UCHAR_MAX UCHAR_WIDTH UINT16_C UINT16_MAX
+UINT16_WIDTH UINT32_C UINT32_MAX UINT32_WIDTH UINT64_C UINT64_MAX UINT64_WIDTH UINT8_C UINT8_MAX UINT8_WIDTH UINTMAX_C
+UINTMAX_MAX UINTMAX_WIDTH UINTPTR_MAX UINTPTR_WIDTH UINT_FAST16_MAX UINT_FAST16_WIDTH UINT_FAST32_MAX UINT_FAST32_WIDTH
+UINT_FAST64_MAX UINT_FAST64_WIDTH UINT_FAST8_MAX UINT_FAST8_WIDTH UINT_LEAST16_MAX UINT_LEAST16_WIDTH UINT_LEAST32_MAX
+UINT_LEAST32_WIDTH UINT_LEAST64_MAX UINT_LEAST64_WIDTH UINT_LEAST8_MAX UINT_LEAST8_WIDTH UINT_MAX UINT_WIDTH ULLONG_MAX
+ULLONG_WIDTH ULONG_LONG_MAX ULONG_MAX ULONG_WIDTH USHRT_MAX USHRT_WIDTH UTIME_NOW UTIME_OMIT WCHAR_MAX WCHAR_MIN
+WCHAR_WIDTH WCONTINUED WEOF WEXITED WEXITSTATUS WIFCONTINUED WIFEXITED WIFSIGNALED WIFSTOPPED WINT_MAX WINT_MIN
+WINT_WIDTH WNOHANG WNOWAIT WORD_BIT WSTOPPED WSTOPSIG WTERMSIG WUNTRACED W_OK XATTR_LIST_MAX XATTR_NAME_MAX
+XATTR_SIZE_MAX X_OK alignas alignof alloca and and_eq assert assert_perror atomic_compare_exchange_strong
+atomic_compare_exchange_strong_explicit atomic_compare_exchange_weak atomic_compare_exchange_weak_explicit
+atomic_exchange atomic_exchange_explicit atomic_fetch_add atomic_fetch_add_explicit atomic_fetch_and
+atomic_fetch_and_explicit atomic_fetch_or atomic_fetch_or_explicit atomic_fetch_sub atomic_fetch_sub_explicit
+atomic_fetch_xor atomic_fetch_xor_explicit atomic_flag_clear atomic_flag_clear_explicit atomic_flag_test_and_set
+atomic_flag_test_and_set_explicit atomic_init atomic_is_lock_free atomic_load atomic_load_explicit atomic_signal_fence
+atomic_store atomic_store_explicit atomic_thread_fence be16toh be32toh be64toh bitand bitor bool bsearch ckd_add ckd_mul
+ckd_sub compl errno false fpclassify htobe16 htobe32 htobe64 htole16 htole32 htole64 isalnum isalnum_l isalpha isalpha_l
+isascii isascii_l isblank isblank_l iscanonical iscntrl iscntrl_l isdigit isdigit_l iseqsig isfinite isgraph isgraph_l
+isgreater isgreaterequal isinf isless islessequal islessgreater islower islower_l isnan isnormal isprint isprint_l
+ispunct ispunct_l issignaling isspace isspace_l issubnormal isunordered isupper isupper_l isxdigit isxdigit_l iszero
+kill_dependency le16toh le32toh le64toh linux math_errhandling memchr noreturn not not_eq offsetof or or_eq
+pthread_cleanup_pop pthread_cleanup_pop_restore_np pthread_cleanup_push pthread_cleanup_push_defer_np sa_handler
+sa_sigaction sched_priority setjmp si_addr si_addr_lsb si_arch si_band si_call_addr si_fd si_int si_lower si_overrun
+si_pid si_pkey si_ptr si_status si_stime si_syscall si_timerid si_uid si_upper si_utime si_value sigev_notify_attributes
+sigev_notify_function sigmask signbit sigsetjmp st_atime st_ctime st_mtime static_assert stdc_bit_ceil stdc_bit_ceil_uc
+stdc_bit_ceil_ui stdc_bit_ceil_ul stdc_bit_ceil_ull stdc_bit_ceil_us stdc_bit_floor stdc_bit_floor_uc stdc_bit_floor_ui
+stdc_bit_floor_ul stdc_bit_floor_ull stdc_bit_floor_us stdc_bit_width stdc_bit_width_uc stdc_bit_width_ui
+stdc_bit_width_ul stdc_bit_width_ull stdc_bit_width_us stdc_count_ones stdc_count_ones_uc stdc_count_ones_ui
+stdc_count_ones_ul stdc_count_ones_ull stdc_count_ones_us stdc_count_zeros stdc_count_zeros_uc stdc_count_zeros_ui
+stdc_count_zeros_ul stdc_count_zeros_ull stdc_count_zeros_us stdc_first_leading_one stdc_first_leading_one_uc
+stdc_first_leading_one_ui stdc_first_leading_one_ul stdc_first_leading_one_ull stdc_first_leading_one_us
+stdc_first_leading_zero stdc_first_leading_zero_uc stdc_first_leading_zero_ui stdc_first_leading_zero_ul
+stdc_first_leading_zero_ull stdc_first_leading_zero_us stdc_first_trailing_one stdc_first_trailing_one_uc
+stdc_first_trailing_one_ui stdc_first_trailing_one_ul stdc_first_trailing_one_ull stdc_first_trailing_one_us
+stdc_first_trailing_zero stdc_first_trailing_zero_uc stdc_first_trailing_zero_ui stdc_first_trailing_zero_ul
+stdc_first_trailing_zero_ull stdc_first_trailing_zero_us stdc_has_single_bit stdc_has_single_bit_uc
+stdc_has_single_bit_ui stdc_has_single_bit_ul stdc_has_single_bit_ull stdc_has_single_bit_us stdc_leading_ones
+stdc_leading_ones_uc stdc_leading_ones_ui stdc_leading_ones_ul stdc_leading_ones_ull stdc_leading_ones_us
+stdc_leading_zeros stdc_leading_zeros_uc stdc_leading_zeros_ui stdc_leading_zeros_ul stdc_leading_zeros_ull
+stdc_leading_zeros_us stdc_trailing_ones stdc_trailing_ones_uc stdc_trailing_ones_ui stdc_trailing_ones_ul
+stdc_trailing_ones_ull stdc_trailing_ones_us stdc_trailing_zeros stdc_trailing_zeros_uc stdc_trailing_zeros_ui
+stdc_trailing_zeros_ul stdc_trailing_zeros_ull stdc_trailing_zeros_us stderr stdin stdout strchr strdupa strndupa
+strpbrk strrchr strstr timeradd timerclear timercmp timerisset timersub toascii toascii_l true unix unreachable va_arg
+va_copy va_end va_start wcschr wcspbrk wcsrchr wcsstr wmemchr xor xor_eq
+""".split())
+
+# Type names of the same headers.
+C_HEADER_TYPES = frozenset("""
+FILE atomic_bool atomic_char atomic_char16_t atomic_char32_t atomic_char8_t atomic_flag atomic_int atomic_int_fast16_t
+atomic_int_fast32_t atomic_int_fast64_t atomic_int_fast8_t atomic_int_least16_t atomic_int_least32_t
+atomic_int_least64_t atomic_int_least8_t atomic_intmax_t atomic_intptr_t atomic_llong atomic_long atomic_ptrdiff_t
+atomic_schar atomic_short atomic_size_t atomic_uchar atomic_uint atomic_uint_fast16_t atomic_uint_fast32_t
+atomic_uint_fast64_t atomic_uint_fast8_t atomic_uint_least16_t atomic_uint_least32_t atomic_uint_least64_t
+atomic_uint_least8_t atomic_uintmax_t atomic_uintptr_t atomic_ullong atomic_ulong atomic_ushort atomic_wchar_t
+blkcnt64_t blkcnt_t blksize_t caddr_t char16_t char32_t char8_t clock_t clockid_t comparison_fn_t
+cookie_close_function_t cookie_io_functions_t cookie_read_function_t cookie_seek_function_t cookie_write_function_t
+cpu_set_t daddr_t dev_t div_t double_t error_t fd_mask fd_set femode_t fenv_t fexcept_t float_t fpos64_t fpos_t
+fpregset_t fsblkcnt64_t fsblkcnt_t fsfilcnt64_t fsfilcnt_t fsid_t gid_t greg_t gregset_t id_t imaxdiv_t ino64_t ino_t
+int16_t int32_t int64_t int8_t int_fast16_t int_fast32_t int_fast64_t int_fast8_t int_least16_t int_least32_t
+int_least64_t int_least8_t intmax_t intptr_t jmp_buf key_t ldiv_t lldiv_t locale_t loff_t long_double_t max_align_t
+mbstate_t mcontext_t memory_order mode_t nlink_t nullptr_t off64_t off_t once_flag pid_t pthread_attr_t
+pthread_barrier_t pthread_barrierattr_t pthread_cond_t pthread_condattr_t pthread_key_t pthread_mutex_t
+pthread_mutexattr_t pthread_once_t pthread_rwlock_t pthread_rwlockattr_t pthread_spinlock_t pthread_t ptrdiff_t quad_t
+register_t sig_atomic_t sig_t sigevent_t sighandler_t siginfo_t sigjmp_buf sigset_t sigval_t size_t socklen_t ssize_t
+stack_t suseconds_t time_t timer_t u_char u_int u_int16_t u_int32_t u_int64_t u_int8_t u_long u_quad_t u_short
+ucontext_t uid_t uint uint16_t uint32_t uint64_t uint8_t uint_fast16_t uint_fast32_t uint_fast64_t uint_fast8_t
+uint_least16_t uint_least32_t uint_least64_t uint_least8_t uintmax_t uintptr_t ulong useconds_t ushort va_list wchar_t
+wctrans_t wctype_t wint_t
+""".split())
+
+# Struct, union and enum tags that the same headers define.
+C_HEADER_STRUCTS = frozenset("""
+atomic_flag drand48_data f_owner_ex file_handle flock flock64 iovec itimerspec itimerval lconv memory_order open_how
+pthread_attr_t random_data sched_attr sched_param sigaction sigcontext sigevent sigstack sigval stat stat64 statx
+statx_timestamp timespec timeval timex timezone tm ucontext_t
+""".split())

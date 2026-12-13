@@ -8,7 +8,7 @@ fn fold_range(rounds: i64, step: ref fn(i64, i64) -> i64) -> i64 {
     return acc
 }
 
-export fn closure_loop(rounds: i64) -> i64 {
+export extern "C" fn closure_loop(rounds: i64) -> i64 {
     let k: i64 = 7
     let modulus: i64 = 1000003
     return fold_range(rounds, fn [copy k, ref modulus](acc, i) {
@@ -16,7 +16,7 @@ export fn closure_loop(rounds: i64) -> i64 {
     })
 }
 
-export fn inlined_loop(rounds: i64) -> i64 {
+export extern "C" fn inlined_loop(rounds: i64) -> i64 {
     let k: i64 = 7
     let modulus: i64 = 1000003
     mut acc: i64 = 1

@@ -68,13 +68,13 @@ class TextInternTests(unittest.TestCase):
                 assert_eq(view[1],53 as u8)
                 return total as i32
             }}
-            export fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
+            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
         ''', 2 * sum(range(100)))
 
     def test_empty_name_unknown_lookup_and_invalid_utf8(self):
         self.compare(f'''
             import "core:text_intern"
-            fn missing()->text_intern.Error!u32 {{return fail(text_intern.Error.UnknownSymbol)}}
+            fn missing()->text_intern.Error!u32 {{fail text_intern.Error.UnknownSymbol}}
             fn work()->!i32 {{
                 mut space=try arena(4096)
                 mut t=try text_intern.new(mut space,4,16)
@@ -87,7 +87,7 @@ class TextInternTests(unittest.TestCase):
                 assert_eq(text_intern.count(t),2)
                 return (empty*10+a) as i32
             }}
-            export fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
+            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
         ''', 1)
 
     def test_builder_appends_in_its_domain_and_validates(self):
@@ -111,7 +111,7 @@ class TextInternTests(unittest.TestCase):
                 return take(move bad) catch 2
             }}
             fn take(b: text_builder.TextBuilder)->!i32 {{let t=try text_builder.finish(move b) return 1}}
-            export fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
+            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
         ''', 2)
 
 

@@ -376,7 +376,7 @@ class Ownership:
                 self.protected=previous
             elif n.kind=="return":
                 for c in n.children: self.expr(c,self.owned(c))
-                # return fail(...) is an error path, like a try that propagates: owners are abandoned by their plans.
+                # fail X is an error path, like a try that propagates: owners are abandoned by their plans.
                 failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
                 if self.must_consume is not None:
                     if failing: self.abandoned(n,"this failing return")

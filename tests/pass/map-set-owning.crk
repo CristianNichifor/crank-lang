@@ -1,10 +1,10 @@
 // set and set_in replace an owning value and drop the old one exactly once.
-import base.drop.{Drop}
+import "base:drop"
 import "core:key_map"
 import "core:map"
 
 type Handle { id: i32, data: Buffer(i32) }
-impl Drop for Handle {
+impl drop.Drop for Handle {
     fn drop(self: mut Self) { print(self.id) }
 }
 fn handle(id: i32) -> !Handle { return Handle { id, data: try filled(1, id) } }

@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from check_wasi import wasi_command  # noqa: E402
 
 PROGRAM = """import "core:host" as core_host
-fn unset() -> !Buffer(u8) { return fail("environment variable not set") }
+fn unset() -> !Buffer(u8) { fail "environment variable not set" }
 fn show(host: ref core_host.Host) -> !void using IO {
     mut system = system_allocator()
     let args = try os.args(host, mut system)
@@ -66,20 +66,20 @@ process.exitCode = status;
 """
 
 
-RACE_PROGRAM = """import core.host.{Host, stdio}
+RACE_PROGRAM = """
 import "core:host" as core_host
 import "base:mem"
 error Failure { include core_host.Error, include mem.ArenaError }
-fn failed() -> Failure!void { return fail(Failure.HostQueryFailed) }
-fn show(host: ref Host) -> Failure!void using IO {
+fn failed() -> Failure!void { fail Failure.HostQueryFailed }
+fn show(host: ref core_host.Host) -> Failure!void using IO {
     mut space = try arena(256)
     let value = try os.env(host, mut space, "RACE")
     write_stdout(value) catch assert(false)
     print("")
     return
 }
-fn main(host: Host) -> !void {
-    with IO = stdio(host) {
+fn main(host: core_host.Host) -> !void {
+    with IO = core_host.stdio(host) {
         if show(host) == failed() { print("host query failed") }
     }
     assert_eq(live_allocations(), 0)

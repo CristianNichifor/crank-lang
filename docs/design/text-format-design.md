@@ -83,10 +83,10 @@ New files are written as `core/format.crk` and `core/format_digits.crk`
 ### 4.1 Digit kernels (`base:format`)
 
 ```text
-export const U64_DECIMAL_MAX: usize = 20      // "18446744073709551615"
-export const I64_DECIMAL_MAX: usize = 20      // "-9223372036854775808"
-export const F64_SHORTEST_MAX: usize = 24     // "-2.2250738585072014e-308"
-export const F32_SHORTEST_MAX: usize = 15     // "-1.17549435e-38"
+pub const U64_DECIMAL_MAX: usize = 20      // "18446744073709551615"
+pub const I64_DECIMAL_MAX: usize = 20      // "-9223372036854775808"
+pub const F64_SHORTEST_MAX: usize = 24     // "-2.2250738585072014e-308"
+pub const F32_SHORTEST_MAX: usize = 15     // "-1.17549435e-38"
 
 export fn integer_decimal(comptime T: Type, out: mut []u8, value: T) -> !usize
 export fn integer_hex_lower(comptime T: Type, out: mut []u8, value: T) -> !usize
@@ -141,7 +141,7 @@ export fn scalar_utf8(out: mut []u8, scalar: u32) -> !usize
 ### 4.2 Writer and sinks (`core:format`)
 
 ```text
-export type Writer { private ... }   // scratch: mut []u8, used: usize, sink
+pub type Writer { private ... }   // scratch: mut []u8, used: usize, sink
 
 export fn slice_writer(scratch: mut []u8) -> Writer
 export fn stream_writer(stream: mut io.Stream, scratch: mut []u8) -> Writer
@@ -193,8 +193,8 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> !void
 ### 4.3 Traits: display and debug
 
 ```text
-export trait Display { fn format(self: ref Self, out: mut Writer) -> !void }
-export trait Debug   { fn debug(self: ref Self, out: mut Writer) -> !void }
+pub trait Display { fn format(self: ref Self, out: mut Writer) -> !void }
+pub trait Debug   { fn debug(self: ref Self, out: mut Writer) -> !void }
 ```
 
 Calls are qualified through the trait, as `feat/traits-2` requires
@@ -241,8 +241,8 @@ static and an unused impl emits no code (`SPEC.md:879-880` there).
 ### 4.4 Options: explicit functions, one record
 
 ```text
-export type Align { Left, Right, Center }
-export type Padding { width: usize, align: Align, fill: u8 }
+pub type Align { Left, Right, Center }
+pub type Padding { width: usize, align: Align, fill: u8 }
 
 export fn integer_hex_lower(comptime T: Type, out: mut Writer, value: T) -> !void
 // likewise integer_hex_upper, integer_binary, integer_octal

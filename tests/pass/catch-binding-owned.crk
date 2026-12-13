@@ -1,4 +1,4 @@
-import base.drop.{Drop, MustConsume}
+import "base:drop"
 
 error OpenError {
     Missing,
@@ -7,13 +7,13 @@ error OpenError {
 
 type Handle { fd: i32 }
 
-impl Drop for Handle {
+impl drop.Drop for Handle {
     fn drop(self: mut Self) { print(self.fd) }
 }
 
 type File { data: ByteBuf, fd: i32 }
 
-impl MustConsume for File {}
+impl drop.MustConsume for File {}
 
 fn bytes(n: usize) -> OpenError!Buffer(u8) {
     if n == 0 { fail OpenError.Missing }

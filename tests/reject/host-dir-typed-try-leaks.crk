@@ -11,6 +11,6 @@ fn main(host: core_host.Host) -> Failure!void {
     let root = try dir.open_working(host.files)
     let list = try dir.entries(root, mut space)
     try dir.close(move root)
-    if dir.count(list) == 0 { return fail(Failure.Empty()) }
+    if dir.count(list) == 0 { fail Failure.Empty }
     return
 }

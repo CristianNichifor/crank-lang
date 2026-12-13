@@ -1,12 +1,12 @@
 // Replacing a field drops its old value once and moves the new one in.
-import base.drop.{Drop}
+import "base:drop"
 
 type Token { id: i32 }
-impl Drop for Token {
+impl drop.Drop for Token {
     fn drop(self: mut Self) { print(self.id) }
 }
 type Owner { id: i32, data: Buffer(i32) }
-impl Drop for Owner {
+impl drop.Drop for Owner {
     fn drop(self: mut Self) { print(self.id) }
 }
 type Slot { token: Token, owner: Owner }

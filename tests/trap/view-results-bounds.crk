@@ -5,7 +5,7 @@ type Entry {
 }
 
 fn entry(line: []u8) -> !Entry {
-    if line.len == 0 { return fail("empty") }
+    if line.len == 0 { fail "empty" }
     return Entry { service: line[0..2], number: 1 }
 }
 

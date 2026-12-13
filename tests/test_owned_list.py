@@ -55,7 +55,7 @@ class OwnedListTests(unittest.TestCase):
             type Item {bytes:Buffer(u8)}
             fn blank()->!Item {return Item {bytes:try buffer(u8,0)}}
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn transfer(list:owned_list.List(Item))->owned_list.List(Item) {return move list}
             fn work()->!i32 {
                 mut original=try owned_list.with_capacity(Item,1000)
@@ -79,7 +79,7 @@ class OwnedListTests(unittest.TestCase):
                 try owned_list.push(Item,mut list,try blank())
                 return (owned_list.len(Item,mut list) as i32) + (list.storage[0].bytes[0] as i32)
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 let v=work() catch -1
                 assert_eq(live_allocations(),0)
                 return v
@@ -94,7 +94,7 @@ class OwnedListTests(unittest.TestCase):
                 assert_eq(buffer_capacity(list.storage),4)
                 return owned_list.len(Item,mut list) as i32
             }
-            export fn recover()->i32 {
+            export extern "C" fn recover()->i32 {
                 let v=small() catch -1
                 assert_eq(live_allocations(),0)
                 return v
@@ -170,7 +170,7 @@ class OwnedListTests(unittest.TestCase):
                 return Large{pad:[0][16][1000000]u8{}, bytes:move bytes}
             }
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn probe()->!usize {
                 mut list=try owned_list.with_capacity(Large,3)
                 mut mark:u8=0
@@ -230,7 +230,7 @@ class OwnedListTests(unittest.TestCase):
                 mut list=owned_list.List(i32){storage:move storage}
                 return owned_list.len(i32,mut list)
             }
-            export fn probe()->usize {return work() catch 0}
+            export extern "C" fn probe()->usize {return work() catch 0}
         """)
         vm = Interpreter(ir)
         self.assertEqual(vm.run('probe'), 2)

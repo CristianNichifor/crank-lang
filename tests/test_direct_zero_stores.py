@@ -16,14 +16,14 @@ from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, me
 
 SOURCE = """
 type Row { tag: u8, value: u64, small: u32 }
-fn checked(x: u64) -> !u64 { if x == 3 { return fail("three") }  return x }
+fn checked(x: u64) -> !u64 { if x == 3 { fail "three" }  return x }
 fn relay(x: u64) -> !u64 { let value = try checked(x)  return value + 1 }
 fn label(x: u64) -> str { if x == 0 { return "zero" }  return "other" }
-fn row(x: u64) -> !Row { if x == 9 { return fail("nine") }  return Row {tag: 7, value: x, small: 5} }
-export fn recovered(x: u64) -> u64 { return relay(x) catch 99 }
-export fn length(x: u64) -> usize { return label(x).len }
-export fn same(x: u64) -> bool { return label(x) == "zero" }
-export fn field(x: u64) -> u64 {
+fn row(x: u64) -> !Row { if x == 9 { fail "nine" }  return Row {tag: 7, value: x, small: 5} }
+export extern "C" fn recovered(x: u64) -> u64 { return relay(x) catch 99 }
+export extern "C" fn length(x: u64) -> usize { return label(x).len }
+export extern "C" fn same(x: u64) -> bool { return label(x) == "zero" }
+export extern "C" fn field(x: u64) -> u64 {
     let item = row(x) catch Row {tag: 1, value: 2, small: 3}
     return item.value + (item.small as u64) + (item.tag as u64)
 }

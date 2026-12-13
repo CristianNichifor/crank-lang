@@ -75,7 +75,7 @@ written as prose.
 ### 4.1 Error enums
 
 ```text
-export error Error {
+pub error Error {
     NotFound         = "file not found",
     PermissionDenied = "permission denied",
     IsDirectory,
@@ -84,7 +84,7 @@ export error Error {
 
 - `error Name { ... }` declares a nominal **error enum**: an enum whose
   variants are all payload-free. It follows the enum rules already in
-  SPEC.md: constructors are `Name.Variant()`, patterns are
+  SPEC.md: constructors are `Name.Variant`, patterns are
   `Name.Variant`, `match` is exhaustive with no wildcard arm, values copy
   and compare with `==`.
 - A variant may carry a **static message**, a string literal. Without one
@@ -106,7 +106,7 @@ fn open(path: []u8, host: fs.Host) -> fs.Error!File
   as `throws` is to `throws(E)` in Swift. Section 10 restricts where it
   may appear.
 - In a function returning `E!T`, `fail` takes a value of E:
-  `return fail(fs.Error.NotFound())`. A string there, or an enum value in
+  `fail fs.Error.NotFound`. A string there, or an enum value in
   a `!T` function, is E312.
 - Implicit success conversion, nested unions and storage follow the
   existing rules for `!T`.
@@ -126,8 +126,8 @@ error converts to.
 let file = fs.open(path, host) catch |e| {
     match e {
         fs.Error.NotFound         { return default_config() }
-        fs.Error.PermissionDenied { return fail(config.Error.Unreadable()) }
-        fs.Error.IsDirectory      { return fail(config.Error.Unreadable()) }
+        fs.Error.PermissionDenied { fail config.Error.Unreadable }
+        fs.Error.IsDirectory      { fail config.Error.Unreadable }
     }
 }
 let size = parse_size(text) catch |e| size_fallback(e)
@@ -151,7 +151,7 @@ Three ways, all visible in source, in order of preference.
 **(a) Inclusion, declared in the enum.**
 
 ```text
-export error Error {
+pub error Error {
     include mem.Error,
     include fs.Error,
     BadHeader = "bad header",
@@ -181,11 +181,11 @@ fn from_fs(e: fs.Error) -> config.Error { match e { ... } }
 let file = try fs.open(path, host) via from_fs
 ```
 
-`try x via g` is defined as `x catch |e| { return fail(g(e)) }`. `g` must
+`try x via g` is defined as `x catch |e| { fail g(e) }`. `g` must
 name a function `fn(E1) -> E2` that is infallible and has no `using`
 clause (E315). It is a direct call: no function values are needed.
 
-**(c) The long form**, `catch |e| { ... return fail(...) }`, when the
+**(c) The long form**, `catch |e| { ... fail ... }`, when the
 mapping depends on local state.
 
 ### 4.6 Context without allocation
@@ -200,7 +200,7 @@ An error is a code. Three sources of context, none of which allocate:
    errno go in a record the caller owns and passes `mut`:
 
    ```text
-   export type ParseDetail { offset: usize, line: u32, found: u8 }
+   pub type ParseDetail { offset: usize, line: u32, found: u8 }
    export fn parse(src: []u8, detail: mut ParseDetail) -> Error!Ast
    ```
 
@@ -263,8 +263,8 @@ Boundaries:
 - **Component Model (D5).** An error enum is a WIT `enum`; `E!T` is
   `result<T, E>` with no `Result(T, E)` type invented for it. `!T` stays
   `result<T, string>`.
-- **C (D5).** Errors still do not cross the C boundary. A crossing error
-  enum is E317.
+- **C (D5).** A C export returns an error enum as a code and writes the value
+  through a pointer (SPEC.md, "C exports").
 - **Host table (D3.2).** The errno and WASI table generates one error
   enum with messages instead of a string table. The D6 resolver matches
   `fs.Error.NotFound`, not the text `not found`.
@@ -295,7 +295,6 @@ The registry row is still to be added on `docs/design-order`.
 | E314 | `catch |e| { ... }` block can fall through, or the binding escapes |
 | E315 | `via` target is not a named infallible `fn(E1) -> E2` without `using` |
 | E316 | `!T` in an exported signature of `base:` or `core:` (W310 until slice T8) |
-| E317 | Error enum in a C signature; `crank build` only |
 | W310 | As E316, during migration |
 | W311 | `try` of `E!U` in a `!T` function used the migration bridge (section 10) |
 
@@ -335,7 +334,7 @@ status to their own enum inside the wrapper (D5 `!give`).
    pushes, `read_all`, `write_stdout`) return the `base:` enums above.
 2. **Bridge.** While migration runs, `try` of an `E!U` inside a `!T`
    function is accepted, defined as
-   `catch |e| { return fail(error_message(e)) }`, and reported as W311.
+   `catch |e| { fail error_message(e) }`, and reported as W311.
    Because the messages equal today's strings, program output and every
    differential expectation stay byte-identical. The bridge is the only
    implicit conversion in this design and is removed in T8.

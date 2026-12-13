@@ -49,7 +49,7 @@ def run_main(ir):
 
 class StaticTraitTests(unittest.TestCase):
     def test_a_trait_named_through_its_module_lowers_like_a_selected_one(self):
-        library = {"lib.crk": "export trait Area { fn area(self: ref Self) -> i32 }\n"}
+        library = {"lib.crk": "pub trait Area { fn area(self: ref Self) -> i32 }\n"}
         built = []
         for imported, name in (("import lib.{Area}", "Area"), ('import "project:lib"', "lib.Area")):
             ir = compile_source(f"""{imported}
@@ -131,8 +131,8 @@ impl(comptime T: Type) Eq for Wrapper(T) where T: Eq {
 
 
 LIB = """module shapes
-export trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
-export type Tag { raw: u8 }
+pub trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+pub type Tag { raw: u8 }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
 impl Eq for Tag { fn eq(self: ref Tag, other: ref Tag) -> bool { return self.raw == other.raw } }
 export fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
@@ -208,7 +208,7 @@ class CrossModuleTraitTests(unittest.TestCase):
                          ["false", "true", "true", "false", "true", "false", "true", "93", "16", "-1", "16"])
 
     def test_diagnostics_show_source_names(self):
-        library = LIB + "export type Box(comptime T: Type) { value: T }\n"
+        library = LIB + "pub type Box(comptime T: Type) { value: T }\n"
         cases = [
             "module main\nimport shapes.{Eq,Tag,same}\ntype Uid { raw: u32 }\nfn main() { let a = Uid { raw: 1 }\n print(same(Uid, a, a)) }\n",
             "module main\nimport shapes.{Eq,Tag,same}\ntype Uid { raw: u32 }\nfn main() { let a = Uid { raw: 1 }\n print(Eq.eq(a, a)) }\n",
@@ -305,10 +305,10 @@ class DefaultAssociatedSupertraitTests(unittest.TestCase):
         self.assertEqual(self.fault(DEFAULTS + "fn main() { let n: i32 = 1\n print(n.ne(n)) }\n"), "E228")
 
     def test_imported_trait_defaults_supertraits_and_empty_impls(self):
-        library = ("module lib\nexport trait Eq { fn eq(self: ref Self, other: ref Self) -> bool\n"
+        library = ("module lib\npub trait Eq { fn eq(self: ref Self, other: ref Self) -> bool\n"
                    " fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false } }\n"
-                   "export trait Ord: Eq { fn less(self: ref Self, other: ref Self) -> bool }\n"
-                   "export trait Marker { }\n"
+                   "pub trait Ord: Eq { fn less(self: ref Self, other: ref Self) -> bool }\n"
+                   "pub trait Marker { }\n"
                    "export fn marked(comptime T: Type, a: ref T) -> bool where T: Marker { return true }\n")
         main = "module main\nimport lib.{Eq,Ord,Marker,marked}\ntype Uid { raw: u32 }\n"
         less = "impl Ord for Uid { fn less(self: ref Uid, other: ref Uid) -> bool { return self.raw < other.raw } }\n"

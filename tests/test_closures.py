@@ -121,7 +121,7 @@ class ClosureTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'lib.crk').write_text('export type Cell { n: i32 }\n'
+            (root / 'lib.crk').write_text('pub type Cell { n: i32 }\n'
                                           'export fn each(f: ref fn(ref Cell) -> i32) -> i32 { let cells = [1]Cell { Cell { n: 4 } } return f(ref cells[0]) }\n')
             (root / 'main.crk').write_text('import lib.{each}\nfn main() { print(each(fn (cell) { return cell.n + 1 })) }\n')
             result = subprocess.run([sys.executable, 'crank', 'run', str(root / 'main.crk')],
@@ -131,7 +131,7 @@ class ClosureTests(unittest.TestCase):
     def test_literal_becomes_direct_calls(self):
         _, _, checker, diagnostics = compile_source(
             'fn apply(x: i32, f: ref fn(i32) -> i32) -> i32 { return f(x) }\n'
-            'export fn run(x: i32) -> i32 { let k: i32 = 2\n return apply(x, fn [copy k](y: i32) -> i32 { return y * k }) }\n')
+            'export extern "C" fn run(x: i32) -> i32 { let k: i32 = 2\n return apply(x, fn [copy k](y: i32) -> i32 { return y * k }) }\n')
         self.assertEqual(diagnostics, [])
         names = [n.value for n in checker.program.children if n.kind == 'fn']
         self.assertNotIn('apply', names)
@@ -159,12 +159,12 @@ class ClosureTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'shapes.crk').write_text('export type Point {\n    x: i32\n    y: i32\n}\n')
+            (root / 'shapes.crk').write_text('pub type Point {\n    x: i32\n    y: i32\n}\n')
             (root / 'lib.crk').write_text(
                 'import shapes.{Point}\ntype Pair {\n    a: i32\n    b: i32\n}\n'
                 'fn first(ps: []Pair, f: ref fn(Pair) -> Point) -> i32 {\n    mut s: i32 = 0\n'
                 '    for p in ps { s = s + f(p).x }\n    return s\n}\n'
-                'export fn total() -> i32 {\n    let ps = [2]Pair{Pair{a: 1, b: 2}, Pair{a: 3, b: 4}}\n    let k: i32 = 2\n'
+                'export extern "C" fn total() -> i32 {\n    let ps = [2]Pair{Pair{a: 1, b: 2}, Pair{a: 3, b: 4}}\n    let k: i32 = 2\n'
                 '    return first(ps[0..2], fn [copy k](p: Pair) -> Point { return Point{x: p.a * k, y: p.b} })\n}\n')
             (root / 'main.crk').write_text('import lib.{total}\nfn main() {\n    print("total", total())\n}\n')
             result = subprocess.run([sys.executable, 'crank', 'run', str(root / 'main.crk')],

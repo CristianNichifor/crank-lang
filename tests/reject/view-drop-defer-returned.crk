@@ -1,12 +1,12 @@
 // expect: E715
 // The returned value is read first, then poke runs, then the Drop of guard.
-import base.drop.{Drop}
+import "base:drop"
 
 type Entry { name: []u8, count: u64 }
 
 type Guard { entry: Entry }
 
-impl Drop for Guard {
+impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
 }
 

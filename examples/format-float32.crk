@@ -7,7 +7,7 @@ fn render() -> !void using IO {
     mut out = try buffer_reserve(u8, input.len / 4 * 24 + 64)
     mut at: usize = 0
     while at + 4 <= input.len {
-        try format_float.append_f32_bits(mut out, load_u32_le(input[0..input.len], at))
+        try format_float.append_f32_bits(mut out, load_le(input[0..input.len], u32, at))
         try buffer_push(mut out, 10 as u8)
         at += 4
     }

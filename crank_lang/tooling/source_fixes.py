@@ -17,8 +17,7 @@ from pathlib import Path
 import re
 
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.tooling.fix_imports import Refusal, source_files
-from crank_lang.tooling.fix_rules import RULES, SYNTAX_RULES, TYPED_RULES, SpanParser, type_arguments
+from crank_lang.tooling.fix_rules import RULES, Refusal, SYNTAX_RULES, TYPED_RULES, SpanParser, type_arguments
 from crank_lang.frontend.frontend import Fault, Node, Token
 
 
@@ -401,12 +400,19 @@ def chosen_rules(name):
 
 
 def list_rules(out=print):
-    out('imports          import core.text.{len} -> import "core:text" (E806); also crank fix-imports')
-    out("method-calls     value.method(x) -> method(value, x) (E808), after imports")
     out("permissions      write the [permissions] table that the given entry files need into crank.toml; an existing table stays")
     out("syntax           the rules below up to range-loops, in this order")
     for name, rule in RULES.items(): out(f"{name:<16} {' '.join(rule.__doc__.split())}")
     return 0
+
+
+def source_files(paths):
+    """The .crk files under paths, by default under the current directory."""
+    files = []
+    for item in paths or ["."]:
+        item = Path(item)
+        files.extend(sorted(item.rglob("*.crk")) if item.is_dir() else [item])
+    return files
 
 
 def fix(rule, paths, *, check=False, diff=False, out=print):

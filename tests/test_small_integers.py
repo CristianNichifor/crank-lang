@@ -60,7 +60,7 @@ def program():
         low, high = SMALL[ty]
         bits = 8 if ty == "i8" else 16
         values = list(range(low, high + 1)) if bits == 8 else edges(low, high, bits)
-        source.append(f"export fn {name}_{ty}(a: {ty}, b: {ty}) -> {result or ty} {{ {body} }}")
+        source.append(f"export extern \"C\" fn {name}_{ty}(a: {ty}, b: {ty}) -> {result or ty} {{ {body} }}")
         second = [0] if unary else values
         rows = [expected(a, b) for a in values for b in second]
         plan[f"{name}_{ty}"] = (values, second, [TRAP if row is None else int(row) for row in rows])
@@ -77,7 +77,7 @@ def program():
             define(label, ty, f"return a {op} b", checked(op))
         for label, op in COMPARISONS.items():
             define(label, ty, f"return a {op} b", checked(op), "bool")
-        define("wrap", ty, "return wrapping_add(a, b)", lambda a, b, bits=bits, low=low: wrapped(a + b, bits, low))
+        define("wrap", ty, "return int.wrapping_add(a, b)", lambda a, b, bits=bits, low=low: wrapped(a + b, bits, low))
         # A constant operand, a compound assignment and a proven range take other paths.
         define("left", ty, "return a << 3", checked("<<", 3), unary=True)
         define("right", ty, "return a >> 3", checked(">>", 3), unary=True)

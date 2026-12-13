@@ -79,7 +79,7 @@ enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
 
 fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
-    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
         let right = try build(mut nodes, depth - 1)

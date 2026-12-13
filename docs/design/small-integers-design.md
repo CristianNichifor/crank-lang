@@ -1,6 +1,6 @@
 # Small integers: `i8`, `i16`, `u16` (design)
 
-Status: accepted 2026-12-12 with the decisions of section 8; slices 0 to 3 are built.
+Status: accepted 2026-12-12 with the decisions of section 8; all slices are built.
 Line numbers refer to 99758001. This refines
 slices N2 and N4 of docs/design/numerics-design.md (rules W1 to W5, C3) and checklist item
 F11 of docs/status/completeness.md; where the two differ, section 8 decides.
@@ -122,7 +122,7 @@ saturating, checked, rotate, bit counts, floor division, `byte_swap`,
 `min_value`, `max_value`. Bit counts are at the type's width:
 `int.leading_zeros` of a `u16` 1 is 15. `byte_swap` of 8 bits is E380, as it
 would do nothing. `mul_wide` and `add_carry` stay `u32` and `u64`: narrow types
-just widen. `base:wrapping` stays as it is, a helper for `base:atomic`.
+just widen. The helper `base:wrapping` is gone: `base:atomic` calls `int.wrapping_add`.
 
 **S7. `match`, constants, loops, indexing** follow from the range table.
 `match` on an `i8` is complete with `-128..=-1`, `0`, `1..=127`; `0..=200` is E701
@@ -143,8 +143,7 @@ bytes.write_be(u16, mut packet, 2, 8080)
 ```
 
 T is an integer of 16, 32 or 64 bits. `at` may be unaligned; the access traps R004
-unless all bytes are inside. `load_u32_le` and `load_u64_le` stay as the
-primitives for existing code. A `[]i16` is never seen as a `[]u8`, since its
+unless all bytes are inside. A `[]i16` is never seen as a `[]u8`, since its
 byte order would depend on the machine.
 
 **S10. Text.** `print` works. `core:parse` and `core:sort` get three impls each.
@@ -238,7 +237,7 @@ bits silently, which is why cutting has its own name here.
 2. **`int.truncate` is part of this work**, in slice 2. Without it every cut to
    16 bits is a mask, a cast and, on Direct Wasm, a dead check.
 3. **Byte access is generic (S9)**, not one name per type. Four names cover six
-   types instead of 24 names. `load_u32_le` and `load_u64_le` stay, undeprecated.
+   types instead of 24 names. `load_u32_le` and `load_u64_le` are gone: `load_le(data, u32, at)`.
 4. **No range check on narrow results coming back from C**, unlike W5 of
    docs/design/numerics-design.md. Calls go through a C prototype, and Clang extends
    the result itself (probe, x86-64: `movzwl %ax, %eax` after the call), so a check

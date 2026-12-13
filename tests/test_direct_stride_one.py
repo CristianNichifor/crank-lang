@@ -25,11 +25,11 @@ class DirectStrideOneTests(unittest.TestCase):
             type Byte { value: u8 }
             type Padded { prefix: u8, value: i32 }
             type Empty {}
-            export fn byte_at(index: usize) -> u8 {
+            export extern "C" fn byte_at(index: usize) -> u8 {
                 let values = [2]Byte {Byte {value: 13 as u8}, Byte {value: 29 as u8}}
                 return values[index].value
             }
-            export fn padded_at(index: usize) -> i32 {
+            export extern "C" fn padded_at(index: usize) -> i32 {
                 let values = [2]Padded {
                     Padded {prefix: 1 as u8, value: 41},
                     Padded {prefix: 2 as u8, value: 73}
@@ -41,7 +41,7 @@ class DirectStrideOneTests(unittest.TestCase):
                 for byte in values { total += byte as i32 }
                 return total
             }
-            export fn cached_byte_sum() -> i32 {
+            export extern "C" fn cached_byte_sum() -> i32 {
                 let bytes = [3]u8 {3 as u8, 5 as u8, 7 as u8}
                 return sum_bytes(bytes[0..3])
             }
@@ -89,24 +89,24 @@ class DirectStrideOneTests(unittest.TestCase):
                 trace += 1
                 return 1
             }
-            export fn index_once() -> i32 {
+            export extern "C" fn index_once() -> i32 {
                 mut trace = 0
                 let values = [2]i32 {4, 5}
                 let value = values[choose_index(mut trace)]
                 return value * 10 + trace
             }
-            export fn byte_at(index: usize) -> u8 {
+            export extern "C" fn byte_at(index: usize) -> u8 {
                 let values = [2]Byte {Byte {value: 13 as u8}, Byte {value: 29 as u8}}
                 return values[index].value
             }
-            export fn padded_at(index: usize) -> i32 {
+            export extern "C" fn padded_at(index: usize) -> i32 {
                 let values = [2]Padded {
                     Padded {prefix: 1 as u8, value: 41},
                     Padded {prefix: 2 as u8, value: 73}
                 }
                 return values[index].value
             }
-            export fn cached_byte_sum() -> i32 {
+            export extern "C" fn cached_byte_sum() -> i32 {
                 let bytes = [3]u8 {3 as u8, 5 as u8, 7 as u8}
                 return sum_bytes(bytes[0..3])
             }

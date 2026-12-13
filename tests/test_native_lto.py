@@ -22,7 +22,7 @@ class NativeLTOTests(unittest.TestCase):
     execute = support.NativeIncrementalTests.execute
 
     def test_modes_reuse_objects_and_preserve_multimodule_shared_abi(self):
-        self.main.write_text('import dep.{twice}\nexport fn probe()->i32{return twice(11)} fn main()->i32{return probe()}')
+        self.main.write_text('import dep.{twice}\nexport extern "C" fn probe()->i32{return twice(11)} fn main()->i32{return probe()}')
         self.compile(optimize=True)
         for mode in ("thin", "full"):
             with self.subTest(mode=mode):
@@ -156,10 +156,10 @@ class NativeLTOTests(unittest.TestCase):
         self.execute(22)
 
     def test_calls_from_drop_bodies_count(self):
-        self.dep.write_text('import base.drop.{Drop}\n'
+        self.dep.write_text('import "base:drop"\n'
                             'export fn helper(n:i32)->i32 {return n * 2}\n'
-                            'export type N { n: i32 }\n'
-                            'impl Drop for N { fn drop(self: mut Self) { assert(helper(self.n) == 10) } }')
+                            'pub type N { n: i32 }\n'
+                            'impl drop.Drop for N { fn drop(self: mut Self) { assert(helper(self.n) == 10) } }')
         self.main.write_text('import dep.{helper,N}\nfn main()->i32 {\nlet n = N { n: 5 }\nreturn helper(11) + n.n - 5}')
         emitter = CBackend(self.checker())
         emitter.generate()
@@ -257,7 +257,7 @@ class NativeLTOTests(unittest.TestCase):
         self.dep.write_text('export fn make()->!Buffer(u8){return buffer_fill(3,7 as u8)}')
         self.main.write_text('''import dep.{make}
             fn work()->!i32 {let p=try make() return p[2] as i32}
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
             fn main()->i32 {return probe()}''')
         emitter = CBackend(self.checker())
         emitter.generate()

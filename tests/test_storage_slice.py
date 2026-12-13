@@ -49,7 +49,7 @@ class StorageSliceTests(unittest.TestCase):
         # the same instance return to zero live allocations.
         ir = self.module("""
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn fill()->!i32 {
                 mut list=try owned_list.with_capacity(i64,4100)
                 mut i:i64=0
@@ -63,7 +63,7 @@ class StorageSliceTests(unittest.TestCase):
                 if live_allocations()!=1 {return 6}
                 return (try owned_list.pop(i64,mut list)) as i32
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 let v=fill() catch -100
                 if live_allocations()!=0 {return -200}
                 return v
@@ -90,7 +90,7 @@ class StorageSliceTests(unittest.TestCase):
                 let low=try buffer_pop(mut b)
                 return top*1000+(low-4294967297)
             }
-            export fn probe()->i64 {return pops() catch -1}
+            export extern "C" fn probe()->i64 {return pops() catch -1}
         """)
         for engine in ('clang', 'direct'):
             with self.subTest(engine=engine):

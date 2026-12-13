@@ -68,14 +68,28 @@ def tool_identity(compiler):
     }
 
 
+def rule_prerequisites(rule, inputs):
+    """The files of the one make rule that cc -M writes for inputs, with its quoting undone.
+
+    A compiler writes a space as "\\ " after doubling the backslashes before it, # as "\\#"
+    and $ as "$$"; every other character, quotes included, stands for itself. Clang also
+    turns a backslash of a name into a slash, so an input takes its own spelling back.
+    """
+    given = {path.replace("\\", "/"): path for path in inputs}
+    words = re.findall(r"(?:\\[ #]|\$\$|\\(?!\n)|[^\s\\])+", rule.split(":", 1)[1])
+    def plain(word):
+        word = re.sub(r"(\\*)\\ ", lambda m: m[1][:len(m[1]) // 2] + " ", word)
+        return word.replace("\\#", "#").replace("$$", "$")
+    return sorted({given.get(name, name) for name in map(plain, words)})
+
+
 def dependency_identity(command, header):
     # Resolve includes on every build, including newly shadowed system headers.
     # The generated bodies contain no includes; this is the complete dependency
     # closure for every unit. -M includes system headers, unlike -MM/-MMD.
     result = run([*command, "-x", "c", "-M", "-MT", "native", str(header)],
                  check=True, capture_output=True, text=True, timeout=60)
-    dependencies = shlex.split(result.stdout.split(":", 1)[1].replace("\\\n", ""))
-    return [(path, digest_file(path)) for path in sorted(set(dependencies))]
+    return [(path, digest_file(path)) for path in rule_prerequisites(result.stdout, [str(header)])]
 
 
 def cached_object_valid(object_path, receipt_path, key):
@@ -362,7 +376,12 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 entry["future"] = future
             futures = [entry["future"] for entry in entries if entry["future"] is not None]
             if stop.is_set():
-                for future in futures:
+                # A unit before the failed one can still be pending: its worker
+                # took it but did not start it. It must run, because it decides
+                # which failure is first. Only later units are cancelled.
+                failed = next(index for index, future in enumerate(futures)
+                              if future.done() and future.exception() is not None)
+                for future in futures[failed + 1:]:
                     future.cancel()
             wait(futures)
             failure = next((index for index, entry in enumerate(entries)
@@ -442,6 +461,28 @@ def foreign_object_inputs(paths):
             _validate_native_archive(data, expected, invocation)
         inputs.append({"path": str(invocation), "resolved_path": str(resolved),
                        "sha256": sha256(data).hexdigest()})
+    return inputs
+
+
+def link_library_inputs(names, compiler):
+    """The system library behind each --link-library NAME, as the linker driver finds it.
+
+    The file is recorded with its digest, not staged: the loader reads the
+    system's own copy at run time. libc.so may be a linker script.
+    """
+    import re
+    inputs = []
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*", name):
+            raise ValueError(f"--link-library takes a name such as z, as in -lz: {name!r}")
+        for file in (f"lib{name}.so", f"lib{name}.a"):
+            found = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True,
+                             text=True, timeout=60).stdout.strip())
+            if found.is_absolute(): break
+        else: raise ValueError(f"--link-library {name}: the linker finds no lib{name}.so or lib{name}.a")
+        resolved = found.resolve(strict=True)
+        inputs.append({"name": name, "path": str(found), "resolved_path": str(resolved),
+                       "sha256": digest_file(resolved)})
     return inputs
 
 

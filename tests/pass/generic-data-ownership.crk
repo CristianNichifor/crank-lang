@@ -27,7 +27,7 @@ fn owned(n: usize, capacity: usize) -> !i32 {
     }
 }
 fn full() -> !i32 { fail "buffer full" }
-export fn check(n: usize, capacity: usize) -> i32 {
+export extern "C" fn check(n: usize, capacity: usize) -> i32 {
     let result = owned(n, capacity)
     if n > capacity { assert(result == full()) }
     assert_eq(live_allocations(), 0)

@@ -72,7 +72,7 @@ class GenericFunctionTests(unittest.TestCase):
                 if n == 0 {return b}
                 return keep_box(T,b,n-1)
             }
-            export fn sample()->i32 {
+            export extern "C" fn sample()->i32 {
                 let plain=Box(i32){value:7}
                 let deep=Box(Box(i32)){value:plain}
                 let one=keep_box(i32,plain,2)
@@ -98,7 +98,7 @@ class GenericFunctionTests(unittest.TestCase):
 
     def test_no_aliasing_private_type_arguments_through_shared_import(self):
         modules = {
-            'shared': 'export ' + BOX + 'export ' + IDENTITY,
+            'shared': 'pub ' + BOX + 'export ' + IDENTITY,
             'left': '''import shared.{Box,keep}
                 type Mark { number:i32 }
                 export fn read()->i32 {
@@ -114,7 +114,7 @@ class GenericFunctionTests(unittest.TestCase):
             'main': '''import left.{read}
 import right.{yes}
 type Mark { unrelated:str }
-export fn sample()->i32 { if yes() {return read()} return 0 }''',
+export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
         }
         with tempfile.TemporaryDirectory() as temp:
             ir = self.modules(Path(temp), modules)
@@ -167,10 +167,10 @@ export fn sample()->i32 { if yes() {return read()} return 0 }''',
             fn forward(comptime B:Type,comptime A:Type,p:Pair(B,A))->Pair(A,B){
                 return flip(B,A,p)
             }
-            export fn sample()->bool {
-                let p=Pair(str,Flag){first:"a",second:Flag.Yes()}
+            export extern "C" fn sample()->bool {
+                let p=Pair(str,Flag){first:"a",second:Flag.Yes}
                 let q=forward(str,Flag,p)
-                return q.first == Flag.Yes() and q.second == "a"
+                return q.first == Flag.Yes and q.second == "a"
             }
         '''
         ir = lower(self.checked(source))

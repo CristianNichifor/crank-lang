@@ -1,0 +1,16 @@
+// expect: E245
+// So does a copy of what a parameter refers to.
+type Word { text: []u8, n: u64 }
+
+fn store(from: ref Word, to: mut Word) {
+    let copy = from
+    to = copy
+}
+
+fn main() {
+    let bytes = [2]u8 { 1, 2 }
+    let word = Word { text: bytes[0..], n: 2 }
+    mut best = Word { text: "static", n: 1 }
+    store(word, mut best)
+    print(best.text[0])
+}

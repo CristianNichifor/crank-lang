@@ -1,11 +1,11 @@
 // expect: E172
 module main
-import base.iter.{IterMut}
-import core.map.{Map, new, add, len}
+import "base:iter"
+import "core:map" as core_map
 fn main() -> !void {
     let word = [2]u8 {104, 105}
-    mut map = try new(i32, 2)
-    try add(i32, mut map, word.view(), 1)
-    for mut v in map { v = v + (len(i32, mut map) as i32) }
+    mut map = try core_map.new(i32, 2)
+    try core_map.add(i32, mut map, view(word), 1)
+    for mut v in map { v = v + (core_map.len(i32, mut map) as i32) }
     return
 }

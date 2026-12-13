@@ -19,7 +19,7 @@ fn lexical_stage(data: []u8) -> !u64 {
     return syntax_stage(move tokens) catch 2
 }
 fn pipeline(data: []u8) -> u64 { return lexical_stage(data) catch 1 }
-export fn fixture(which: usize) -> u64 {
+export extern "C" fn fixture(which: usize) -> u64 {
     mut result: u64 = 0
     // 0: b'let x = 2 + 3 * 4; let y = x * 2 + 1;'
     if which == 0 { result = pipeline([37]u8 {108, 101, 116, 32, 120, 32, 61, 32, 50, 32, 43, 32, 51, 32, 42, 32, 52, 59, 32, 108, 101, 116, 32, 121, 32, 61, 32, 120, 32, 42, 32, 50, 32, 43, 32, 49, 59}) }
@@ -107,9 +107,9 @@ fn generated(count: usize) -> !u64 {
         }
         try append(mut data, [2]u8 {59, 10})
     }
-    return pipeline(data.view())
+    return pipeline(view(data))
 }
-export fn verify(count: usize) -> u64 {
+export extern "C" fn verify(count: usize) -> u64 {
     let result = generated(count) catch 1
     assert_eq(live_allocations(), 0)
     return result
@@ -134,9 +134,9 @@ fn stress_input(which: usize) -> !u64 {
         }
         try buffer_push(mut data, 59)
     }
-    return pipeline(data.view())
+    return pipeline(view(data))
 }
-export fn stress(which: usize) -> u64 {
+export extern "C" fn stress(which: usize) -> u64 {
     let result = stress_input(which) catch 1
     assert_eq(live_allocations(), 0)
     return result

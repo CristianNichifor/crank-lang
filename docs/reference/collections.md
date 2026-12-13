@@ -43,34 +43,20 @@ import "core:bytebuf" as bytes  // binds namespace bytes
 
 The owner of a call `a.f(x)` is always a namespace: a module namespace
 (`slab.verify(s)`), or a type-like namespace such as an enum or a context
-(`Verify.verify(x)`, `Shape.Circle(r)`). `value.method()` is not call syntax.
-Today the checker still accepts `value.f(x)` as `f(value, x)` (uniform call).
-That form is deprecated by this document: slice 2 warns, a later slice
-rejects it with E295. New library code must not use it.
+(`Verify.verify(x)`, `Shape.Circle(r)`). `value.f(x)` is not call syntax (E295):
+write `f(value, x)`.
 
 ## Visibility
 
 - Declarations are private by default.
 - `pub` replaces `export` as the visibility keyword, because `export` reads
-  as a Wasm/C export. Entry-module ABI exports keep a distinct spelling, to be
-  chosen with the interop design; until then `export` in an entry module keeps
-  both meanings.
-- `pub(package)` generalizes today's `export(core)`: the declaration is
-  importable only by modules in the same package. A package is the directory
-  that holds the file, with its subdirectories, inside one collection. Every
-  current `core/*.crk` file sits directly in `core/`, so `export(core)` and
-  `pub(package)` mean the same thing there today. `pub(package)` applies to
-  functions, types, enums and contexts.
+  as a Wasm/C export. That is `export extern "C" fn` (SPEC.md, "C exports").
+- `pub(package)` declarations are importable only by modules in the same
+  package: the directory that holds the file, with its subdirectories, inside
+  one collection.
 - Record fields keep the existing `private` marker.
-
-Migration of the keyword (design only in slice 1, no source edits):
-
-1. Parser accepts `pub` and `pub(package)` as synonyms of `export` and
-   `export(core)`.
-2. `export` on a non-entry declaration warns, with the fix in the hint.
-3. One mechanical rewrite of `core/`, `examples/` and `tests/` after the six
-   queued branches merge.
-4. `export` outside its ABI meaning becomes an error.
+- `export` is accepted for functions and allocator descriptors only; on any
+  other declaration, and with a scope, it is E002.
 
 ## Resolution order
 
@@ -82,8 +68,8 @@ A collection import resolves in exactly one place:
    so a local `core/text.crk` cannot shadow `core:text`.
 4. A missing file is E202, a cycle E201, as for any import.
 
-Legacy selective imports (`import core.text.{Text}`, `import lib.{f}`) keep
-today's order: beside the importer first, then the bundled `core.*` fallback
+A selective import (`import lib.{f}`) names one file beside the importer; from a
+bundled module it is E203
 ([SPEC.md, Modules and target contract](../../SPEC.md#modules-and-target-contract)).
 
 Relative imports of project files keep the legacy form until slice 2 gives
@@ -156,7 +142,7 @@ Files do not move in slice 1. `core:<file>` resolves every row today;
 `base:<file>` resolves the four base rows. The target path is where the file
 lands once the queued branches are merged. Modules written for `base:` already
 live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
-`base:iter` and `base:wrapping`.
+`base:iter`.
 
 | File | Collection | Target import | Reason |
 | --- | --- | --- | --- |
@@ -250,7 +236,7 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 
 1. **Slice 1 (now):** both forms are accepted in the same file.
 2. **Slice 2:** a legacy selective import of `core.*` warns with the qualified
-   rewrite in the hint; `crank fix-imports` rewrites a file mechanically.
+   rewrite in the hint.
 3. **After the queued branches merge:** `core/`, `examples/` and `tests/` are
    rewritten in one change together with the `pub` rename and the file moves.
 4. **Removal:** selective imports and the `core.*` fallback are errors.
@@ -266,13 +252,9 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E292 | module is not part of `base:` |
 | E293 | namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it |
 | E294 | namespace used as a value, or `ns.Type` names an unbound namespace |
-| E295 | reserved: `value.method()` call syntax |
+| E295 | a function called on a value: `value.f(x)` is written `f(value, x)` |
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, or two names for one directory |
 | E414 | a `crank.toml` that does not parse, cannot be read or is spelled in another case, or a bad `[permissions]` table (SPEC.md) |
-| E806 | warning: legacy selective import of a bundled `core.*` module (on by default; `--no-deprecations` silences it) |
-| E807 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
-| E808 | warning: a `value.method()` call that `method(value)` can replace; `Trait.method(value)`, `os.args` and `time.now` have no such form and do not warn (on by default; `crank fix-imports --calls` rewrites it) |
-| E818 | warning: a source file still named `.uni`; rename it to `.crk` (on by default; `--no-deprecations` silences it) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 
@@ -321,14 +303,9 @@ collection imports; emitted C and Direct Wasm are unchanged for every program
 under `examples/` and `tests/pass/`. Selective imports stay accepted with the
 opt-in E806 warning until `tests/` is rewritten.
 
-Later still: `tests/` is rewritten (`tools/qualify_test_sources.py` for the
-Crank embedded in Python tests, `crank fix-imports --calls` for the fixture
-corpus), so E806 and E808 warn by default. They are collected from the
-compile the command already runs (`modules.DeprecationSink`), not from a
-second discover. E807 needs a lexical pass over every source and stays behind
-`--deprecations`; `--no-deprecations` silences all three. Tests that pin the
-legacy forms on purpose keep them: private-name selection (E204) and the
-local `core/` shadow. Record patterns take the qualified spelling too
+Later still: the old forms are errors (E203, E002, E295) and the warnings
+E806-E808, their flags and `crank fix-imports` are gone. Record patterns take
+the qualified spelling too
 (`let text.Text {bytes: raw} = move t`), and private fields still answer
 E206 through it.
 

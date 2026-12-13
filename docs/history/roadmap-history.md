@@ -516,18 +516,18 @@ performance and Node module-compilation variance remain unresolved.
 `buffer_fill(count, value)` now extends owning buffer storage to concrete copyable
 records, fixed arrays, copyable enums and bool as well as numeric scalars. Each element and clone
 is independent; the numeric zero constructor and existing origin/destruction rules
-remain intact. The [byte histogram](../examples/record-buffer.uni) uses record buffers
+remain intact. The [byte histogram](../../examples/record-buffer.crk) uses record buffers
 across the interpreter, native code and both Wasm backends.
 
 `buffer_reserve(Item, capacity)` and `buffer_push(mut items, item)` add fixed-capacity
 collections of admitted copyable elements and finite nested owning records, enums, arrays and buffers. An initialized prefix,
 typed destruction and consuming insertion preserve ownership on success and
-failure. The [chunk collection](../examples/owning-buffer.uni) demonstrates transfer
+failure. The [chunk collection](../../examples/owning-buffer.crk) demonstrates transfer
 and read-only scalar projection. [Owning-buffer contract](../reference/owning-buffer-test-contract.md)
 
 `buffer_pop` now returns the last initialized element, while explicit `buffer_grow`
 relocates the committed prefix and preserves the source on allocation failure.
-The [growth example](../examples/owning-buffer-growth.uni) exercises both primitives.
+The [growth example](../../examples/owning-buffer-growth.crk) exercises both primitives.
 This does not complete arbitrary owning-element storage or generic collections.
 Replacement, indexed extraction and deep clone remain future work. Nested owning
 elements now reuse the existing recursive destruction and relocation plans. Scoped borrowed enum matching and read-only owning
@@ -553,11 +553,11 @@ remains the default.
 
 The fixed [Wasm memory budget](../reference/bounded-memory.md) bounds one instance domain
 without changing the allocator ABI. Scoped borrowed collection elements and
-matching now have a [visitor example](../examples/borrowed-visitor.uni). Concrete generic records/enums now have a [numeric and owning example](../examples/generic-data.uni)
+matching now have a [visitor example](../../examples/borrowed-visitor.crk). Concrete generic records/enums now have a [numeric and owning example](../../examples/generic-data.crk)
 and a [bounded contract](../reference/generic-data-contract.md). Generic functions over these data shapes now support the library-defined
-[FixedBuffer](../core/fixed_buffers.uni), with filled construction and checked copying
+[FixedBuffer](../../core/fixed_buffers.crk), with filled construction and checked copying
 access for eligible copyable elements. Owning buffers now provide last-element extraction and failure-safe explicit growth.
-The library-defined [List](../core/owned_list.uni) now wraps these primitives for
+The library-defined [List](../../core/owned_list.crk) now wraps these primitives for
 admitted copyable and nested owning elements. Its checked geometric growth policy retries the exact
 minimum once after a larger allocation fails, preserving the existing collection
 and releasing the offered owner on final failure. Repeated exact fallback can

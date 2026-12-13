@@ -38,7 +38,7 @@ fn run()->!usize {
     return seen+before*100000+full*1000000
         +nodes.len*10000000+id_index(again)*100000000+(nodes[again].right as usize)*1000000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 STALE = '''
 fn run()->!usize {
@@ -49,13 +49,13 @@ fn run()->!usize {
     let c=try slab_push(mut items,5 as u32)
     return (items[b] as usize)+id_index(a)+id_index(c)
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 TREE = '''
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
 fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
-    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
         let right = try build(mut nodes, depth - 1)
@@ -80,7 +80,7 @@ fn run()->!usize {
     let root=try build(mut nodes,4)
     return check(mut nodes,root)+nodes.len*1000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 GRAPH = '''
 enum Link { None, Some(Id(Item)) }
@@ -105,8 +105,8 @@ fn bump(items: mut Slab(Item), id: Id(Item)) { items[id].value=items[id].value+1
 fn run()->!usize {
     mut evens=try slab_reserve(Item,8)
     mut odds=try slab_reserve(Item,3)
-    mut even=Link.None()
-    mut odd=Link.None()
+    mut even=Link.None
+    mut odd=Link.None
     mut i:u32=0
     mut dropped:usize=0
     while i<10 {
@@ -120,7 +120,7 @@ fn run()->!usize {
     let cycle=evens[first].next
     mut hops:usize=0
     match cycle { Link.None {} Link.Some(id) { hops=(evens[id].value as usize) } }
-    mut late=Link.None()
+    mut late=Link.None
     mut round:usize=0
     while round<2 {
         match late { Link.None {} Link.Some(id) { hops=hops+(evens[id].value as usize)-41 } }
@@ -129,7 +129,7 @@ fn run()->!usize {
     }
     return total(mut evens,even)+total(mut odds,odd)*1000+hops*100000+dropped*10000000+evens.len*100000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 GRAPH_EXPECTED = (((((8 * 3 + 6) * 3 + 4) * 3 + 2) * 3 + 0) + ((5 * 3 + 3) * 3 + 1) * 1000
                   + 41 * 100000 + 2 * 10000000 + 6 * 100000000)
@@ -160,8 +160,8 @@ class SlabTests(unittest.TestCase):
                'let a=try slab_push(mut s,1 as u32) let b=try slab_push(mut t,2 as u32) ')
         link = ('enum Child { None, Some(Id(Node)) }\ntype Node { next: Child }\n'
                 'fn run()->!usize { mut s=try slab_reserve(Node,2) mut t=try slab_reserve(Node,2) '
-                'let a=try slab_push(mut s,Node{next:Child.None()}) let b=try slab_push(mut t,Node{next:Child.None()}) ')
-        tail = '\nexport fn probe()->usize {return run() catch 0}\n'
+                'let a=try slab_push(mut s,Node{next:Child.None}) let b=try slab_push(mut t,Node{next:Child.None}) ')
+        tail = '\nexport extern "C" fn probe()->usize {return run() catch 0}\n'
         cases = (
             (two + 'return t[a] as usize }', 'E240'),
             (two + 'mut c=a if s.len>1 {c=b} return s[c] as usize }', 'E240'),
@@ -176,11 +176,10 @@ class SlabTests(unittest.TestCase):
              + two + 'let c=try make() return 0 }', 'E242'),
             (two + 'mut c=a mut n:usize=0 while n<2 { mut u=try slab_reserve(u32,1) if n==1 {n=n+(u[c] as usize)} '
              'c=try slab_push(mut u,1 as u32) n=n+1 } return n }', ('E240', 'E242')),
-            (two + 'return 0 }\nexport fn leak(s: mut Slab(u32), a: Id(u32))->usize { return s[a] as usize }', 'E244'),
         )
         for source, code in cases:
             with self.subTest(source=source[-90:]):
-                self.reject(source + ('' if 'export fn leak' in source else tail), (code,) if isinstance(code, str) else code)
+                self.reject(source + tail, (code,) if isinstance(code, str) else code)
 
     def test_proven_indexes_lose_their_check_and_no_other(self):
         source = TREE.replace('return check(mut nodes,root)+nodes.len*1000',
@@ -275,7 +274,7 @@ enum Ring { End, To(Id(Ring)) }
 type Item { value: u32, next: Link, prev: Back }
 type Pair { a: Link, b: Back }
 fn pass(l: Link)->Link { return l }
-fn wrap(l: Link, ok: bool)->!Link { if ok { return l } return fail("no") }
+fn wrap(l: Link, ok: bool)->!Link { if ok { return l } fail "no" }
 fn score(l: Link)->usize {
     match l { Link.None { return 7 } Link.Some(id) { return id_index(id)+10 } }
 }
@@ -287,28 +286,28 @@ fn back(b: Back)->usize {
 }
 fn run()->!usize {
     mut items=try slab_reserve(Item,3)
-    let zero=try slab_push(mut items,Item{value:1,next:Link.None(),prev:Back.Absent()})
+    let zero=try slab_push(mut items,Item{value:1,next:Link.None,prev:Back.Absent})
     let one=try slab_push(mut items,Item{value:2,next:Link.Some(zero),prev:Back.At(zero)})
-    let top=try slab_push(mut items,Item{value:3,next:Link.Some(one),prev:Back.Absent()})
+    let top=try slab_push(mut items,Item{value:3,next:Link.Some(one),prev:Back.Absent})
     mut full:usize=0
-    let extra=slab_push(mut items,Item{value:4,next:Link.None(),prev:Back.Absent()}) catch zero
+    let extra=slab_push(mut items,Item{value:4,next:Link.None,prev:Back.Absent}) catch zero
     if extra==zero {full=1}
     items[zero].next=Link.Some(top)
     items[top].prev=Back.At(top)
     mut rings=try slab_reserve(Ring,2)
-    let r0=try slab_push(mut rings,Ring.End())
+    let r0=try slab_push(mut rings,Ring.End)
     let r1=try slab_push(mut rings,Ring.To(r0))
     let pair=Pair{a:items[zero].next,b:items[top].prev}
-    let arr=[3]Link{Link.Some(zero),Link.None(),pass(pair.a)}
+    let arr=[3]Link{Link.Some(zero),Link.None,pass(pair.a)}
     let kept=try wrap(arr[2],true)
-    let lost=wrap(arr[0],false) catch Link.None()
+    let lost=wrap(arr[0],false) catch Link.None
     if score(arr[1])!=7 or full!=1 or id_index(top)+1!=items.len {return 0}
     return score(items[zero].next)+score(items[top].next)*100+score(items[one].next)*10000
         +ring(rings[r0])*1000000+ring(rings[r1])*100000000+back(pair.b)*10000000000
         +back(items[one].prev)*1000000000000+back(items[zero].prev)*100000000000000
         +score(kept)*10000000000000000+score(lost)*1000000000000000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 NICHE_EXPECTED = (12 + 11 * 100 + 10 * 10**4 + 7 * 10**6 + 10 * 10**8 + 22 * 10**10
                   + 20 * 10**12 + 3 * 10**14 + 12 * 10**16 + 7 * 10**18)
@@ -321,15 +320,15 @@ fn run()->!usize {
     mut n:usize=0
     if Link.Some(a)==Link.Some(a) {n=n+1}
     if Link.Some(a)!=Link.Some(b) {n=n+10}
-    if Link.Some(a)!=Link.None() {n=n+100}
-    if Link.None()==Link.None() {n=n+1000}
+    if Link.Some(a)!=Link.None {n=n+100}
+    if Link.None==Link.None {n=n+1000}
     return n
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 CAP = '''
 fn fits(n: usize)->!usize { mut s=try slab_reserve(u8,n) return s.len+1 }
-export fn probe()->usize {
+export extern "C" fn probe()->usize {
     return (fits(8) catch 0)+(fits(67108865) catch 0)*10+(fits(4294967295) catch 0)*100
         +(fits(4294967296) catch 0)*1000
 }

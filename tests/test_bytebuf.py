@@ -110,7 +110,7 @@ class ByteBufTests(unittest.TestCase):
     def test_bounded_growth_fallback_rollback_and_unmoved_finish(self):
         ir = self.program("""
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->!i32 {
                 mut b=try bytebuf.with_capacity(24000)
                 let chunk=try buffer_fill(1000,7 as u8)
@@ -130,7 +130,7 @@ class ByteBufTests(unittest.TestCase):
                 assert_eq(output[23999],7)
                 return output[24000] as i32
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 let v=work() catch -1
                 assert_eq(live_allocations(),0)
                 return v
@@ -145,12 +145,12 @@ class ByteBufTests(unittest.TestCase):
                 assert_eq(result.len,30000)
                 return result[29999] as i32
             }
-            export fn large()->i32 {
+            export extern "C" fn large()->i32 {
                 let v=finish_full() catch -1
                 assert_eq(live_allocations(),0)
                 return v
             }
-            export fn small()->i32 {
+            export extern "C" fn small()->i32 {
                 let v=finish_small() catch -1
                 assert_eq(live_allocations(),0)
                 return v

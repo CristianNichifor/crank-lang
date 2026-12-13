@@ -469,7 +469,7 @@ class MemoryEmitter(FunctionEmitter):
                 cache = self.local(ty)
                 self.env[p.value] = cache
                 self.param_caches[cache] = (i, ty)
-                self.setup += local_get(i) + load(ty) + local_set(cache)
+                self.setup += local_get(i) + self.backend.load(ty) + local_set(cache)
             elif p.attrs.get("readonly") or (p.attrs["mutable"] and ty.name != "slice"):
                 self.env[p.value] = local_get(i)
             elif self.can_promote(p, ty):
@@ -612,7 +612,7 @@ class MemoryEmitter(FunctionEmitter):
         if ty == VOID:
             return b""
         if not is_aggregate(ty):
-            return address + load(ty)
+            return address + self.backend.load(ty)
         snapshot = self.slot(ty)
         return self.write(snapshot, address, ty) + snapshot
 
@@ -2608,7 +2608,7 @@ class MemoryEmitter(FunctionEmitter):
             cache = self.env.get(argument.value) if argument.kind == "name" else None
             if isinstance(cache, int) and cache in self.param_caches and cache not in lent:
                 lent.append(cache)
-        reload = b"".join(local_get(self.param_caches[cache][0]) + load(self.param_caches[cache][1]) + local_set(cache)
+        reload = b"".join(local_get(self.param_caches[cache][0]) + self.backend.load(self.param_caches[cache][1]) + local_set(cache)
                           for cache in lent)
         return self.flush_params(lent) + code + reload
 
@@ -3098,7 +3098,7 @@ class MemoryEmitter(FunctionEmitter):
                 fty = b.attrs["resolved"]
                 slot = self.slot(fty)
                 field = add_offset(local_get(source), layout.offset("f_" + b.attrs["field"]))
-                code += self.write(slot, field if is_aggregate(fty) else field + load(fty), fty)
+                code += self.write(slot, field if is_aggregate(fty) else field + self.backend.load(fty), fty)
                 bound.append((b, slot, fty))
             if n.attrs["owning"]:
                 code += self.clear(local_get(source), record, n.children[0])
@@ -3341,7 +3341,7 @@ def equality_helper(backend, left, right, node):
         # (including byte/bool extension) and emit that operation here instead
         # of calling a helper for every element/field. In particular, floating
         # equality still treats signed zeros equally and NaNs as unequal.
-        return a + load(tya) + b + load(tyb) + OP[value_type(tya) + ".eq"]
+        return a + backend.load(tya) + b + backend.load(tyb) + OP[value_type(tya) + ".eq"]
     result = new("i32")
     # Every shape below writes the result before reading it.
     code = b""

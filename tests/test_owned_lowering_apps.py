@@ -59,7 +59,7 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
             fn measure(data:ref Buffer(u8))->usize { return data.len }
             fn wrap(data:Buffer(u8))->Outcome { return Outcome.Owned(move data) }
             fn pick(value:i32)->Outcome {
-                if value == 0 { return Outcome.Empty() }
+                if value == 0 { return Outcome.Empty }
                 return Outcome.Scalar(value)
             }
             fn weigh(outcome:Outcome)->i32 {

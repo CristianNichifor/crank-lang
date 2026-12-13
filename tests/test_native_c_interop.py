@@ -85,12 +85,11 @@ class ScalarCContractTests(ScalarCTestCase):
                 self.reject(DECL + body, '[Uu]nsafe')
         self.compile(DECL + 'fn main()->i32 {unsafe {unsafe {return foreign_value(1)}}}')
 
-    def test_only_fixed_width_numeric_values_cross_the_boundary(self):
-        for ty in ('void', 'bool', 'u8', 'u16', 'i8', 'i16', 'usize', 'str',
-                   'Buffer(u8)', '[]u16', 'ref i32', 'mut i32', '!i32'):
+    def test_only_c_values_cross_the_boundary(self):
+        for ty in ('void', 'str', 'Buffer(u8)', '[]bool', '[]str', '[2]u8', 'ref i32', 'mut i32', '!i32'):
             with self.subTest(parameter=ty):
                 self.reject(f'extern "C" fn bad(x:{ty})->void;\nfn main() {{}}', code='E210')
-        for ty in ('bool', 'u8', 'usize', 'str', 'Buffer(u8)', '[]u8', '!i32'):
+        for ty in ('[2]u8', 'str', 'Buffer(u8)', '[]u8', '!i32'):
             with self.subTest(result=ty):
                 self.reject(f'extern "C" fn bad()->{ty};\nfn main() {{}}', code='E210')
         for declaration in (
@@ -148,10 +147,10 @@ class ScalarCContractTests(ScalarCTestCase):
 
     def test_conflicting_c_signatures_across_modules_reject(self):
         (self.root / 'first.crk').write_text(DECL +
-            'export fn first()->i32 {unsafe {return foreign_value(1)}}')
+            'export extern "C" fn first()->i32 {unsafe {return foreign_value(1)}}')
         (self.root / 'second.crk').write_text(
             'extern "C" fn foreign_value(x:i64)->i32;'
-            'export fn second()->i32 {unsafe {return foreign_value(2)}}')
+            'export extern "C" fn second()->i32 {unsafe {return foreign_value(2)}}')
         diagnostic = self.reject('''import first.{first}
             import second.{second}
             fn main()->i32 {return first()+second()}''', 'Conflicting', 'E210')
@@ -177,7 +176,7 @@ class ScalarCContractTests(ScalarCTestCase):
         ir = self.compile(DECL + '''
             fn wrap(comptime T:Type,x:T)->i32 {unsafe {return foreign_value(1)}}
             fn recur(n:i32)->i32 {if n==0 {return wrap(i32,1)} return recur(n-1)}
-            export fn probe()->i32 {return recur(2)}
+            export extern "C" fn probe()->i32 {return recur(2)}
             fn main()->i32 {return probe()}
         ''')
         for fn in ir.functions.values():
@@ -286,7 +285,7 @@ class NativeScalarCTests(ScalarCTestCase):
             extern "C" fn negative_zero(x:f64)->i32;
             extern "C" fn tick()->void;
             extern "C" fn ticks()->i32;
-            export fn probe()->i32 {unsafe {
+            export extern "C" fn probe()->i32 {unsafe {
                 let signed32:i32=-2147483647
                 let unsigned32:u32=4294967295
                 let signed64:i64=-9223372036854775807
@@ -313,7 +312,7 @@ class NativeScalarCTests(ScalarCTestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unsafe_scope_cleanup_return_try_break_continue_and_defer(self):
-        source = '''fn fail_now()->!void {return fail("expected")}
+        source = '''fn fail_now()->!void {fail "expected"}
             fn returns()->!i32 {
                 let outer=try buffer(u8,2)
                 defer assert_eq(outer.len,2)
@@ -360,7 +359,7 @@ class NativeScalarCTests(ScalarCTestCase):
         raw = '[96]u8{' + ','.join(['0'] * 96) + '}'
         self.native('fn main()->!i32 {mut raw=' + raw + '''
             let outer=try buffer_fill(3,7 as u8)
-            let view=outer.view()
+            let view=view(outer)
             unsafe {
                 let shadow=2
                 unsafe {let shadow=3 assert_eq(shadow,3)}
@@ -390,7 +389,7 @@ class NativeScalarCTests(ScalarCTestCase):
         self.native('''extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
             extern "C" fn invocations()->i32;
             fn step(n:mut i32)->i32 {n+=1 print(n) return n}
-            fn failing(n:mut i32)->!i32 {n+=1 print(n) return fail("expected")}
+            fn failing(n:mut i32)->!i32 {n+=1 print(n) fail "expected"}
             fn attempt(n:mut i32)->!i32 {unsafe {
                 return combine(step(mut n),try failing(mut n),step(mut n))
             }}
@@ -431,10 +430,10 @@ class NativeScalarCTests(ScalarCTestCase):
         import resource
         def no_core():
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        obj = self.object('extern int32_t uni_probe(void);\n'
-                          'int32_t reenter(void) {return uni_probe();}')
+        obj = self.object('extern int32_t probe(void);\n'
+                          'int32_t reenter(void) {return probe();}')
         self.native('''extern "C" fn reenter()->i32;
-            export fn probe()->i32 {unsafe {return reenter()}}
+            export extern "C" fn probe()->i32 {unsafe {return reenter()}}
             fn main()->i32 {return probe()}''', [obj])
         result = subprocess.run([self.output / 'program'], capture_output=True,
                                 timeout=10, preexec_fn=no_core)

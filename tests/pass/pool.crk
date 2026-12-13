@@ -70,7 +70,7 @@ fn owning() -> !i32 {
     return 2
 }
 
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     let answer = (basic() catch -1) + (owning() catch -1)
     assert_eq(live_allocations(), 0)
     return answer

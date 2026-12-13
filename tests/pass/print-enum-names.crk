@@ -1,0 +1,22 @@
+type Point { x: i32 }
+
+enum Shape(comptime T: Type) {
+    Dot,
+    Size(T),
+    At(Point),
+    Rect { w: i32, h: i32 },
+}
+
+enum Level { Debug, Info }
+
+error Broken { Empty = "nothing here" }
+
+type Entry { level: Level, shape: Shape(Level) }
+
+fn main() {
+    print(Level.Info, Broken.Empty)
+    print([2]Level { Level.Debug, Level.Info })
+    print(Shape(i32).Dot, Shape(i32).Size(3))
+    print(Shape(i32).At(Point { x: 1 }), Shape(i32).Rect { w: 2, h: 4 })
+    print(Entry { level: Level.Debug, shape: Shape(Level).Size(Level.Info) })
+}

@@ -1,11 +1,11 @@
-import base.drop.{Drop}
+import "base:drop"
 
 // A caught error that its handler does not read is not bound: the program is
 // the one written without the name, and cleanup is the same.
 error Refused { Zero = "zero", Full = "full" }
 
 type Guard { id: i32 }
-impl Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
+impl drop.Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
 
 fn filled(n: i32) -> Refused!Buffer(i32) {
     if n == 0 { fail Refused.Zero }

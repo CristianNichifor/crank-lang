@@ -20,9 +20,9 @@ from test_wasm_checked_numeric_differential import (  # noqa: E402
     CLANG, NODE, ROOT, RUNNER, compile_source, interpret, js_number, lower)
 
 SOURCE = '''
-export fn mul_u64(a: u64, b: u64) -> u64 { return a * b }
-export fn mul_i64(a: i64, b: i64) -> i64 { return a * b }
-export fn power_u64(base: u64, n: i32) -> u64 { mut r: u64 = 1 mut i = 0 while i < n { r = r * base i += 1 } return r }
+export extern "C" fn mul_u64(a: u64, b: u64) -> u64 { return a * b }
+export extern "C" fn mul_i64(a: i64, b: i64) -> i64 { return a * b }
+export extern "C" fn power_u64(base: u64, n: i32) -> u64 { mut r: u64 = 1 mut i = 0 while i < n { r = r * base i += 1 } return r }
 '''
 
 U64_MAX, I64_MIN, I64_MAX = 2**64 - 1, -2**63, 2**63 - 1

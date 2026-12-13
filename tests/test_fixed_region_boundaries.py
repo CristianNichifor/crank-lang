@@ -15,7 +15,7 @@ def backing(size):
 
 
 def source(size, body, used, answer):
-    return '''fn allocation_error()->!void {return fail("allocation failed")}
+    return '''fn allocation_error()->!void {fail "allocation failed"}
 fn reserve(a:mut Allocator,n:usize)->!void {
     let b=try allocator_reserve(mut a,u8,n) assert_eq(b.len,0) return
 }
@@ -33,7 +33,7 @@ fn work()->!i32 {
     }
     return ANSWER
 }
-export fn probe()->i32 {
+export extern "C" fn probe()->i32 {
     let result=work() catch -1 assert_eq(live_allocations(),0) return result
 }
 '''.replace('BACKING',backing(size)).replace('BODY',body).replace('SIZE',str(size)).replace('USED',str(used)).replace('ANSWER',str(answer))

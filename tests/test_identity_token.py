@@ -17,8 +17,8 @@ from crank_lang.interpreter.runtime import Interpreter
 class IdentityTokenTests(unittest.TestCase):
     def test_interpreter_and_native_exports_share_monotonic_counter(self):
         source = '''
-export fn first()->u64 { return identity_token() }
-export fn second()->u64 { return identity_token() }
+export extern "C" fn first()->u64 { return identity_token() }
+export extern "C" fn second()->u64 { return identity_token() }
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
@@ -38,7 +38,7 @@ fn main() {}
 
     def test_direct_wasm_scalar_exports_share_monotonic_counter(self):
         source = '''
-export fn token()->u64 { return identity_token() }
+export extern "C" fn token()->u64 { return identity_token() }
 fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
@@ -56,12 +56,12 @@ fn main() {}
 
     def test_separately_compiled_modules_share_c_runtime_counter(self):
         sources = {
-            'left': 'export fn left()->u64 { return identity_token() }\n',
-            'right': 'export fn right()->u64 { return identity_token() }\n',
+            'left': 'export extern "C" fn left()->u64 { return identity_token() }\n',
+            'right': 'export extern "C" fn right()->u64 { return identity_token() }\n',
             'main': '''import left.{left}
 import right.{right}
-export fn from_left()->u64 { return left() }
-export fn from_right()->u64 { return right() }
+export extern "C" fn from_left()->u64 { return left() }
+export extern "C" fn from_right()->u64 { return right() }
 fn main() {}
 ''',
         }
@@ -83,7 +83,7 @@ fn main() {}
     def test_counter_exhaustion_traps_before_wrapping(self):
         with tempfile.TemporaryDirectory() as temp:
             program = Path(temp) / 'tokens.crk'
-            program.write_text('export fn token()->u64 { return identity_token() }\nfn main() {}\n')
+            program.write_text('export extern "C" fn token()->u64 { return identity_token() }\nfn main() {}\n')
             ir = checked(program)
             vm = Interpreter(ir)
             vm.identity_counter = (1 << 64) - 1

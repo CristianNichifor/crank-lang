@@ -19,8 +19,8 @@ value once.
 For Text keys, the module provides read-only policy adapters:
 
 ```
-import core.text.{Text,hash_readonly,eq_readonly}
-keypolicy TextKey(Text) { hash: hash_readonly, equal: eq_readonly }
+import "core:text"
+keypolicy TextKey(text.Text) { hash: text.hash_readonly, equal: text.eq_readonly }
 ```
 
 A `ref K` parameter borrows stable owner storage for the call. It cannot mutate,
@@ -28,7 +28,7 @@ move, destroy or return an owner/view from that parameter. Copyable expressions
 can be materialized as untracked argument temporaries. Calls still evaluate
 arguments once, left to right, and shared borrows remain active across later
 operands. Internally these parameters use `const T*` in C and an address in
-Wasm; public exports currently require scalar adapters.
+Wasm; a C export takes none (E325).
 
 `new(K,V,P,buckets)` validates policy/type compatibility even for an empty table. `key_policy_check(P,K)` is a compile-time compatibility check yielding constant true. `key_hash(P,key)` and `key_equal(P,a,b)` lower to ordinary statically resolved calls, preserving left-to-right argument evaluation. No function pointer, runtime policy object or vtable is introduced. P remains part of the Map/Set nominal type; policies cannot be substituted merely because layouts match.
 

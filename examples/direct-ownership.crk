@@ -9,7 +9,7 @@ fn clone_value(length: usize) -> !i32 {
     assert_eq(original[0], 31)
     return copy[0]
 }
-export fn allocation(length: usize) -> i32 {
+export extern "C" fn allocation(length: usize) -> i32 {
     let result = clone_value(length) catch -1
     assert_eq(live_allocations(), 0)
     return result
@@ -24,14 +24,14 @@ fn scoped(trace: mut i32, fail_now: bool) -> !i32 {
     if fail_now { fail "requested failure" }
     return 42
 }
-export fn cleanup(fail_now: bool) -> i32 {
+export extern "C" fn cleanup(fail_now: bool) -> i32 {
     mut trace = 0
     let value = scoped(mut trace, fail_now) catch 7
     assert_eq(trace, 29)
     assert_eq(live_allocations(), 0)
     return value
 }
-export fn repeated(count: i32) -> i32 {
+export extern "C" fn repeated(count: i32) -> i32 {
     mut total = 0
     for i in 0..count {
         total += allocation(16)

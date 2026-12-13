@@ -1,0 +1,10 @@
+// expect: E370
+import "base:c"
+
+extern "C" fn strerror(code: i32) -> Ptr(c.Char);
+
+fn main() {
+    unsafe {
+        let first = c.read(strerror(1))
+    }
+}

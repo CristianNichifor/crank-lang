@@ -1,14 +1,14 @@
 module support.trait_defaults
-export trait Eq {
+pub trait Eq {
     fn eq(self: ref Self, other: ref Self) -> bool
     fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false }
 }
-export trait Ord: Eq {
+pub trait Ord: Eq {
     fn less(self: ref Self, other: ref Self) -> bool
     fn greater(self: ref Self, other: ref Self) -> bool { return Ord.less(other, self) }
     fn at_most(self: ref Self, other: ref Self) -> bool { return Ord.less(self, other) or Eq.eq(self, other) }
 }
-export trait Default {
+pub trait Default {
     fn make() -> Self
     fn scale() -> i32 { return 10 }
 }

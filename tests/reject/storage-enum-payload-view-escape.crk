@@ -2,8 +2,8 @@
 enum Packet { Empty, Bytes(Buffer(u8)) }
 fn first(rows: mut Buffer(Packet)) -> []u8 {
     for p in rows {
-        match borrow p { Packet.Empty {} Packet.Bytes(b) { return b.view() } }
+        match borrow p { Packet.Empty {} Packet.Bytes(b) { return view(b) } }
     }
-    return [0]u8 {}.view()
+    return view([0]u8 {})
 }
 fn main() {}

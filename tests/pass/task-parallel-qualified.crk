@@ -3,13 +3,13 @@
 // --threads N, a qualified call to an effect keeps its spawn on the caller,
 // and a loop behind a qualified call counts in the inline cutoff.
 fn mix(x: u64, y: u64) -> u64 {
-    return wrapping_add(wrapping_mul(x, 2654435761), y)
+    return int.wrapping_add(int.wrapping_mul(x, 2654435761), y)
 }
 
 fn hash_run(count: u64, seed: u64) -> !u64 {
     mut acc: u64 = seed
     for i in 0..count {
-        acc = wrapping_add(wrapping_mul(acc, 31), i)
+        acc = int.wrapping_add(int.wrapping_mul(acc, 31), i)
     }
     return acc
 }
@@ -36,7 +36,7 @@ fn fan(count: u64) -> !u64 {
         let a = try spawn tasks, hash_run(count, 1)
         let b = try spawn tasks, mixed_run(count, 2)
         let c = try spawn tasks, root_sum(count as i64)
-        total = wrapping_add(wrapping_add((try task.join(move a)), try task.join(move b)), (try task.join(move c)) as u64)
+        total = int.wrapping_add(int.wrapping_add((try task.join(move a)), try task.join(move b)), (try task.join(move c)) as u64)
     }
     return total
 }
@@ -63,7 +63,7 @@ fn effects(base: u64) -> !u64 {
 fn spin_to(x: u64) -> u64 {
     mut acc: u64 = 0
     for i in 0..x {
-        acc = wrapping_add(acc, i)
+        acc = int.wrapping_add(acc, i)
     }
     return acc
 }

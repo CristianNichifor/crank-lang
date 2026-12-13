@@ -16,7 +16,7 @@ from crank_lang.frontend.frontend import compile_source
 from crank_lang.backends.c import native_build  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
-LIBRARY = 'export fn twice(n: i32) -> i32 { return n * 2 }'
+LIBRARY = 'export extern "C" fn twice(n: i32) -> i32 { return n * 2 }'
 PROGRAM = LIBRARY + ' fn main() -> i32 { return twice(11) }'
 BINARIES = {'program', 'module.so', 'module.wasm'}
 
