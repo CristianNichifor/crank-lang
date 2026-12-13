@@ -61,6 +61,7 @@ class ProgramIR:
     analysis_stats: dict = field(default_factory=dict)
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     source_native_only_token: object | None = None
+    c_library: str = "module"  # the prefix of the C names that module.h generates
 
     @property
     def exports(self):
@@ -136,7 +137,7 @@ class Lowerer:
         }
         self._transfer_owned_functions = _owned_entry
         self.data = checker.data.fork()
-        self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
+        self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts), c_library=checker.c_library)
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
         from crank_lang.tooling.compiler_profile import phase
@@ -507,9 +508,11 @@ class Lowerer:
             if not self.erase_raw_pointers: break
             for member in record.children:
                 if isinstance(member.attrs.get("type"), Ty) and _mentions_raw_pointer(member.attrs["type"]):
+                    if record.attrs.get("c_layout"): member.attrs["c_type"] = member.attrs["type"]
                     member.attrs["type"] = self.subst(member.attrs["type"], {})
         program = Node("program", self.checker.program.token,
-                       children=[*self.ir.records.values(), *self.ir.native_providers.values(), *(fn for fn in self.ir.foreign_functions.values() if not fn.attrs.get('callback')), *self.ir.functions.values()])
+                       children=[*self.ir.records.values(), *self.ir.native_providers.values(), *(fn for fn in self.ir.foreign_functions.values() if not fn.attrs.get('callback')), *self.ir.functions.values()],
+                       attrs={"c_library": self.ir.c_library})
         if self.data.concrete:
             self.data.check_storage_depth(program)
         checked = Checker(program, _analysis_reuse=self._function_reuse)

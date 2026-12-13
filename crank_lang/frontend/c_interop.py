@@ -5,7 +5,7 @@ pointer types keep the bare spellings Ptr/MutPtr already in the tree; the
 nullable forms are NullablePtr/NullableMutPtr and a C function pointer is
 CFn(fn(A..) -> R). Everything here is native-only (E212 elsewhere).
 """
-from crank_lang.frontend.frontend import Fault, Node, Ty, VOID, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
+from crank_lang.frontend.frontend import Fault, Node, Ty, VOID, expression_children, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 
 NON_NULL_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
@@ -162,6 +162,9 @@ def validate_c_layout(record, c_records):
     def reject(message, node=record): raise Fault("E213", message, node.token)
     if record.value in _C_KEYWORDS or record.value.startswith(("uni_", "UNI_")):
         reject(f"Reserved C type name {record.value}")
+    from crank_lang.frontend.c_library_names import C_HEADER_MACROS
+    if record.value in ("timespec", "tm"): reject(f"struct {record.value} is defined by time.h, which module.c includes")
+    if record.value in C_HEADER_MACROS: reject(f"{record.value} is a macro of the C headers, so no struct can have it as a name")
     if record.attrs.get("c_opaque"): return None
     if record.attrs.get("type_params"): reject("extern \"C\" types cannot take type parameters")
     if not record.children: reject(f"extern \"C\" type {record.value} must declare a field, or be an opaque handle")
@@ -201,6 +204,104 @@ def validate_callback(fn, c_records):
         reject(f"Callback result {ret} has no C representation")
 
 
+def _c_name_problem(name):
+    """Why module.h cannot declare this name, in C or in C++; None when it can."""
+    from crank_lang.frontend.c_library_names import C_HEADER_MACROS, C_HEADER_TYPES
+    if not name.isascii() or not name.isidentifier(): return "is not a C name"
+    if name in _C_KEYWORDS: return "is a C keyword"
+    if name in _CXX_WORDS or name in C_HEADER_MACROS or name in C_HEADER_TYPES:
+        return "is a reserved word, macro or type of C or C++, so module.h could not declare it"
+    if name.startswith("__") or name[0] == "_" and name[1:2].isupper(): return "is reserved for the C compiler"
+    return None
+
+
+def _c_symbol_problem(name):
+    """The same for a function or constant, which shares one namespace with the C library."""
+    from crank_lang.frontend.c_library_names import C_LIBRARY_NAMES
+    if name in C_LIBRARY_NAMES or name.startswith("pthread_"):
+        return "is already a name of the C library, which the runtime and the host program call"
+    if name.startswith(("uni_", "UNI_", "u_function_", "crank_")): return "is reserved for the runtime"
+    return _c_name_problem(name)
+
+
+def declared_c_name(name):
+    """The name as its module declares it: the loader adds m1__ to the names of imported modules."""
+    import re
+    return re.sub(r"^m\d+__", "", name)
+
+
+def exported_c_records(functions, c_records):
+    """The records that C needs to call these exports, those behind pointers included."""
+    found = set()
+    def visit(ty):
+        if not isinstance(ty, Ty): return
+        for part in (ty.elem, *ty.args): visit(part)
+        if ty.name not in c_records or ty.name in found: return
+        found.add(ty.name)
+        for field in c_records[ty.name].children: visit(c_field_type(field))
+    for fn in functions:
+        for ty in (fn.attrs["return"], *(p.attrs["type"] for p in fn.attrs["params"])): visit(ty)
+    return {name: record for name, record in c_records.items() if name in found}
+
+
+def validate_header_names(functions, foreign_symbols, records, library):
+    """E325: each name in module.h means one thing in C and in C++. Yields one diagnostic a name."""
+    def fault(message, node, hint=""): return Fault("E325", message, node.token, hint).diagnostic
+    tags, symbols = {}, {symbol: (f"the import {symbol}", fn) for symbol, (_, fn) in foreign_symbols.items()}
+    def claim(names, name, what, node, problem, hint):
+        why = problem(name)
+        if why: return [fault(f"{what} has the C name {name}, which {why}", node, hint)]
+        first = names.setdefault(name, (what, node))
+        if first[1] is node and first[0] == what: return []
+        return [fault(f"{what} has the C name {name}, which {first[0]} has too", node, hint)]
+    for name, enum in c_error_enums(functions, records, library).items():
+        shown = declared_c_name(enum.value)
+        hint = f"The C names of an error enum start with the name of the root file, {library}: rename the file, the enum or the code."
+        yield from claim(tags, name, f"the error enum {shown}", enum, _c_symbol_problem, hint)
+        yield from claim(symbols, f"{name}_success", f"code 0 of {shown}", enum, _c_symbol_problem, hint)
+        yield from claim(symbols, f"{name}_message", f"the message function of {shown}", enum, _c_symbol_problem, hint)
+        for variant in enum.children:
+            yield from claim(symbols, f"{name}_{variant.value}", f"{shown}.{variant.value}", variant, _c_symbol_problem, hint)
+    for fn in functions:
+        symbol = fn.attrs["c_export"]
+        if symbol in symbols and symbol not in foreign_symbols:
+            yield fault(f"C symbol {symbol} is also {symbols[symbol][0]}", fn, "Give the function another name.")
+    c_records = c_layout_records(records)
+    for record in exported_c_records(functions, c_records).values():
+        name = declared_c_name(record.value)
+        hint = "A C export needs this record in module.h. Give it another name, or pass a record of your own."
+        what = f"the record {name}"
+        from crank_lang.frontend.c_library_names import C_HEADER_STRUCTS
+        why = _c_name_problem(name) or (name in C_HEADER_STRUCTS and "a C header already defines") or None
+        if why == "a C header already defines": yield fault(f"{what} has the C name struct {name}, which {why}", record, hint)
+        elif why: yield fault(f"{what} has the C name {name}, which {why}", record, hint)
+        else:
+            first = tags.setdefault(name, (what, record))
+            if first[1] is not record and not same_c_record(first[1], record):
+                yield fault(f"{what} has the C name {name}, which {first[0]} of {first[1].token.file}:{first[1].token.line} has too", record, hint)
+        for field in record.children:
+            why = _c_name_problem(field.value)
+            if why: yield fault(f"field {name}.{field.value} has a name that {why}", field, hint)
+
+
+def same_c_record(a, b):
+    """Whether two modules declare one C struct: equal fields, and so one definition in module.h."""
+    def fields(record): return [(f.value, declared_c_type(str(c_field_type(f)))) for f in record.children]
+    return (a.attrs.get("c_layout") and b.attrs.get("c_layout") and a.attrs.get("c_opaque") == b.attrs.get("c_opaque")
+            and fields(a) == fields(b))
+
+
+def declared_c_type(text):
+    """The text of a type or C declaration with the names that the modules declare."""
+    import re
+    return re.sub(r"\bm\d+__", "", text)
+
+
+def c_field_type(field):
+    """The declared type of a field: lowering makes a pointer an address word in a program without C imports."""
+    return field.attrs.get("c_type", field.attrs["type"])
+
+
 def validate_c_export(fn, c_records):
     """E325: the signature of an export extern "C" fn must have a C spelling that needs no unsafe body."""
     def reject(message, node=fn, hint=""): raise Fault("E325", message, node.token, hint)
@@ -208,12 +309,8 @@ def validate_c_export(fn, c_records):
     if (not symbol.isascii() or symbol in _C_KEYWORDS or symbol == "main" or not symbol[0].isalpha()
             or symbol in ("memory", "trap_report") or symbol.startswith(("uni_", "UNI_", "u_function_", "crank_"))):
         reject(f"Reserved or invalid C symbol {symbol}" + (": a C keyword" if symbol in _C_KEYWORDS else ""))
-    from crank_lang.frontend.c_library_names import C_LIBRARY_NAMES
-    rename = f"Give the function another name, such as my_{symbol}."
-    if symbol in _CXX_WORDS:
-        reject(f"C symbol {symbol} is a reserved word or macro of C or C++, so module.h could not declare it", hint=rename)
-    if symbol in C_LIBRARY_NAMES or symbol.startswith("pthread_"):
-        reject(f"C symbol {symbol} is already a name of the C library, which the runtime and the host program call", hint=rename)
+    problem = _c_symbol_problem(symbol)
+    if problem: reject(f"C symbol {symbol} {problem}", hint=f"Give the function another name, such as my_{symbol}.")
     if fn.attrs.get("using") or fn.attrs.get("constraints") or fn.attrs.get("bounds") or fn.attrs.get("mut_return"):
         reject("A C export has no using, where clause or mut result")
     def by_value(ty):
@@ -236,26 +333,30 @@ def validate_c_export(fn, c_records):
                "E!T with an error enum; write larger results into a mut []T.")
 
 
-def c_error_enums(functions, records):
+def c_error_enums(functions, records, library):
     """C name -> error enum, for each error enum that some C export returns.
 
-    The codes are the positions of the variants, from 1, which is also what the
+    The name starts with the library, the name of the root file, so two
+    libraries in one program may each have an Error of their own. The codes are the positions of the variants, from 1, which is also what the
     backends store; 0 is success.
     """
-    import re
     found = {}
     for fn in functions:
         ret = fn.attrs["return"]
         if ret.name != "error" or ret.size is None or ret.size.name not in records: continue
         enum = records[ret.size.name]
-        name = re.sub(r"^m\d+__", "", enum.value)
-        if found.setdefault(name, enum) is not enum:
+        name = declared_c_name(enum.value)
+        if found.setdefault(f"{library}_{name}", enum) is not enum:
             raise Fault("E325", f"C exports return two error enums named {name}", fn.token,
                         "C has one name for both: declare an error enum of another name that includes one of them.")
-        taken = next((v for v in enum.children if v.value in ("success", "message")), None)
-        if taken is not None:
-            raise Fault("E325", f"{name}.{taken.value} has the C name {name}_{taken.value}, which every error enum of a C export defines itself", taken.token)
     return found
+
+
+def c_library_name(path):
+    """The name of a library in C: the root file without its extension, _ for a character that C does not allow."""
+    import re
+    from pathlib import Path
+    return re.sub(r"[^A-Za-z0-9_]", "_", Path(path).stem)
 
 
 def c_error_declarations(enums):
@@ -263,7 +364,7 @@ def c_error_declarations(enums):
     lines = []
     for name, enum in enums.items():
         codes = ", ".join(f"{name}_{variant} = {code}" for code, variant in enumerate(("success", *(v.value for v in enum.children))))
-        lines += [_define_once(f"enum {name} {{ {codes} }};"), f"const char *{name}_message(int32_t code);"]
+        lines += [f"enum {name} {{ {codes} }};", f"const char *{name}_message(int32_t code);"]
     return lines
 
 
@@ -273,7 +374,7 @@ def c_error_messages(enum):
 
 
 def c_error_function(name, enum, c_string):
-    """The C definition of NAME_message, native and Wasm."""
+    """The C definition of LIBRARY_ENUM_message, native and Wasm."""
     messages, unknown = c_error_messages(enum)
     return "\n".join([
         "#ifdef __wasm__", f'__attribute__((export_name("{name}_message")))', "#endif",
@@ -403,9 +504,9 @@ _CXX_WORDS = frozenset("alignas alignof and asm bool catch class concept constev
 
 
 def _c_and_cxx(declaration):
-    """C++ has no _Bool; module.h includes stdbool.h, so bool works in both."""
+    """For a header: C++ has no _Bool, and stdbool.h makes bool work in both; records have their declared names."""
     import re
-    return re.sub(r"\b_Bool\b", "bool", declaration)
+    return re.sub(r"\b_Bool\b", "bool", declared_c_type(declaration))
 
 
 def c_export_prototype(fn):
@@ -414,19 +515,21 @@ def c_export_prototype(fn):
     for param in fn.attrs["params"]: wanted += [param.value, param.value + "_len"][:2 if param.attrs["type"].name == "slice" else 1]
     if fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID: wanted.append("out")
     for name in wanted:
-        while name in names or name in _C_KEYWORDS or name in _CXX_WORDS: name += "_"
+        if name.startswith("_"): name = "a" + name
+        while name in names or _c_name_problem(name): name += "_"
         names.append(name)
     return _c_and_cxx(foreign_prototype(fn, fn.attrs["c_export"], names)) + ";"
 
 
-def c_export_header(functions, c_records, imports, enums, *, checked=True):
-    """The lines module.h adds for C exports. With imports, module.imports.h already defines the records."""
+def c_export_header(functions, c_records, enums, *, checked=True):
+    """The lines module.h adds for C exports."""
     lines = ["#include <stdbool.h>", "#include <stddef.h>"]
-    records = []
-    if imports and c_records: lines.append('#include "module.imports.h"')
-    else: records = c_header_records(c_records)
-    if not checked and any(p.attrs["type"].name == "slice" for fn in functions for p in fn.attrs["params"]):
-        records.append("/* Built with --no-trap: a null pointer with a length other than 0 is undefined behavior here. */")
+    records = c_header_records(exported_c_records(functions, c_records))
+    slices = any(p.attrs["type"].name == "slice" for fn in functions for p in fn.attrs["params"])
+    results = any(fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID for fn in functions)
+    if not checked and (slices or results):
+        nulls = ["a null pointer with a length other than 0"] * slices + ["a null pointer for the result"] * results
+        records.append(f"/* Built with --no-trap: {' or '.join(nulls)} is undefined behavior here. */")
     return lines, records + c_error_declarations(enums) + [c_export_prototype(fn) for fn in functions]
 
 
@@ -542,10 +645,44 @@ def _define_once(line):
 def c_header_records(c_records):
     """The structs as module.h and module.imports.h declare them, for C and C++."""
     lines = []
+    for name, record, forward in _in_definition_order(c_records):
+        lines += [_c_and_cxx(f"struct {other};") for other in forward]
+        body = " ".join(c_declarator(c_field_type(f), f.value, c_records) + ";" for f in record.children)
+        definition = _c_and_cxx(f"struct {name} {{ {body} }};")
+        lines.append(_c_and_cxx(f"struct {name};") if record.attrs.get("c_opaque") else _define_once(definition))
+    return list(dict.fromkeys(lines))
+
+
+def c_ordered_records(records):
+    """The C-layout records, each after the ones it holds by value."""
+    c_records, ordered = c_layout_records(records), {}
+    def add(name):
+        if name in ordered or name not in c_records: return
+        for field in c_records[name].children:
+            ty = field.attrs["type"]
+            while ty.name == "array": ty = ty.elem
+            add(ty.name)
+        ordered[name] = c_records[name]
+    for name in c_records: add(name)
+    return ordered
+
+
+def _in_definition_order(c_records):
+    """(name, record, records to declare before it: C scopes a struct first named in a parameter list to that list)."""
+    known = set()
     for name, record in c_records.items():
-        body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
-        lines.append(f"struct {name};" if record.attrs.get("c_opaque") else _define_once(_c_and_cxx(f"struct {name} {{ {body} }};")))
-    return lines
+        forward = []
+        def visit(ty):
+            if not isinstance(ty, Ty): return
+            for part in (ty.elem, *ty.args): visit(part)
+            if ty.name in c_records and ty.name not in known and ty.name != name:
+                known.add(ty.name)
+                forward.append(ty.name)
+        if not record.attrs.get("c_opaque"):
+            for field in record.children:
+                if "CFn" in str(c_field_type(field)): visit(c_field_type(field))
+        known.add(name)
+        yield name, record, forward
 
 
 def c_array_names(c_records):
@@ -560,23 +697,45 @@ def c_array_names(c_records):
     return names
 
 
+def reads_c_bools(ir):
+    """Whether C may have written a bool that this program reads from memory.
+
+    Such a byte can hold more than 0 and 1, so the compiled backends then read
+    every bool as "not 0". Only a field of a C record or a []bool made from a
+    C pointer gives one; any other program keeps its plain loads.
+    """
+    def holds(ty): return ty.name == "bool" or ty.name == "array" and holds(ty.elem)
+    if any(holds(f.attrs["type"]) for r in c_layout_records(ir.records).values() for f in r.children): return True
+    if not ir.foreign_functions: return False
+    pending = [*ir.functions.values(), *ir.tests]
+    while pending:
+        node = pending.pop()
+        if node.attrs.get("c_slice_from") and node.attrs["type"].elem.name == "bool": return True
+        pending += expression_children(node)
+        pending += [*(node.attrs.get("body") or ()), *(node.attrs.get("else") or ())]
+    return False
+
+
 def c_struct_definitions(c_records, array_names):
     """The structs as generated code reads them, plus layout asserts.
 
-    Each field shares an anonymous union with its backend spelling f_<name>,
-    which generated code uses for every record; a union of one layout has that
-    size and alignment, so the layout is the declared one. The backend holds an
-    array in a struct, defined before the first record that has it.
+    A field has its backend spelling f_<name>, as in every record, so its name
+    in C may be anything, f_ names and macros included. The backend holds an
+    array in a struct, defined before the first record that has it; the
+    asserts show that the layout is still the declared one.
     """
     lines, defined = [], set()
     def held(ty, name):
+        # A bool is a byte, as in every other place of the backend, so its address fits there.
+        if ty.name == "bool": return f"unsigned char {name}"
         return f"{array_names[ty]} {name}" if ty.name == "array" else c_declarator(ty, name, c_records)
     def define(ty):
         if ty.name != "array" or ty in defined: return
         define(ty.elem)
         defined.add(ty)
         lines.append(f"typedef struct {{ {held(ty.elem, f'data[{ty.size}]')}; }} {array_names[ty]};")
-    for name, record in c_records.items():
+    for name, record, forward in _in_definition_order(c_records):
+        lines += [f"struct {other};" for other in forward]
         if record.attrs.get("c_opaque"):
             lines.append(f"struct {name};")
             continue
@@ -584,14 +743,14 @@ def c_struct_definitions(c_records, array_names):
         for field in record.children:
             ty = field.attrs["type"]
             define(ty)
-            fields.append(f"union {{ {c_declarator(ty, field.value, c_records)}; {held(ty, 'f_' + field.value)}; }};")
+            fields.append(held(ty, "f_" + field.value) + ";")
         lines.append(f"struct {name} {{ {' '.join(fields)} }};")
-        lines.extend(c_layout_asserts(name, record, c_records))
+        lines.extend(c_layout_asserts(name, record, c_records, "f_"))
     return lines
 
 
-def c_layout_asserts(name, record, c_records):
-    """sizeof/_Alignof/offsetof asserts by declared field name (A.1).
+def c_layout_asserts(name, record, c_records, prefix=""):
+    """sizeof/_Alignof/offsetof asserts; prefix is what the struct has before each declared field name (A.1).
 
     They hold against the generated struct and, in the --foreign-header
     probe, against the C header's own definition of the same tag.
@@ -602,7 +761,7 @@ def c_layout_asserts(name, record, c_records):
     lines = [f"_Static_assert(sizeof(struct {name}) == {size}, \"{name} size\");",
              f"_Static_assert(_Alignof(struct {name}) == {alignment}, \"{name} alignment\");"]
     for field, offset in zip(record.children, offsets):
-        lines.append(f"_Static_assert(offsetof(struct {name}, {field.value}) == {offset}, \"{name}.{field.value} offset\");")
+        lines.append(f"_Static_assert(offsetof(struct {name}, {prefix}{field.value}) == {offset}, \"{name}.{field.value} offset\");")
     return lines
 
 
@@ -610,7 +769,7 @@ def c_field_type_asserts(name, record, c_records):
     """One assert per field that the header gives it this type: int32_t and float have one size."""
     lines = []
     for field in record.children:
-        pointer = c_declarator(field.attrs["type"], "(*)", c_records)
+        pointer = c_declarator(c_field_type(field), "(*)", c_records)
         lines.append(f'_Static_assert(_Generic(&((struct {name} *)0)->{field.value}, {pointer}: 1, default: 0), "{name}.{field.value} type");')
     return lines
 
@@ -628,7 +787,7 @@ def foreign_header_probe(declarations, c_records, headers):
     for name, record in c_records.items():
         if record.attrs.get("c_opaque"): continue
         lines += c_layout_asserts(name, record, c_records) + c_field_type_asserts(name, record, c_records)
-    return "\n".join([*lines, *declarations]) + "\n"
+    return declared_c_type("\n".join([*lines, *declarations])) + "\n"
 
 
 def foreign_header_mismatches(diagnostics):

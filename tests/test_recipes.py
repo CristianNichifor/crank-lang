@@ -126,10 +126,19 @@ class EmitCTests(Workspace):
     @unittest.skipUnless(COMPILERS, 'a C compiler required')
     def test_two_static_modules_link_into_one_program(self):
         if 'clang' not in COMPILERS: self.skipTest('clang not installed')
-        for name in ('one', 'two'):
-            self.write({f'{name}.crk': f'export extern "C" fn {name}(x: i32) -> i32 {{ return x * 2 }}\n'})
+        for name, least in (('one', 5), ('two', 10)):
+            self.write({f'{name}.crk': f'error Bad {{ Small = "under {least}" }}\n'
+                                       f'export extern "C" fn {name}(x: i32) -> Bad!i32 {{ if x < {least} {{ fail Bad.Small }} return x * 2 }}\n'})
             self.shell(f'crank build {name}.crk --native-artifact static -o {name}')
-        self.write({'main.c': 'int one(int); int two(int);\nint main(void) { return one(two(3)) != 12; }\n'})
+        self.write({'main.c': '''#include "one/module.h"
+#include "two/module.h"
+#include <string.h>
+int main(void) {
+    int32_t a = 0, b = 0;
+    return one(5, &a) || two(a, &b) || b != 20 || two(9, &b) != two_Bad_Small || one(4, &a) != one_Bad_Small
+        || strcmp(one_Bad_message(1), "under 5") || strcmp(two_Bad_message(1), "under 10");
+}
+'''})
         for compiler in COMPILERS: self.shell(f'{compiler} main.c one/libmodule.a two/libmodule.a -o {compiler}-app && ./{compiler}-app')
 
     def test_an_import_is_left_to_the_build_that_links(self):

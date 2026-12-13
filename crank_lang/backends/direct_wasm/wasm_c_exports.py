@@ -21,7 +21,7 @@ def needs_memory(ir):
 def error_texts(backend):
     """(enum name, addresses by code, address for another number); interned before the static data ends."""
     functions = [backend.ir.functions[name] for name in backend.ir.exports.values()]
-    for name, enum in c_error_enums(functions, backend.ir.records).items():
+    for name, enum in c_error_enums(functions, backend.ir.records, backend.ir.c_library).items():
         messages, unknown = c_error_messages(enum)
         yield name, *([backend.intern_string(text + "\0", enum)[0] for text in texts] for texts in (messages, [unknown]))
 

@@ -100,7 +100,7 @@ int main(void) { struct Q q = {{{1, 2, 3}, {4, 5, 6}}, {{-1, 5}, {10, 100}}, {fa
                           '--foreign-header', 'old.h')
         self.assertIn('E213', done.stdout + done.stderr)
 
-    def test_two_module_headers_may_share_records_and_errors(self):
+    def test_two_module_headers_may_share_records(self):
         shared = 'extern "C" type P { a: [2]i64 }\nerror Bad { Low }\nexport extern "C" fn NAME(p: P) -> Bad!P { if p.a[0] < 0 { fail Bad.Low } return p }\n'
         self.built('one', shared.replace('NAME', 'first'))
         self.built('two', shared.replace('NAME', 'second'))
@@ -110,7 +110,7 @@ int main(void) { struct Q q = {{{1, 2, 3}, {4, 5, 6}}, {{-1, 5}, {10, 100}}, {fa
             with self.subTest(compiler=compiler):
                 host = self.folder / f'host.{suffix}'
                 host.write_text('#include "one/module.h"\n#include "two/module.h"\n'
-                                'int32_t go(struct P p) { return first(p, &p) + second(p, &p) + Bad_Low; }\n')
+                                'int32_t go(struct P p) { return first(p, &p) + second(p, &p) + one_Bad_Low + two_Bad_Low; }\n')
                 done = self.run_tool(compiler, standard, '-fsyntax-only', host)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 host.write_text('#include "one/module.h"\n#include "three/module.h"\n')

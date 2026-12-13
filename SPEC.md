@@ -2214,18 +2214,26 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
   must not be null (**R012**) and is written only on success. `E!void` has no
   `out`. Code 0 is success; the others count the variants of `E` from 1, included
   ones in place, so inserting a variant renumbers those after it. `module.h` names
-  them, and `E_message` returns the NUL-terminated message of a code, never null:
+  them, and `LIBRARY_E_message` returns the NUL-terminated message of a code,
+  never null. LIBRARY is the name of the root file without its extension, with `_`
+  for a character that C does not allow, so two libraries may each have an `E`. For
+  `text.crk`:
 
 ```text
 error ParseError { Empty, BadDigit = "not a decimal digit" }
 export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
-// enum ParseError { ParseError_success = 0, ParseError_Empty = 1, ParseError_BadDigit = 2 };
-// const char *ParseError_message(int32_t code);
+// enum text_ParseError { text_ParseError_success = 0, text_ParseError_Empty = 1, text_ParseError_BadDigit = 2 };
+// const char *text_ParseError_message(int32_t code);
 // int32_t parse(const uint8_t *text, size_t text_len, uint32_t *out);
 ```
 
   Two error enums of one name, or a variant named `success` or `message`, are
   **E325** there.
+- Every name in `module.h` must work in C to C23 and in C++: an export, a name of
+  an error enum, a record or a field that is a keyword, a macro or type of the
+  standard or POSIX headers, or that another of them has too, is **E325**. A record
+  has the name that its module declares. Parameters are not part of the
+  interface: `module.h` adds a `_` where it must.
 - A call while this thread is inside a foreign call that Crank made traps. Only
   an `extern "C" fn` with a body and no `export`, a callback, may be called there.
 - `module.h` declares the exports and their records for C and C++, also beside
@@ -2253,6 +2261,10 @@ like every C form; the types keep the bare spellings already in the tree.
   prototypes and an assert for each layout and field type; a differing
   prototype, field type or layout, or a missing struct or field, is **E213**
   naming it.
+  A `bool` in such a record is one byte. Crank writes 0 or 1 and reads any other
+  byte that C left there as `true`, on the native target and both Wasm backends; so
+  it reads a `bool` behind a C pointer. Copying or returning the record keeps the
+  byte. A `bool` passed by value follows the C ABI, where the caller makes it 0 or 1.
   `extern "C" type Name;` is an opaque handle:
   it has no size and appears only behind a pointer. Invalid layout is **E213**.
 - `Ptr(T)`/`MutPtr(T)` are non-null; `NullablePtr(T)`/`NullableMutPtr(T)`

@@ -106,9 +106,9 @@ both Wasm backends:
 | an `extern "C" type` result | a leading i32 address that the guest fills; no result |
 | an `E!T` result | i32 code, 0 for success; a trailing i32 address that receives the `T` on success; none for `E!void` |
 
-For each such error enum the module also exports `E_message: (i32 code) -> i32`,
+For each such error enum the module also exports `LIBRARY_E_message: (i32 code) -> i32`,
 the address of the NUL-terminated UTF-8 message in static data. SPEC.md, "C
-exports", has the codes.
+exports", has the codes and says what LIBRARY is.
 
 Elements and records have their C layout, little-endian, with `usize` 8 bytes
 wide. This differs from clang's wasm32 `size_t`, so a guest written in C must

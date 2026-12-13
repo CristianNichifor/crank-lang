@@ -144,9 +144,12 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
 ```c
 uint32_t value;
 int32_t code = parse(data, length, &value);
-if (code == ParseError_Empty) return 0;
-if (code) fprintf(stderr, "%s\n", ParseError_message(code));
+if (code == text_ParseError_Empty) return 0;
+if (code) fprintf(stderr, "%s\n", text_ParseError_message(code));
 ```
+
+The file is `text.crk`: the C names of its error enums start with `text_`, so a
+program can use two libraries that each have a `ParseError`.
 
 A symbol that the C library also has, such as `write` or `index`, is refused
 (E325): the runtime and the host program would call the Crank function instead.

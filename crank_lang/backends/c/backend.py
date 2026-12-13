@@ -284,7 +284,12 @@ class CBackend(NativeBoundsFacts):
         return name
     @property
     def c_records(self):
-        return {name: r for name, r in self.ir.records.items() if getattr(r, "attrs", {}).get("c_layout")}
+        from crank_lang.frontend.c_interop import c_ordered_records
+        return c_ordered_records(self.ir.records)
+    @cached_property
+    def c_bools(self):
+        from crank_lang.frontend.c_interop import reads_c_bools
+        return reads_c_bools(self.ir)
     def c_boundary_ctype(self, ty):
         """C spelling of base:c types: pointers, CFn typedefs and C-layout structs."""
         from crank_lang.frontend.c_interop import is_c_pointer, is_c_function, c_type_name
@@ -377,6 +382,7 @@ class CBackend(NativeBoundsFacts):
             self.line(expression + ";")
             return "0"
         name = self.fresh()
+        if ty == BOOL and self.c_bools: expression = f"({expression}) != 0"
         self.line(f"{self.ctype(ty)} {name} = {expression};")
         if track and self.scopes and owns(ty,self.ir.records):
             self.scopes.current.add_owner(name, ty, temporary=True)
@@ -700,7 +706,7 @@ class CBackend(NativeBoundsFacts):
             value_type = Ty("bool") if n.kind == "binary" else ty
             value = self.temporary(value_type, f"({self.ctype(value_type)})0", track=False)
             self.line(f"__builtin_memcpy(&{value}, (const void *)({word}){address}, sizeof {value});")
-            return value
+            return self.temporary(BOOL, value) if value_type == BOOL and self.c_bools else value
         if "raw_write" in attrs:
             evaluated, checked = n.children[1].children
             value_node = evaluated.children[0]
@@ -940,7 +946,8 @@ class CBackend(NativeBoundsFacts):
             pointer = self.expr(n.children[0])
             loaded = self.temporary(pointee, f"({self.ctype(pointee)}){{0}}", track=False)
             self.line(f"__builtin_memcpy(&{loaded}, (const void *)({pointer}), sizeof {loaded});")
-            return loaded
+            # C may have left another byte than 0 and 1 in a bool.
+            return self.temporary(BOOL, f"{loaded} != 0") if pointee == BOOL else loaded
         if k == "cast" and n.attrs.get("c_non_null"):
             # try c.non_null(p): one compare; null fails with a fixed message.
             pointer = self.expr(n.children[0])
@@ -1198,6 +1205,7 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{out} = {eq};"); self.indent -= 1; self.line("}")
             self.indent -= 1; self.line("}")
             return out
+        if ty == BOOL and self.c_bools: return f"(!{a} == !{b})"
         return f"({a} == {b})"
     unchecked_sums = frozenset()
     repeated_indexes = frozenset()
@@ -2212,7 +2220,8 @@ class CBackend(NativeBoundsFacts):
             for b in n.attrs["bindings"]:
                 fty = b.attrs["resolved"]
                 name = self.fresh(b.value)
-                self.line(f"{self.ctype(fty)} {name} = ({source}).f_{b.attrs['field']};")
+                test = " != 0" if fty == BOOL and self.c_bools else ""
+                self.line(f"{self.ctype(fty)} {name} = ({source}).f_{b.attrs['field']}{test};")
                 bound.append((b, name, fty))
             if n.attrs["owning"]:
                 self.clear(source, record)
@@ -2476,8 +2485,8 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""
-        from crank_lang.frontend.c_interop import foreign_prototype
-        declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in self.foreign_functions.values()]
+        from crank_lang.frontend.c_interop import declared_c_type, foreign_prototype
+        declarations = [declared_c_type(foreign_prototype(fn, fn.attrs["c_symbol"])) + ";" for fn in self.foreign_functions.values()]
         has_sizes = any("size_t" in line for line in declarations)
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
@@ -2512,7 +2521,7 @@ class CBackend(NativeBoundsFacts):
         if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
         includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
         return "\n".join([*includes, "#ifndef __wasm__", *native, "#else", *wasm, "#endif",
-                          *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records).items())])
+                          *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records, self.ir.c_library).items())])
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -3369,14 +3378,14 @@ def dependency_file(output, targets, sources):
             + "".join(f"\n{spelled(path)}:\n" for path in files))
 
 
-def module_header(emitter, imports_header=""):
+def module_header(emitter):
     """module.h: what C and C++ callers of a native build include."""
     includes, declarations = [], []
     if emitter.c_exports:
         from crank_lang.frontend.c_interop import c_error_enums, c_export_header
         functions = [emitter.ir.functions[name] for name in emitter.c_exports]
-        includes, declarations = c_export_header(functions, emitter.c_records, bool(imports_header),
-                                                 c_error_enums(functions, emitter.ir.records), checked=not emitter.no_trap)
+        includes, declarations = c_export_header(functions, emitter.c_records,
+                                                 c_error_enums(functions, emitter.ir.records, emitter.ir.c_library), checked=not emitter.no_trap)
     return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
                       "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
                       "#ifdef __cplusplus", "}", "#endif", ""])
@@ -3391,7 +3400,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
-    (output/"module.h").write_text(module_header(emitter, imports_header))
+    (output/"module.h").write_text(module_header(emitter))
 
     if imports_header: (output / "module.imports.h").write_text(imports_header)
     if foreign_headers:
