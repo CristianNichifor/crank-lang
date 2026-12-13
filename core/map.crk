@@ -66,9 +66,8 @@ fn position(slot: u64) -> usize { return int.wrapping_sub(slot & 4294967295, 1) 
 // Whether the entry of a slot with key's tag holds key.
 fn holds(comptime V: Type, map: ref Map(V), slot: u64, key: []u8) -> bool {
     let entry = ref map.entries[position(slot)]
-    if entry.len as usize != key.len { return false }
     let start = entry.start as usize
-    return map.keys[start..start + entry.len as usize] == key
+    return map.keys[start..int.wrapping_add(start, entry.len as usize)] == key
 }
 
 // The slot that holds key, or 0 when the map has no such key. Most lookups end
