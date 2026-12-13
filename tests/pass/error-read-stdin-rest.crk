@@ -1,0 +1,19 @@
+// A read that does not fit its arena takes one byte more than the arena holds; the rest stays unread.
+import "base:mem"
+import "core:host"
+import "core:io"
+
+fn run(h: host.Host) -> mem.ArenaError!void {
+    mut small = try arena(64)
+    mut space = try arena(256)
+    with IO = stdio(h) {
+        let first = read_stdin(mut small) catch |e| {
+            let rest = allocator_read_stdin(mut space) catch |_e| { return }
+            print(e, rest.len, arena_remaining(mut small))
+            return
+        }
+        print(first.len)
+    }
+}
+
+fn main(h: host.Host) { run(move h) catch |e| print(e) }

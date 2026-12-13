@@ -378,6 +378,8 @@ def _prepare_fixed_regions(ir):
             if current.attrs.get('using'): reject(current, "external using capabilities are unavailable")
             result = current.attrs['return']
             if result.name == 'error' and name == 'main': result = result.elem
+            if result.name == 'error':
+                reject(current, "external results that can fail are unavailable")
             if result.name not in NUMBERS | {'bool', 'void'}:
                 reject(current, "external owner results are unavailable")
         check_type(current.attrs['return'], current)

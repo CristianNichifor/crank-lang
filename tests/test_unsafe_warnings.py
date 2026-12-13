@@ -28,6 +28,12 @@ class UnusedUnsafeTest(unittest.TestCase):
                   '    unsafe {\n        print(ptr.read(ptr.of(ref x)))\n    }\n}\n')
         self.assertEqual(warnings_of(source), [])
 
+    def test_unsafe_around_an_arena_from_an_address_is_quiet(self):
+        source = ('import "base:mem"\n\nfn left(base: usize) -> mem.ArenaError!usize {\n    unsafe {\n'
+                  '        mut space = try arena_from_address(base, 64)\n        return arena_remaining(mut space)\n    }\n}\n\n'
+                  'fn main() {\n    print(left(4096) catch 0)\n}\n')
+        self.assertEqual(warnings_of(source), [])
+
 
 if __name__ == "__main__":
     unittest.main()

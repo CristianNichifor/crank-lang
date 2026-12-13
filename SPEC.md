@@ -1436,8 +1436,9 @@ has neither and fails with `io.Error`. Growth follows the allocator:
   to 16, the same as `allocator_reserve(mut space, u8, n)`; an empty input
   charges the 16-byte header. Nothing is copied and no block is abandoned:
   the waste is at most 15 padding bytes. If the tail fills before the input
-  ends the read fails with `allocation failed`, the arena's remaining bytes
-  and live count are unchanged, and the bytes written are zeroed.
+  ends the read fails because the input is too large, the arena's remaining
+  bytes and live count are unchanged, and the bytes written are zeroed. That
+  read has taken one byte more than the tail holds; the rest stays unread.
 - SystemAllocator: the block doubles from 4096 bytes on Wasm and from 1 MiB
   (lazily mapped) natively; each outgrown block is released before the next
   read. The result reports `capacity == len`; the block behind it is smaller
@@ -2461,8 +2462,8 @@ fn make_adder(space: mut Arena, k: i32) -> mem.Error!own fn(i32) -> i32 {
   and a missing result type is void.
 - Escaping captures are `copy x` (a copy of a non-owner) or `move x` (the
   environment takes the owner and the source binding is consumed). `ref` and
-  `mut` captures cannot escape, and `copy` of an owner or `move` of a
-  non-owner is E232. Duplicate captures, captures of non-locals and
+  `mut` captures cannot escape, and `copy` of an owner, `move` of a
+  non-owner or a capture of an unhandled `E!T` is E232. Duplicate captures, captures of non-locals and
   parameters shadowing a capture are E235.
 - A literal anywhere other than the last argument of `closure_in` or a
   `ref fn` argument is E233 (one code for every stray literal); `closure_in`

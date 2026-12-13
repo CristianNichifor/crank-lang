@@ -4520,6 +4520,7 @@ class Checker(ViewTypes):
                 # build can reach it; hosted builds report allocation failure.
                 if not self.unsafe_depth:
                     self.fail("E375", "arena_from_address requires lexical unsafe", n)
+                self.unsafe_operations += 1
                 if len(args) != 2: self.fail("E108", "arena_from_address expects a base address and a byte count", n)
                 for arg in args: self.expect_type(Ty("usize"), self.expr(arg), arg)
                 return Ty("error", Ty("Arena"))
