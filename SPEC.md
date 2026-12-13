@@ -1657,7 +1657,8 @@ used by two enums, so one error enum may include all of them together with
 A built-in function fails with one of these enums too: `read_stdin` and
 `write_stdout` with `io.Error`, `closure_in` and `native_allocator` with
 `mem.Error`, `int.checked_add`, `_sub` and `_mul` with `number.Error`
-(`core:number`). Its result can be stored, passed on by a later `try` and
+(`core:number`), `os.args` and `os.env` with `host.Error`, `c.non_null` with
+`c.Error` (`Null`). Its result can be stored, passed on by a later `try` and
 matched by `catch |e|`. The call needs no import; to write the name of the enum,
 import its module. In a function that returns `!T` the error is still the string.
 Fixture: `tests/pass/builtin-errors.crk`.
@@ -2798,6 +2799,13 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
+- `task.Error` has the variants `Cancelled` (`task cancelled`) and
+  `DeadlineExceeded` (`deadline exceeded`). The handle of a task that cannot
+  fail holds it, and `task.check` returns it. A task with an error enum of its
+  own keeps that enum, which includes `task.Error` when the scope can end the
+  task before it runs (E311). In a function that returns `!T`, and for a task
+  that returns one, the error is still the string.
+  Fixture: `tests/pass/task-errors.crk`.
 
 `crank_lang/frontend/task_forms.py` rewrites the forms into existing statements before
 checking, so no backend has a task node and a program without the forms

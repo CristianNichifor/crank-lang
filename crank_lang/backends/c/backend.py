@@ -960,8 +960,10 @@ class CBackend(NativeBoundsFacts):
             # C may have left another byte than 0 and 1 in a bool.
             return self.temporary(BOOL, f"{loaded} != 0") if pointee == BOOL else loaded
         if k == "cast" and n.attrs.get("c_non_null"):
-            # try c.non_null(p): one compare; null fails with a fixed message.
+            # try c.non_null(p): one compare; null fails with c.Error.Null, code 1, or its message.
             pointer = self.expr(n.children[0])
+            if ty.size is not None:
+                return self.temporary(ty, f"({self.ctype(ty)}){{.failed = ({pointer}) == NULL, .value = {pointer}}}")
             return self.temporary(ty, f"({self.ctype(ty)}){{.failed = ({pointer}) == NULL, "
                                       f".error = {self.text('c.non_null: null pointer')}, .value = {pointer}}}")
         if k == "c_function": return n.value

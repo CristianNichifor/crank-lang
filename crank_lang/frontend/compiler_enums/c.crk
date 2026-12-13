@@ -1,0 +1,2 @@
+// c.Error of the compiler-provided module base:c.
+pub error Error { Null = "c.non_null: null pointer" }

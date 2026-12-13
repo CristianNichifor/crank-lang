@@ -1314,8 +1314,11 @@ class Parser:
         name = self.ident().text
         if name == "task" and self.accept("."):
             member = self.ident()
+            if member.text == "Error":
+                name = "task.Error"
+                return Ty("error", self.typ(), Ty(name)) if self.accept("!") else Ty(name)
             if member.text != "Cancel":
-                raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task type is task.Cancel.")
+                raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task types are task.Cancel and task.Error.")
             _TASK_FORMS_PARSED[0] = True
             return TASK_CANCEL
         if name == "int" and self.t.text == ".":

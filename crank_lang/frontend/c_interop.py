@@ -1013,7 +1013,8 @@ def check_c_operation(checker, n, operation, args):
             checker.fail("E103", f"c.non_null expects a pointer, found {ty}", args[0])
         if not checker.unsafe_depth and not checker.c_boundary:
             pass  # the null test reads no memory (INTEROP-DESIGN section 1.1)
-        result = Ty("error", Ty(non_null_form(ty.name), args=ty.args))
+        from crank_lang.frontend.error_handlers import failure_enum
+        result = Ty("error", Ty(non_null_form(ty.name), args=ty.args), failure_enum(checker, "compiler.c", "Error"))
         # A cast node keeps every pass walking the operand; the backend lowers
         # it to one compare (backend.expr, c_non_null).
         n.kind, n.value, n.children = "cast", None, [args[0]]

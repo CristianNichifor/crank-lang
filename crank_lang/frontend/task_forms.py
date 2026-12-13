@@ -8,10 +8,12 @@ unjoined handles in spawn order. A program that uses none of the forms never
 reaches this module.
 """
 from crank_lang.frontend.closures import is_ref_fn_param
+from crank_lang.frontend.error_handlers import _bundled_module
 from crank_lang.frontend.frontend import BOOL, NUMBERS, NUMERIC_INTRINSICS, TASK_CANCEL, TIME_CLOCK, Fault, Node, Ty
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
+_VARIANTS = {CANCELLED: "Cancelled", DEADLINE: "DeadlineExceeded"}  # of task.Error (compiler_enums/task.crk)
 _FLAG = "__task_cancelled"
 _VALUE = "__task_value"
 _LOOPS = {"while", "for"}
@@ -232,14 +234,53 @@ class _Rewriter:
         self.wrappers = {}
         self.count = 0
         self.helpers = {}
+        # task.Error, where the module loader read it; typed is off in a !T function.
+        self.enum = next((n.value for n in program.children if n.kind == "enum" and _bundled_module(n.token) == "compiler.task"), None)
+        self.typed = False
         self.live_deadlines = _sets_deadline(program)  # task.check reads the clock only when some scope can arm a deadline
 
     def run(self):
         for declaration in list(self.program.children):
             if declaration.kind in {"fn", "test"} and declaration.children:
+                returned = declaration.attrs.get("return")
+                self.typed = self.enum is not None and not (
+                    returned is not None and returned.name == "error" and returned.size is None)
                 self.statements(declaration.children, None, True)
         self.program.children.extend(self.wrappers.values())
         self.program.children.extend(self.helpers.values())
+
+    def task_error(self, returned, name, site, cancellable):
+        """The enum of the handle of a task that returns this type, or None for a string.
+
+        A task that cannot fail takes task.Error. One with an enum of its own keeps
+        it; when the scope can end the task early, that enum includes task.Error."""
+        if returned.name != "error": return Ty(self.enum) if self.typed else None
+        error = returned.size
+        if error is None or not cancellable or self.includes(error.name, {error.name}): return error
+        if not self.typed: return None
+        raise Fault("E311", f"The task can end before it runs, and error {error.name.rsplit('__', 1)[-1]} of {name.rsplit('__', 1)[-1]} "
+                    "does not include task.Error", site,
+                    f"Add include task.Error to error {error.name.rsplit('__', 1)[-1]}.")
+
+    def includes(self, name, seen):
+        if name == self.enum: return True
+        enum = next((n for n in self.program.children if n.kind == "enum" and n.value == name), None)
+        for node in enum.children if enum is not None else ():
+            if node.kind == "include" and node.attrs["type"].name not in seen:
+                seen.add(node.attrs["type"].name)
+                if self.includes(node.attrs["type"].name, seen): return True
+        return False
+
+    def failure(self, token, error, message):
+        """return fail(E.Cancelled), or of the message where the task has no enum."""
+        value = Node("literal", token, message)
+        if error is not None:
+            value = Node("call", token, children=[Node("member", token, _VARIANTS[message], [Node("name", token, error.name)])])
+        return Node("return", token, children=[Node("call", token, children=[Node("name", token, "fail"), value])])
+
+    def wrapper_name(self, name):
+        """Two wrappers of one task differ when a !T function spawns it too."""
+        return name + "_text" if any(w.value == name for w in self.wrappers.values()) else name
 
     def statements(self, body, scope, top, shadow=frozenset()):
         after, before = {}, {}
@@ -416,11 +457,12 @@ class _Rewriter:
         long task notices the deadline passing. Tokens without a deadline (0)
         return before any clock read; programs without time.cancel_after keep
         the plain state test."""
+        error = Ty(self.enum) if self.typed else None
         def body(t):
             raw = lambda: Node("cast", t, None, [Node("name", t, "cancel")], {"type": Ty("i64"), "task_internal": True})
             name = lambda text: Node("name", t, text)
             literal = lambda value: Node("literal", t, value)
-            fail = lambda message: Node("return", t, children=[Node("call", t, children=[name("fail"), literal(message)])])
+            fail = lambda message: self.failure(t, error, message)
             when = lambda condition, then: Node("if", t, children=[condition], attrs={"else": [], "body": then})
             state = lambda value, message: when(Node("binary", t, "==", [raw(), literal(value)]), [fail(message)])
             if not self.live_deadlines:
@@ -438,8 +480,8 @@ class _Rewriter:
                     Node("return", t)]),
                 when(binary("<=", name("deadline"), literal(0)), [fail(DEADLINE)]),  # the test clock always reads 0
                 Node("return", t)]
-        helper = "__task_check_live" if self.live_deadlines else "__task_check"
-        name = self.helper(helper, [("cancel", TASK_CANCEL)], Ty("error", Ty("void")), body)
+        helper = ("__task_check_live" if self.live_deadlines else "__task_check") + ("_text" if error is None and self.enum else "")
+        name = self.helper(helper, [("cancel", TASK_CANCEL)], Ty("error", Ty("void"), error), body)
         return Node("call", node.token, children=[Node("name", node.token, name), node.children[1]])
 
     def live_deadline(self, token, clock, deadline):
@@ -617,7 +659,8 @@ class _Rewriter:
         token = target.token
         callee_name = target.children[0].value
         inner = next((w for w in self.wrappers.values() if w.value == callee_name), None) or self.functions[callee_name]
-        key = ("deadline", callee_name)
+        error = self.task_error(inner.attrs["return"], callee_name, token, True)
+        key = ("deadline", callee_name, error)
         if key not in self.wrappers:
             name = lambda text: Node("name", token, text)
             params = [Node("param", p.token, p.value, attrs=dict(p.attrs)) for p in inner.attrs["params"]]
@@ -628,14 +671,14 @@ class _Rewriter:
             call = Node("call", token, children=[name(inner.value), *arguments])
             if result.name == "error": call = Node("prefix", token, "try", [call])
             body = [Node("if", token, children=[name("__task_expired")], attrs={"else": [], "body": [
-                Node("return", token, children=[Node("call", token, children=[name("fail"), Node("literal", token, DEADLINE)])])]})]
+                self.failure(token, error, DEADLINE)]})]
             if value_type.name == "void":
                 body += [Node("expr", token, children=[call]), Node("return", token)]
             else:
                 body += [Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}), Node("return", token, children=[name(_VALUE)])]
             params.insert(0, Node("param", token, "__task_expired", attrs={"type": BOOL, "mutable": False, "comptime": False}))
-            self.wrappers[key] = Node("fn", token, f"__task_spawn_deadline_{inner.value}", body,
-                                      {"params": params, "return": Ty("error", value_type), "using": None, "constraints": []})
+            self.wrappers[key] = Node("fn", token, self.wrapper_name(f"__task_spawn_deadline_{inner.value}"), body,
+                                      {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})
         return Node("call", token, children=[Node("name", token, self.wrappers[key].value), Node("name", token, scope.deadline[2]), *target.children[1:]])
 
     def check_exits(self, body, loops):
@@ -705,8 +748,9 @@ class _Rewriter:
                                and not self.small(callee, call, scope.batch_estimate))
         if mode == "plain" and fallible: target = call
         else:
-            key = (callee.value, mode)
-            if key not in self.wrappers: self.wrappers[key] = self.wrapper(callee, mode, fallible)
+            error = self.task_error(callee.attrs["return"], callee.value, token, checked)
+            key = (callee.value, mode, error)
+            if key not in self.wrappers: self.wrappers[key] = self.wrapper(callee, mode, fallible, error)
             flag = []
             if mode.startswith("tracked"): flag = [Node("prefix", token, "mut", [Node("name", token, scope.flag)])]
             elif mode in {"checked", "signalled_checked"}: flag = [Node("name", token, scope.flag)]
@@ -837,7 +881,7 @@ class _Rewriter:
             pending.extend((node.attrs.get("fields") or {}).values())
         return cost
 
-    def wrapper(self, callee, mode, fallible):
+    def wrapper(self, callee, mode, fallible, error):
         """The spawn of section 5.1: test the scope flag, call; tracked keeps a mut flag set after a failure."""
         fail_fast = mode not in {"plain", "signalled"}
         tracked = mode.startswith("tracked")
@@ -859,7 +903,7 @@ class _Rewriter:
             params.insert(0, Node("param", token, _FLAG, attrs={"type": BOOL, "mutable": tracked, "comptime": False}))
             if checked:
                 body.append(Node("if", token, children=[name(_FLAG)], attrs={"else": [], "body": [
-                    Node("return", token, children=[Node("call", token, children=[name("fail"), literal(CANCELLED)])])]}))
+                    self.failure(token, error, CANCELLED)]}))
             if fallible and tracked: body.append(Node("assign", token, "=", [name(_FLAG), literal(True)]))
         if signalled:  # a void task reports success as true, so its handle is probed like a bool
             body += [Node("expr", token, children=[call])]
@@ -873,8 +917,8 @@ class _Rewriter:
             done = Node("return", token, children=[name(_VALUE)])
         if tracked and fallible: body.append(Node("assign", token, "=", [name(_FLAG), literal(False)]))
         body.append(done)
-        return Node("fn", token, f"__task_spawn_{mode}_{callee.value}", body,
-                    {"params": params, "return": Ty("error", value_type), "using": None, "constraints": []})
+        return Node("fn", token, self.wrapper_name(f"__task_spawn_{mode}_{callee.value}"), body,
+                    {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})
 
 
 def rewrite(program):

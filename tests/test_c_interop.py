@@ -201,6 +201,17 @@ class NativeNonNullTest(unittest.TestCase):
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['7', '-1'])
 
+    def test_a_null_pointer_is_the_variant_of_the_module_enum(self):
+        program = NON_NULL_PROGRAM.replace('-> !i32', '-> Failure!i32').replace(
+            'return handle_id(try c.non_null(maybe(x)))', '''let found = c.non_null(maybe(x))
+        return handle_id(try found)''').replace('let missing = probe(0) catch -1', '''let missing = probe(0) catch |e| {
+        print(e, error_message(e), e == Failure.Null)
+        return
+    }''') + 'error Failure { Own, include c.Error }\n'
+        out = self.build(NON_NULL_C, program)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout, 'Failure.Null c.non_null: null pointer true\n')
+
 
 SLICE_C = r'''
 #include <stddef.h>

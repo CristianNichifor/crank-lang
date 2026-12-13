@@ -142,6 +142,9 @@ def bundled_root(collection, module_path):
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
 COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
                     "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS} | C_MODULE_TYPES}
+# The error enums of task.* and base:c, names the compiler knows; a module that
+# uses the namespace reads them from here.
+COMPILER_ENUMS = Path(__file__).resolve().parent / "compiler_enums"
 # vendor: is reserved and ships no binding yet, so it stays an unknown collection.
 RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
 # project: is implicit: the directory of the nearest crank.toml at or above the
@@ -351,7 +354,9 @@ def parse_import(node, named=None):
 
 def builtin_module_name(path):
     """The dotted name of a module shipped with the compiler (base/, core/), or None for user code."""
-    try: relative = Path(path).resolve().relative_to(Path(__file__).resolve().parents[2])
+    path = Path(path).resolve()
+    if path.parent == COMPILER_ENUMS: return f"compiler.{path.stem}"
+    try: relative = path.relative_to(Path(__file__).resolve().parents[2])
     except ValueError: return None
     return ".".join(relative.with_suffix("").parts) if relative.parts[0] in {"base", "core"} else None
 
@@ -680,6 +685,14 @@ class ModuleLoader:
             if declared.resolve() != Path(path).resolve():
                 self.visit(declared)
                 self.read_for_enum = True
+        if path.parent != COMPILER_ENUMS:
+            for namespace in [name for name, (module, *_) in namespaces.items() if module == "base:c"]:
+                if "non_null" in source or f"{namespace}.Error" in source:
+                    module, symbols, package_only, scope = namespaces[namespace]
+                    namespaces[namespace] = module, {**symbols, **self.compiler_enum("c")}, package_only, scope
+            task_enum = "task" not in namespaces and re.search(r"\btask\.", source) is not None
+            if task_enum: namespaces["task"] = "task", self.compiler_enum("task"), frozenset(), ""
+        else: task_enum = False
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
             if namespace not in namespaces:
@@ -696,7 +709,8 @@ class ModuleLoader:
         resolved_symbols = set()
         def bind_namespace_members(n):
             """Replace every namespace.member expression by the symbol it names."""
-            if n.kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces:
+            if (n.kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces
+                    and (n.value == "Error" or n.children[0].value != "task" or not task_enum)):
                 symbol = qualified(n.children[0].value, n.value, n.token)
                 resolved_symbols.add(symbol)
                 n.kind, n.value, n.children = "name", symbol, []
@@ -807,7 +821,7 @@ class ModuleLoader:
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
             if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
             if n.kind == "name":
-                if n.value in namespaces:
+                if n.value in namespaces and not (task_enum and n.value == "task"):
                     self.error("E294", f"Namespace {n.value} is not a value", n.token,
                                f"Call one of its exported functions: {n.value}.name(...)")
                 n.value=mapping.get(n.value,n.value)
@@ -881,7 +895,7 @@ class ModuleLoader:
             def verify_local(node):
                 if node.kind in {"bind","param","for"} and node.value in mapping:
                     self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
-                if node.kind in {"bind","param","for"} and node.value in namespaces:
+                if node.kind in {"bind","param","for"} and node.value in namespaces and not (task_enum and node.value == "task"):
                     self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token)
                 if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
                     for binding in node.attrs["pattern"].values():
@@ -964,6 +978,9 @@ class ModuleLoader:
             restamp(minted)
             unit.attrs["params"] = unit.attrs["params"][1:]
             unit.children.insert(0, minted)
+    def compiler_enum(self, name):
+        self.read_for_enum = True
+        return self.visit(COMPILER_ENUMS / f"{name}{SOURCE_SUFFIX}")
     def drop_unimported(self):
         """Keep only the error enums of a module that was read for a builtin and is not imported."""
         if not self.read_for_enum: return

@@ -13,6 +13,8 @@ from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.frontend.frontend import Ty
 
 FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
+            'task-errors.crk': b'19\nLoad.Cancelled task cancelled true\nLoad.Missing missing false\n-1\n3\n'
+                               b'requested -10\n-20\nexpired Error.DeadlineExceeded\n14\nmissing\n',
             'builtin-errors.crk': b'4\nError.OutOfMemory allocation failed\n3\nError.Overflow\n-1\n7\n'
                                   b'Error.OutOfMemory\n-2\nok full PopError.BufferEmpty\n',
             'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
@@ -399,7 +401,8 @@ class TypedErrors(unittest.TestCase):
         self.assertNotIn(b'W311', ran.stdout + ran.stderr)
 
     def test_the_hint_of_a_mismatched_try_names_include_and_catch(self):
-        for name in ('typed-error-try-mismatch', 'typed-error-try-string', 'error-include-one-way'):
+        for name in ('typed-error-try-mismatch', 'typed-error-try-string', 'error-include-one-way',
+                     'builtin-error-not-included'):
             ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
             with self.subTest(name=name):
                 self.assertIn(b'error[E311]', ran.stdout + ran.stderr)
