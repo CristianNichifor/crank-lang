@@ -352,6 +352,11 @@ def parse_import(node, named=None):
     return module_name, (), alias or module_path.rsplit('/', 1)[-1]
 
 
+def bundled_spelling(name):
+    """How a source imports the bundled module of this name, or None."""
+    if name in BASE_MODULES or f"base:{name}" in COMPILER_MODULES: return f"base:{name}"
+    return f"core:{name}" if (BUNDLED_CORE / name).with_suffix(SOURCE_SUFFIX).is_file() else None
+
 def builtin_module_name(path):
     """The dotted name of a module shipped with the compiler (base/, core/), or None for user code."""
     path = Path(path).resolve()
@@ -392,6 +397,7 @@ class ModuleLoader:
         self.read_for_enum = False  # a module was read for the enum of a builtin, see drop_unimported
         self.unnamed_imports = set()  # modules that are part of the program although no import names them
         self.core_only = {}
+        self.scopes = {}  # file -> (its namespaces, its imported names), for the names in a diagnostic
         self.exported_constants = {}
         self.exported_aliases = {}
         self.active = []
@@ -681,25 +687,27 @@ class ModuleLoader:
                 symbols = self.visit(prelude, import_token=token)
                 for name in wanted: imported[name] = symbols[name]
         # The enums that the builtins called here fail with; no name is bound.
-        from crank_lang.frontend.error_handlers import failure_modules
-        for module in failure_modules(source):
+        enums_read = program.attrs.get("enums_read", ())
+        for module in sorted(name for name in enums_read if name.startswith("core.") and name != "core.Error"):
             declared = BUNDLED_CORE.parent.joinpath(*module.split(".")).with_suffix(SOURCE_SUFFIX)
             if declared.resolve() != Path(path).resolve():
                 self.visit(declared)
                 self.read_for_enum = True
         if path.parent != COMPILER_ENUMS:
             for namespace in [name for name, (module, *_) in namespaces.items() if module == "base:c"]:
-                if "non_null" in source or f"{namespace}.Error" in source:
+                if "non_null" in source or f"{namespace}.Error" in enums_read:
                     module, symbols, package_only, scope = namespaces[namespace]
                     namespaces[namespace] = module, {**symbols, **self.compiler_enum("c")}, package_only, scope
-            task_enum = "task" not in namespaces and re.search(r"\btask\.", source) is not None
+            task_enum = "task" not in namespaces and "task" in enums_read
             if task_enum: namespaces["task"] = "task", self.compiler_enum("task"), frozenset(), ""
         else: task_enum = False
+        self.scopes[str(path)] = namespaces, imported
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
             if namespace not in namespaces:
                 self.error("E294", f"Unknown namespace {namespace}", token,
-                           f'Bind it with a collection import such as import "core:{namespace}"')
+                           f'Write import "{bundled_spelling(namespace)}"' if bundled_spelling(namespace) else
+                           "Import the module that it names, for example import \"core:text\" for text.")
             module_name, symbols, package_only, scope = namespaces[namespace]
             if member not in symbols:
                 self.error("E204", f"{member} is not exported by {module_name}", token)
@@ -898,7 +906,9 @@ class ModuleLoader:
                 if node.kind in {"bind","param","for"} and node.value in mapping:
                     self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
                 if node.kind in {"bind","param","for"} and node.value in namespaces and not (task_enum and node.value == "task"):
-                    self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token)
+                    spelled = namespaces[node.value][0]
+                    self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token,
+                               f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}')
                 if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
                     for binding in node.attrs["pattern"].values():
                         if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
@@ -1026,6 +1036,7 @@ class ModuleLoader:
         checker.source_collections = self.collection_table()
         checker.index_sink = index_sink
         checker.source_inputs = dict(self.sources)
+        checker.module_scopes = self.scopes
         with phase("checking"):
             diagnostics=checker.check()
         checker.module_imports = self._entry, tuple(self.imports)

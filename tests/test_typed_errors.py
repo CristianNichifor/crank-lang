@@ -408,14 +408,15 @@ class TypedErrors(unittest.TestCase):
             ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
             with self.subTest(name=name):
                 self.assertIn(b'error[E311]', ran.stdout + ran.stderr)
-                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*include.*catch \|e\|')
+                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*[Ii]nclude.*catch \|e\|')
 
     def test_the_hint_of_an_allocating_builtin_names_the_memory_error(self):
-        for name, variant in (('error-memory-not-included', b'BufferFull'), ('error-memory-own-enum', b'BufferFull')):
+        # An enum that declares the same variants cannot include mem.Error.
+        for name, way in (('error-memory-not-included', rb'import "base:mem" and add include mem\.Error to error'),
+                          ('error-memory-own-enum', rb'include cannot join mem\.Error and \w+, which both declare')):
             ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
             with self.subTest(name=name):
-                self.assertRegex(ran.stdout + ran.stderr,
-                                 rb'help: .*' + variant + rb'.*import "base:mem" and add include mem\.Error to error')
+                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*BufferFull: ' + way)
 
     def test_session_reuse_follows_an_included_enum(self):
         with tempfile.TemporaryDirectory() as root:
