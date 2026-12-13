@@ -264,17 +264,19 @@ def _instructions(tree, work, engine):
     return found
 
 
-def _guest_time(tree, work, engine, flags, export='uni_benchmark', arg=10_000):
+def _guest_time(tree, work, engine, flags, function='benchmark', arg=10_000):
     out = work / f'borrowing-{engine}'
     if not (out / 'module.wasm').exists():
         _run([sys.executable, 'crank', 'build', BORROWING, '--target', 'wasm', *flags, '-o', out], tree)
+    # Each tree names its exports itself: older ones put uni_ before the name.
+    symbol = json.loads((out / 'module.json').read_text())[function]['symbol']
     # Clang embeds the build directory in the module, so compare its emitted C.
     identity = out / ('module.c' if engine == 'clang' else 'module.wasm')
     runner = work / 'guest-runner.mjs'
     runner.write_text(NODE_RUNNER)
     # The candidate's checked runtime glue runs both trees' modules, so only
     # the module bytes differ between the two arms.
-    result = _run(['node', runner, ROOT / 'runtime/js/wasm-runtime.mjs', out / 'module.wasm', export, arg, 3, 7], tree)
+    result = _run(['node', runner, ROOT / 'runtime/js/wasm-runtime.mjs', out / 'module.wasm', symbol, arg, 3, 7], tree)
     record = json.loads(result.stdout)
     return record['guest_ms'], record['value'], _sha(identity)
 
