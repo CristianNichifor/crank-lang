@@ -60,23 +60,35 @@ export fn len(comptime V: Type, map: mut Map(V)) -> usize {
 
 fn tag_of(key: []u8) -> u64 { return core_text.hash_bytes_unstable(key) & 4294967295 }
 
-fn position(slot: u64) -> usize { return (slot & 4294967295) as usize - 1 }
+// Of a slot that is not empty. An empty one gives a position past every entry.
+fn position(slot: u64) -> usize { return int.wrapping_sub(slot & 4294967295, 1) as usize }
 
-// The slot that holds key, or the empty slot that ends its probe sequence.
-fn probe(comptime V: Type, map: ref Map(V), tag: u64, key: []u8) -> usize {
-    let mask = map.slots.len - 1
-    mut at = tag as usize & mask
+// Whether the entry of a slot with key's tag holds key.
+fn holds(comptime V: Type, map: ref Map(V), slot: u64, key: []u8) -> bool {
+    let entry = ref map.entries[position(slot)]
+    if entry.len as usize != key.len { return false }
+    let start = entry.start as usize
+    return map.keys[start..start + entry.len as usize] == key
+}
+
+// The slot that holds key, or 0 when the map has no such key. Most lookups end
+// at the first slot, so it is tested outside the loop: what the loop needs in
+// registers then costs them nothing.
+fn lookup(comptime V: Type, map: ref Map(V), tag: u64, key: []u8) -> u64 {
+    let first = map.slots[tag as usize & int.wrapping_sub(map.slots.len, 1)]
+    if first == 0 or first >> 32 == tag and holds(map, first, key) { return first }
+    return lookup_next(map, tag, key)
+}
+
+fn lookup_next(comptime V: Type, map: ref Map(V), tag: u64, key: []u8) -> u64 {
+    let mask = int.wrapping_sub(map.slots.len, 1)
+    mut at = (tag as usize + 1) & mask
     while at < map.slots.len {
         let slot = map.slots[at]
-        if slot == 0 { return at }
-        if slot >> 32 == tag {
-            let entry = ref map.entries[position(slot)]
-            let start = entry.start as usize
-            if entry.len as usize == key.len and map.keys[start..start + key.len] == key { return at }
-        }
+        if slot == 0 or slot >> 32 == tag and holds(map, slot, key) { return slot }
         at = (at + 1) & mask
     }
-    return at
+    return 0
 }
 
 // The stored entry's key. The entry must come from this map.
@@ -86,40 +98,36 @@ export fn key_of(comptime V: Type, map: ref Map(V), entry: ref Entry(V)) -> []u8
 
 // Lookups never validate: an invalid slice equals no stored (valid) key.
 export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
-    return map.slots[probe(map, tag_of(key), key)] != 0
+    return lookup(map, tag_of(key), key) != 0
 }
 
 // Copyable V only: an owning value cannot be copied out.
 export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
-    let slot = map.slots[probe(map, tag_of(key), key)]
+    let slot = lookup(map, tag_of(key), key)
     if slot == 0 { fail Error.KeyNotFound }
     return map.entries[position(slot)].value
 }
 
 // Copyable V only, like get, but absence is Option.None instead of an error.
 export fn find(comptime V: Type, map: ref Map(V), key: []u8) -> option.Option(V) {
-    let slot = map.slots[probe(map, tag_of(key), key)]
+    let slot = lookup(map, tag_of(key), key)
     if slot == 0 { return option.Option(V).None }
     return option.Option(V).Some(map.entries[position(slot)].value)
 }
 
 // Shared lookup; no value copy or allocation. The result retains this map.
 export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> Error!ref V {
-    let slot = map.slots[probe(map, tag_of(key), key)]
+    let slot = lookup(map, tag_of(key), key)
     if slot == 0 { fail Error.KeyNotFound }
     return ref map.entries[position(slot)].value
 }
 
 // The stored bytes of key, not the query slice. They retain this map.
 export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> Error![]u8 {
-    let slot = map.slots[probe(map, tag_of(key), key)]
+    let slot = lookup(map, tag_of(key), key)
     if slot == 0 { fail Error.KeyNotFound }
     let start = map.entries[position(slot)].start as usize
     return map.keys[start..start + key.len]
-}
-
-fn clear_index(comptime V: Type, map: mut Map(V)) {
-    for mut slot in map.slots { slot = 0 }
 }
 
 // Fills a cleared index in entry order, so an older key is found first.
@@ -134,19 +142,31 @@ fn fill_index(comptime V: Type, map: mut Map(V)) {
     }
 }
 
-fn grow_index(comptime V: Type, map: mut Map(V)) -> Error!void {
-    let size = map.slots.len * 2
+// An index of that many slots, filled again. Growth and compaction end here.
+fn rebuild_index(comptime V: Type, map: mut Map(V), size: usize) -> Error!void {
     try buffer_grow(mut map.slots, size)
+    for mut slot in map.slots { slot = 0 }
     while map.slots.len < size { buffer_push(mut map.slots, 0 as u64) catch assert(false) }
-    clear_index(mut map)
     fill_index(mut map)
+}
+
+// A removed key leaves 255, or 254 and its length, in its first bytes: neither
+// is a byte of valid UTF-8, so a walk over the keys can tell and skip it.
+fn bury_key(comptime V: Type, map: mut Map(V), start: usize, bytes: usize) {
+    map.dead += bytes
+    if bytes < 5 {
+        for i in start..start + bytes { map.keys[i] = 255 }
+    } else {
+        map.keys[start] = 254
+        store_le(mut map.keys, u32, start + 1, bytes as u32)
+    }
 }
 
 // Moves the live keys down over the removed ones, in place. The index serves
 // as the scratch table from a key's start to its entry, then is filled again.
 fn compact(comptime V: Type, map: mut Map(V)) {
     let mask = map.slots.len - 1
-    clear_index(mut map)
+    for mut slot in map.slots { slot = 0 }
     mut next: u64 = 1
     for entry in map.entries {
         if entry.len > 0 {
@@ -159,41 +179,51 @@ fn compact(comptime V: Type, map: mut Map(V)) {
     mut read: usize = 0
     mut write: usize = 0
     while read < map.keys.len {
-        mut at = read & mask
-        while map.slots[at] != 0 and map.slots[at] >> 32 != read as u64 { at = (at + 1) & mask }
-        if map.slots[at] == 0 {
+        let first = map.keys[read]
+        if first == 255 {
             read += 1
-            continue
-        }
-        let moved = position(map.slots[at])
-        let end = read + map.entries[moved].len as usize
-        map.entries[moved].start = write as u32
-        while read < end {
-            map.keys[write] = map.keys[read]
-            read += 1
-            write += 1
+        } else if first == 254 {
+            read += load_le(map.keys[0..], u32, read + 1) as usize
+        } else {
+            mut at = read & mask
+            while map.slots[at] >> 32 != read as u64 or map.slots[at] == 0 { at = (at + 1) & mask }
+            let moved = position(map.slots[at])
+            let size = map.entries[moved].len as usize
+            map.entries[moved].start = write as u32
+            bytes_move(mut map.keys, read, read + size, write)
+            read += size
+            write += size
         }
     }
     while map.keys.len > write { let cut = buffer_pop(mut map.keys) catch 0 }
     map.dead = 0
-    clear_index(mut map)
-    fill_index(mut map)
+    rebuild_index(mut map, map.slots.len) catch assert(false)
 }
 
-// Geometric growth, then one exact retry.
-fn grow(comptime T: Type, items: mut Buffer(T), needed: usize) -> Error!void {
-    mut room = buffer_capacity(items) * 2
-    if room < 4 { room = 4 }
-    if room > needed {
-        buffer_grow(mut items, room) catch try buffer_grow(mut items, needed)
-    } else {
-        try buffer_grow(mut items, needed)
+// Room for one more key of that many bytes, from removed keys or a larger slab.
+fn make_key_room(comptime V: Type, map: mut Map(V), bytes: usize) -> Error!void {
+    if map.dead * 2 >= map.keys.len and map.dead >= map.entries.len or bytes > 4294967295 - map.keys.len { compact(mut map) }
+    let needed = map.keys.len + bytes
+    mut room = buffer_capacity(map.keys) * 2
+    if room < 16 { room = 16 }
+    if needed > room { room = needed }
+    if needed > buffer_capacity(map.keys) {
+        buffer_grow(mut map.keys, room) catch |_wide| {
+            buffer_grow(mut map.keys, needed) catch |_exact| {
+                // The last resort: the removed bytes may be enough.
+                if map.dead == 0 { fail Error.OutOfMemory }
+                compact(mut map)
+                if bytes > buffer_capacity(map.keys) - map.keys.len { fail Error.OutOfMemory }
+            }
+        }
     }
 }
 
 // Inserts a key known to be absent. Every error leaves the logical map
 // unchanged and drops the value once. Validation lives here, out of the
 // lookups: an invalid key equals no stored one, so the error is the same.
+// The call to buffer_grow also keeps this function out of line (a growth path),
+// so that callers inline only the lookup.
 fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> Error!void {
     try utf8.validate(key)
     let count = map.entries.len
@@ -201,15 +231,19 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
     if count >= 2147483648 or key.len > 4294967295 - (map.keys.len - map.dead) { fail Error.MapTooLarge }
     if (count + 1) * 2 > map.slots.len {
         // A fuller index still works while one slot stays empty.
-        grow_index(mut map) catch |e| { if count + 1 >= map.slots.len { fail e } }
+        rebuild_index(mut map, map.slots.len * 2) catch |e| { if count + 1 >= map.slots.len { fail e } }
     }
-    if count == buffer_capacity(map.entries) { try grow(mut map.entries, count + 1) }
+    if count == buffer_capacity(map.entries) {
+        // Geometric growth, then one exact retry.
+        mut room: usize = 4
+        if count > 2 { room = count * 2 }
+        buffer_grow(mut map.entries, room) catch try buffer_grow(mut map.entries, count + 1)
+    }
     if key.len > buffer_capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
-        if map.dead * 2 >= map.keys.len and map.dead >= count or key.len > 4294967295 - map.keys.len { compact(mut map) }
-        if key.len > buffer_capacity(map.keys) - map.keys.len { try grow(mut map.keys, map.keys.len + key.len) }
+        try make_key_room(mut map, key.len)
     }
     let start = map.keys.len as u32
-    for byte in key { buffer_push(mut map.keys, byte) catch assert(false) }
+    buffer_append(mut map.keys, key) catch assert(false)
     let mask = map.slots.len - 1
     mut at = tag as usize & mask
     while map.slots[at] != 0 { at = (at + 1) & mask }
@@ -220,7 +254,7 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
 // Insert only: an existing key is an error and the value is dropped once.
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!void {
     let tag = tag_of(key)
-    if map.slots[probe(map, tag, key)] != 0 { fail Error.DuplicateKey }
+    if lookup(map, tag, key) != 0 { fail Error.DuplicateKey }
     return append(mut map, tag, key, move value)
 }
 
@@ -232,7 +266,7 @@ fn replace_value(comptime V: Type, entry: mut Entry(V), value: V) {
 // Insert or overwrite; an overwritten value is dropped once.
 export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!void {
     let tag = tag_of(key)
-    let slot = map.slots[probe(map, tag, key)]
+    let slot = lookup(map, tag, key)
     if slot == 0 {
         return append(mut map, tag, key, move value)
     } else {
@@ -245,7 +279,7 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!v
 // validated and copied (a stored key is valid, so an equal slice is too).
 export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> Error!V {
     let tag = tag_of(key)
-    let slot = map.slots[probe(map, tag, key)]
+    let slot = lookup(map, tag, key)
     if slot == 0 {
         try append(mut map, tag, key, by)
         return by
@@ -259,17 +293,19 @@ export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> Erro
 // One hash and one probe; only a new key is validated and copied.
 export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!V {
     let tag = tag_of(key)
-    let slot = map.slots[probe(map, tag, key)]
+    let slot = lookup(map, tag, key)
     if slot != 0 { return map.entries[position(slot)].value }
     try append(mut map, tag, key, value)
     return value
 }
 
-// Empties slot hole and returns its entry. Later slots of the run move back,
+// Empties a slot of the index and returns its entry. Later slots of the run move back,
 // so no marker stays behind; the last entry takes the removed one's place.
-fn delete(comptime V: Type, map: mut Map(V), hole: usize) -> Entry(V) {
+fn delete(comptime V: Type, map: mut Map(V), slot: u64) -> Entry(V) {
     let mask = map.slots.len - 1
-    let gone = position(map.slots[hole])
+    let gone = position(slot)
+    mut hole = (slot >> 32) as usize & mask
+    while map.slots[hole] != slot { hole = (hole + 1) & mask }
     let last = map.entries.len as u64
     if gone as u64 + 1 != last {
         let tag = map.entries[map.entries.len - 1].tag
@@ -289,15 +325,17 @@ fn delete(comptime V: Type, map: mut Map(V), hole: usize) -> Entry(V) {
         at = (at + 1) & mask
     }
     map.slots[empty] = 0
-    map.dead += map.entries[gone].len as usize
+    let start = map.entries[gone].start as usize
+    let bytes = map.entries[gone].len as usize
+    bury_key(mut map, start, bytes)
     return buffer_swap_remove(mut map.entries, gone)
 }
 
 // Remove and transfer the value; no capacity changes.
 export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
-    let at = probe(map, tag_of(key), key)
-    if map.slots[at] == 0 { fail Error.KeyNotFound }
-    let Entry(V) { start: _start, len: _len, tag: _tag, value: taken } = delete(mut map, at)
+    let slot = lookup(map, tag_of(key), key)
+    if slot == 0 { fail Error.KeyNotFound }
+    let Entry(V) { start: _start, len: _len, tag: _tag, value: taken } = delete(mut map, slot)
     return move taken
 }
 
@@ -305,7 +343,7 @@ export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
 // the offered value and leave the map unchanged.
 export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!V {
     try utf8.validate(key)
-    let slot = map.slots[probe(map, tag_of(key), key)]
+    let slot = lookup(map, tag_of(key), key)
     if slot == 0 { fail Error.KeyNotFound }
     let at = position(slot)
     let fresh = Entry(V) {
@@ -317,9 +355,9 @@ export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Erro
 
 // Remove and drop the key and value, or return false when absent.
 export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
-    let at = probe(map, tag_of(key), key)
-    if map.slots[at] == 0 { return false }
-    delete(mut map, at)
+    let slot = lookup(map, tag_of(key), key)
+    if slot == 0 { return false }
+    delete(mut map, slot)
     return true
 }
 

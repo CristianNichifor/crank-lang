@@ -38,8 +38,12 @@ Inserts can also return `allocation failed`. If the entry count is already at
 `for mut value in m` gives each value to change. The order is insertion order
 until the first removal. `take` and `remove` move the last entry into the
 removed one's place, and later inserts still go to the end. `set`, `update` and
-growth keep the order. Any change to the map inside the loop is refused (E112,
-E172).
+growth keep the order.
+
+A program never sees an entry move during its own loop: the loop borrows the map,
+so a removal, an insert or any other change in its body is refused (E112 for
+`for`, E172 for `for mut`). To remove while walking, collect the keys first and
+remove them after the loop.
 
 ## Layout and cost
 
@@ -61,7 +65,7 @@ operation O(n) and n inserts O(n^2). Correctness never depends on the hash.
 ## Removal
 
 `take` and `remove` close the gap in the index and in the entries, and leave
-the key's bytes behind. The bytes are reclaimed when the key slab is full and at
+the key's bytes behind, marked as removed. The bytes are reclaimed when the key slab is full and at
 least half of it belongs to removed keys: the live keys move down in place, with
 the index as scratch space, so this needs no second buffer. Until then the key
 slab holds at most the live bytes, the removed bytes and its spare room.
