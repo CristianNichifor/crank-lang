@@ -69,7 +69,7 @@ A named owner moves only with `move name`. A fresh owning expression transfers d
 
 ### Storage admission (decision C)
 
-Admitted for reserve, push, pop, grow and capacity: numeric scalars, bool, copyable fixed arrays, copyable ordinary records, copyable enums, and the existing eligible owning records. `buffer(T, n)` stays numeric-only. Fill and clone admit copyable enums. Owning enums, buffers or fixed arrays of owners as direct elements, nested owning-element containers, ByteBuf, `str`, views, contexts, error unions and recursive forms are rejected in slice 1. [next] Raw fixed arrays remain excluded as generic `Type` arguments; array fields in admitted records remain supported.
+Admitted for reserve, push, pop, grow and capacity: numeric scalars, bool, `str`, copyable fixed arrays, copyable ordinary records, copyable enums, and the existing eligible owning records. `buffer(T, n)` stays numeric-only. Fill and clone admit copyable enums. Owning enums, buffers or fixed arrays of owners as direct elements, nested owning-element containers, ByteBuf, views, contexts, error unions and recursive forms are rejected in slice 1. [next] Raw fixed arrays remain excluded as generic `Type` arguments; array fields in admitted records remain supported.
 
 ## 3. Cleanup timing
 
@@ -122,7 +122,7 @@ The new `.crk` fixtures and `examples/storage-collections.crk` are listed in `DI
 | M6 | + | `tests/pass/storage-deferred-projection.crk` | `defer bump(mut items[i].n)`, then a relocating grow, a push and a change to `i`. The write lands at cleanup at the new index, in the new slab, on both the return path and the `try`-failure path. |
 | M7 | T | `tests/trap/storage-projection-spare.crk` | A projection at `items.len` inside spare capacity traps (R004). |
 | M8 | T | `tests/trap/storage-deferred-projection-shortened.crk` | A deferred projection registered in bounds, followed by a pop that shortens the prefix, traps at cleanup (R004). |
-| R1 | − | `tests/reject/storage-{owning-enum-element,str-element,nested-owning-element,context-element}.crk` | E122 for a direct owning enum, `str`, a nested owning-element buffer, and a context. |
+| R1 | − | `tests/reject/storage-{owning-enum-element,nested-owning-element,context-element}.crk` | E122 for a direct owning enum, a nested owning-element buffer, and a context. |
 | R2 | − | `tests/reject/copyable-move-owner-consumed.crk`, `enum-extra-unit-move.crk`, existing `use-after-move`, `partial-move`, `defer-move` | E160: owners still consume, and a field projection is still a partial move. |
 | A1 | S | `tests/test_owning_buffer_construction.py` (`test_reserve_element_admission`, `test_reserve_rejects_context_buffer_field`), `tests/test_buffer_foundation.py` (`test_fill_type_boundary`) | Admits scalars, records with arrays, copyable enums, and a record with a copyable enum field and an owner. Rejects an owning enum, a context, and a context nested in a record field, a fixed array, an enum payload or a `Buffer` field, for both reserve and fill. |
 | W1 | E | `tests/test_storage_slice.py` (`test_copyable_growth_oom_recovers_on_a_two_page_instance`), `tests/test_owned_list.py` (`test_geometric_failure_exact_retry_and_both_fail_recovery`) | Real two-page Wasm instances on Clang and direct. A 4100-slot `List(i64)` cannot grow, preserves its prefix and recovers, three times on the same instance. An owning list fits 1001 slots and fails at 1002. |
@@ -174,7 +174,7 @@ sanitizers or performance measurements were run.
 
 ## 8. Nested storage admission
 
-A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of numeric scalars, bool, concrete fixed arrays, ordinary records, enums and `Buffer` of storage elements. `str`, views, error unions, contexts, `ByteBuf` and recursive nominal types are excluded (E122). `buffer_fill` and `clone` stay copy-only, and `buffer(T, n)` stays numeric-only.
+A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of numeric scalars, bool, `str`, concrete fixed arrays, ordinary records, enums and `Buffer` of storage elements. Views, error unions, contexts, `ByteBuf` and recursive nominal types are excluded (E122). `buffer_fill` and `clone` stay copy-only, and `buffer(T, n)` stays numeric-only.
 
 **Height.** Every child edge counts: a record field, an enum payload, an array element (including zero-length arrays) or a `Buffer` element. Scalars, bool, empty records and unit variants have height 0. A composite's height is one plus the maximum of its children's heights. The element's intrinsic height must be at most 64. The outer queried `Buffer` is not counted. For example, `L0 { bytes: Buffer(u8) }` has height 2, `Lk { rows: Buffer(L(k-1)) }` has height `2k + 2`, `L31` is accepted and `L32` is rejected.
 
