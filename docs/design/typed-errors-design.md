@@ -1,8 +1,14 @@
 # Typed errors
 
-Status: design only, 2026-12-10, written against `origin/dev` at 3db5a65.
-No compiler change is part of this document. Every cost stated here is an
-**estimate** until the slice that implements it reports counts (section 12).
+Status: the language part is built, without `via` (4.5 c, slice T5), 2026-12-13.
+Written 2026-12-10 against `origin/dev` at 3db5a65; section 2 describes the
+language of that date. Costs not marked as shipped are **estimates**. The contract
+is SPEC.md, "Errors, capabilities, and allocation" and "Typed errors".
+
+**The string error `!T` is removed** (owner, 2026-12-13; replaces TE-5). Every
+fallible function names its error enum, so a caller can tell errors apart, an
+error crosses C as a code, and the migration bridge of section 10 has no use.
+Where the text below keeps `!T`, it records the first design.
 
 Resolves D3-1 and cross-check item 11 of docs/design/design-order.md
 (`docs/design-order`): one error design shared by the standard library
@@ -16,7 +22,7 @@ are then on every allocation, read and parse path, so what an error *is*
 decides both the cost of those paths and whether a caller can react to a
 failure other than by printing it.
 
-## 2. Errors today
+## 2. Errors on 2026-12-10
 
 - `!T` is "a T or an immutable UTF-8 string"
   ([SPEC: Errors, capabilities, and allocation](../../SPEC.md#errors-capabilities-and-allocation)).
@@ -102,14 +108,10 @@ fn open(path: []u8, host: fs.Host) -> fs.Error!File
 ```
 
 - `E!T` is "a T or an E". E must be an error enum (E313).
-- `!T` keeps its meaning: the error is a string. It is the untyped form,
-  as `throws` is to `throws(E)` in Swift. Section 10 restricts where it
-  may appear.
+- The enum is always written: there is no untyped form `!T`.
 - In a function returning `E!T`, `fail` takes a value of E:
-  `fail fs.Error.NotFound`. A string there, or an enum value in
-  a `!T` function, is E312.
-- Implicit success conversion, nested unions and storage follow the
-  existing rules for `!T`.
+  `fail fs.Error.NotFound`. A string there is E312.
+- A success value converts implicitly, and unions may nest.
 
 ### 4.3 Propagation: `try` needs the same type
 
@@ -134,7 +136,7 @@ let size = parse_size(text) catch |e| size_fallback(e)
 ```
 
 - `|e|` binds the error as a plain value of type E, immutable, scoped to
-  the handler. For `!T` it binds a `str`.
+  the handler.
 - After the binding, a `{` starts a statement block that must not fall
   through (return, `break`, `continue`; E314 otherwise), unless the catch
   is a whole statement whose success is void. Anything else
@@ -263,8 +265,7 @@ one register, a shift at every return and call.
 Boundaries:
 
 - **Component Model (D5).** An error enum is a WIT `enum`; `E!T` is
-  `result<T, E>` with no `Result(T, E)` type invented for it. `!T` stays
-  `result<T, string>`.
+  `result<T, E>` with no `Result(T, E)` type invented for it.
 - **C (D5).** A C export returns an error enum as a code and writes the value
   through a pointer (SPEC.md, "C exports").
 - **Host table (D3.2).** The errno and WASI table generates one error
@@ -296,9 +297,8 @@ The registry row is still to be added on `docs/design-order`.
 | E313 | `E!T` where E is not an error enum |
 | E314 | `catch |e| { ... }` block can fall through, or the binding escapes |
 | E315 | `via` target is not a named infallible `fn(E1) -> E2` without `using` |
-| E316 | `!T` in an exported signature of `base:` or `core:` (W310 until slice T8) |
-| W310 | As E316, during migration |
-| W311 | `try` of `E!U` in a `!T` function used the migration bridge (section 10) |
+| E316, W310 | Never used: `!T` left the language instead |
+| W311 | Goes with the migration bridge it reports (section 10) |
 
 E151 (unhandled error union), E192 (non-exhaustive match) and E193 keep
 their meaning and apply to typed errors unchanged.
@@ -345,11 +345,10 @@ status to their own enum inside the wrapper (D5 `!give`).
 3. **Library modules,** one per pull request, after the six queued
    branches land: declare `Error`, change signatures to `Error!T`, replace
    `fail("...")`. W310 counts what is left.
-4. **End state.** `!T` is rejected in exported signatures of `base:` and
-   `core:` (E316). It stays legal in applications, examples, tests and
-   `main`, where a string is the honest type of "print this and stop".
-   Typed to string is always available and explicit:
-   `fail(error_message(e))`. String to typed does not exist.
+4. **End state.** `!T` is gone everywhere, `main`, tests and examples
+   included, and so are the bridge, E316, W310 and W311. A small program
+   declares its error in one line: `error Bad { Input = "bad input" }`. The
+   text of an error is `error_message(e)`.
 
 ## 11. Decisions for the owner
 
@@ -359,7 +358,7 @@ status to their own enum inside the wrapper (D5 `!give`).
 | TE-2 | Is `include` explicit enough for "no hidden conversion"? | Yes: it is declared once in the receiving type, runs no user code and costs one add on the failure path. Without it every allocating call in every module needs `via`. If rejected, drop slice T4; nothing else depends on it |
 | TE-3 | Payload-carrying variants | Not now. A 16-bit detail packed above the code would still fit the i64 return, but the detail record covers errno and positions without widening anything. Revisit with a measured consumer |
 | TE-4 | Wildcard arm for error enums from other modules | No. A new failure in a dependency should stop the build at each `match`; `via` functions keep the arms in one place per module pair |
-| TE-5 | End state of `!T` | Keep it outside `base:` and `core:` exports (section 10, step 4) |
+| TE-5 | End state of `!T` | **Decided 2026-12-13: remove it from the language** (section 10, step 4). The recommendation was to keep it outside `base:` and `core:` exports |
 | TE-6 | Keep the bridge (W311) permanently | No. Remove it in T8 so that only `include` lets `try` change a type |
 
 ## 12. Slice plan
