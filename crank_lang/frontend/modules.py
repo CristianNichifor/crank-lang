@@ -16,7 +16,7 @@ _BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
 from crank_lang.semantics.affine import Affine
-from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, OS_INTRINSIC_MEMBERS
+from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # Names every non-core module sees without an import (core.host).
@@ -374,26 +374,6 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     return target
 
 
-class DeprecationSink:
-    """Deprecation warnings of every ModuleLoader.discover while installed.
-
-    crank installs one per command, so E806 and E808 come from the compile the
-    command runs anyway instead of a second discover.
-    """
-    def __init__(self):
-        self.found = {}
-    def collect(self, loader):
-        for diagnostic in loader.deprecations():
-            token = diagnostic.token
-            key = (diagnostic.code, getattr(token, "file", None), token.start, diagnostic.message)
-            self.found.setdefault(key, diagnostic)
-    def warnings(self):
-        return list(self.found.values())
-
-
-# The installed DeprecationSink, or None (library callers and tests by default).
-DEPRECATION_SINK = None
-
 class ModuleLoader:
     def __init__(self, parse_cache=None, *, stable_identities=False,
                  _certify_source_node=None, _certify_source_call=None):
@@ -423,9 +403,6 @@ class ModuleLoader:
         self._named_collections = None
         self.permissions = None
         self.imports = []  # (importer, module spelling, file, token) of every import of a source file
-        # Set before discover to collect (token, method) of value.method() calls.
-        self.record_method_calls = DEPRECATION_SINK is not None
-        self.method_calls = []
         self._certify_source_node = _certify_source_node
         self._closed_source_bodies = set()
         self._certify_source_call = _certify_source_call
@@ -447,17 +424,6 @@ class ModuleLoader:
     def collection_table(self):
         """The (name, directory) pairs this build consulted: () when no import named a root."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
-    def deprecations(self):
-        """Warnings for forms docs/reference/collections.md retires, outside bundled core/.
-
-        E808: a value.method() call that method(value) can replace (collected
-        only when record_method_calls was set before discover).
-        """
-        return [Diagnostic(
-            "E808", f"Method call syntax value.{method}(...) is deprecated", token,
-            f"Call the function by name with the value as its first argument: "
-            f"{method}(value, ...) or namespace.{method}(value, ...)")
-            for token, method in self.method_calls]
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
 
@@ -791,15 +757,6 @@ class ModuleLoader:
         trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
         # A method of a trait this module cannot see must not resolve here.
         known_methods = {method for methods in self.trait_table.values() for method in methods}
-        def warns_method_call(callee):
-            """E808 only where method(value, ...) names a function: not for Trait.method(value),
-            an os. or time. operation, or a trait method, which has no plain name."""
-            owner, method = callee.children[0], callee.value
-            if owner.kind == "name" and mapping.get(owner.value, owner.value) in self.trait_table: return False
-            if owner.kind == "name" and owner.value not in local_names and owner.value not in mapping and (
-                    owner.value == "time" or owner.value == "os" and method in OS_INTRINSIC_MEMBERS): return False
-            return (method in mapping and mapping[method] not in self.trait_table or method in RESERVED_DECLARATIONS
-                    or method in NUMERIC_INTRINSICS or method in callables)
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
             if (strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables
@@ -814,12 +771,10 @@ class ModuleLoader:
                     ty(type_operand(operand), operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
-        method_calls = self.method_calls if self.record_method_calls and not in_core else None
         certifying = has_calls = False
         # Parameters of function type are called by name; they are locals, not
         # module functions, so the strict unknown-function check skips them.
         callables = set()
-        local_names = set()
         def is_enum(name): return mapping.get(name, name) in self.enums
         def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False, _callee=False):
             nonlocal certifying, has_calls, callables
@@ -861,16 +816,6 @@ class ModuleLoader:
                     head = owner.children[0] if owner.kind == "call" else owner
                     if head.kind == "name" and mapping.get(head.value, head.value) in self.enums:
                         check_applied_operand(owner, parameters)
-                    elif head.kind == "name" and mapping.get(head.value, head.value) in self.distinct_types:
-                        pass  # Name.wrap, unwrap and base are checked by distinct_types
-                    elif head.kind == "name" and head.value == "task" and "task" not in mapping:
-                        pass  # task.scope, task.join and the other task forms are built in, not module functions
-                    else:
-                        check_function_operands(callee, [owner, *arguments], parameters, strict)
-                        if strict:
-                            n.attrs["force_ufcs"] = True
-                        if method_calls is not None and warns_method_call(callee):
-                            method_calls.append((callee.token, callee.value))
                 elif callee.kind == "name":
                     check_function_operands(callee, arguments, parameters, strict)
                     if callee.value in {"key_hash", "key_equal", "key_policy_check"}:
@@ -924,7 +869,6 @@ class ModuleLoader:
             def verify_local(node):
                 if node.kind in {"bind","param","for"} and node.value in mapping:
                     self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
-                if node.kind in {"bind","param","for"}: local_names.add(node.value)
                 if node.kind in {"bind","param","for"} and node.value in namespaces:
                     self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token)
                 if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
@@ -935,7 +879,6 @@ class ModuleLoader:
                 for c in node.children: verify_local(c)
                 for key in ("params","body","else","arms"):
                     for c in node.attrs.get(key,[]): verify_local(c)
-            local_names.clear()
             if n.kind in {"fn","test"}: verify_local(n)
             for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
             if namespaces: bind_namespace_members(n)
@@ -1018,16 +961,12 @@ class ModuleLoader:
         in implicit_symbols.
         """
         from crank_lang.tooling.compiler_profile import phase
-        try:
-            with phase("resolution"):
-                self.visit(path,entry=True)
-                self.adapt_entry()
-                self.implicit_symbols = {
-                    name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX))
-                    for name in implicit_modules}
-        finally:
-            if DEPRECATION_SINK is not None:
-                DEPRECATION_SINK.collect(self)
+        with phase("resolution"):
+            self.visit(path,entry=True)
+            self.adapt_entry()
+            self.implicit_symbols = {
+                name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX))
+                for name in implicit_modules}
         token = self.units[0].token if self.units else Parser("").t
         self.permissions = self.load_permissions(token)
         if self.permissions is not None:

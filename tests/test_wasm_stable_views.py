@@ -177,7 +177,7 @@ class StableViewTests(unittest.TestCase):
                 export fn probe()->!i32 {
                     mut owner=try buffer(u8,2)
                     try buffer_push(mut owner,3 as u8)
-                    let view=owner.view()
+                    let view=view(owner)
                     return observe(view,try grow(mut owner))
                 }
             ''')

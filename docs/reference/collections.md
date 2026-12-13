@@ -43,10 +43,8 @@ import "core:bytebuf" as bytes  // binds namespace bytes
 
 The owner of a call `a.f(x)` is always a namespace: a module namespace
 (`slab.verify(s)`), or a type-like namespace such as an enum or a context
-(`Verify.verify(x)`, `Shape.Circle(r)`). `value.method()` is not call syntax.
-Today the checker still accepts `value.f(x)` as `f(value, x)` (uniform call).
-That form is deprecated by this document: slice 2 warns, a later slice
-rejects it with E295. New library code must not use it.
+(`Verify.verify(x)`, `Shape.Circle(r)`). `value.f(x)` is not call syntax (E295):
+write `f(value, x)`.
 
 ## Visibility
 
@@ -256,10 +254,9 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E292 | module is not part of `base:` |
 | E293 | namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it |
 | E294 | namespace used as a value, or `ns.Type` names an unbound namespace |
-| E295 | reserved: `value.method()` call syntax |
+| E295 | a function called on a value: `value.f(x)` is written `f(value, x)` |
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, or two names for one directory |
 | E414 | a `crank.toml` that does not parse, cannot be read or is spelled in another case, or a bad `[permissions]` table (SPEC.md) |
-| E808 | warning: a `value.method()` call that `method(value)` can replace; `Trait.method(value)`, `os.args` and `time.now` have no such form and do not warn (on by default) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 
@@ -308,14 +305,9 @@ collection imports; emitted C and Direct Wasm are unchanged for every program
 under `examples/` and `tests/pass/`. Selective imports stay accepted with the
 opt-in E806 warning until `tests/` is rewritten.
 
-Later still: `tests/` is rewritten (`tools/qualify_test_sources.py` for the
-Crank embedded in Python tests, `crank fix-imports --calls` for the fixture
-corpus), so E806 and E808 warn by default. They are collected from the
-compile the command already runs (`modules.DeprecationSink`), not from a
-second discover. E807 needs a lexical pass over every source and stays behind
-`--deprecations`; `--no-deprecations` silences all three. Tests that pin the
-legacy forms on purpose keep them: private-name selection (E204) and the
-local `core/` shadow. Record patterns take the qualified spelling too
+Later still: the old forms are errors (E203, E002, E295) and the warnings
+E806-E808, their flags and `crank fix-imports` are gone. Record patterns take
+the qualified spelling too
 (`let text.Text {bytes: raw} = move t`), and private fields still answer
 E206 through it.
 

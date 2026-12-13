@@ -437,7 +437,7 @@ fn main() {
 }
 ```
 
-`data.view()` borrows the entire collection. Ranges are half-open and checked.
+`view(data)` borrows the entire collection. Ranges are half-open and checked.
 The compiler infers **all possible origins** of returned views and prevents their
 backing storage from being moved, mutated, or freed while those views are live.
 Returning a view into a local array, temporary, or consumed buffer is rejected.

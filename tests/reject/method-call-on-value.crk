@@ -1,0 +1,7 @@
+// expect: E295
+fn double(value: i32) -> i32 { return value * 2 }
+
+fn main() {
+    let count = 4
+    print(count.double())
+}

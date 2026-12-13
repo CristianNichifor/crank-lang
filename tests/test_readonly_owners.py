@@ -117,7 +117,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
             fn inspect(raw:ref [64]u8)->i32 {
-                let copy=raw let view=raw.view()
+                let copy=raw let view=view(raw)
                 return copy[0] as i32+view[63] as i32
             }
             fn work()->!i32 {

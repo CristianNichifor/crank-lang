@@ -44,18 +44,18 @@ class CollectionRemovalTests(unittest.TestCase):
         keys = congruent_keys(32)
         declarations = ''.join(f'fn key{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n'
                                for i, k in enumerate(keys))
-        body = ''.join(f'try map.add(i32, mut table, key{i}().view(), {i})\n' for i in range(len(keys)))
+        body = ''.join(f'try map.add(i32, mut table, view(key{i}()), {i})\n' for i in range(len(keys)))
         for i in range(len(keys)):
             if i % 2:
-                body += f'assert(map.remove(i32, mut table, key{i}().view()))\n'
+                body += f'assert(map.remove(i32, mut table, view(key{i}())))\n'
             else:
-                body += f'assert_eq(try map.update(i32, mut table, key{i}().view(), {i+1000}), {i})\n'
+                body += f'assert_eq(try map.update(i32, mut table, view(key{i}()), {i+1000}), {i})\n'
         body += 'assert_eq(map.len(i32, mut table), 16)\n'
         for i in reversed(range(len(keys))):
             if i % 2:
-                body += f'assert(!map.contains(i32, mut table, key{i}().view()))\n'
+                body += f'assert(!map.contains(i32, mut table, view(key{i}())))\n'
             else:
-                body += f'assert_eq(try map.take(i32, mut table, key{i}().view()), {i+1000})\n'
+                body += f'assert_eq(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
         body += 'assert_eq(map.len(i32, mut table), 0)\nreturn 31\n'
         source = 'import "core:map"\n' + declarations + '''
 fn work() -> !i32 {
@@ -97,12 +97,12 @@ fn exhaust(hogs: mut Buffer(Hog)) -> !void {
 fn run() -> !i32 {
     mut hogs = try buffer_reserve(Hog, 1024)
     mut table = try map.new(Buffer(u8), 1)
-    try map.add(Buffer(u8), mut table, [1]u8 {97}.view(), try buffer_fill(2, 7 as u8))
-    try map.add(Buffer(u8), mut table, [1]u8 {98}.view(), try buffer_fill(2, 8 as u8))
-    try map.add(Buffer(u8), mut table, [1]u8 {99}.view(), try buffer_fill(2, 9 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(2, 8 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer_fill(2, 9 as u8))
     mut words = try set.create(1)
-    assert(try set.insert(mut words, [1]u8 {97}.view()))
-    assert(try set.insert(mut words, [1]u8 {98}.view()))
+    assert(try set.insert(mut words, view([1]u8 {97})))
+    assert(try set.insert(mut words, view([1]u8 {98})))
     let offered = try buffer_fill(2, 42 as u8)
     while hogs.len < 256 {
         let result = grab(mut hogs, 1024)
@@ -111,34 +111,34 @@ fn run() -> !i32 {
     }
     try exhaust(mut hogs)
     let live = live_allocations()
-    assert(!map.remove(Buffer(u8), mut table, [1]u8 {255}.view()))
-    assert(!erase(mut words, [1]u8 {255}.view()))
-    assert(!erase(mut words, [1]u8 {100}.view()))
+    assert(!map.remove(Buffer(u8), mut table, view([1]u8 {255})))
+    assert(!erase(mut words, view([1]u8 {255})))
+    assert(!erase(mut words, view([1]u8 {100})))
     assert_eq(map.len(Buffer(u8), mut table), 3)
     assert_eq(set.size(mut words), 2)
     assert_eq(live_allocations(), live)
-    let old = try map.update(Buffer(u8), mut table, [1]u8 {97}.view(), move offered)
+    let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move offered)
     assert_eq(live_allocations(), live)
     assert_eq(old.len, 2)
     assert_eq(old[0], 7)
     assert_eq(old[1], 7)
     assert_eq(map.len(Buffer(u8), mut table), 3)
     try exhaust(mut hogs)
-    let moved = try map.take(Buffer(u8), mut table, [1]u8 {97}.view())
+    let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
     assert_eq(moved.len, 2)
     assert_eq(moved[0], 42)
     assert_eq(moved[1], 42)
-    assert(!map.contains(Buffer(u8), mut table, [1]u8 {97}.view()))
+    assert(!map.contains(Buffer(u8), mut table, view([1]u8 {97})))
     assert_eq(map.len(Buffer(u8), mut table), 2)
     try exhaust(mut hogs)
-    assert(map.remove(Buffer(u8), mut table, [1]u8 {98}.view()))
+    assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
     assert_eq(map.len(Buffer(u8), mut table), 1)
-    assert(map.contains(Buffer(u8), mut table, [1]u8 {99}.view()))
+    assert(map.contains(Buffer(u8), mut table, view([1]u8 {99})))
     try exhaust(mut hogs)
-    assert(erase(mut words, [1]u8 {97}.view()))
+    assert(erase(mut words, view([1]u8 {97})))
     assert_eq(set.size(mut words), 1)
-    assert(set.has(mut words, [1]u8 {98}.view()))
-    assert(!set.has(mut words, [1]u8 {97}.view()))
+    assert(set.has(mut words, view([1]u8 {98})))
+    assert(!set.has(mut words, view([1]u8 {97})))
     return 42
 }
 export fn probe() -> i32 {

@@ -126,7 +126,7 @@ class FixedRegionTests(unittest.TestCase):
             mut raw={backing(128)}
             mut a=try arena_from_slice(mut raw)
             mut bytes=try bytebuf_with_capacity_in(mut a,1)
-            try bytebuf_append_slice(mut bytes,[3]u8{{65,66,67}}.view())
+            try bytebuf_append_slice(mut bytes,view([3]u8{{65,66,67}}))
             let result=bytebuf_into_bytes(move bytes)
             assert_eq(result[2],67 as u8)
             arena_reset(mut a)
@@ -149,18 +149,18 @@ class FixedRegionTests(unittest.TestCase):
             mut raw={backing(1024)} mut a=try arena_from_slice(mut raw)
             mut table=try map.new_in(i32,mut a,1)
             mut key:u8=0 while key<3 {{
-                try map.add_in(i32,mut a,mut table,[1]u8{{97+key}}.view(),key as i32)
+                try map.add_in(i32,mut a,mut table,view([1]u8{{97+key}}),key as i32)
                 key+=1
             }}
             assert_eq(map.len(i32,mut table),3)
-            assert_eq(try map.get(i32,mut table,[1]u8{{99}}.view()),2)
+            assert_eq(try map.get(i32,mut table,view([1]u8{{99}})),2)
             mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,0)
             try owned_list.push(Buffer(u8),mut list,try buffer_fill(1,11 as u8))
             let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
             mut words=try set.create_in(mut a,1)
-            assert(try set.insert_in(mut a,mut words,[1]u8{{120}}.view()))
-            assert(set.has(mut words,[1]u8{{120}}.view())) assert_eq(set.size(mut words),1)
-            let text=try arena_text.from_slice(mut a,[2]u8{{65,66}}.view())
+            assert(try set.insert_in(mut a,mut words,view([1]u8{{120}})))
+            assert(set.has(mut words,view([1]u8{{120}}))) assert_eq(set.size(mut words),1)
+            let text=try arena_text.from_slice(mut a,view([2]u8{{65,66}}))
             let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)
             let used=1024-arena_remaining(mut a)
             arena_reset(mut a)
@@ -174,11 +174,11 @@ class FixedRegionTests(unittest.TestCase):
         bodies=[
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) raw[0]=1 print(arena_remaining(mut a))',
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) print(raw[0]) print(arena_remaining(mut a))',
-            f'mut raw={raw} mut a=try arena_from_slice(mut raw) let v=raw.view() print(v[0]) print(arena_remaining(mut a))',
-            f'mut raw={raw} let v=raw.view() mut a=try arena_from_slice(mut raw) print(v[0]) print(arena_remaining(mut a))',
+            f'mut raw={raw} mut a=try arena_from_slice(mut raw) let v=view(raw) print(v[0]) print(arena_remaining(mut a))',
+            f'mut raw={raw} let v=view(raw) mut a=try arena_from_slice(mut raw) print(v[0]) print(arena_remaining(mut a))',
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) mut b=try arena_from_slice(mut raw) print(arena_remaining(mut a)) print(arena_remaining(mut b))',
             f'mut raw={raw} defer print(raw[0]) mut a=try arena_from_slice(mut raw) let b=try arena_reserve(mut a,u8,1) print(b.len)',
-            f'mut raw={raw} defer print(raw.view()) mut a=try arena_from_slice(mut raw) if true {{let b=try arena_reserve(mut a,u8,1) print(b.len)}}',
+            f'mut raw={raw} defer print(view(raw)) mut a=try arena_from_slice(mut raw) if true {{let b=try arena_reserve(mut a,u8,1) print(b.len)}}',
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) if true {{defer print(raw[0]) print(arena_remaining(mut a))}}',
         ]
         for body in bodies:
@@ -187,7 +187,7 @@ class FixedRegionTests(unittest.TestCase):
             'fn leak(raw:mut [64]u8)->!void {mut a=try arena_from_slice(mut raw) return}',
             'fn leak()->!Buffer(u8) {mut raw='+raw+' mut a=try arena_from_slice(mut raw) return arena_reserve(mut a,u8,1)}',
             'fn bad()->!void {let raw='+raw+' mut a=try arena_from_slice(mut raw) return}',
-            'fn bad()->!void {mut raw='+raw+' let v=raw.view() mut a=try arena_from_slice(mut v) return}',
+            'fn bad()->!void {mut raw='+raw+' let v=view(raw) mut a=try arena_from_slice(mut v) return}',
         ]:
             with self.subTest(source=source[:60]): self.reject(source, ('E172','E110'))
 
@@ -279,8 +279,8 @@ class FixedRegionTests(unittest.TestCase):
             with self.subTest(bytebuf=bytebuf):
                 if bytebuf:
                     setup='''mut b=try bytebuf_with_capacity_in(mut a,2)
-                        try bytebuf_append_slice(mut b,[2]u8{7,8}.view())
-                        assert(bytebuf_append_slice(mut b,[1]u8{9}.view())==oom())
+                        try bytebuf_append_slice(mut b,view([2]u8{7,8}))
+                        assert(bytebuf_append_slice(mut b,view([1]u8{9}))==oom())
                         assert_eq(bytebuf_len(b),2)
                         let bytes=bytebuf_into_bytes(move b)
                         assert_eq(bytes[0],7 as u8) assert_eq(bytes[1],8 as u8)'''

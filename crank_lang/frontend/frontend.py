@@ -4281,8 +4281,9 @@ class Checker(ViewTypes):
     def call_parts(self, n):
         callee, *args = n.children
         if callee.kind == "name": return callee.value, args
-        if callee.kind == "member": return callee.value, [callee.children[0], *args]
-        self.fail("E108", "Only named functions and UFCS calls are supported", n)
+        if callee.kind == "member":
+            self.fail("E295", f"{callee.value} is not called on a value", callee, f"Write {callee.value}(value, ...), with the namespace of its module if it has one.")
+        self.fail("E108", "Only a named function can be called", n)
     def substitute(self, ty, mapping):
         if ty.name in mapping: return mapping[ty.name]
         size = ty.size
@@ -4340,9 +4341,9 @@ class Checker(ViewTypes):
             callee.value = "allocator_read_stdin"
         if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
                 and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
-            # os.args / os.env are qualified host intrinsics; a local named os keeps UFCS.
+            # os.args / os.env are qualified host intrinsics.
             callee = n.children[0] = Node("name", callee.token, "os." + callee.value)
-        if callee.kind == "member" and callee.children[0].kind == "name" and not n.attrs.get("force_ufcs"):
+        if callee.kind == "member" and callee.children[0].kind == "name":
             target = callee.children[0]
             owner = target.value
             owner_type = target.attrs.get("applied_type", Ty(owner))
@@ -5125,7 +5126,6 @@ class Checker(ViewTypes):
         callee = n.children[0]
         if callee.kind != "name": callee = Node("name", callee.token, name)
         n.children[:] = [callee, *explicit, *args]
-        n.attrs.pop("force_ufcs", None)
         shown = ", ".join(self.type_display(v) if isinstance(v, Ty) else str(v) for v in (mapping[p.value] for p in params if p.attrs["comptime"]))
         self.inferred_calls.append((n.token, f"{self.function_display(name)}({shown}, ...)"))
     def bytebuf_call(self, name, args, node):

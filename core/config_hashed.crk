@@ -211,7 +211,7 @@ export fn parse(input: []u8) -> map.Error!ParseResult {
                 let section_bytes = input[section.start..section.end]
                 let key_bytes = input[pair.name.start..pair.name.end]
                 let joined = try composite(section_bytes, key_bytes)
-                let added = map.add(mut index, joined.view(), entries.storage.len)
+                let added = map.add(mut index, view(joined), entries.storage.len)
                 if added == duplicate_key() {
                     return ParseResult.Invalid(Diagnostic {
                             kind: DiagnosticKind.DuplicateKey, start: pair.name.start, end: pair.name.end

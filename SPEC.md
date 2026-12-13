@@ -816,7 +816,7 @@ exports remain scalar-only.
 ## Read-only views and origins
 
 `[]T` is a non-owning descriptor. Read-only slice parameters borrow caller storage
-without copying its elements. `view(data)` (also `data.view()`) borrows an array,
+without copying its elements. `view(data)` borrows an array,
 buffer, or slice. `data[start..end]` borrows a half-open range; both bounds are
 required and must satisfy `0 <= start <= end <= data.len`, including empty ranges.
 Invalid bounds trap. Local views use immutable `let` bindings.
@@ -2743,8 +2743,8 @@ first parameter of every method is `Self` in one of the existing modes (`ref`,
 for a named record, enum or built-in type, with `Self` or the type spelled out.
 `trait` and `impl` are keywords. A trait method is called through its trait:
 `Name.m(x, y)` resolves on the static type of `x`. There is no `x.m(y)` trait
-call form (E228, which names the qualified spelling); `x.f(y)` stays UFCS for an
-ordinary function `f`.
+call form (E228, which names the qualified spelling), and an ordinary function `f`
+is called as `f(x, y)`: `x.f(y)` is E295.
 
 A `where` entry `T: A + B` bounds a compile-time type parameter; other entries
 stay affine constraints. Inside the function a bounded `T` has only the methods

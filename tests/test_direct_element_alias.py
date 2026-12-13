@@ -35,13 +35,13 @@ export fn probe()->i64 {
     let nodes=[5]Node{Node{left:1,right:4},Node{left:2,right:3},Node{left:0,right:0},Node{left:0,right:0},Node{left:0,right:0}}
     let grid=[2][2]u8{[2]u8{1,2},[2]u8{6,7}}
     mut owned=[2]Node{Node{left:7,right:8},Node{left:3,right:0}}
-    assert_eq(rows(grid.view(),1),67)
+    assert_eq(rows(view(grid),1),67)
     assert_eq(rewrite(mut owned),740)
-    assert_eq(shadow(owned.view()),803)
+    assert_eq(shadow(view(owned)),803)
     assert_eq(same(Padded{tag:1,value:2},Padded{tag:1,value:2}),true)
-    return check(nodes.view(),0)*1000+(owned[0].left as i64)
+    return check(view(nodes),0)*1000+(owned[0].left as i64)
 }
-export fn bounds()->i64 {let nodes=[1]Node{Node{left:0,right:0}} return check(nodes.view(),1)}
+export fn bounds()->i64 {let nodes=[1]Node{Node{left:0,right:0}} return check(view(nodes),1)}
 '''
 
 

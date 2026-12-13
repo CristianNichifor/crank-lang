@@ -241,7 +241,7 @@ class LivenessSidecarTests(unittest.TestCase):
         self.assertEqual(actual.exception.args, expected.exception.args)
 
     def test_pilot_preserves_downstream_origin_diagnostic(self):
-        source = SCALAR + 'fn bad()->[]u8 { let a=[1]u8{7} return a.view() }'
+        source = SCALAR + 'fn bad()->[]u8 { let a=[1]u8{7} return view(a) }'
         with self.assertRaises(Fault) as expected:
             self.lower(source)
         with patch.object(liveness, 'analyze_liveness', pilot._analyze_liveness_with_sidecars), \

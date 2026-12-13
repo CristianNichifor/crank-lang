@@ -188,7 +188,7 @@ class RecheckCarryTests(unittest.TestCase):
             VIEW = (
                 'type Packet { bytes:Buffer(u8) }\\n'
                 'fn make(data:Buffer(u8))->Packet { return Packet{bytes:move data} }\\n'
-                'fn pick(a:ref Packet, b:ref Packet)->[]u8 { return a.bytes.view() }\\n'
+                'fn pick(a:ref Packet, b:ref Packet)->[]u8 { return view(a.bytes) }\\n'
                 'fn consume(packet:Packet) {}\\n'
                 'fn work()->!i32 {\\n'
                 '    let a0 = try buffer_fill(2,7 as u8) let a = make(move a0)\\n'
@@ -205,7 +205,7 @@ class RecheckCarryTests(unittest.TestCase):
             assert unchanged.body_skips == unchanged.ownership_skips == 5
             # Only the callee body changes; its caller keeps its carried checks
             # and must still fail the fresh cross-function lifetime analysis.
-            main.write_text(VIEW.replace('return a.bytes.view() }', 'return b.bytes.view() }'))
+            main.write_text(VIEW.replace('return view(a.bytes) }', 'return view(b.bytes) }'))
             def failure(action):
                 try: action()
                 except Fault as error: return error.diagnostic.code, error.diagnostic.message

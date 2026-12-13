@@ -9,7 +9,7 @@ import test_arena_domains as helpers
 PACKETS = '''module packets
 pub type Packet {private bytes:Buffer(u8)}
 export fn make(data:Buffer(u8))->Packet {return Packet{bytes:move data}}
-export fn bytes(packet:ref Packet)->[]u8 {return packet.bytes.view()}
+export fn bytes(packet:ref Packet)->[]u8 {return view(packet.bytes)}
 '''
 
 
@@ -90,7 +90,7 @@ class RefReturnViewTests(unittest.TestCase):
         ''',53)
 
     def test_live_returned_view_blocks_owner_mutations_moves_and_resets(self):
-        prefix='''fn lend(bytes:ref Buffer(u8))->[]u8 {return bytes.view()}
+        prefix='''fn lend(bytes:ref Buffer(u8))->[]u8 {return view(bytes)}
             fn consume(bytes:Buffer(u8)){}
             fn work()->!void {
                 mut space=try arena(128) mut bytes=try arena_reserve(mut space,u8,2)
@@ -102,7 +102,7 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_branch_union_pins_both_possible_owner_roots(self):
         prefix='''fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
-                if left {return a.view()} return b.view()
+                if left {return view(a)} return view(b)
             }
             fn work()->!void {
                 mut a=try buffer_fill(1,7 as u8) mut b=try buffer_fill(1,9 as u8)
@@ -124,13 +124,13 @@ class RefReturnViewTests(unittest.TestCase):
             with self.subTest(source=source[:60]):self.reject(source,('E171','E172','E122','E160','E103','E120'))
 
     def test_private_owner_field_stays_private_and_returning_owner_stays_forbidden(self):
-        self.reject('import packets.{Packet}\nfn bad(packet:ref Packet)->[]u8{return packet.bytes.view()}',('E206',))
+        self.reject('import packets.{Packet}\nfn bad(packet:ref Packet)->[]u8{return view(packet.bytes)}',('E206',))
         self.reject('fn bad(bytes:ref Buffer(u8))->Buffer(u8){return bytes}',('E122','E160'))
 
     def test_stable_copyable_record_ref_array_field_and_empty_view(self):
         self.compare('''
             type Plain{data:[2]u8}
-            fn data(record:ref Plain)->[]u8 {return record.data.view()}
+            fn data(record:ref Plain)->[]u8 {return view(record.data)}
             fn empty(record:ref Plain)->[]u8 {return data(record)[2..2]}
             export fn probe()->i32 {
                 let record=Plain{data:[2]u8{4,5}}
@@ -142,13 +142,13 @@ class RefReturnViewTests(unittest.TestCase):
 
     def test_copyable_record_temporary_returned_backing_is_rejected(self):
         self.reject('''type Plain{data:[1]u8}
-            fn data(record:ref Plain)->[]u8 {return record.data.view()}
+            fn data(record:ref Plain)->[]u8 {return view(record.data)}
             fn main(){let view=data(Plain{data:[1]u8{7}}) assert_eq(view[0],7 as u8)}
         ''')
 
     def test_returned_view_pins_fixed_backing_lease_and_rejects_reset(self):
         raw='[64]u8{'+','.join(['85']*64)+'}'
-        prefix='''fn lend(bytes:ref Buffer(u8))->[]u8{return bytes.view()}
+        prefix='''fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
             fn work()->!void {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
                 mut bytes=try arena_reserve(mut space,u8,1)
@@ -162,7 +162,7 @@ class RefReturnViewTests(unittest.TestCase):
     def test_conflicting_later_call_operand_and_deferred_view_keep_loan(self):
         for middle in ('observe(lend(bytes),change(mut bytes))',
                        'let saved=lend(bytes) defer inspect(saved) try buffer_grow(mut bytes,2)'):
-            self.reject('''fn lend(bytes:ref Buffer(u8))->[]u8{return bytes.view()}
+            self.reject('''fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
                 fn inspect(view:[]u8){assert_eq(view[0],7 as u8)}
                 fn observe(view:[]u8,n:usize){assert_eq(view.len,n)}
                 fn change(bytes:mut Buffer(u8))->usize {bytes[0]=1 as u8 return bytes.len}
@@ -170,7 +170,7 @@ class RefReturnViewTests(unittest.TestCase):
             '''+middle+' return}')
 
     def test_returned_view_cannot_borrow_implicit_adaptation_storage(self):
-        self.reject('''fn lend(data:ref [2]!u8)->[]!u8{return data.view()}
+        self.reject('''fn lend(data:ref [2]!u8)->[]!u8{return view(data)}
             fn main(){let source=[2]u8{4,5} let view=lend(source) assert_eq(view.len,2)}
         ''',('E103','E171','E172'))
 
@@ -208,7 +208,7 @@ class RefReturnViewTests(unittest.TestCase):
             export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',67)
         self.reject('''type Plain{data:[2]u8}
-            fn data(record:ref Plain)->[]u8 {return record.data.view()}
+            fn data(record:ref Plain)->[]u8 {return view(record.data)}
             fn work()->!void {
                 mut space=try arena(96) mut storage=try arena_reserve(mut space,Plain,1)
                 try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
@@ -235,13 +235,13 @@ class RefReturnViewTests(unittest.TestCase):
         '''.replace('BACKING',raw),71)
 
     def test_returned_slice_remains_readonly_and_nonstorable(self):
-        self.reject('''fn lend(data:ref Buffer(u8))->[]u8{return data.view()}
+        self.reject('''fn lend(data:ref Buffer(u8))->[]u8{return view(data)}
             fn work()->!void {let data=try buffer_fill(1,7 as u8)
                 let view=lend(data) view[0]=0 as u8 return}
         ''',('E110','E172'))
         self.reject('type Stored{view:[2][]u8}',('E120',))
-        self.reject('fn bad()->![]u8 {let b=try buffer_fill(1,7 as u8) return b.view()}',('E171',))
-        self.reject('''fn lend(data:ref Buffer(u8))->![]u8{return data.view()}
+        self.reject('fn bad()->![]u8 {let b=try buffer_fill(1,7 as u8) return view(b)}',('E171',))
+        self.reject('''fn lend(data:ref Buffer(u8))->![]u8{return view(data)}
             fn work()->!void {mut data=try buffer_fill(1,7 as u8) let view=try lend(data)
                 try buffer_push(mut data,1 as u8) assert_eq(view[0],7 as u8) return}
         ''',('E172',))
@@ -250,12 +250,12 @@ class RefReturnViewTests(unittest.TestCase):
         self.compare('''
             fn lend(data:ref Buffer(u8),fails:bool)->![]u8 {
                 if fails {fail "no view"}
-                return data.view()
+                return view(data)
             }
             fn work()->!i32 {
                 let data=try buffer_fill(2,7 as u8)
                 let view=try lend(data,false)
-                let fallback=lend(data,true) catch data.view()[1..2]
+                let fallback=lend(data,true) catch view(data)[1..2]
                 assert_eq(fallback.len,1)
                 return view[0] as i32
             }

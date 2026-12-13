@@ -180,12 +180,12 @@ fn head(values:[]Buffer(u8))->!ref Buffer(u8){
     return ref values[0]
 }
 fn forward(values:[]Buffer(u8))->!ref Buffer(u8){return head(values)}
-fn bytes(value:ref Buffer(u8))->[]u8{return value.view()}
+fn bytes(value:ref Buffer(u8))->[]u8{return view(value)}
 type Summary{length:usize,digest:u32}
 fn work()->!Summary using IO {
     let input=try read_stdin()
     mut items=try reserve(Buffer(u8),1) try buffer_push(mut items,move input)
-    let view=items.view() let first=try forward(view[0..1])
+    let view=view(items) let first=try forward(view[0..1])
     let borrowed=bytes(first)
     mut sum:u32=0
     for byte in borrowed {sum=(sum+byte as u32)%65521}

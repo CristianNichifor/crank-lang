@@ -148,7 +148,7 @@ class SliceFieldTests(unittest.TestCase):
                 if true {let input=[1]u8{9} total+=input[0] as i32}
                 return total
             }
-            export fn probe()->i32 {return sum([3]u8{1,2,3}.view())}
+            export fn probe()->i32 {return sum(view([3]u8{1,2,3}))}
         ''',15)
 
     def test_descriptor_cache_keeps_fresh_instance_bounds_traps(self):
@@ -171,7 +171,7 @@ class SliceFieldTests(unittest.TestCase):
                 while i<input.len {total+=input[i] as i32 i+=1}
                 return total
             }
-            export fn probe()->i32 {return sum([3]u8{1,2,3}.view())}
+            export fn probe()->i32 {return sum(view([3]u8{1,2,3}))}
         '''
         self.compare(source,6)
         ir=self.compile(source)
@@ -256,7 +256,7 @@ class SliceFieldTests(unittest.TestCase):
                 export fn probe()->!i32 {
                     mut owner=try buffer(u8,2)
                     try buffer_push(mut owner,3 as u8)
-                    return observe(owner.view(),try grow(mut owner))
+                    return observe(view(owner),try grow(mut owner))
                 }
             ''')
         self.assertEqual(caught.exception.diagnostic.code,'E172')
@@ -273,10 +273,10 @@ class SliceFieldTests(unittest.TestCase):
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
                 mut bytes=try allocator_reserve(mut a,u8,1)
                 try buffer_push(mut bytes,9 as u8)
-                assert_eq(sum(bytes.view()),9)
+                assert_eq(sum(view(bytes)),9)
                 arena_reset(mut a)
                 assert_eq(live_allocations(),0)
-                return sum(raw.view())
+                return sum(view(raw))
             }
             export fn probe()->i32 {return work() catch -1}
         '''.replace('BACKING',raw),32*85)

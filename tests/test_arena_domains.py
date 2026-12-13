@@ -69,7 +69,7 @@ class ArenaDomainTests(unittest.TestCase):
             mut a = try arena(128)
             mut b = try arena_reserve(mut a, u8, 2)
             try buffer_push(mut b, 7 as u8)
-            let v = b.view()
+            let v = view(b)
             arena_reset(mut a)
             assert_eq(v[0], 7 as u8)
             return

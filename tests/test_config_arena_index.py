@@ -117,7 +117,7 @@ fn fold(seed: u32, bytes: []u8) -> u32 {{
 fn attempt(budget: usize, outcome: mut Outcome) -> !void {{
     mut space = try arena(budget)
     let wire = input()
-    let parsed = try config_arena.parse(mut space, wire.view())
+    let parsed = try config_arena.parse(mut space, view(wire))
     match move parsed {{
         config_arena.ParseResult.Parsed(entries) {{
             mut digest: u32 = 1

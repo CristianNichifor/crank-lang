@@ -393,7 +393,6 @@ class Lowerer:
             if self._function_reuse is not None and self._active_source_function is not None:
                 self._function_reuse.prepare_generic_call(self._active_source_function, n, self)
             name, args = self.checker.call_parts(n)
-            n.attrs.pop("force_ufcs", None)
             indirect = "indirect" in n.attrs
             signature = None if indirect else self.function_signatures.get(name)
             if signature is not None and not signature.foreign:

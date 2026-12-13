@@ -40,7 +40,7 @@ owning record:
 
 ```text
 type Entry { bytes: Buffer(u8) }
-fn payload(entry: ref Entry) -> []u8 { return entry.bytes.view() }
+fn payload(entry: ref Entry) -> []u8 { return view(entry.bytes) }
 ```
 
 The compiler ties the result to the actual Entry and its storage domain. This

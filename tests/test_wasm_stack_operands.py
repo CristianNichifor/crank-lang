@@ -225,8 +225,8 @@ class StackOperandTests(unittest.TestCase):
         fn length(bytes: Buffer(u8), extra: i32) -> i32 { return (bytes.len as i32) * 10 + extra }
         fn measure(fail_second: bool) -> !i32 {
             mut first = try buffer_fill(3, 2 as u8)
-            if fail_second { return three(sum(first.view()), try fails(), 1) }
-            let value = three(sum(first.view()), length(try filled(4, 1 as u8), 2), sum(first.view()))
+            if fail_second { return three(sum(view(first)), try fails(), 1) }
+            let value = three(sum(view(first)), length(try filled(4, 1 as u8), 2), sum(view(first)))
             return value + length(move first, 5)
         }
         fn fails() -> !i32 { fail "no" }

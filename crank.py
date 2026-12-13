@@ -269,17 +269,6 @@ def profile(args):
     else: print("\n\n".join(render(report) for report in reports))
     return 0
 
-def print_deprecations(sink, entry):
-    """Print the warnings the command's own compile collected; they never fail it."""
-    from crank_lang.frontend import modules
-    modules.DEPRECATION_SINK = None
-    source = None
-    for diagnostic in sink.warnings():
-        if source is None and not diagnostic.token.file:
-            source = Path(entry).read_text()
-        print("warning: " + diagnostic.render(source or "", entry), file=sys.stderr)
-
-
 class DeferredColorHelpFormatter(argparse.HelpFormatter):
     """Resolve the help colour theme only when help or an error is rendered.
 
@@ -299,8 +288,6 @@ class DeferredColorHelpFormatter(argparse.HelpFormatter):
 def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
-    parser.add_argument("--no-deprecations", action="store_true",
-                        help="Silence every deprecation warning (E808)")
 
 def main():
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
@@ -395,7 +382,6 @@ def main():
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
     args = p.parse_args()
-    sink = None
     try:
         if args.command == "fmt":
             from crank_lang.tooling.source_formatter import format_file
@@ -451,9 +437,6 @@ def main():
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
         source = Path(args.file).read_text()
-        if not args.no_deprecations:
-            from crank_lang.frontend import modules
-            sink = modules.DEPRECATION_SINK = modules.DeprecationSink()
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
@@ -575,9 +558,6 @@ def main():
         print(f"error: {e}", file=sys.stderr); return 1
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
-    finally:
-        if sink is not None:
-            print_deprecations(sink, args.file)
 
 def run():
     """Run the command line and exit with its status (the crank entry script calls this)."""

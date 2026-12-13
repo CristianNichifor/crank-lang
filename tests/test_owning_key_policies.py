@@ -33,7 +33,7 @@ class OwningKeyPolicies(unittest.TestCase):
             assert_eq(arena_remaining(mut a),0)
             let before=live_allocations()
             assert(keyed.add_in(text.Text,i32,TextKey,mut a,mut table,
-                          try text.from_slice([1]u8{65}.view()),9)==allocation_error())
+                          try text.from_slice(view([1]u8{65})),9)==allocation_error())
             assert_eq(live_allocations(),before)
             assert_eq(keyed.len(text.Text,i32,TextKey,mut table),0)
             assert_eq(arena_remaining(mut a),0)
@@ -48,9 +48,9 @@ fn allocation_error()->keyed.Error!void {fail keyed.Error.OutOfMemory}
         self.compare(probe('''
             mut raw=BACKING mut a=try arena_from_slice(mut raw)
             mut table=try key_map.new_in(text.Text,i32,TextKey,mut a,1)
-            let key=try arena_text.from_slice(mut a,[1]u8{65}.view())
+            let key=try arena_text.from_slice(mut a,view([1]u8{65}))
             try key_map.add_in(text.Text,i32,TextKey,mut a,mut table,move key,23)
-            let query=try arena_text.from_slice(mut a,[1]u8{65}.view())
+            let query=try arena_text.from_slice(mut a,view([1]u8{65}))
             assert(key_map.contains(text.Text,i32,TextKey,mut table,query))
             assert_eq(try key_map.take(text.Text,i32,TextKey,mut table,query),23)
             assert(!key_map.contains(text.Text,i32,TextKey,mut table,query))
@@ -67,7 +67,7 @@ import "core:arena_text"
 fn bad()->!key_map.Map(text.Text,i32,TextKey) {
     mut a=try arena(128)
     mut table=try key_map.new(text.Text,i32,TextKey,1)
-    let key=try arena_text.from_slice(mut a,[1]u8{65}.view())
+    let key=try arena_text.from_slice(mut a,view([1]u8{65}))
     try key_map.add(text.Text,i32,TextKey,mut table,move key,1)
     return move table
 }

@@ -463,10 +463,8 @@ compare; that is the point of Crank's runner.
 1. Each rule is a named, mechanical, meaning-preserving rewrite tied to one
    deprecation warning. `crank fix --list` prints rule, warning code and
    the version that removes the old form.
-2. Rules at the start: `imports` (selective `core.*` imports to qualified
-   collection imports; today `fix-imports`, `feat/collections:crank.py:261`,
-   warning E806), `method-calls`
-   (`value.method()` to a qualified call, E808), `sort-imports`.
+2. The first rules, `imports` (selective `core.*` imports) and
+   `method-calls` (`value.method()`), went away with the forms they rewrote.
 3. A rule that cannot prove the rewrite keeps meaning at some site leaves
    that site alone and reports E816 there with the reason; it never guesses.
 4. `crank fix` output is formatted. `crank fmt` never applies a fix.
@@ -585,7 +583,7 @@ Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
    lock as `crank build`. A lock mismatch is shown as E802 on the import
    line; the server still analyses the file on disk.
 4. Formatting calls `crank fmt`'s function in process. Code actions offer
-   `crank fix` rules for E806 to E808 at the warning's span.
+   `crank fix` rules at a warning's span.
 5. Stage 2, after the checker is ported, is the same server built on
    `core:crank`, compiled natively and to Wasm for editors that host Wasm.
 
@@ -651,7 +649,7 @@ them when it adopts this table.
 | E805 | `unsafe` or `extern` in a pinned root not listed in `allow-unsafe` | allocated, same meaning |
 | E806 | retired: a selective import of a bundled module is E203 | free; was E297 on `feat/collections` |
 | E807 | retired: `export` on anything but a function or allocator is E002 | free; was E298 on `feat/collections` |
-| E808 | warning: `value.method()` call; `crank fix method-calls` | free; was E299 on `feat/collections` |
+| E808 | retired: `value.method()` is E295 | free; was E299 on `feat/collections` |
 | E809 | invalid profile, target name, or profile and backend combination | free |
 | E810 | `bounded` without a memory limit; limit without units; `--memory-limit` and `--wasm-memory-pages` disagree | free |
 | E811 | `vendor.toml` invalid, a listed file's digest differs, or an unlisted file is read | free |

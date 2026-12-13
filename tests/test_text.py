@@ -158,7 +158,7 @@ class TextTests(unittest.TestCase):
 
     def test_external_code_cannot_reach_private_bytes(self):
         setup = 'fn main() -> !void {\n    let s = [1]u8 {65}\n    mut t = try text.from_slice(s)\n    '
-        for statement in ['print(t.bytes.len)', 't.bytes[0] = 66', 'let v = t.bytes.view()',
+        for statement in ['print(t.bytes.len)', 't.bytes[0] = 66', 'let v = view(t.bytes)',
                           'try buffer_push(mut t.bytes, 255)', 'for b in t.bytes { print(b) }',
                           'let text.Text {bytes: raw} = move t',
                           'let u = text.Text {bytes: try buffer(u8, 1)}',

@@ -273,9 +273,9 @@ fn main() -> !void {
     let input = [''' + str(len(KERNEL_INPUT)) + ']u8 {' + data + '''}
     let tokens = try scan(input)
     mut digest: i32 = 0
-    for token in tokens.view() {
+    for token in view(tokens) {
         digest += token.kind as i32 * 100
-        for byte in token.text.view() { digest += byte as i32 }
+        for byte in view(token.text) { digest += byte as i32 }
     }
     print(digest)
     return

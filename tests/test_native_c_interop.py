@@ -360,7 +360,7 @@ class NativeScalarCTests(ScalarCTestCase):
         raw = '[96]u8{' + ','.join(['0'] * 96) + '}'
         self.native('fn main()->!i32 {mut raw=' + raw + '''
             let outer=try buffer_fill(3,7 as u8)
-            let view=outer.view()
+            let view=view(outer)
             unsafe {
                 let shadow=2
                 unsafe {let shadow=3 assert_eq(shadow,3)}

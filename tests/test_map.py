@@ -516,14 +516,14 @@ fn main() -> !void {
             'add': ('map', 'mut m = try map.new(i32, 1)', 'try map.add(i32, mut m, k, 1)'),
             'set': ('map', 'mut m = try map.new(i32, 1)', 'try map.set(i32, mut m, k, 1)'),
             'add_in': ('map', 'mut a = try arena(8192)\n    mut m = try map.new_in(i32, mut a, 1)',
-                       'try map.add_in(i32, mut a, mut m, k.view(), 1)'),
+                       'try map.add_in(i32, mut a, mut m, view(k), 1)'),
             'set_in': ('map', 'mut a = try arena(8192)\n    mut m = try map.new_in(i32, mut a, 1)',
-                       'try map.set_in(i32, mut a, mut m, k.view(), 1)'),
+                       'try map.set_in(i32, mut a, mut m, view(k), 1)'),
             'insert': ('set', 'mut s = try set.create(1)', 'let added = try set.insert(mut s, k)'),
             'insert_in': ('set', 'mut a = try arena(8192)\n    mut s = try set.create_in(mut a, 1)',
-                          'let added = try set.insert_in(mut a, mut s, k.view())'),
+                          'let added = try set.insert_in(mut a, mut s, view(k))'),
             'from_slice': ('arena_text', 'mut a = try arena(8192)',
-                           'let t = try arena_text.from_slice(mut a, k.view())'),
+                           'let t = try arena_text.from_slice(mut a, view(k))'),
         }
         for name, (module, setup, insert) in cases.items():
             with self.subTest(api=name):

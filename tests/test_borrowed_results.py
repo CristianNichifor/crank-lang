@@ -50,7 +50,7 @@ class BorrowedResultTests(unittest.TestCase):
                 try buffer_push(mut packets,Packet{bytes:move bytes,number:9})
                 let found=try at(Packet,packets,0)
                 let forwarded=relay(Packet,found)
-                let view=forwarded.bytes.view()
+                let view=view(forwarded.bytes)
                 assert_eq(inspect(found),2) assert_eq(view[1],7 as u8)
                 let copied=found.number
                 try buffer_grow(mut packets,2)
@@ -154,7 +154,7 @@ class BorrowedResultTests(unittest.TestCase):
                 try buffer_push(mut bytes,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes,number:9})
                 let found=try at(Packet,items,0)
-                let view=found.bytes.view()
+                let view=view(found.bytes)
                 assert_eq(live_allocations(),4) assert_eq(view[0],7 as u8)
                 arena_reset(mut outer) arena_reset(mut inner)
                 assert_eq(arena_remaining(mut outer),256) assert_eq(arena_remaining(mut inner),64)
@@ -176,7 +176,7 @@ class BorrowedResultTests(unittest.TestCase):
         for domain in ('outer','inner'):
             with self.subTest(domain=domain):
                 self.reject(prefix+'arena_reset(mut '+domain+') let found=try pending assert_eq(found.number,9) return}')
-                self.reject(prefix+'let found=try pending let view=found.bytes.view() arena_reset(mut '+domain+') assert_eq(view[0],7 as u8) return}')
+                self.reject(prefix+'let found=try pending let view=view(found.bytes) arena_reset(mut '+domain+') assert_eq(view[0],7 as u8) return}')
 
     def test_whole_error_reference_cannot_be_stored_or_mutably_reborrowed(self):
         for source in (
@@ -269,7 +269,7 @@ class BorrowedResultTests(unittest.TestCase):
         self.compare('''
             import "core:key_set"
             fn hash(key:ref Buffer(u8))->u64{return 0}
-            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return a.view()==b.view()}
+            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return view(a)==view(b)}
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->!i32 {
                 mut set=try key_set.create(Buffer(u8),Bytes,8)
@@ -380,7 +380,7 @@ class BorrowedResultTests(unittest.TestCase):
                     assert_eq(allocated.len,0)
                 }
                 mut calls=0
-                let view=raw(bytes,mut calls).view()
+                let view=view(raw(bytes,mut calls))
                 assert_eq(calls,1)
                 assert_eq(view[0],0 as u8) assert_eq(view[63],85 as u8)
                 return 97
