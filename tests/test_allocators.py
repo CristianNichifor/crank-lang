@@ -139,7 +139,7 @@ class AllocatorTests(unittest.TestCase):
                 get='return try owned_list.pop(Buffer(u8),mut c)'
             else:
                 create='mut c=try map.new_in(Buffer(u8),mut local,1)'
-                put='try map.add_in(Buffer(u8),mut local,mut c,[1]u8{97},try child(mut source))'
+                put='try map.add(Buffer(u8),mut c,[1]u8{97},try child(mut source))'
                 get='return try map.take(Buffer(u8),mut c,[1]u8{97})'
             extra+=f'''fn fixed_{container}(source:mut Allocator)->!Buffer(u8) {{
                 mut raw={backing(512)} mut local=try arena_from_slice(mut raw)
@@ -163,25 +163,100 @@ class AllocatorTests(unittest.TestCase):
         extra='''import "core:map"
         fn oom()->map.Error!void {fail map.Error.OutOfMemory}
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
-            return map.add_in(Buffer(u8),mut p,mut m,[1]u8{98},move value)
+            return map.add(Buffer(u8),mut m,[1]u8{98},move value)
         }'''
         self.compare(probe(f'''
             mut raw={backing(512)} mut fixed=try arena_from_slice(mut raw)
             mut m=try map.new_in(Buffer(u8),mut fixed,1)
-            try map.add_in(Buffer(u8),mut fixed,mut m,[1]u8{{97}},try buffer_fill(1,7 as u8))
-            let filler=try allocator_reserve(mut fixed,u8,144)
-            assert_eq(buffer_capacity(filler),144)
+            mut full=[4]u8{{97,99,100,101}}
+            for i in 0..4 {{try map.add(Buffer(u8),mut m,full[i..i+1],try buffer_fill(1,7 as u8))}}
+            let filler=try allocator_reserve(mut fixed,u8,160)
+            assert_eq(buffer_capacity(filler),160)
             assert_eq(arena_remaining(mut fixed),16)
             let before=live_allocations()
             let offered=try buffer_fill(1,9 as u8)
             assert(insert(mut fixed,mut m,move offered)==oom())
             assert_eq(live_allocations(),before)
-            assert_eq(map.len(Buffer(u8),mut m),1)
+            assert_eq(map.len(Buffer(u8),mut m),4)
             let existing=try map.take(Buffer(u8),mut m,[1]u8{{97}})
-            assert_eq(map.len(Buffer(u8),mut m),0) assert_eq(existing[0],7 as u8)
+            assert_eq(map.len(Buffer(u8),mut m),3) assert_eq(existing[0],7 as u8)
             assert_eq(live_allocations(),0)
             assert_eq(arena_remaining(mut fixed),16)
             {canaries(512,496)} return 67''',extra),67)
+
+    # Four 4-byte keys fill the 16-byte key slab, and nothing is left to grow it.
+    FULL_KEYS='''import "core:map"
+        fn oom()->map.Error!void {fail map.Error.OutOfMemory}
+        fn holds(m:mut map.Map(i32),keys:[]u8,first:i32)->bool {
+            if map.len(mut m)!=keys.len/4 {return false}
+            for i in 0..keys.len/4 {
+                let key=keys[i*4..i*4+4]
+                if (map.get(mut m,key) catch -1)!=first+i as i32 {return false}
+                if (map.get_key_ref(m,key) catch return false)!=key {return false}
+            }
+            return true
+        }
+        fn fill(m:mut map.Map(i32),keys:[]u8)->map.Error!void {
+            for i in 0..4 {try map.add(mut m,keys[i*4..i*4+4],i as i32)}
+        }
+        fn refused(m:mut map.Map(i32))->map.Error!void {
+            assert(holds(mut m,"aaaabbbbccccdddd",0))
+            assert_eq(try map.take(mut m,"aaaa"),0)
+            // The four removed bytes are not enough for eight, and are for four.
+            assert(map.add(mut m,"too long",9)==oom())
+            assert(!map.contains(mut m,"too long") and !map.contains(mut m,"aaaa"))
+            assert(holds(mut m,"bbbbccccdddd",1))
+            try map.add(mut m,"eeee",4)
+            assert(holds(mut m,"bbbbccccddddeeee",1))
+            // Less than half of the slab is removed, so only the refused growth compacts.
+            assert_eq(try map.take(mut m,"cccc"),2)
+            try map.add(mut m,"ffff",2)
+            assert(holds(mut m,"bbbbffffddddeeee",1))
+            // The second refusal finds no removed byte left.
+            assert_eq(try map.take(mut m,"eeee"),4)
+            for _round in 0..2 {
+                assert(map.add(mut m,"fiver",9)==oom())
+                assert(holds(mut m,"bbbbffffdddd",1))
+            }
+            try map.add(mut m,"gggg",4)
+            assert(holds(mut m,"bbbbffffddddgggg",1))
+        }'''
+
+    def test_refused_key_growth_reuses_removed_bytes_in_arenas(self):
+        for name,arena in (('arena','mut a=try arena(512)'),
+                           ('fixed',f'mut raw={backing(512)} mut a=try arena_from_slice(mut raw)')):
+            with self.subTest(provider=name):
+                self.compare(probe(f'''
+                    {arena}
+                    mut m=try map.new_in(i32,mut a,4)
+                    try fill(mut m,"aaaabbbbccccdddd")
+                    let rest=arena_remaining(mut a)-16
+                    let filler=try allocator_reserve(mut a,u8,rest)
+                    assert_eq(arena_remaining(mut a),0)
+                    try refused(mut m)
+                    return 71''',self.FULL_KEYS),71)
+
+    def test_refused_key_growth_reuses_removed_bytes_at_the_memory_limit(self):
+        ir=self.compile(probe('''
+            mut hogs=try buffer_reserve(Hog,4096)
+            mut m=try map.new(i32,4)
+            try fill(mut m,"aaaabbbbccccdddd")
+            for size in [2]usize {1024,16} {
+                while hogs.len<4096 {
+                    let bytes=buffer_reserve(u8,size) catch break
+                    buffer_push(mut hogs,Hog {bytes:move bytes}) catch break
+                }
+            }
+            try refused(mut m)
+            assert(hogs.len<4096) // Read last: the blocks stay allocated until here.
+            return 72''',self.FULL_KEYS+'\ntype Hog {bytes:Buffer(u8)}'))
+        with tempfile.TemporaryDirectory() as temporary:
+            out=Path(temporary)
+            build_direct(ir,out/'direct',wasm_memory_pages=3)
+            build(ir,out/'clang',target='wasm',optimize=True,wasm_memory_pages=3)
+            for engine in ('direct','clang'):
+                with self.subTest(engine=engine):
+                    self.assertEqual(self.execute(out/engine,[('probe',[])]*2),[{'value':'72'}]*2)
 
     def test_cross_authority_store_order_is_checked_at_caller(self):
         self.reject('''import "core:owned_list"

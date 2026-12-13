@@ -260,7 +260,7 @@ class IndexBehaviorTests(unittest.TestCase):
         # bucket chains, growth (whose failure is not an insert failure), copies
         # and the entry list. Each call either fails with "allocation failed" or
         # matches the oracle exactly, frees everything, and the engines agree.
-        # Wasm runs largest budget first: its first-fit heap never splits blocks.
+        # Wasm runs largest budget first: its heap never splits blocks.
         for name, wire in SWEEP.items():
             with self.subTest(name=name):
                 expected = expected_probe(wire)

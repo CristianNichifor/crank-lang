@@ -13,6 +13,7 @@ import test_direct_wasm as scalar
 from crank_lang.backends.direct_wasm.wasm_binary import Module, global_get
 
 FIXTURES = Path(__file__).resolve().parent / 'pass'
+RUNTIME = Path(__file__).resolve().parents[1] / 'runtime' / 'c'
 
 
 class WasmOwnershipTests(unittest.TestCase):
@@ -223,3 +224,148 @@ class WasmOwnershipTests(unittest.TestCase):
                                      str(path), str(heap_base), json.dumps(list(marker))],
                                     text=True, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    @staticmethod
+    def direct_allocator():
+        from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator
+
+        module = Module()
+        module.declare_memory(2, export='memory')
+        handles = install_allocator(module, 65536)
+        module.export_function('alloc', handles.allocate)
+        module.export_function('free', handles.release)
+        live = module.declare_function((), 'i64', export='live')
+        module.define_function(live, (), global_get(handles.live))
+        return module.encode()
+
+    @staticmethod
+    def c_allocator(directory, arena):
+        header = (RUNTIME / 'c_runtime.h').read_text()
+        if arena:
+            # The same cut as the C backend makes for a program with arenas.
+            start = header.index('#define UNI_ALLOCATION_LIMIT')
+            end = header.index('#ifdef __wasm__\n__attribute__((import_module("env"), import_name("read")))', start)
+            header = header[:start] + (RUNTIME / 'c_arena_runtime.h').read_text() + '\n' + header[end:]
+        source, output = directory / 'allocator.c', directory / 'c-allocator.wasm'
+        source.write_text(header + """
+        uni_u32 alloc(uni_u64 bytes) { return (uni_u32)(unsigned long)uni_allocate(bytes); }
+        void release(uni_u32 block) { uni_release((void *)(unsigned long)block); }
+        uni_u64 live(void) { return uni_live_allocations; }
+        """)
+        subprocess.run([scalar.CLANG, '-std=c11', '-O2', '--target=wasm32', '-ffreestanding', '-fno-builtin', '-nostdlib',
+                        '-Wl,--no-entry', '-Wl,--export-memory', '-Wl,--export=alloc', '-Wl,--export=release',
+                        '-Wl,--export=live', str(source), '-o', str(output)], check=True, capture_output=True, text=True)
+        return output.read_bytes()
+
+    @unittest.skipUnless(scalar.NODE, 'Node required for the allocator harness')
+    def test_released_blocks_are_reused_by_size(self):
+        script = """
+        import assert from 'node:assert/strict';
+        import {readFileSync} from 'node:fs';
+        const module = new WebAssembly.Module(readFileSync(process.argv[1]));
+        const start = () => {
+            const exports = new WebAssembly.Instance(module, {}).exports;
+            return {...exports, free: exports.free ?? exports.release};
+        };
+        {
+            const {alloc, free, live, memory} = start();
+            // One block for each of some lists, the first and the last among them.
+            const sizes = [16, 32, 240, 256, 512, 1024, 8192, 65536, 1 << 20, 64 << 20];
+            const blocks = sizes.map(size => alloc(BigInt(size)));
+            assert.ok(blocks.every(block => block && block % 16 === 0));
+            const pages = memory.buffer.byteLength;
+            blocks.forEach(free);
+            // Each request finds the block of its own size again, in any order.
+            for (const order of [[...sizes.keys()], [...sizes.keys()].reverse()]) {
+                for (const i of order) assert.equal(alloc(BigInt(sizes[i])), blocks[i]);
+                for (const i of order) free(blocks[i]);
+            }
+            // Without a block of its size a request takes the next larger one,
+            // also past lists that became empty.
+            for (const block of blocks) assert.equal(alloc(16n), block);
+            assert.equal(live(), BigInt(sizes.length));
+            blocks.forEach(free);
+            // 512 to 1008 bytes share a list: a block that is too small is passed over.
+            const large = alloc(1000n), small = alloc(528n);
+            assert.equal(large, blocks[5]);
+            assert.equal(small, blocks[6]);
+            const pair = [alloc(1000n), alloc(1000n)];
+            assert.deepEqual(pair, [blocks[7], blocks[8]]);
+            assert.equal(memory.buffer.byteLength, pages);
+            [large, small, ...pair].forEach(free);
+            assert.equal(live(), 0n);
+        }
+        {
+            const {alloc, free} = start();
+            const large = alloc(1000n), small = alloc(528n);
+            free(large);
+            free(small);
+            assert.equal(alloc(800n), large);
+            assert.equal(alloc(800n) > small, true);
+            assert.equal(alloc(512n), small);
+            free(small);
+            const blocks = [small];
+            assert.throws(() => free(blocks[0]), WebAssembly.RuntimeError);
+        }
+        {
+            // Only a few blocks that are too small are looked at before the next
+            // list, and all of them before memory grows.
+            const {alloc, free} = start();
+            const fits = alloc(1000n), small = Array.from({length: 20}, () => alloc(528n));
+            const next = alloc(2048n), newest = alloc(16n);
+            small.forEach(free);
+            // Sorting turns the order round, so the block that fits is the last of its list.
+            free(fits);
+            assert.equal(alloc(528n), small[19]);
+            for (const block of [small[19], next]) free(block);
+            assert.equal(alloc(900n), next);
+            assert.equal(alloc(900n), fits);
+            assert.ok(alloc(900n) > newest);
+            assert.ok(small.includes(alloc(512n)));
+        }
+        // Random sizes: blocks never overlap and memory stays within a bound of the live bytes.
+        let state = 12345;
+        const random = limit => {
+            state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+            return Math.floor(state / 4294967296 * limit);
+        };
+        const {alloc, free, live, memory} = start();
+        const before = memory.buffer.byteLength;
+        const blocks = [];
+        let bytes = 0, peak = 0;
+        const check = ([block, size, mark]) => {
+            const view = new Uint8Array(memory.buffer);
+            assert.ok(view[block] === mark && view[block + size - 1] === mark && view[block + (size >> 1)] === mark);
+        };
+        for (let i = 0; i < 40000; i++) {
+            if (blocks.length < 1000 && random(8) < 5) {
+                const size = 1 + random(16 << random(13)), block = alloc(BigInt(size)), mark = 1 + i % 255;
+                new Uint8Array(memory.buffer).fill(mark, block, block + size);
+                blocks.push([block, size, mark]);
+                peak = Math.max(peak, bytes += size);
+            } else if (blocks.length) {
+                const at = random(blocks.length), block = blocks[at];
+                check(block);
+                free(block[0]);
+                bytes -= block[1];
+                blocks[at] = blocks.at(-1);
+                blocks.pop();
+            }
+        }
+        blocks.forEach(check);
+        assert.equal(live(), BigInt(blocks.length));
+        assert.ok(memory.buffer.byteLength - before < 3 * peak, `${memory.buffer.byteLength - before} for ${peak}`);
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            modules = {'direct': self.direct_allocator()}
+            if scalar.CLANG:
+                modules['clang'] = self.c_allocator(directory, False)
+                modules['clang with arenas'] = self.c_allocator(directory, True)
+            for name, binary in modules.items():
+                with self.subTest(name):
+                    path = directory / 'allocator.wasm'
+                    path.write_bytes(binary)
+                    result = subprocess.run([scalar.NODE, '--input-type=module', '-e', script, str(path)],
+                                            text=True, capture_output=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stderr)

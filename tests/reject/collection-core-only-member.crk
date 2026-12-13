@@ -2,6 +2,7 @@
 import "core:text"
 import "base:mem"
 
-fn main() -> mem.Error!void {
-    let t = try text.copy_valid([1]u8 {65})
+fn main() -> mem.ArenaError!void {
+    mut a = try arena(64)
+    let t = try text.copy_valid_in(mut a, [1]u8 {65})
 }

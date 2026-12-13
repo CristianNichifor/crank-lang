@@ -53,7 +53,7 @@ fn read_phase(map: ref core_map.Map(Parcel), list: ref owned_list.List(Parcel), 
         digest = bytes_digest(digest, text.as_bytes(first.label))
         digest = fold(digest, second.serial as u64)
         digest = bytes_digest(digest, text.as_bytes(second.label))
-        digest = bytes_digest(digest, text.as_bytes(stored_key))
+        digest = bytes_digest(digest, stored_key)
         if iteration % 16 == 0 {
             for parcel in parcels {
                 digest = fold(digest, parcel.serial as u64)
@@ -91,7 +91,7 @@ fn read_phase_clone(map: ref core_map.Map(Parcel), list: ref owned_list.List(Par
         digest = try bytes_digest_clone(digest, text.as_bytes(first.label))
         digest = fold(digest, second.serial as u64)
         digest = try bytes_digest_clone(digest, text.as_bytes(second.label))
-        digest = try bytes_digest_clone(digest, text.as_bytes(stored_key))
+        digest = try bytes_digest_clone(digest, stored_key)
         if iteration % 16 == 0 {
             for parcel in parcels {
                 digest = fold(digest, parcel.serial as u64)
@@ -111,7 +111,7 @@ fn workload(rounds: usize, markers: bool, mode: usize) -> Error!u64 {
         let data = label(index)
         let map_label = try arena_text.from_slice(mut space, data)
         let list_label = try arena_text.from_slice(mut space, data)
-        try core_map.add_in(mut space, mut map, query, Parcel {serial: index as u32, label: move map_label})
+        try core_map.add(mut map, query, Parcel {serial: index as u32, label: move map_label})
         try owned_list.push(mut list, Parcel {serial: index as u32, label: move list_label})
     }
     let setup_digest = fold(owned_list.as_slice(Parcel, list).len as u64, (try core_map.get_ref(map, key(63))).serial as u64)

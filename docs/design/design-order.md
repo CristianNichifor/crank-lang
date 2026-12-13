@@ -279,6 +279,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | R006 | invalid enum payload access |
 | R010 | assertion failed |
 | R012 | a C caller passed a null pointer with a length other than 0 to a C export |
+| R013 | a C export was called during a foreign call of the same thread |
 | R099 | unsupported runtime expression or unknown operator (interpreter internal) |
 | W001 | unsupported lowering on Direct Wasm; never a silent fallback |
 

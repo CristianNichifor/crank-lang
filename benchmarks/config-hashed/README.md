@@ -74,7 +74,7 @@ variant from Linux `wait4` of the exact target child. KiB values include the
 whole process, Node runtime and Go GC; they are not live parser heap. Collection
 failure aborts measurement, and unsupported platforms fail before timing starts.
 Historical records without RSS remain missing data and are unchanged.
-First-fit Wasm allocation without splitting/coalescing can fragment despite
+Wasm allocation without splitting/coalescing can fragment despite
 leak-free cleanup; repeated-instance recovery does not promise original capacity.
 Historical linear reports have different snapshots and machine conditions, so
 they are not a controlled causal comparison with this run.

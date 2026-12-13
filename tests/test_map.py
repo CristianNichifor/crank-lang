@@ -134,11 +134,11 @@ fn in_arena() -> !i32 {
     mut slabs = try arena(4096)
     mut keys = try arena(1024)
     mut m = try map.new_in(i32, mut slabs, 1)
-    try map.add_in(i32, mut keys, mut m, view([1]u8 {97}), 1)
-    try map.add_in(i32, mut keys, mut m, view([1]u8 {98}), 2)
+    try map.add(i32, mut m, view([1]u8 {97}), 1)
+    try map.add(i32, mut m, view([1]u8 {98}), 2)
     mut s = try core_set.create_in(mut slabs, 1)
-    if !(try core_set.insert_in(mut keys, mut s, view([1]u8 {97}))) { return 21 }
-    if !(try core_set.insert_in(mut keys, mut s, view([1]u8 {98}))) { return 22 }
+    if !(try core_set.insert(mut s, view([1]u8 {97}))) { return 21 }
+    if !(try core_set.insert(mut s, view([1]u8 {98}))) { return 22 }
     let slab_room = arena_remaining(mut slabs)
     let key_room = arena_remaining(mut keys)
     let base = live_allocations()
@@ -146,20 +146,20 @@ fn in_arena() -> !i32 {
     while i < 5 {
         let raw = bad(i)
         let k = raw[0..bad_len(i)]
-        if map.add_in(i32, mut keys, mut m, k, 3) != invalid() { return 23 }
-        if map.set_in(i32, mut keys, mut m, k, 3) != invalid() { return 24 }
-        if core_set.insert_in(mut keys, mut s, k) != invalid_b() { return 25 }
+        if map.add(i32, mut m, k, 3) != invalid() { return 23 }
+        if map.set(i32, mut m, k, 3) != invalid() { return 24 }
+        if core_set.insert(mut s, k) != invalid_b() { return 25 }
         if status(arena_text.from_slice(mut keys, k)) != invalid_text() { return 26 }
         if arena_remaining(mut keys) != key_room or arena_remaining(mut slabs) != slab_room { return 27 }
         if live_allocations() != base { return 28 }
         i += 1
     }
     if map.len(i32, mut m) != 2 or core_set.size(mut s) != 2 { return 29 }
-    if map.add_in(i32, mut keys, mut m, view([1]u8 {97}), 9) != dup() { return 30 }
+    if map.add(i32, mut m, view([1]u8 {97}), 9) != dup() { return 30 }
     if arena_remaining(mut keys) != key_room { return 31 }
-    try map.add_in(i32, mut keys, mut m, view([2]u8 {195, 169}), 3)
-    try map.set_in(i32, mut keys, mut m, view([3]u8 {226, 130, 172}), 4)
-    if !(try core_set.insert_in(mut keys, mut s, view([2]u8 {195, 169}))) { return 32 }
+    try map.add(i32, mut m, view([2]u8 {195, 169}), 3)
+    try map.set(i32, mut m, view([3]u8 {226, 130, 172}), 4)
+    if !(try core_set.insert(mut s, view([2]u8 {195, 169}))) { return 32 }
     let t = try arena_text.from_slice(mut keys, view([3]u8 {226, 130, 172}))
     let bytes = texts.into_bytes(move t)
     if bytes.len != 3 or bytes[2] != 172 { return 33 }
@@ -349,7 +349,7 @@ fn main() {
 }
 """, 'limits.crk')
         self.assertEqual((lines, live), (['true', 'true', 'true', 'true', '0'], 0))
-        # The maximum bucket count is accepted on native (24 MiB of descriptors).
+        # The maximum bucket count is accepted on native (a 16 MiB index).
         ir = self.source(MAP + """
 fn run() -> !i32 {
     mut m = try map.new(i32, 1048576)
@@ -370,7 +370,7 @@ fn main() {}
         # Fill a three-page instance with 1 KiB blocks, then insert until an add
         # reports allocation failure; every acknowledged key must stay readable.
         # Releasing the filler frees only 1 KiB blocks: both Wasm allocators reuse
-        # blocks first-fit without splitting or coalescing, so rehash preparation
+        # blocks whole, without splitting or coalescing, so rehash preparation
         # (larger outer buffers) keeps failing. Inserting must still continue
         # (failed rehash is non-fatal) until a genuine allocation failure, with
         # every key readable and nothing leaked. Later calls on the same instance
@@ -408,8 +408,8 @@ fn fill(m: mut map.Map(i32), from: u32) -> u32 {
     return n
 }
 fn run() -> !i32 {
-    mut m = try map.new(i32, 1)
     mut hogs = try buffer_reserve(Hog, 256)
+    mut m = try map.new(i32, 1)
     while hogs.len < 256 {
         if grab(mut hogs) != ok() { break }
     }
@@ -488,12 +488,12 @@ fn main() -> !void {
 
     def test_internals_stay_private(self):
         prefix = MAP + 'fn main() -> !void { mut m = try map.new(i32, 1) mut n = try map.new(i32, 1) '
-        for statement in ['print(m.count)', 'print(m.buckets.len)', 'm.active = 0', 'print(m)', 'assert(m == n)',
-                          'let map.Map(i32) {buckets: b, active: a, count: c} = move m',
+        for statement in ['print(m.entries.len)', 'print(m.slots.len)', 'm.dead = 0', 'print(m)', 'assert(m == n)',
+                          'let map.Map(i32) {entries: e, keys: k, dead: d, slots: s} = move m',
                           'assert(map.new(i32, 1) == map.new(i32, 1))']:
             with self.subTest(statement=statement):
                 self.rejected(prefix + statement + ' return }\n', ('E206',))
-        for name in ('Entry', 'Bucket', 'rehash'):
+        for name in ('Entry', 'probe', 'compact'):
             with self.subTest(name=name):
                 self.rejected(MAP + f'fn main() {{ let private = map.{name}(1) }}\n', ('E204',))
 
@@ -515,13 +515,7 @@ fn main() -> !void {
         cases = {
             'add': ('map', 'mut m = try map.new(i32, 1)', 'try map.add(i32, mut m, k, 1)'),
             'set': ('map', 'mut m = try map.new(i32, 1)', 'try map.set(i32, mut m, k, 1)'),
-            'add_in': ('map', 'mut a = try arena(8192)\n    mut m = try map.new_in(i32, mut a, 1)',
-                       'try map.add_in(i32, mut a, mut m, view(k), 1)'),
-            'set_in': ('map', 'mut a = try arena(8192)\n    mut m = try map.new_in(i32, mut a, 1)',
-                       'try map.set_in(i32, mut a, mut m, view(k), 1)'),
             'insert': ('set', 'mut s = try set.create(1)', 'let added = try set.insert(mut s, k)'),
-            'insert_in': ('set', 'mut a = try arena(8192)\n    mut s = try set.create_in(mut a, 1)',
-                          'let added = try set.insert_in(mut a, mut s, view(k))'),
             'from_slice': ('arena_text', 'mut a = try arena(8192)',
                            'let t = try arena_text.from_slice(mut a, view(k))'),
         }
@@ -601,6 +595,43 @@ fn main() -> !void {
 """
         lines, live = self.run_main(program, 'get_or_add.crk', limit=20000000)
         self.assertEqual((lines, live), (['2070713', '0'], 0))
+
+    def test_a_few_removed_bytes_do_not_walk_a_large_index(self):
+        # One key added and removed per round. Counted in interpreter steps: with
+        # 8,192 index slots a round must cost about what it does with 16.
+        def rounds(keys):
+            def steps(count):
+                ir = self.source('import "core:map"\n' + f"""fn go() -> map.Error!usize {{
+    mut m = try map.new(u8, {keys})
+    for _round in 0..{count} {{
+        try map.add(mut m, "an 8byte", 1)
+        assert(map.remove(mut m, "an 8byte"))
+    }}
+    return map.len(mut m)
+}}
+fn main() {{ assert_eq(go() catch 9, 0) }}
+""", 'few.crk')
+                vm = Interpreter(ir, limit=5000000)
+                vm.run('main')
+                return vm.steps
+            return steps(200) - steps(0)
+        small, large = rounds(8), rounds(4096)
+        self.assertLess(large, 2 * small, (small, large))
+
+    def test_long_churn_on_compiled_backends(self):
+        # The churn of map-dense.crk, long enough to move entries through many
+        # index growths and key compactions.
+        text = (ROOT / 'tests/pass/map-dense.crk').read_text()
+        self.assertIn('churn(16, 60)', text)
+        ir = self.source(text.replace('churn(16, 60)', 'churn(700, 20000)')
+                         + 'export extern "C" fn probe() -> bool { return churn(700, 20000) catch false }\n', 'churn.crk')
+        out = self.folder / 'churn-native'
+        _, manifest = build(ir, out, optimize=True, target='native')
+        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
+        native.restype = ctypes.c_bool
+        self.assertTrue(native())
+        for engine, got in self.guests(ir, 'churn', [('probe', [])]).items():
+            self.assertIn(got, ([{'value': '1'}], [{'value': 'true'}]), engine)
 
     def test_pass_fixture_exact_output(self):
         run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'tests/pass/map.crk'],

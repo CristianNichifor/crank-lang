@@ -58,7 +58,7 @@ fn in_arena() -> Error!i32 {
     mut keyed = try key_map.new_in(i32, Buffer(i32), IntKey, mut space, 1)
     mut round: i32 = 1
     while round < 4 {
-        try map.set_in(mut space, mut table, key(97), try filled(1, round))
+        try map.set(mut table, key(97), try filled(1, round))
         try key_map.set_in(mut space, mut keyed, 6, try filled(1, round * 10))
         round += 1
     }

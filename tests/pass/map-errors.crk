@@ -36,7 +36,7 @@ fn in_arena() -> ProgramError!void {
     mut m = try map.new_in(u64, mut space, 1)
     mut n: u64 = 0
     while n < 100 {
-        map.add_in(mut space, mut m, [2]u8 { (65 + n / 10) as u8, (48 + n % 10) as u8 }, n) catch |e| {
+        map.add(mut m, [2]u8 { (65 + n / 10) as u8, (48 + n % 10) as u8 }, n) catch |e| {
             print(error_name(e), n > 1)
             return
         }
