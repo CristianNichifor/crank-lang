@@ -33,6 +33,7 @@ class LegacyParser(Parser):
     def __init__(self, source):
         self.lossless, self.diagnostics = legacy_lex(source)
         self.tokens = [t for t in self.lossless if t.kind not in ("space", "comment", "nl")]
+        self.source = source
         self.pos = 0
         self.caught = []
         self.labels = []
