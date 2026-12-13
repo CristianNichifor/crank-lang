@@ -11,6 +11,7 @@ import struct
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.frontend import expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
+from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
@@ -216,7 +217,7 @@ class DirectWasmBackend:
         if not self.trap_reports: return OP["unreachable"]
         text = f"error[{code}]: {message}\n"
         if node is not None:
-            text = f"{node.token.file or '<source>'}:{node.token.line}:{node.token.col}: {text}"
+            text = f"{report_path(node.token.file or '<source>')}:{node.token.line}:{node.token.col}: {text}"
         data = text.encode("utf-8", "replace")[:TRAP_TEXT_BYTES - 1] + b"\0"
         if data not in self.trap_texts:
             self.trap_texts[data] = len(self.trap_pool)

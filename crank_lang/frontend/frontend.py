@@ -2153,7 +2153,7 @@ class Checker(ViewTypes):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
-        self.source_folder = None  # the loader's: trap reports of a release library start there
+        self.source_folder, self.source_collections = None, ()  # the loader's: trap reports of a release library start there
         # Only the strict owned loader and lowerer may supply reuse hooks.
         self._analysis_reuse = _analysis_reuse
         self._source_body_reuse = _source_body_reuse

@@ -29,7 +29,7 @@ from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Paramet
                               plan_condition, plan_move)
 from crank_lang.backends.shared.backend_access import plan_index, plan_range
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
-from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
+from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
@@ -256,9 +256,9 @@ class CBackend(NativeBoundsFacts):
     trap_reports = False
     # A native library with C exports: it reports in --release too, and its host may take the report.
     trap_hook = release_reports = False
-    source_folder = None
+    source_folder, source_collections = None, ()
     def report_traps(self):
-        self.trap_reports, self.release_files = True, {}
+        self.trap_reports, self.report_files = True, {}
         self.expr, self.place = self.site_expr, self.site_place
     def site_place(self, n):
         outer, self.trap_site = self.trap_site, n
@@ -269,10 +269,10 @@ class CBackend(NativeBoundsFacts):
     def source_site(self):
         token = self.trap_site.token
         file = token.file or "<source>"
-        if self.release_reports:
-            if file not in self.release_files: self.release_files[file] = release_source_name(file, self.source_folder)
-            file = self.release_files[file]
-        return c_string(f"{file}:{token.line}:{token.col}")
+        if file not in self.report_files:
+            name = release_source_name(file, self.source_folder, self.source_collections) if self.release_reports else file
+            self.report_files[file] = report_path(name)
+        return c_string(f"{self.report_files[file]}:{token.line}:{token.col}")
     def site_argument(self):
         """The trailing argument naming the source line for a checked helper, or nothing."""
         return f" UNI_AT({self.source_site()})" if self.trap_reports else ""
@@ -2527,12 +2527,16 @@ class CBackend(NativeBoundsFacts):
         from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_error_enums, c_error_function, c_export_wrapper,
                                                    c_trap_hook_prototype,
                                                    wasm_export_uses_memory, wasm_export_wrapper)
-        guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
-                 "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
+        silent_guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
+                        "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
         functions = [self.ir.functions[name] for name in self.c_exports]
         native, wasm = [], []
         for fn in functions:
             self.trap_site = fn
+            reentry = self.trap("R013", "A C export was called during a foreign call of the same thread")
+            guard = ((f"if (uni_foreign_depth) {reentry}; " if self.foreign_functions else "")
+                     + ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else "")
+                     if self.trap_reports else silent_guard)
             # A --no-trap build has no checks of addresses: they become the caller's precondition (SPEC.md, "C exports").
             trap = None if self.no_trap else lambda message: self.trap("R012", message)
             def call(arguments, name=fn.value): return self.internal_call(name, f"{self.function_symbols[name]}({arguments})")
@@ -2708,6 +2712,10 @@ class CBackend(NativeBoundsFacts):
                 self.provider_abi_header = (Path(__file__).parents[3] / "runtime/c/uni_allocator_provider.h").read_text()
                 abi = self.provider_abi_header
                 provider = (Path(__file__).parents[3] / "runtime/c/c_provider_runtime.h").read_text()
+                if self.trap_hook:
+                    silent = "uni_provider_trap(void) { abort(); }"
+                    if silent not in provider: raise ValueError("c_provider_runtime.h has no place for the trap hook")
+                    provider = provider.replace(silent, "uni_provider_trap(void) { uni_trap(); }")
                 domains = (Path(__file__).parents[3] / "runtime/c/c_provider_domains.h").read_text()
                 if self.concurrent:
                     provider = c_concurrent.concurrent_provider_runtime(provider)
@@ -3006,6 +3014,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.trap_hook = True
         emitter.release_reports = optimize and not no_trap and trap_reports is None
         emitter.source_folder = getattr(checker, "source_folder", None)
+        emitter.source_collections = getattr(checker, "source_collections", ())
     # Hosted debug code reports, and a library with C exports always does: its host has no
     # other sign of what failed. The text of a release executable never changes, and a
     # freestanding object has no stderr.
@@ -3423,12 +3432,16 @@ def dependency_file(output, targets, sources):
             + "".join(f"\n{spelled(path)}:\n" for path in files))
 
 
-def release_source_name(file, folder):
-    """A source path that names nothing of this machine: from the root file's directory or the compiler's, else the name."""
+def release_source_name(file, folder, collections):
+    """A source path that names nothing of this machine: from the root file's directory, else COLLECTION:path, else the name."""
     path = Path(file).resolve()
-    for base in (folder, Path(__file__).resolve().parents[3]):
-        if base is not None and path.is_relative_to(base): return path.relative_to(base).as_posix()
-    return path.name
+    if folder is not None and path.is_relative_to(folder): return path.relative_to(folder).as_posix()
+    bundled = Path(__file__).resolve().parents[3]
+    roots = [(name, Path(root).resolve()) for name, root in (*collections, ("core", bundled / "core"), ("base", bundled / "base"))]
+    owners = [(name, root) for name, root in roots if path.is_relative_to(root)]
+    if not owners: return path.name
+    name, root = max(owners, key=lambda owner: len(owner[1].parts))  # one root may lie in another
+    return f"{name}:{path.relative_to(root).as_posix()}"
 
 
 def with_trap_hook(header):

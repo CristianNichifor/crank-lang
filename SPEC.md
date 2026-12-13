@@ -2239,7 +2239,11 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
   `--native-artifact shared` or `static`) first reports it as
   `file:line:col: error[CODE]: message`, also with `--release`, on stderr or to the host:
   `void LIBRARY_on_trap(void (*hook)(const char *report));` in `module.h` sets a
-  function that gets the line, without a newline, instead of stderr. A null hook
+  function that gets the line, without a newline, instead of stderr. With `--release`,
+  `file` starts at the directory of the root file, or is `COLLECTION:path` for a file of
+  a collection elsewhere. A long path loses its start (`...`), and a control character in
+  it is an escape such as `\n`, in every build. Checks inside the runtime report
+  `error: A check of the Crank runtime failed` instead, without a position. A null hook
   restores stderr.
   - The report comes before standard output that is still buffered, which is
     flushed after it, unless another thread holds the lock of `stdout`.
@@ -2256,7 +2260,7 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
   standard or POSIX headers, or that another of them has too, is **E325**. A record
   has the name that its module declares. Parameters are not part of the
   interface: `module.h` adds a `_` where it must.
-- A call while this thread is inside a foreign call that Crank made traps. Only
+- A call while this thread is inside a foreign call that Crank made traps (**R013**). Only
   an `extern "C" fn` with a body and no `export`, a callback, may be called there.
 - Any number of threads may call the exports of a native build at once. Memory that
   one call can write must not be passed to another call that runs at the same time:

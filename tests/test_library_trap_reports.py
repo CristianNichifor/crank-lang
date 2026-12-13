@@ -148,6 +148,53 @@ int main(void) {
         run = self.run_host(HOST.replace("BEFORE", "").replace("fprintf(stderr, ", "printf("))
         self.assertEqual(run.stdout, "before host took <bytes.crk:2:72: error[R004]: Index 7 is outside 0..1>\n")
 
+    def test_collection_files_keep_their_collection(self):
+        for name in ("one", "two"):
+            (self.folder / name).mkdir()
+            (self.folder / name / "util.crk").write_text(
+                f"module util\nexport fn {name}_sum(a: u8, b: u8) -> u8 {{ return a + b }}\n")
+        (self.folder / "root").mkdir()
+        (self.folder / "root/bytes.crk").write_text(
+            'import "one:util" as first\nimport "two:util" as second\n'
+            'export extern "C" fn pick(data: []u8, index: usize) -> u8 { return first.one_sum(data[index], 1) }\n'
+            'export extern "C" fn both(a: u8, b: u8) -> u8 { return second.two_sum(a, b) }\n')
+        built = self.crank("root/bytes.crk", "--emit", "c", "--release", "--collection", "one=" + str(self.folder / "one"),
+                           "--collection", "two=" + str(self.folder / "two"), "-o", "out")
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        run = self.run_host(HOST.replace("BEFORE", "bytes_on_trap(0); both(200, 100);"))
+        self.assertRegex(run.stderr, r"\Atwo:util\.crk:2:\d+: error\[R002\]: ")
+        text = (self.folder / "out/module.c").read_text()
+        self.assertIn('"one:util.crk:2:', text)
+        self.assertNotIn(str(self.folder), text)
+
+    def test_a_report_is_one_whole_line_for_any_path(self):
+        deep = self.folder / "a\nb"
+        for _ in range(5): deep /= "d" * 200
+        deep.mkdir(parents=True)
+        (deep / "bytes.crk").write_text(LIBRARY)
+        (deep / "part.crk").write_text(PART)
+        built = self.crank(str(deep / "bytes.crk"), "--emit", "c", "-o", "out")
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        run = self.run_host(HOST.replace("BEFORE", "bytes_on_trap(0);"))
+        self.assertRegex(run.stderr, r"\A\.\.\.d+/.*/bytes\.crk:2:72: error\[R004\]: Index 7 is outside 0\.\.1\n\Z")
+        short = self.folder / "a\nb"
+        (short / "bytes.crk").write_text(LIBRARY)
+        (short / "part.crk").write_text(PART)
+        built = self.crank(str(short / "bytes.crk"), "--emit", "c", "-o", "out")
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        run = self.run_host(HOST.replace("BEFORE", "bytes_on_trap(0);"))
+        self.assertRegex(run.stderr, r"\A/.*/a\\nb/bytes\.crk:2:72: error\[R004\]: [^\n]*\n\Z")
+
+    def test_export_called_during_a_foreign_call(self):
+        (self.folder / "bytes.crk").write_text(
+            'extern "C" fn host_calls_back() -> i32;\n'
+            'export extern "C" fn outer() -> i32 { unsafe { return host_calls_back() } }\n'
+            'export extern "C" fn inner() -> i32 { return 1 }\n')
+        self.library("--emit", "c", "--release")
+        run = self.run_host('#include "module.h"\nint host_calls_back(void) { return inner(); }\nint main(void) { return outer(); }\n')
+        self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+        self.assertRegex(run.stderr, r"\Abytes\.crk:3:\d+: error\[R013\]: A C export was called during a foreign call of the same thread\n\Z")
+
     def test_header_and_names(self):
         self.library("--emit", "c", "--release", "--library-name", "mine")
         self.assertIn("void mine_on_trap(void (*hook)(const char *report));", (self.folder / "out/module.h").read_text())
