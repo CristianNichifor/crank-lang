@@ -272,8 +272,8 @@ class SliceFieldTests(unittest.TestCase):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
             import "base:mem"
-      error Error { include mem.ArenaError, include mem.PopError }
-      fn sum(input:[]u8)->i32 {
+            error Error { include mem.ArenaError }
+            fn sum(input:[]u8)->i32 {
                 mut total:i32=0 mut i:usize=0
                 while i<input.len {total+=input[i] as i32 i+=1}
                 return total

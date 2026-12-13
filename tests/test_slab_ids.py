@@ -173,14 +173,14 @@ class SlabTests(unittest.TestCase):
         cases = (
             (two + 'return t[a] as usize }', 'E240'),
             (two + 'mut c=a if s.len>1 {c=b} return s[c] as usize }', 'E240'),
-            ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn pick(s: mut Slab(u32), t: mut Slab(u32), a: Id(u32))->usize { return (s[a] as usize)+(t[a] as usize) }\n'
+            ('fn pick(s: mut Slab(u32), t: mut Slab(u32), a: Id(u32))->usize { return (s[a] as usize)+(t[a] as usize) }\n'
              + two + 'return pick(mut s,mut t,a) }', 'E240'),
-            ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn get(s: mut Slab(u32), a: Id(u32))->usize { return s[a] as usize }\n' + two + 'return get(mut t,a) }', 'E240'),
+            ('fn get(s: mut Slab(u32), a: Id(u32))->usize { return s[a] as usize }\n' + two + 'return get(mut t,a) }', 'E240'),
             (link + 's[a].next=Child.Some(b) return 0 }', 'E241'),
             (link + 'let c=try slab_push(mut s,Node{next:Child.Some(b)}) return 0 }', 'E241'),
-            ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn wipe(s: mut Slab(u32)) { slab_clear(mut s) }\n' + two + 'wipe(mut s) return s[a] as usize }', 'E242'),
+            ('fn wipe(s: mut Slab(u32)) { slab_clear(mut s) }\n' + two + 'wipe(mut s) return s[a] as usize }', 'E242'),
             (two + 'mut n:usize=0 while n<2 { n=n+(s[a] as usize) slab_clear(mut s) } return n }', 'E242'),
-            ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn make()->Error!Id(u32) { mut s=try slab_reserve(u32,1) return try slab_push(mut s,1 as u32) }\n'
+            ('fn make()->Error!Id(u32) { mut s=try slab_reserve(u32,1) return try slab_push(mut s,1 as u32) }\n'
              + two + 'let c=try make() return 0 }', 'E242'),
             (two + 'mut c=a mut n:usize=0 while n<2 { mut u=try slab_reserve(u32,1) if n==1 {n=n+(u[c] as usize)} '
              'c=try slab_push(mut u,1 as u32) n=n+1 } return n }', ('E240', 'E242')),

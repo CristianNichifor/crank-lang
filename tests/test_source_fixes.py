@@ -188,7 +188,7 @@ test "check" { check(1) catch assert(false) }
         path.write_text(self.BEFORE)
         found = self.crank("fix", "syntax", self.root, "--check")
         self.assertEqual(found.returncode, 1, found.stderr)
-        self.assertEqual(found.stdout.splitlines()[:2], [f"{path}:8: final-return", f"{path}:12: catch-exit"])
+        self.assertEqual(found.stdout.splitlines()[:2], [f"{path}:9: final-return", f"{path}:13: catch-exit"])
         shown = self.crank("fix", "catch-exit", path, "--diff")
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertIn('+    check(n) catch return\n', shown.stdout)

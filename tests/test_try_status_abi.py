@@ -1,4 +1,4 @@
-"""Small fallible leaves inline; internal !void results keep the packed result."""
+"""Small fallible leaves inline; internal E!void results are their code."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,9 +10,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = textwrap.dedent('''\
-error Error { NegativeStep = "negative step" }
-
     module scratch.try_status
+
+    error Error { NegativeStep = "negative step" }
 
     fn step(value: i32) -> Error!void {
         if value < 0 { fail Error.NegativeStep }
@@ -72,7 +72,7 @@ class TryStatusAbiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = self.build(directory)
             c = (output / 'module.c').read_text()
-            self.assertIn('static inline __attribute__((always_inline)) __attribute__((unused)) UNI_IRES(', c)
+            self.assertIn('static inline __attribute__((always_inline)) __attribute__((unused)) UNI_ERES(', c)
             run = subprocess.run([str(output / 'program')], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 1)
             self.assertEqual(run.stdout.splitlines(), ['caught 1', 'negative step'])

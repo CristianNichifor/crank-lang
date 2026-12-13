@@ -118,7 +118,7 @@ export fn total(x: i32) -> i32 {
         self.assert_formatted(short)
 
     def test_field_shorthand_keeps_the_move_visible(self):
-        source = ("import \"base:mem\"\nerror Error { include mem.Error }\ntype Packet { bytes: Buffer(u8) }\nfn pack() -> Error!Packet {\n    let bytes = try buffer(u8, 3)\n"
+        source = ("import \"base:mem\"\ntype Packet { bytes: Buffer(u8) }\nfn pack() -> mem.Error!Packet {\n    let bytes = try buffer(u8, 3)\n"
                   "    return Packet { FIELD }\n}\nfn main() {}\n")
         self.assertEqual(self.diagnostics(source.replace("FIELD", "move bytes"))[0][:2],
                          ("E002", "Write bytes: move bytes; a moved field names its source"))
@@ -201,8 +201,8 @@ export fn total(seed: i32, at: usize) -> i32 {
 """
 
     def test_a_test_with_try_ends_in_success_at_its_brace(self):
-        owner = ('import "base:drop"\n' "type File { data: ByteBuf }\nimpl drop.MustConsume for File {}\n"
-                 "fn open(size: usize) -> Error!File { return File { data: try bytebuf_with_capacity(size) } }\nfn main() {}\n")
+        owner = ('import "base:drop"\nimport "base:mem"\n' "type File { data: ByteBuf }\nimpl drop.MustConsume for File {}\n"
+                 "fn open(size: usize) -> mem.Error!File { return File { data: try bytebuf_with_capacity(size) } }\nfn main() {}\n")
         path = self.root / "main.crk"
         path.write_text(owner + 'test "leaks" {\n    let f = try open(3)\n    print(1)\n}\n')
         with self.assertRaises(Fault) as raised: checked(path)
@@ -240,7 +240,7 @@ export fn total(seed: i32, at: usize) -> i32 {
             with self.subTest(body):
                 # "repeat" names a parameter in value() and a function in main().
                 function = "fn repeat(v: i32) -> i32 { return v }\n" if "repeat(" in body else ""
-                source = (f"const TWO: usize = 2\ntype P {{ x: i32 }}\n{function}fn next() -> i32 {{ return 1 }}\nfn may() -> Error!i32 {{ return 1 }}\n"
+                source = (f"const TWO: usize = 2\ntype P {{ x: i32 }}\nerror Error {{ Failed }}\n{function}fn next() -> i32 {{ return 1 }}\nfn may() -> Error!i32 {{ return 1 }}\n"
                           f"fn value({'x' if function else 'repeat'}: i32) {{ let items = {body} print(items.len) }}\nfn main() {{ value(1) }}\n")
                 found = self.diagnostics(source)
                 self.assertEqual(found[0][:2] if found else (None, None), (code, message))

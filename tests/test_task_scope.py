@@ -23,7 +23,7 @@ LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
 SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
-SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":10:40:"), "spawn-argument-count.crk": ("E108", ":10:39:")}
+SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
 PLAIN = ROOT / "examples" / "errors.crk"
 
@@ -264,7 +264,7 @@ fn main() {
             self.assertEqual(run(native / "program").stdout, "hazard 384\n")
 
     def test_a_loop_in_a_closure_argument_sends_the_spawn_to_the_pool(self):
-        source = """error Error { Failed }
+        source = """error Error { include task.Error }
 fn apply(x: i64, f: ref fn(i64) -> i64) -> Error!i64 {
     return f(x)
 }
@@ -341,7 +341,7 @@ fn main() {
     def test_a_wide_batch_pools_mid_sized_callees(self):
         """A loop-free callee between the 4-batch and the 2-batch cutoff stays inline in a pair and
         goes to the pool in a run of four spawns."""
-        terms = " + ".join(f"error Error {{ include task.Error }}\nx / {k}" for k in range(3, 63))
+        terms = " + ".join(f"x / {k}" for k in range(3, 63))
         def fan(width):
             spawns = "\n".join(f"        let t{i} = try spawn tasks, mid(base + {i})" for i in range(width))
             joins = " + ".join(f"try task.join(move t{i})" for i in range(width))
@@ -354,7 +354,7 @@ fn main() {
     return total
 }}
 """
-        source = f"fn mid(x: i64) -> i64 {{\n    return {terms}\n}}\n\n{fan(2)}\n{fan(4)}\nfn main() {{\n    print(\"pair\", fan2(1000) catch -1)\n    print(\"wide\", fan4(1000) catch -1)\n}}\n"
+        source = f"error Error {{ include task.Error }}\n\nfn mid(x: i64) -> i64 {{\n    return {terms}\n}}\n\n{fan(2)}\n{fan(4)}\nfn main() {{\n    print(\"pair\", fan2(1000) catch -1)\n    print(\"wide\", fan4(1000) catch -1)\n}}\n"
         with tempfile.TemporaryDirectory() as folder:
             fixture = Path(folder) / "batch.crk"
             fixture.write_text(source)

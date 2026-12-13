@@ -139,7 +139,7 @@ class MutualRecursionTests(unittest.TestCase):
 class SelfRecursionTests(unittest.TestCase):
     def test_every_path_recurses(self):
         for name, body in ENDLESS.items():
-            with self.subTest(name): self.assertEqual(code(program(body)), ("E712", 3))
+            with self.subTest(name): self.assertEqual(code(program(body)), ("E712", 4))
 
     def test_a_path_that_may_stop_is_legal(self):
         for name, body in LEGAL.items():

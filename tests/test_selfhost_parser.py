@@ -200,7 +200,7 @@ class SelfhostParserTests(unittest.TestCase):
             ('fn needs()->void using IO { return }', 'using'),
             ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
             ('fn array()->[4]i32 { return 0 }', '['),
-            ('fn error()->Error!i32 { return 0 }', '!'),
+            ('fn error()->Error!i32 { return 0 }', 'Error'),
             ('fn borrowed(x:ref i32)->void { return }', 'ref'),
             ('fn mutable(x:mut i32)->void { return }', 'mut'),
             ('fn call()->i32 { work() return 1 }', 'work'),

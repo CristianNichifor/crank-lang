@@ -8,6 +8,7 @@ import unittest
 from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+from crank_lang.frontend.frontend import error_messages
 from crank_lang.interpreter.runtime import Cell, Interpreter, Result
 import test_direct_wasm as scalar
 
@@ -47,11 +48,10 @@ class StorageSliceTests(unittest.TestCase):
         # 4101 slots cannot coexist with it (fresh-instance boundary is 4000..4100),
         # so both the doubled and the exact retry fail. The prefix survives, values stay intact, and repeated calls on
         # the same instance return to zero live allocations.
-        ir = self.module("""error ProgramError { include mem.Error, include mem.PopError }
-
-            import "base:mem"
+        ir = self.module("""import "base:mem"
+            error Error { include mem.Error, include mem.PopError }
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
-            fn fill()->ProgramError!i32 {
+            fn fill()->Error!i32 {
                 mut list=try owned_list.with_capacity(i64,4100)
                 mut i:i64=0
                 while i<4100 {try owned_list.push(i64,mut list,i) i+=1}
@@ -83,8 +83,7 @@ class StorageSliceTests(unittest.TestCase):
     def test_copyable_pop_returns_values_not_addresses(self):
         # Regression for a direct-Wasm scalar pop that returned an address.
         ir = self.module("""import "base:mem"
-error Error { include mem.Error, include mem.PopError }
-
+            error Error { include mem.Error, include mem.PopError }
             fn pops()->Error!i64 {
                 mut b=try buffer_reserve(i64,2)
                 try buffer_push(mut b,4294967297)
@@ -138,7 +137,9 @@ error Error { include mem.Error, include mem.PopError }
             args = {fn.attrs['params'][0].value: Cell(buffer)}
             for param, value in zip(fn.attrs['params'][1:], extra):
                 args[param.value] = Cell(value)
-            return vm.invoke(fn, args)
+            result = vm.invoke(fn, args)
+            if not isinstance(result, Result) or result.error is None: return result
+            return Result(error=error_messages(vm.checker.records, fn.attrs['return'])[result.error.tag])
         for make, values in (('legacy', [1, 2, 3]), ('finished', [4, 5])):
             with self.subTest(make=make):
                 buffer = vm.run(make).value
