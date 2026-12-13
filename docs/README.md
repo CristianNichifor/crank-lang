@@ -74,6 +74,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 - [Handles, boxes and stored views: design](design/handles-design.md)
 - [Interop design, phase 5: full C interop and library packages at zero overhead](design/interop-design.md)
 - [Keyed table hash (design note)](design/keyed-hash.md)
+- [Language direction: what to take, what to refuse, how to replace code step by step](design/language-direction.md)
 - [Lean 4 as an out-of-band verification oracle](design/lean-oracle.md)
 - [Memory design: allocators, bounds, profiles and failure](design/memory-design.md)
 - [Numerics: integers, floats, conversions and SIMD (design)](design/numerics-design.md)
