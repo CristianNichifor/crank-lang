@@ -4,7 +4,7 @@ import "base:mem"
 import "core:utf8"
 import core.text.{hash_bytes_unstable}
 
-export error Error {
+pub error Error {
     include mem.Error,
     // A symbol is valid UTF-8.
     include utf8.Error,
@@ -21,7 +21,7 @@ export error Error {
 // with linear probing over a power-of-two slot table kept at most half full.
 // The hash is unstable (see core.text.hash_bytes_unstable): ids depend only on
 // insertion order, never on the hash.
-export type Interner {
+pub type Interner {
     // All interned bytes, back to back; symbol i spans ends[i-1]..ends[i].
     private bytes: Buffer(u8),
     private ends: Buffer(usize),

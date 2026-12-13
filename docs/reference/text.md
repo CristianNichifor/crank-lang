@@ -17,7 +17,7 @@ BOM and noncharacters are valid and failures are exactly `invalid UTF-8`.
 | `into_bytes(text: Text) -> Buffer(u8)` | Consumes the text and returns its buffer by atomic record destructuring. |
 
 `copy_valid` and `copy_valid_in` copy a slice into a Text without validating it.
-They are `export(core) fn`: only bundled `core.*` modules can import them, and
+They are `pub(package) fn`: only bundled `core.*` modules can import them, and
 Map, Set and `core.arena_text` call them only after validating the same slice,
 so each key is validated once. User modules get E204.
 

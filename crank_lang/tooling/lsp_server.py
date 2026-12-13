@@ -918,7 +918,7 @@ class Server:
             if node.kind not in _DECLARATION_KINDS or not node.value or not node.attrs.get("export"):
                 continue
             if (node.attrs.get("export_core") or node.attrs.get("pub_package")) and not same_package:
-                continue   # exported only to its own package (export(core), pub(package))
+                continue   # exported only to its own package (pub(package))
             items[node.value] = {"label": node.value, "kind": _COMPLETION_KINDS[node.kind],
                                  "detail": signature(node) if node.kind == "fn" else _outline(node)}
         return items

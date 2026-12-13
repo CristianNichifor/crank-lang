@@ -41,7 +41,7 @@ class DropTests(unittest.TestCase):
 
     def test_impl_outside_the_type_module_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "handle.crk").write_text("module handle\nexport type Handle { fd: i32 }\n")
+            (Path(folder) / "handle.crk").write_text("module handle\npub type Handle { fd: i32 }\n")
             main = Path(folder) / "main.crk"
             main.write_text("import base.drop.{Drop}\nimport handle.{Handle}\n" + IMPL +
                             "fn main() { let h = Handle { fd: 3 }\n print(h.fd) }\n")

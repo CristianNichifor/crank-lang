@@ -495,7 +495,7 @@ import "base:c"
 import "vendor:zlib/raw"
 
 // Owner of one inflate state. One word: the C pointer. Drop calls inflateEnd.
-export type Inflater { state: c.MutPtr(raw.z_stream) }
+pub type Inflater { state: c.MutPtr(raw.z_stream) }
 
 // The allocator is an argument. zlib's zalloc/zfree are routed to it through
 // callbacks; nothing is taken from malloc behind the caller's back.

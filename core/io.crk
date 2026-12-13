@@ -4,7 +4,7 @@ import core.host.{Stream, can_read, can_write, stream_handle}
 
 // The names are kept apart from fs.Error and parse.Error, so one error enum
 // can include all three.
-export error Error {
+pub error Error {
     // The token lacks the right, or names the wrong stream.
     NoInputRight = "stream is not readable",
     NoOutputRight = "stream is not writable",

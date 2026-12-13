@@ -8,7 +8,7 @@ module core.code_points
 import base.iter.{Iter}
 import core.text.{Text, as_bytes}
 
-export type CodePoints { bytes: []u8 }
+pub type CodePoints { bytes: []u8 }
 
 // A view of the text's bytes; it lives no longer than the text.
 export fn of(text: ref Text) -> CodePoints {

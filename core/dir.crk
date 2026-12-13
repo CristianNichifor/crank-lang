@@ -48,10 +48,10 @@ export fn discard(dir: DirCap) {
 }
 
 // What a name refers to. A symbolic link is reported, never followed.
-export enum Kind { File, Directory, Link, Other }
+pub enum Kind { File, Directory, Link, Other }
 
 // A snapshot of one directory, sorted by name bytes.
-export type Entries {
+pub type Entries {
     private bytes: Buffer(u8),
     private starts: Buffer(usize)
 }

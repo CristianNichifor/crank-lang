@@ -75,7 +75,7 @@ written as prose.
 ### 4.1 Error enums
 
 ```text
-export error Error {
+pub error Error {
     NotFound         = "file not found",
     PermissionDenied = "permission denied",
     IsDirectory,
@@ -151,7 +151,7 @@ Three ways, all visible in source, in order of preference.
 **(a) Inclusion, declared in the enum.**
 
 ```text
-export error Error {
+pub error Error {
     include mem.Error,
     include fs.Error,
     BadHeader = "bad header",
@@ -200,7 +200,7 @@ An error is a code. Three sources of context, none of which allocate:
    errno go in a record the caller owns and passes `mut`:
 
    ```text
-   export type ParseDetail { offset: usize, line: u32, found: u8 }
+   pub type ParseDetail { offset: usize, line: u32, found: u8 }
    export fn parse(src: []u8, detail: mut ParseDetail) -> Error!Ast
    ```
 

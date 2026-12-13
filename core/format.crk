@@ -17,20 +17,20 @@ import "core:bytebuf"
 import "core:text" as texts
 
 // NoRoom and InvalidScalar come from core:format_digits.
-export error Error {
+pub error Error {
     include format_digits.Error,
     FillNotAscii = "format: fill is not ASCII",
 }
 
-export type Writer {
+pub type Writer {
     out: mut []u8,
     used: usize,
 }
 
-export enum Align { Left, Right, Center }
+pub enum Align { Left, Right, Center }
 
 // width counts Unicode scalar values; fill is one ASCII byte.
-export type Padding {
+pub type Padding {
     width: usize,
     align: Align,
     fill: u8,

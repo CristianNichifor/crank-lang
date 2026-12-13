@@ -4,7 +4,7 @@ import core.utf8.{validate}
 import core.owned_list.{List, new, push}
 
 // kind: name=1, integer=2, '='=3, '+'=4, '*'=5, ';'=6, let=7.
-export type Token { kind: u8, spelling: Text, value: u64 }
+pub type Token { kind: u8, spelling: Text, value: u64 }
 fn letter(b: u8) -> bool { return b >= 97 and b <= 122 }
 fn digit(b: u8) -> bool { return b >= 48 and b <= 57 }
 export fn tokenize(data: []u8) -> !List(Token) {

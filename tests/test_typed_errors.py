@@ -77,7 +77,7 @@ UNREAD_MAIN = TYPED_MAIN.replace('AppError!RESULT', 'i32').replace('try pick', '
 MESSAGES = (b'zq-missing-config', b'zq-access-denied', b'AppError.Plain')
 MODULES = {
     'parse.crk': '''
-        export error Error {
+        pub error Error {
             BadDigit = "bad digit",
             Empty,
         }
@@ -127,7 +127,7 @@ MODULES_OUTPUT = b'42\n1000\n2000\n1000\n2000\n11\nbad digit\n'
 INCLUDING_MODULES = {
     'crank.toml': '[collections]\napp = "."\n',
     'mem.crk': '''
-        export error Error { OutOfMemory = "allocation failed", BadSize }
+        pub error Error { OutOfMemory = "allocation failed", BadSize }
         export fn take(n: i32) -> Error!i32 {
             if n == 1 { return fail(Error.OutOfMemory()) }
             if n == 2 { return fail(Error.BadSize()) }
@@ -135,7 +135,7 @@ INCLUDING_MODULES = {
         }
     ''',
     'fs.crk': '''
-        export error Error { NotFound = "not found" }
+        pub error Error { NotFound = "not found" }
         export fn open(n: i32) -> Error!i32 {
             if n == 3 { return fail(Error.NotFound()) }
             return n
@@ -144,7 +144,7 @@ INCLUDING_MODULES = {
     'io.crk': '''
         import "app:mem"
         import "app:fs"
-        export error Error {
+        pub error Error {
             include fs.Error,
             include mem.Error,
             Closed,

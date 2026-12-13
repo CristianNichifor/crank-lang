@@ -98,7 +98,7 @@ class GenericFunctionTests(unittest.TestCase):
 
     def test_no_aliasing_private_type_arguments_through_shared_import(self):
         modules = {
-            'shared': 'export ' + BOX + 'export ' + IDENTITY,
+            'shared': 'pub ' + BOX + 'export ' + IDENTITY,
             'left': '''import shared.{Box,keep}
                 type Mark { number:i32 }
                 export fn read()->i32 {

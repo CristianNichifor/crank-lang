@@ -6,14 +6,14 @@ module core.parse
 // the type cannot hold.
 import core.pow5.{INVERSE_LOW, INVERSE_HIGH, SPLIT_LOW, SPLIT_HIGH}
 
-export error Error {
+pub error Error {
     Empty = "empty input",
     BadCharacter = "bad character",
     OutOfRange = "value out of range",
 }
 
 // The types value accepts. Implement it for your own type to parse that too.
-export trait Parse { fn from_text(text: []u8) -> Error!Self }
+pub trait Parse { fn from_text(text: []u8) -> Error!Self }
 
 export fn value(comptime T: Type, text: []u8) -> Error!T where T: Parse {
     return Parse.from_text(T, text)

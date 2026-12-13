@@ -13,7 +13,7 @@ export fn u64_octal_max() -> usize { return 22 }
 export fn u64_binary_max() -> usize { return 64 }
 export fn scalar_utf8_max() -> usize { return 4 }
 
-export error Error {
+pub error Error {
     NoRoom = "format: buffer full",
     // A surrogate, or a value above U+10FFFF.
     InvalidScalar = "format: invalid scalar value",

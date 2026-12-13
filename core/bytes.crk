@@ -12,7 +12,7 @@ fn is_digit(value: u8) -> bool {
     return value >= 48 and value <= 57
 }
 
-export type Statistics {
+pub type Statistics {
     bytes: usize
     lines: usize
     digits: usize
@@ -96,8 +96,8 @@ export fn write_be(comptime T: Type, data: mut []u8, at: usize, value: T) { stor
 // least one part: n separators give n + 1 parts and any of them may be empty.
 //     let fields = bytes.split(line, ',')
 //     for field in fields { ... }
-export type Split { data: []u8, separator: u8 }
-export type Part { start: usize, end: usize }
+pub type Split { data: []u8, separator: u8 }
+pub type Part { start: usize, end: usize }
 
 export fn split(data: []u8, separator: u8) -> Split { return Split { data, separator } }
 

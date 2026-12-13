@@ -7,7 +7,7 @@ from crank_lang.frontend.frontend import Fault
 import test_arena_domains as helpers
 
 PACKETS = '''module packets
-export type Packet {private bytes:Buffer(u8)}
+pub type Packet {private bytes:Buffer(u8)}
 export fn make(data:Buffer(u8))->Packet {return Packet{bytes:move data}}
 export fn bytes(packet:ref Packet)->[]u8 {return packet.bytes.view()}
 '''

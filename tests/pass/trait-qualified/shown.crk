@@ -1,4 +1,4 @@
-export trait Shown {
+pub trait Shown {
     fn shown(self: ref Self) -> i32
     fn twice(self: ref Self) -> i32 { return Shown.shown(self) * 2 }
 }

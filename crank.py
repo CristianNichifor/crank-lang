@@ -299,11 +299,8 @@ class DeferredColorHelpFormatter(argparse.HelpFormatter):
 def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
-    parser.add_argument("--deprecations", action="store_true",
-                        help="Also warn about export and export(core) (E807); legacy selective core.* "
-                             "imports (E806) and value.method() calls (E808) always warn")
     parser.add_argument("--no-deprecations", action="store_true",
-                        help="Silence every deprecation warning (E806, E807, E808)")
+                        help="Silence every deprecation warning (E806, E808)")
 
 def main():
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
@@ -468,7 +465,7 @@ def main():
         source = Path(args.file).read_text()
         if not args.no_deprecations:
             from crank_lang.frontend import modules
-            sink = modules.DEPRECATION_SINK = modules.DeprecationSink(exports=args.deprecations)
+            sink = modules.DEPRECATION_SINK = modules.DeprecationSink()
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0

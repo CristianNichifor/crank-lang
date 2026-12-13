@@ -21,8 +21,8 @@ PRELUDE = '''
 
     SHAPES = (
         'module shapes\\n'
-        'export type Pair { first:i32, second:i32 }\\n'
-        'export enum Outcome { Empty, Scalar(i32), Owned(Buffer(u8)) }\\n'
+        'pub type Pair { first:i32, second:i32 }\\n'
+        'pub enum Outcome { Empty, Scalar(i32), Owned(Buffer(u8)) }\\n'
         'export fn identity(comptime T:Type, value:T)->T { return value }\\n'
         'export fn make(value:i32)->Pair { return Pair {first:value,second:value+1} }\\n'
         'export fn total(pair:ref Pair)->i32 { return pair.first + pair.second }\\n'
@@ -171,7 +171,7 @@ class RecheckCarryTests(unittest.TestCase):
                 'generic body': (SHAPES.replace('{ return value }', '{ let copy = value return copy }'), MAIN),
                 'import list': (SHAPES + 'export fn spare()->i32 { return 0 }\\n',
                                 MAIN.replace('wrap,weigh}', 'wrap,weigh,spare}')),
-                'comment outside a body': (SHAPES.replace('export type Pair', '// note\\nexport type Pair'), MAIN),
+                'comment outside a body': (SHAPES.replace('pub type Pair', '// note\\npub type Pair'), MAIN),
             }
             session = FunctionReuseSession()
             for name, (shapes_text, main_text) in edits.items():

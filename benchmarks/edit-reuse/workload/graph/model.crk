@@ -4,7 +4,7 @@ import core.text.{Text, from_slice}
 
 // Outgoing adjacency is a forward-star list. Each edge occupies one slot in
 // targets/next_edge; heads[node] points at that node's first edge.
-export type Graph { names: Buffer(Text), heads: Buffer(usize), targets: Buffer(usize), next_edge: Buffer(usize), index: Map(usize) }
+pub type Graph { names: Buffer(Text), heads: Buffer(usize), targets: Buffer(usize), next_edge: Buffer(usize), index: Map(usize) }
 fn none() -> usize { return 18446744073709551615 }
 
 fn grow_names(items: mut Buffer(Text)) -> !void {

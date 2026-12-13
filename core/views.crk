@@ -28,7 +28,7 @@ export fn trim_ascii(values: []u8) -> []u8 {
 // the call when size is 0.
 //     let pieces = views.chunks(data, 4096)
 //     for piece in pieces { ... }
-export type Chunks(comptime T: Type) { items: []T, size: usize }
+pub type Chunks(comptime T: Type) { items: []T, size: usize }
 
 export fn chunks(comptime T: Type, values: []T, size: usize) -> Chunks(T) {
     assert(size > 0)

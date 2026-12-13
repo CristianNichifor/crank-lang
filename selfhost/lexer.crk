@@ -4,7 +4,7 @@ import core.owned_list.{List, with_capacity, push}
 
 // Kinds match frontend.lex's lossless token categories. Spelling remains in the
 // caller's source; Token deliberately stores only scalar byte offsets/position.
-export type Token {
+pub type Token {
     kind: u8
     start: usize
     end: usize

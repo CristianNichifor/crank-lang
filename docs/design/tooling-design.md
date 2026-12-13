@@ -465,7 +465,7 @@ compare; that is the point of Crank's runner.
    the version that removes the old form.
 2. Rules at the start: `imports` (selective `core.*` imports to qualified
    collection imports; today `fix-imports`, `feat/collections:crank.py:261`,
-   warning E806), `visibility` (`export` to `pub`, E807), `method-calls`
+   warning E806), `method-calls`
    (`value.method()` to a qualified call, E808), `sort-imports`.
 3. A rule that cannot prove the rewrite keeps meaning at some site leaves
    that site alone and reports E816 there with the reason; it never guesses.
@@ -651,7 +651,7 @@ them when it adopts this table.
 | E804 | released: two versions cannot be expressed | was "two versions of a package"; released to the free pool |
 | E805 | `unsafe` or `extern` in a pinned root not listed in `allow-unsafe` | allocated, same meaning |
 | E806 | warning: legacy selective import of a bundled `core.*` module; `crank fix imports` | free; was E297 on `feat/collections` |
-| E807 | warning: `export` or `export(core)`; `crank fix visibility` | free; was E298 on `feat/collections` |
+| E807 | retired: `export` on anything but a function or allocator is E002 | free; was E298 on `feat/collections` |
 | E808 | warning: `value.method()` call; `crank fix method-calls` | free; was E299 on `feat/collections` |
 | E809 | invalid profile, target name, or profile and backend combination | free |
 | E810 | `bounded` without a memory limit; limit without units; `--memory-limit` and `--wasm-memory-pages` disagree | free |

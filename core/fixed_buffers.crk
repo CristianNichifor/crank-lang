@@ -1,6 +1,6 @@
 module core.fixed_buffers
 
-export type FixedBuffer(comptime T: Type) {
+pub type FixedBuffer(comptime T: Type) {
     storage: Buffer(T)
 }
 

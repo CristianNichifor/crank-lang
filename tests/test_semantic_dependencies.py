@@ -99,7 +99,7 @@ class DependencyManifestTests(unittest.TestCase):
     def test_new_local_core_shadow_is_resolved_again(self):
         entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
         before = self.capture(entry)
-        shadow = self.write('core/text.crk', 'export type Text {value:i32}')
+        shadow = self.write('core/text.crk', 'pub type Text {value:i32}')
         after = self.capture(entry)
         self.assertNotEqual(before.key, after.key)
         self.assertEqual(after.imports[0].resolved_path, str(shadow))
@@ -108,7 +108,7 @@ class DependencyManifestTests(unittest.TestCase):
         entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
         def mutate(checker):
             result = lower(checker)
-            self.write('core/text.crk', 'export type Text {value:i32}')
+            self.write('core/text.crk', 'pub type Text {value:i32}')
             return result
         with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate):
             with self.assertRaises(DependencyChanged):
@@ -118,7 +118,7 @@ class DependencyManifestTests(unittest.TestCase):
         entry = self.write('main.crk', 'import core.text.{Text}\nfn main(){}')
         for replacement in ('missing', 'directory'):
             with self.subTest(replacement=replacement):
-                shadow = self.write('core/text.crk', 'export type Text {value:i32}')
+                shadow = self.write('core/text.crk', 'pub type Text {value:i32}')
                 def mutate(checker):
                     result = lower(checker)
                     shadow.unlink()
@@ -146,7 +146,7 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertFalse(probe.is_file)
         def mutate(checker):
             result = lower(checker)
-            target.write_text('export type Text {value:i32}')
+            target.write_text('pub type Text {value:i32}')
             return result
         with patch('crank_lang.incremental.semantic_dependencies.lower', side_effect=mutate):
             with self.assertRaises(DependencyChanged):

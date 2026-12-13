@@ -11,7 +11,7 @@ import core.host.{File, Files, files_can_read, files_can_write, file_from_handle
 // Why a call of core.fs or core.dir failed, the same on every backend. The
 // names are kept apart from io.Error and parse.Error, so one error enum can
 // include all three; core.dir fails with this enum too.
-export error Error {
+pub error Error {
     NotFound = "no such file or directory",
     PermissionDenied = "permission denied",
     AlreadyExists = "file already exists",
@@ -35,7 +35,7 @@ export error Error {
 }
 
 // The cause behind a negative status of file_open or dir_open (HOST-ABI.md).
-export(core) fn open_error(status: i32) -> Error {
+pub(package) fn open_error(status: i32) -> Error {
     if status == -2 { return Error.Unavailable }
     if status == -3 { return Error.SymbolicLink }
     if status == -4 { return Error.NotFound }

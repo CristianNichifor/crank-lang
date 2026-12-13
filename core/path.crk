@@ -7,7 +7,7 @@ import base.iter.{Iter}
 import "core:utf8"
 import "base:mem"
 
-export error Error {
+pub error Error {
     include mem.Error,
     // ".." or an absolute path.
     PathEscapes = "path escapes directory",
@@ -16,7 +16,7 @@ export error Error {
 }
 
 // Only parse and join build one; the bytes have one reading on every host.
-export distinct type Path = Buffer(u8)
+pub distinct type Path = Buffer(u8)
 
 // Accepts exactly one spelling of a path and never rewrites it. ".." and an
 // absolute path fail with PathEscapes; everything else that is
@@ -55,7 +55,7 @@ export fn as_bytes(path: ref Path) -> []u8 {
 
 // The names of a path in order: let names = path.segments(p), then
 // for name in names { ... }.
-export type Segments { private bytes: []u8 }
+pub type Segments { private bytes: []u8 }
 
 export fn segments(path: ref Path) -> Segments {
     let bytes = as_bytes(path)

@@ -1390,23 +1390,20 @@ class Parser:
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
             return Node(t.text, t, "".join(parts))
         if t.text == "export" or (t.text == "pub" and t.kind == "id"):
-            # pub is the visibility keyword; export is its synonym for now
-            # (docs/reference/collections.md). pub(package) limits importers to the
-            # declaring file's directory; export(core) is that scope in core/.
+            # pub is the visibility keyword (docs/reference/collections.md);
+            # pub(package) limits importers to the declaring file's directory.
             pub = t.text == "pub"
             scope = None
-            if self.accept("("):
-                scope = self.ident()
-                if pub and scope.text != "package": raise Fault("E002", "The only pub scope is pub(package)", scope)
-                if not pub and scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
+            if self.t.text == "(":
+                if not pub: raise Fault("E002", "export takes no scope", t, "Write pub(package).")
+                self.take(); scope = self.ident()
+                if scope.text != "package": raise Fault("E002", "The only pub scope is pub(package)", scope)
                 self.expect(")")
             n = self.decl()
             if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "const", "type_alias", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, constants, type aliases and traits can be exported", t)
+            if not pub and n.kind not in {"fn", "foreign_allocator"}: raise Fault("E002", "export is for functions and allocators", t, "Write pub.")
             n.attrs["export"] = True
-            if scope is not None:
-                if not pub and n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
-                n.attrs["export_core"] = True
-                if pub: n.attrs["pub_package"] = True
+            if scope is not None: n.attrs["export_core"] = True
             return n
         if t.text == "error":
             # An error enum: payload-free variants with optional static messages.

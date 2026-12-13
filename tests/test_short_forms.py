@@ -86,7 +86,7 @@ export fn total(code: i32) -> i32 {
                 self.assertEqual(self.diagnostics(f"{enums}fn main() {{ let x = {use} }}\n"), [("E190", message, hint)])
 
     def test_unit_constructor_of_an_imported_enum(self):
-        extra = {"paint.crk": "export enum Color { Red, Blue }\nexport const Limit: i32 = 3\n"
+        extra = {"paint.crk": "pub enum Color { Red, Blue }\npub const Limit: i32 = 3\n"
                               "export fn code(c: Color) -> i32 { match c { Color.Red { return 1 } Color.Blue { return 2 } } }\n"}
         for header, name in (("import paint.{Color, code}", "Color"),):
             self.assertEqual(self.diagnostics(f"{header}\nfn main() {{ print(code({name}.Red)) }}\n", extra), [])
@@ -249,7 +249,7 @@ export fn total(seed: i32, at: usize) -> i32 {
                            "Found 1 values for [3]i32; { repeat value } fills the whole array with one value.")])
 
     def test_repeat_takes_an_imported_constant_length(self):
-        extra = {"limits.crk": "export const MAX: usize = 4\n"}
+        extra = {"limits.crk": "pub const MAX: usize = 4\n"}
         for header, size in (("import limits.{MAX}", "MAX"),):
             source = f"{header}\nfn main() {{ print([{size}]i32 {{ repeat 3 }}) }}\n"
             self.assertEqual(self.diagnostics(source, extra), [])

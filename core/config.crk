@@ -5,21 +5,21 @@ import "core:bytebuf"
 import "core:owned_list"
 import "core:utf8"
 
-export type Entry {
+pub type Entry {
     section: Buffer(u8),
     key: Buffer(u8),
     value: Buffer(u8)
 }
 
-export enum DiagnosticKind { InvalidUtf8, Syntax, InvalidEscape, DuplicateKey }
+pub enum DiagnosticKind { InvalidUtf8, Syntax, InvalidEscape, DuplicateKey }
 
-export type Diagnostic {
+pub type Diagnostic {
     kind: DiagnosticKind,
     start: usize,
     end: usize
 }
 
-export enum ParseResult {
+pub enum ParseResult {
     Parsed(owned_list.List(Entry)),
     Invalid(Diagnostic)
 }

@@ -661,7 +661,7 @@ qualified by the type name:
 - `Name.base(ref x)` borrows `x` read-only as `ref Base`.
 
 They are private to the declaring module unless an exported declaration
-lists them: `export distinct type Name = Base { wrap, unwrap, base }`.
+lists them: `pub distinct type Name = Base { wrap, unwrap, base }`.
 Listing `unwrap` also exports `base`. A call of an operation the module
 does not export is E401. A list on a declaration that is not exported, an
 unknown name in it, or `base_mut` is E403. The base may not be a view or
@@ -1501,7 +1501,7 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
 - **One root.** `fn main(host: Host)` (or a root export, below) receives the
   only `Host`. The entry
   adapter rewrites it during module resolution to `fn main()` with a local
-  minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
+  minted by `core.host.mint`, which is `pub(package)` (E204 elsewhere). Every
   backend therefore sees an ordinary record value and behaves identically.
   `main` takes `()` or `(host: Host)`; any other parameter list is E143.
 - **Test Hosts.** A root `test "name" (host: Host) { ... }` block receives its
@@ -1734,9 +1734,8 @@ host import that compiles or loads source or code at run time.
 
 Selective imports resolve relative to the importer, with bundled `core.*` fallback.
 Only exported functions/types/enums/contexts are importable. A function declared
-`export(core) fn` in a bundled `core.*` module is importable only by other bundled
-core modules (E204 elsewhere); the scope is rejected on other declarations and
-outside the bundled library (E002). Private names are qualified
+`pub(package) fn` in a bundled `core.*` module is importable only by other bundled
+core modules (E204 elsewhere). Private names are qualified
 by module identity. Cycles, missing exports, conflicts, and local/module-name
 shadowing are rejected. Imports are resolved before type checking.
 
@@ -1760,12 +1759,11 @@ unbound namespace E294. Further roots are named with `--collection name=dir` or
 the `[collections]` table of `crank.toml`; an invalid table is E296 (the
 `[permissions]` table beside it is in "Permissions per library"). Enum
 variants, match arms, record literals and type operands are qualified the same
-way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
-`pub(package)` are accepted as synonyms of `export` and `export(core)`;
-`pub(package)` limits importers to the declaring file's directory, for a
+way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` makes
+a declaration importable; `export` is accepted for functions and allocator
+descriptors only (E002). `pub(package)` limits importers to the declaring file's directory, for a
 constant, type alias or trait too (E204). A selective
-import of a bundled `core.*` module is deprecated (warning E806, shown with
-`--deprecations`). See [collections](docs/reference/collections.md) for the design,
+import of a bundled `core.*` module is deprecated (warning E806). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
 Source files end in `.crk`, and an import of `name` resolves `name.crk` only.
@@ -2775,7 +2773,7 @@ it before IR emission (bounded calls when the generic function is specialised),
 so the interpreter and the three compiled backends see only functions and
 direct calls.
 
-Traits are module symbols: `export trait` makes one importable, and a trait is
+Traits are module symbols: `pub trait` makes one importable, and a trait is
 identified by its declaration, not its spelling, so two modules may each declare
 a trait of the same name. An impl, a bound or a supertrait names a trait that its
 module declares or selects, or one through its module's namespace:

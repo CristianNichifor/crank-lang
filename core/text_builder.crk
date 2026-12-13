@@ -6,7 +6,7 @@ import "core:utf8"
 
 // Appends bytes into one buffer from an explicit allocation domain and
 // validates UTF-8 once, in finish. Growth stays in that domain.
-export type TextBuilder {
+pub type TextBuilder {
     private bytes: Buffer(u8)
 }
 

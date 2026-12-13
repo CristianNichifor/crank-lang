@@ -307,17 +307,17 @@ class SemanticSessionTests(unittest.TestCase):
                 _, checker, diagnostics, _ = compile_path(entry)
                 assert not diagnostics
                 return canonical_ir_sha256(lower(checker))
-            library.write_text('export const BASE: i32 = 4')
+            library.write_text('pub const BASE: i32 = 4')
             first = canonical_ir_sha256(session.compile(entry))
             assert canonical_ir_sha256(session.compile(entry)) == first == fresh() and session.hits == 1
-            library.write_text('export const BASE: i32 = 5')
+            library.write_text('pub const BASE: i32 = 5')
             second = canonical_ir_sha256(session.compile(entry))
             assert second != first and second == fresh() and session.misses == 2
-            library.write_text('export const BASE: i32 = 2147483647')
+            library.write_text('pub const BASE: i32 = 2147483647')
             try: session.compile(entry)
             except Fault as error: assert error.diagnostic.code == 'E706', error.diagnostic.code
             else: raise AssertionError('overflow through an edited constant accepted')
-            library.write_text('export const BASE: i32 = 5')
+            library.write_text('pub const BASE: i32 = 5')
             assert canonical_ir_sha256(session.compile(entry)) == second
         ''')
 
@@ -362,7 +362,7 @@ class SemanticSessionTests(unittest.TestCase):
             entry.write_text('import core.text.{Text}\\nfn main(){}')
             session.compile(entry); session.compile(entry)
             shadow = root / 'core/text.crk'; shadow.parent.mkdir()
-            shadow.write_text('export type Text {value:i32}')
+            shadow.write_text('pub type Text {value:i32}')
             ir = session.compile(entry)
             assert str(shadow) in ir.source_inputs
             assert session.misses == 2

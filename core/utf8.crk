@@ -1,6 +1,6 @@
 module core.utf8
 
-export error Error { InvalidUtf8 = "invalid UTF-8" }
+pub error Error { InvalidUtf8 = "invalid UTF-8" }
 
 fn is_continuation(byte: u8) -> bool {
     return byte >= 128 and byte <= 191

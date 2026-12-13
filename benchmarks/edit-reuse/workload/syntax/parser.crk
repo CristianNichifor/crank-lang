@@ -3,7 +3,7 @@ module workload.syntax.parser
 import lexer.{Token, lex}
 import core.owned_list.{List, with_capacity, push, len, as_slice}
 
-export type Node {
+pub type Node {
     kind: u8
     token_index: usize
     aux_token_index: usize
@@ -13,7 +13,7 @@ export type Node {
     child_count: usize
 }
 
-export type ParseResult {
+pub type ParseResult {
     ok: bool
     error_code: u8
     error_token: usize

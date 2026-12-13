@@ -55,22 +55,12 @@ rejects it with E295. New library code must not use it.
   as a Wasm/C export. Entry-module ABI exports keep a distinct spelling, to be
   chosen with the interop design; until then `export` in an entry module keeps
   both meanings.
-- `pub(package)` generalizes today's `export(core)`: the declaration is
-  importable only by modules in the same package. A package is the directory
-  that holds the file, with its subdirectories, inside one collection. Every
-  current `core/*.crk` file sits directly in `core/`, so `export(core)` and
-  `pub(package)` mean the same thing there today. `pub(package)` applies to
-  functions, types, enums and contexts.
+- `pub(package)` declarations are importable only by modules in the same
+  package: the directory that holds the file, with its subdirectories, inside
+  one collection.
 - Record fields keep the existing `private` marker.
-
-Migration of the keyword (design only in slice 1, no source edits):
-
-1. Parser accepts `pub` and `pub(package)` as synonyms of `export` and
-   `export(core)`.
-2. `export` on a non-entry declaration warns, with the fix in the hint.
-3. One mechanical rewrite of `core/`, `examples/` and `tests/` after the six
-   queued branches merge.
-4. `export` outside its ABI meaning becomes an error.
+- `export` is accepted for functions and allocator descriptors only; on any
+  other declaration, and with a scope, it is E002.
 
 ## Resolution order
 
@@ -270,7 +260,6 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, or two names for one directory |
 | E414 | a `crank.toml` that does not parse, cannot be read or is spelled in another case, or a bad `[permissions]` table (SPEC.md) |
 | E806 | warning: legacy selective import of a bundled `core.*` module (on by default; `--no-deprecations` silences it) |
-| E807 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
 | E808 | warning: a `value.method()` call that `method(value)` can replace; `Trait.method(value)`, `os.args` and `time.now` have no such form and do not warn (on by default; `crank fix-imports --calls` rewrites it) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.

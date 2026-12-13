@@ -5,7 +5,7 @@ import core.owned_list.{List, new, push}
 
 // Postorder flat AST: literal=1, reference=2, add=3, multiply=4, bind=5.
 // Every node owns a Text (empty except references and bindings).
-export type Node { kind: u8, name: Text, left: usize, right: usize, value: u64 }
+pub type Node { kind: u8, name: Text, left: usize, right: usize, value: u64 }
 fn append(nodes: mut List(Node), kind: u8, name: []u8, left: usize, right: usize, value: u64) -> !usize {
     let index = nodes.storage.len
     let owned = try from_slice(name)

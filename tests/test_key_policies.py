@@ -184,7 +184,7 @@ fn main(){}""",'E184')]
 
     def test_module_private_functions_controlled_policy_export(self):
         # Export only the policy; helper names remain module-private.
-        (self.folder/'policy.crk').write_text('module policy\n'+POLICY.replace('keypolicy IntKey','export keypolicy IntKey'))
+        (self.folder/'policy.crk').write_text('module policy\n'+POLICY.replace('keypolicy IntKey','pub keypolicy IntKey'))
         ir=self.source('import policy.{IntKey}\nfn main(){ print(key_hash(IntKey,9)) }')
         lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['1'])
         self.reject('import policy.{hash_key}\nfn main(){}','E204')

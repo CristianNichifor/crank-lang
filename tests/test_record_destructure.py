@@ -143,8 +143,8 @@ fn main() {
 
     def test_privacy_outside_and_inside_the_defining_module(self):
         lib = """module lib
-export type Secret { private key: i32, shown: i32 }
-export type Open { shown: i32 }
+pub type Secret { private key: i32, shown: i32 }
+pub type Open { shown: i32 }
 export fn make() -> Secret { return Secret {key: 1, shown: 2} }
 export fn reveal(s: Secret) -> i32 { let Secret {shown: v, key: k} = move s return k + v }
 export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: k, shown: v} = move s return k }

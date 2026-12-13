@@ -2,8 +2,8 @@ module workload.report
 
 // Aggregate leaf module: a record, an owning enum, generic data and a generic
 // function. benchmark_edit_reuse.py anchors its scripted edits to this text.
-export type Sample { id: u64, weight: u64 }
-export enum Outcome { Empty, Scalar(u64), Pair(Sample), Bytes(Buffer(u8)) }
+pub type Sample { id: u64, weight: u64 }
+pub enum Outcome { Empty, Scalar(u64), Pair(Sample), Bytes(Buffer(u8)) }
 type Box(comptime T: Type) { value: T }
 enum Choice(comptime T: Type) { Empty, Value(T) }
 

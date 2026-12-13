@@ -69,7 +69,7 @@ effect polymorphism beyond what section 6 needs, async effects.
 **Authority is already a value at the intrinsic layer.**
 
 - `main(host: Host)` receives the only `Host`, minted by `core.host.mint`,
-  which is `export(core)` (SPEC.md:754-759; core/host.crk:25-33). Tokens
+  which is `pub(package)` (SPEC.md:754-759; core/host.crk:25-33). Tokens
   cannot be constructed, cast, compared or field-read outside `core.host`
   (E141, E206; SPEC.md:770-772), are affine (E160; SPEC.md:773-775), and
   rights only shrink (SPEC.md:776-780; core/host.crk:35-49).
@@ -201,9 +201,9 @@ signature taking `ref Host` grants every kind and says nothing to a reviewer.
 
 ```
 // core/path.crk
-export distinct type SegmentName = Buffer(u8) { base }
-export enum Segment { Name(SegmentName) }
-export type Path { private bytes: SafePath, private count: u32 }
+pub distinct type SegmentName = Buffer(u8) { base }
+pub enum Segment { Name(SegmentName) }
+pub type Path { private bytes: SafePath, private count: u32 }
 
 export fn parse(space: mut Allocator, raw: []u8) -> !Path
 export fn join(space: mut Allocator, base: ref Path, rest: ref Path) -> !Path

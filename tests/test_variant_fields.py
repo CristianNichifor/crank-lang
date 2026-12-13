@@ -97,8 +97,8 @@ class VariantFieldTests(unittest.TestCase):
         return [d.message for d in compile_path(self.root / "main.crk")[2]]
 
     def test_diagnostics_name_the_variant_as_the_source_does(self):
-        enums = """export enum Shape { Dot, Rect { w: i32, h: i32 } }
-export enum Slot(comptime T: Type) { Empty, Full { item: T, n: i32 } }
+        enums = """pub enum Shape { Dot, Rect { w: i32, h: i32 } }
+pub enum Slot(comptime T: Type) { Empty, Full { item: T, n: i32 } }
 """
         body = """fn want(x: i32) {}
 fn plain(s: Shape) { match s { Shape.Rect(r) { want(r) let q = r.q } Shape.Dot {} } }
@@ -115,8 +115,8 @@ fn main() {}
 
     def test_enums_cross_module_boundaries(self):
         shapes = """module shapes
-export enum Shape { Dot, Rect { w: i32, h: i32 } }
-export enum Slot(comptime T: Type) { Empty, Full { item: T, n: i32 } }
+pub enum Shape { Dot, Rect { w: i32, h: i32 } }
+pub enum Slot(comptime T: Type) { Empty, Full { item: T, n: i32 } }
 export fn square(n: i32) -> Shape { return Shape.Rect { w: n, h: n } }
 """
         lines = self.output("""import shapes.{Shape,Slot,square}
@@ -134,8 +134,8 @@ fn main() {
         (self.root / "crank.toml").write_text('[collections]\nlib = "lib"\n')
         (self.root / "lib").mkdir()
         (self.root / "lib" / "shapes.crk").write_text(
-            "module shapes\nexport enum Shape { Dot, Rect { w: i32, h: i32 } }\n"
-            "export enum Slot(comptime T: Type) { Empty, Full { item: T } }\nexport type Size { n: i32 }\n")
+            "module shapes\npub enum Shape { Dot, Rect { w: i32, h: i32 } }\n"
+            "pub enum Slot(comptime T: Type) { Empty, Full { item: T } }\npub type Size { n: i32 }\n")
         lines = self.output("""import "lib:shapes"
 import "lib:shapes" as Other
 fn area(s: shapes.Shape) -> i32 { match s { shapes.Shape.Rect { w, h } { return w * h } shapes.Shape.Dot { return 0 } } }

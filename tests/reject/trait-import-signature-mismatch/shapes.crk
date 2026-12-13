@@ -1,2 +1,2 @@
-export trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
-export type Tag { raw: u8 }
+pub trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+pub type Tag { raw: u8 }

@@ -1,1 +1,1 @@
-export trait Shown { fn shown(self: ref Self) -> i32 }
+pub trait Shown { fn shown(self: ref Self) -> i32 }

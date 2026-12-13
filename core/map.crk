@@ -6,7 +6,7 @@ import "core:option"
 import "core:text" as core_text
 import "core:utf8"
 
-export error Error {
+pub error Error {
     include key_error.Error,
     // A key must be valid UTF-8 to be stored.
     include utf8.Error,
@@ -24,7 +24,7 @@ type Entry(comptime V: Type) { key: core_text.Text, hash: u64, value: V }
 type Bucket(comptime V: Type) { items: Buffer(Entry(V)) }
 
 // Buckets are always a power of two in [1, 1048576].
-export type Map(comptime V: Type) {
+pub type Map(comptime V: Type) {
     private buckets: Buffer(Bucket(V)),
     private active: usize,
     private count: usize
@@ -427,7 +427,7 @@ export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
 // bucket and a position in its chain; it never rests on an empty bucket.
 import base.iter.{Iter, IterMut}
 
-export type Position { bucket: usize, index: usize }
+pub type Position { bucket: usize, index: usize }
 
 fn occupied_from(comptime V: Type, map: ref Map(V), from: usize) -> Position {
     mut bucket = from

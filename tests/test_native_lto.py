@@ -158,7 +158,7 @@ class NativeLTOTests(unittest.TestCase):
     def test_calls_from_drop_bodies_count(self):
         self.dep.write_text('import base.drop.{Drop}\n'
                             'export fn helper(n:i32)->i32 {return n * 2}\n'
-                            'export type N { n: i32 }\n'
+                            'pub type N { n: i32 }\n'
                             'impl Drop for N { fn drop(self: mut Self) { assert(helper(self.n) == 10) } }')
         self.main.write_text('import dep.{helper,N}\nfn main()->i32 {\nlet n = N { n: 5 }\nreturn helper(11) + n.n - 5}')
         emitter = CBackend(self.checker())

@@ -1,4 +1,4 @@
-"""Deprecation warnings of docs/reference/collections.md: E808 value.method() by default, E807 export on request."""
+"""Deprecation warnings of docs/reference/collections.md: E808 value.method()."""
 import subprocess
 import sys
 import tempfile
@@ -10,7 +10,7 @@ from crank_lang.frontend import modules
 ROOT = Path(__file__).resolve().parents[1]
 
 LIBRARY = """export fn double(value: i32) -> i32 { return value * 2 }
-export(core) fn hidden() -> i32 { return 1 }
+pub(package) fn hidden() -> i32 { return 1 }
 pub fn triple(value: i32) -> i32 { return value * 3 }
 // export in a comment and "export" in text are not declarations
 """
@@ -32,7 +32,7 @@ class CollectionDeprecationTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        (self.root / 'library.crk').write_text(LIBRARY.replace('export(core)', 'pub(package)'))
+        (self.root / 'library.crk').write_text(LIBRARY)
         self.entry = self.root / 'entry.crk'
         self.entry.write_text(ENTRY)
 
@@ -41,11 +41,6 @@ class CollectionDeprecationTests(unittest.TestCase):
         loader.record_method_calls = True
         loader.discover(self.entry)
         return [(d.code, Path(d.token.file).name, d.token.line, d.hint) for d in loader.deprecations()]
-
-    def test_export_warns_e298_and_suggests_pub(self):
-        found = [w for w in self.warnings() if w[0] == 'E807']
-        self.assertEqual([w[1:3] for w in found], [('library.crk', 1)])
-        self.assertEqual(found[0][3], 'Write pub')
 
     def test_method_call_warns_e299_but_namespace_and_variant_calls_do_not(self):
         found = [w for w in self.warnings() if w[0] == 'E808']
@@ -81,13 +76,6 @@ fn main(host: Host) -> !void {
         self.assertIn('return args(os)', self.entry.read_text())
         self.assertIn('Source.fill(mut one)', self.entry.read_text())
 
-    def test_export_core_suggests_pub_package(self):
-        source = 'export(core) fn hidden() -> i32 { return 1 }\n'
-        loader = modules.ModuleLoader()
-        loader.sources = {str(self.root / 'scoped.crk'): source}
-        warning, = loader.deprecations()
-        self.assertEqual((warning.code, warning.hint), ('E807', 'Write pub(package)'))
-
     def test_bundled_core_is_exempt(self):
         loader = modules.ModuleLoader()
         loader.record_method_calls = True
@@ -96,15 +84,13 @@ fn main(host: Host) -> !void {
         loader.discover(entry)
         self.assertEqual(loader.deprecations(), [])
 
-    def test_method_calls_warn_by_default_exports_on_request_and_never_fail(self):
+    def test_method_calls_warn_by_default_and_never_fail(self):
         run = lambda *flags: subprocess.run(
             [sys.executable, str(ROOT / 'crank'), 'check', *flags, str(self.entry)],
             capture_output=True, text=True)
-        default, loud, silent = run(), run('--deprecations'), run('--no-deprecations')
+        default, silent = run(), run('--no-deprecations')
         self.assertEqual(default.returncode, 0, default.stderr)
-        self.assertEqual((default.stderr.count('E807'), default.stderr.count('E808')), (0, 1), default.stderr)
-        self.assertEqual(loud.returncode, 0, loud.stderr)
-        self.assertEqual((loud.stderr.count('E807'), loud.stderr.count('E808')), (1, 1), loud.stderr)
+        self.assertEqual(default.stderr.count('E808'), 1, default.stderr)
         self.assertEqual((silent.returncode, 'warning' in silent.stderr), (0, False), silent.stderr)
 
     def test_library_loaders_collect_nothing_without_an_installed_sink(self):

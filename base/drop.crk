@@ -4,8 +4,8 @@
 // exit is E331; a try propagation path destroys it by its ordinary plan.
 module base.drop
 
-export trait MustConsume {}
+pub trait MustConsume {}
 
 // Infallible destruction written by the type's own module. The compiler calls
 // drop exactly once when the value ends; source never calls it (E333).
-export trait Drop { fn drop(self: mut Self) }
+pub trait Drop { fn drop(self: mut Self) }

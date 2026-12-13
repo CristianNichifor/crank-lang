@@ -383,14 +383,12 @@ class DeprecationSink:
     """Deprecation warnings of every ModuleLoader.discover while installed.
 
     crank installs one per command, so E806 and E808 come from the compile the
-    command runs anyway instead of a second discover. E807 needs a lexical pass
-    over every source, so it is collected only when exports is set.
+    command runs anyway instead of a second discover.
     """
-    def __init__(self, *, exports=False):
-        self.exports = exports
+    def __init__(self):
         self.found = {}
     def collect(self, loader):
-        for diagnostic in loader.deprecations(exports=self.exports):
+        for diagnostic in loader.deprecations():
             token = diagnostic.token
             key = (diagnostic.code, getattr(token, "file", None), token.start, diagnostic.message)
             self.found.setdefault(key, diagnostic)
@@ -456,24 +454,14 @@ class ModuleLoader:
     def collection_table(self):
         """The (name, directory) pairs this build consulted: () when no import named a root."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
-    def deprecations(self, *, exports=True):
+    def deprecations(self):
         """Warnings for forms docs/reference/collections.md retires, outside bundled core/.
 
-        E806: a selective import of a bundled core.* module. E807 (only with
-        exports): export and export(core), now spelled pub and pub(package).
+        E806: a selective import of a bundled core.* module.
         E808: a value.method() call that method(value) can replace (collected
         only when record_method_calls was set before discover).
         """
         found = self._import_deprecations()
-        for path, source in self.sources.items() if exports else ():
-            if bundled_core(path): continue
-            tokens = [t for t in Parser(source, file=path).lossless if t.text.strip()]
-            for index, token in enumerate(tokens):
-                if token.kind != "id" or token.text != "export": continue
-                scoped = index + 1 < len(tokens) and tokens[index + 1].text == "("
-                found.append(Diagnostic(
-                    "E807", f"{'export(core)' if scoped else 'export'} is deprecated", token,
-                    f"Write {'pub(package)' if scoped else 'pub'}"))
         found.extend(Diagnostic(
             "E808", f"Method call syntax value.{method}(...) is deprecated", token,
             f"Call the function by name with the value as its first argument: "
@@ -649,8 +637,6 @@ class ModuleLoader:
             for n in decls.values():
                 if n.kind == "fn": n.attrs["core_module"] = True
         for n in decls.values():
-            if n.attrs.get("export_core") and not in_core and not n.attrs.get("pub_package"):
-                self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
             if (n.attrs.get("foreign") or n.attrs.get("c_layout")) and in_core:
                 self.error("E374", 'core: modules cannot declare extern "C" functions or types', n.token)
         self.core_only[path] = {name for name, n in [*decls.items(), *program.attrs.get("traits", {}).items()]
