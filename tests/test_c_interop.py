@@ -113,7 +113,7 @@ class NativeCallbackTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split(), ['42', '25.0', '1'])
         header = (out / 'module.imports.h').read_text()
-        self.assertIn('_Static_assert(sizeof(struct Point) == 16', header)
+        self.assertIn('_Static_assert(sizeof(struct Point) == 16', (out / 'module.c').read_text())
         self.assertIn('struct Handle;', header)
 
     def test_callback_entered_outside_a_foreign_call_traps(self):

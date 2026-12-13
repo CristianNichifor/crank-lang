@@ -1,4 +1,4 @@
-"""Open gaps of export extern "C" fn and its C records; each case fails until its gap is closed."""
+"""Cases of export extern "C" fn and its C records that an adversarial review found wrong."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,6 +44,34 @@ int main(int argc, char **argv) { int64_t x[1] = {argc}; return (int)go(x); }
 
     def test_a_record_may_have_an_array_field(self):
         self.built('out', 'extern "C" type P { a: [3]u16 }\nexport extern "C" fn last(p: P) -> u16 { return p.a[2] }\n')
+
+    def test_array_fields_agree_on_every_backend(self):
+        (self.folder / 'arrays.crk').write_text('''extern "C" type P { x: i16, y: usize }
+extern "C" type Q { grid: [2][3]u8, points: [2]P, flags: [2]bool }
+export extern "C" fn sum(q: Q) -> i64 {
+    mut total: i64 = 0
+    for row in q.grid { for cell in row { total += cell as i64 } }
+    for p in q.points { total += p.x as i64 }
+    if q.flags[1] { total += q.points[1].y as i64 }
+    return total
+}
+test "sum" {
+    let grid = [2][3]u8 { [3]u8 { 1, 2, 3 }, [3]u8 { 4, 5, 6 } }
+    mut q = Q { grid: grid, points: [2]P { P { x: -1, y: 5 }, P { x: 10, y: 100 } }, flags: [2]bool { false, true } }
+    q.points[0].y = 7
+    assert_eq(sum(q), 130 as i64)
+}
+''')
+        done = self.run_tool(sys.executable, ROOT / 'crank', 'test', 'arrays.crk', '--backend', 'all')
+        self.assertIn('[direct-wasm] 1/1 tests passed', done.stdout, done.stdout + done.stderr)
+        (self.folder / 'arrays.crk').rename(self.folder / 'kept.crk')
+        self.built('out', (self.folder / 'kept.crk').read_text())
+        (self.folder / 'host.c').write_text('''#include "out/module.h"
+int main(void) { struct Q q = {{{1, 2, 3}, {4, 5, 6}}, {{-1, 5}, {10, 100}}, {false, true}}; return sum(q) != 130; }
+''')
+        done = self.run_tool('clang', '-std=c11', 'host.c', 'out/module.so', '-Wl,-rpath,out', '-o', 'host')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.run_tool('./host').returncode, 0)
 
     def test_a_foreign_header_with_another_field_type_is_refused(self):
         (self.folder / 'old.h').write_text('#include <stdint.h>\nstruct P { float a; };\nint32_t get(struct P);\n')

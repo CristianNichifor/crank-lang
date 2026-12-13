@@ -3,6 +3,7 @@ from pathlib import Path
 from hashlib import sha256
 import collections
 import ctypes
+from functools import cached_property
 import json
 import platform
 import re
@@ -296,9 +297,14 @@ class CBackend(NativeBoundsFacts):
                 params = ", ".join(c_type_name(p, None) for p in signature.args) or "void"
                 self.types[ty] = (name, f"typedef {c_type_name(signature.elem, None)} (*{name})({params});")
             return self.types[ty][0]
+        if ty.name == "array": return self.c_arrays.get(ty)
         record = self.ir.records.get(ty.name) if not ty.args else None
         if record is not None and getattr(record, "attrs", {}).get("c_layout"): return f"struct {ty.name}"
         return None
+    @cached_property
+    def c_arrays(self):
+        from crank_lang.frontend.c_interop import c_array_names
+        return c_array_names(self.c_records)
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
         if isinstance(rep, Pointer) and rep.pointee.name == "fn" and rep.pointee.size is None:
@@ -2436,9 +2442,10 @@ class CBackend(NativeBoundsFacts):
                               for n in self.native_providers.values())]
         standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_sizes or self.c_records else "")
         if self.c_records:
-            # Trusted C sources include this header, so the asserts pin both views.
-            from crank_lang.frontend.c_interop import c_struct_definitions
-            declarations = [*c_struct_definitions(self.c_records), *declarations]
+            # module.c asserts the layout; C++ has no _Static_assert.
+            from crank_lang.frontend.c_interop import c_header_records
+            declarations = [*c_header_records(self.c_records), *declarations]
+        if any("bool" in line for line in declarations): standard_headers += "#include <stdbool.h>\n"
         return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
 
@@ -2649,7 +2656,7 @@ class CBackend(NativeBoundsFacts):
         if self.c_records:
             from crank_lang.frontend.c_interop import c_struct_definitions
             # usize has 64 bits on wasm32 too, where size_t has 32.
-            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)).replace("{ size_t ", "{ uint64_t ").replace("; size_t ", "; uint64_t ") + "\n"
+            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records, self.c_arrays)).replace("{ size_t ", "{ uint64_t ").replace("; size_t ", "; uint64_t ") + "\n"
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
@@ -3270,9 +3277,9 @@ def module_header(emitter, manifest, imports_header=""):
         includes, exported = c_export_header([emitter.ir.functions[name] for name in emitter.c_exports],
                                              emitter.c_records, bool(imports_header), checked=not emitter.no_trap)
         declarations += exported
-    return "\n".join(["#ifndef UNIFIED_MODULE_H", "#define UNIFIED_MODULE_H", "#include <stdint.h>", *includes,
+    return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
                       "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
-                      "#ifdef __cplusplus", "}", "#endif", "#endif", ""])
+                      "#ifdef __cplusplus", "}", "#endif", ""])
 
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
@@ -3290,12 +3297,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     if foreign_headers:
         if not emitter.foreign_functions and not emitter.c_exports:
             raise ValueError("--foreign-header checks extern \"C\" declarations; the program has none")
-        from crank_lang.frontend.c_interop import run_foreign_header_probe
-        from crank_lang.frontend.c_interop import c_export_prototype, c_struct_definitions
-        checked = imports_header or "\n".join(c_struct_definitions(emitter.c_records)) + "\n"
-        checked += "#include <stdbool.h>\n" if emitter.c_exports else ""
-        checked += "\n".join(c_export_prototype(emitter.ir.functions[name]) for name in emitter.c_exports)
-        run_foreign_header_probe(compiler, checked, emitter.c_records, foreign_headers, output)
+        from crank_lang.frontend.c_interop import c_export_prototype, foreign_prototype, run_foreign_header_probe
+        declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in emitter.foreign_functions.values()]
+        declarations += [c_export_prototype(emitter.ir.functions[name]) for name in emitter.c_exports]
+        run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     if debug_dir is not None:

@@ -345,7 +345,8 @@ _CXX_WORDS = frozenset("alignas alignof and asm bool catch class concept constev
                        "co_return co_yield decltype delete dynamic_cast explicit export false friend mutable namespace new "
                        "noexcept not nullptr operator or private protected public reinterpret_cast requires static_assert "
                        "static_cast template this thread_local throw true try typeid typename typeof using virtual wchar_t "
-                       "xor NULL EOF errno stdin stdout stderr linux unix".split())
+                       "xor NULL EOF errno stdin stdout stderr linux unix size_t "
+                       "int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t".split())
 
 
 def _c_and_cxx(declaration):
@@ -369,11 +370,7 @@ def c_export_header(functions, c_records, imports, *, checked=True):
     lines = ["#include <stdbool.h>", "#include <stddef.h>"]
     records = []
     if imports and c_records: lines.append('#include "module.imports.h"')
-    else:
-        for name, record in c_records.items():
-            body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
-            records.append(f"struct {name};" if record.attrs.get("c_opaque")
-                           else _c_and_cxx(f"struct {name} {{ {body} }};"))
+    else: records = c_header_records(c_records)
     if not checked and any(p.attrs["type"].name == "slice" for fn in functions for p in fn.attrs["params"]):
         records.append("/* Built with --no-trap: a null pointer with a length other than 0 is undefined behavior here. */")
     return lines, records + [c_export_prototype(fn) for fn in functions]
@@ -459,39 +456,61 @@ __attribute__((export_name("crank_free"))) void uni_export_free(void *address) {
 
 def c_declarator(ty, name, c_records):
     """A C declaration of name with type ty; function pointers wrap the name."""
+    if ty.name == "array": return c_declarator(ty.elem, f"{name}[{ty.size}]", c_records)
     spelling = c_type_name(ty, c_records)
     if is_c_function(ty): return spelling.replace("(*)", f"(*{name})", 1)
-    if ty.name == "array":
-        return f"{c_type_name(ty.elem, c_records)} {name}[{ty.size}]"
     return f"{spelling} {name}" if not spelling.endswith("*") else f"{spelling}{name}"
 
 
-def c_struct_definitions(c_records):
-    """struct definitions plus layout asserts for module.imports.h (A.1)."""
+def c_header_records(c_records):
+    """The structs as module.h and module.imports.h declare them, for C and C++."""
     lines = []
+    for name, record in c_records.items():
+        body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
+        lines.append(f"struct {name};" if record.attrs.get("c_opaque") else _c_and_cxx(f"struct {name} {{ {body} }};"))
+    return lines
+
+
+def c_array_names(c_records):
+    """The array types of C record fields -> the struct that generated code holds each one in, inner ones first."""
+    names = {}
+    def add(ty):
+        if ty.name != "array": return
+        add(ty.elem)
+        names.setdefault(ty, f"uni_c_array_{len(names)}")
+    for record in c_records.values():
+        for field in record.children: add(field.attrs["type"])
+    return names
+
+
+def c_struct_definitions(c_records, array_names):
+    """The structs as generated code reads them, plus layout asserts.
+
+    Each field shares an anonymous union with its backend spelling f_<name>,
+    which generated code uses for every record; a union of one layout has that
+    size and alignment, so the layout is the declared one. The backend holds an
+    array in a struct, defined before the first record that has it.
+    """
+    lines, defined = [], set()
+    def held(ty, name):
+        return f"{array_names[ty]} {name}" if ty.name == "array" else c_declarator(ty, name, c_records)
+    def define(ty):
+        if ty.name != "array" or ty in defined: return
+        define(ty.elem)
+        defined.add(ty)
+        lines.append(f"typedef struct {{ {held(ty.elem, f'data[{ty.size}]')}; }} {array_names[ty]};")
     for name, record in c_records.items():
         if record.attrs.get("c_opaque"):
             lines.append(f"struct {name};")
             continue
-        lines.append(f"struct {name} {{ {c_struct_body(record, c_records)} }};")
+        fields = []
+        for field in record.children:
+            ty = field.attrs["type"]
+            define(ty)
+            fields.append(f"union {{ {c_declarator(ty, field.value, c_records)}; {held(ty, 'f_' + field.value)}; }};")
+        lines.append(f"struct {name} {{ {' '.join(fields)} }};")
         lines.extend(c_layout_asserts(name, record, c_records))
     return lines
-
-
-def c_struct_body(record, c_records):
-    """Fields under their declared names, so C code reads p.x as written.
-
-    Each field shares an anonymous union with its backend spelling f_<name>,
-    which generated code uses for every record; a union of one type has that
-    type's size and alignment, so the layout is the declared one.
-    """
-    fields = []
-    for field in record.children:
-        ty = field.attrs["type"]
-        declared = c_declarator(ty, field.value, c_records)
-        backend = c_declarator(ty, f"f_{field.value}", c_records)
-        fields.append(f"union {{ {declared}; {backend}; }};")
-    return " ".join(fields)
 
 
 def c_layout_asserts(name, record, c_records):
@@ -510,21 +529,29 @@ def c_layout_asserts(name, record, c_records):
     return lines
 
 
-def foreign_header_probe(imports_header, c_records, headers):
+def c_field_type_asserts(name, record, c_records):
+    """One assert per field that the header gives it this type: int32_t and float have one size."""
+    lines = []
+    for field in record.children:
+        pointer = c_declarator(field.attrs["type"], "(*)", c_records)
+        lines.append(f'_Static_assert(_Generic(&((struct {name} *)0)->{field.value}, {pointer}: 1, default: 0), "{name}.{field.value} type");')
+    return lines
+
+
+def foreign_header_probe(declarations, c_records, headers):
     """C source that checks Crank's declarations against the user's headers.
 
-    The headers define the structs, so the generated struct definitions are
-    dropped and only the prototypes and layout asserts remain: a prototype
-    that disagrees is a conflicting declaration, a layout that disagrees fails
-    its named assert (INTEROP-DESIGN 1, A.1).
+    The headers define the structs, so only the prototypes and asserts remain: a
+    prototype that disagrees is a conflicting declaration, a field or layout that
+    disagrees fails its named assert (INTEROP-DESIGN 1, A.1).
     """
     from pathlib import Path
-    generated = {line for line in c_struct_definitions(c_records) if line.startswith("struct ")}
-    lines = ["#include <stddef.h>", "#include <stdint.h>"]
+    lines = ["#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>"]
     lines += [f'#include "{Path(header).resolve()}"' for header in headers]
-    lines += [line for line in imports_header.splitlines()
-              if line not in generated and line != "#pragma once"]
-    return "\n".join(lines) + "\n"
+    for name, record in c_records.items():
+        if record.attrs.get("c_opaque"): continue
+        lines += c_layout_asserts(name, record, c_records) + c_field_type_asserts(name, record, c_records)
+    return "\n".join([*lines, *declarations]) + "\n"
 
 
 def foreign_header_mismatches(diagnostics):
@@ -534,12 +561,15 @@ def foreign_header_mismatches(diagnostics):
     for line in diagnostics.splitlines():
         if "error:" not in line: continue
         message = line.split("error:", 1)[1].strip()
-        assertion = re.search(r'"?([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))? (size|alignment|offset)"?$', message)
+        assertion = re.search(r'"?([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))? (size|alignment|offset|type)"?$', message)
         member = re.search(r"no member named '(\w+)' in '(?:struct )?(\w+)'", message)
+        missing = re.search(r"incomplete type 'struct (\w+)'", message)
         conflict = re.search(r"conflicting types for '(\w+)'", message)
         if "static assert" in message and assertion:
             record, field, what = assertion.groups()
             found.append(f"{record}.{field} {what} differs from the header" if field else f"{record} {what} differs from the header")
+        elif missing:
+            found.append(f"struct {missing.group(1)} is not defined in the header")
         elif member:
             found.append(f"{member.group(2)}.{member.group(1)} is not a field of the header's struct {member.group(2)}")
         elif conflict:
@@ -549,12 +579,12 @@ def foreign_header_mismatches(diagnostics):
     return list(dict.fromkeys(found))
 
 
-def run_foreign_header_probe(compiler, imports_header, c_records, headers, directory):
+def run_foreign_header_probe(compiler, declarations, c_records, headers, directory):
     """Compile the probe; a mismatch is E213 naming the record field or function."""
     import subprocess
     from pathlib import Path
     probe = Path(directory) / "foreign-header-probe.c"
-    probe.write_text(foreign_header_probe(imports_header, c_records, headers))
+    probe.write_text(foreign_header_probe(declarations, c_records, headers))
     result = subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wno-unused", str(probe)],
                             capture_output=True, text=True)
     if result.returncode == 0: return

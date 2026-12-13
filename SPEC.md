@@ -2228,13 +2228,13 @@ like every C form; the types keep the bare spellings already in the tree.
 - `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
   declaration order, C padding, never reordered. Fields are C scalars,
   fixed arrays, other C-layout records, pointers and `CFn`.
-  `module.imports.h` carries the `struct` with `_Static_assert` on size,
-  alignment and every offset. Fields have their declared names, so C code
-  reads `p.x`; each shares an anonymous union with the backend spelling
-  `f_<name>`, which leaves the layout unchanged. `--foreign-header H`
-  (repeatable, native only) compiles a probe that includes `H` in place of
-  the generated structs, with the generated prototypes and layout asserts; a
-  differing prototype, missing field or layout is **E213** naming it.
+  `module.h` and `module.imports.h` declare the `struct` with the declared
+  names, for C and C++; `module.c` asserts its size, alignment and every
+  offset. `--foreign-header H` (repeatable, native only) compiles a probe that
+  includes `H` in place of the generated structs, with the generated
+  prototypes and an assert for each layout and field type; a differing
+  prototype, field type or layout, or a missing struct or field, is **E213**
+  naming it.
   `extern "C" type Name;` is an opaque handle:
   it has no size and appears only behind a pointer. Invalid layout is **E213**.
 - `Ptr(T)`/`MutPtr(T)` are non-null; `NullablePtr(T)`/`NullableMutPtr(T)`
