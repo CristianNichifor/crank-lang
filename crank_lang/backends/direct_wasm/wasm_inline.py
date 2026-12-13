@@ -6,7 +6,8 @@ Three kinds of callee are expanded:
 
 - a leaf: at most MAX_LEAF_BYTES of code holding no call and no loop;
 - a hot loop leaf: at most MAX_HOT_LOOP_BYTES of code holding no call, expanded
-  only where the call sits inside a loop or the caller calls itself;
+  only where the call sits inside a loop, or the caller calls itself or is
+  called inside a loop;
 - a function with exactly one call site that no export or wrapper reaches,
   whatever its size, as long as it holds no loop. Expanding it moves code
   rather than copying it, and the function becomes unreferenced.
@@ -21,10 +22,12 @@ Loops stay out of line unless the site is hot. V8 switches a function to
 optimised code only when it is entered again, so a loop expanded into a
 long-running caller would stay in the baseline tier for that whole activation,
 while a called loop is optimised after a few calls. A call inside a loop already
-runs in that long activation, and a recursive caller is entered again often,
-so a small loop expanded there loses no tier-up and saves a call per
-iteration. An argument pushed by local.get or a constant is not copied when
-the callee never writes that parameter (see _forwarded).
+runs in that long activation, and a caller that calls itself or is called
+inside a loop is entered again often, so a small loop expanded there loses no
+tier-up and saves a call per iteration. V8's optimising tier may not do this:
+its inlining budget is a tenth of the caller's size. An argument pushed by
+local.get or a constant is not copied when the callee never writes that
+parameter (see _forwarded).
 
 Leaf expansions in one caller never overlap, since a leaf holds no call, so
 they share one pool of locals per caller and value type. A single-call-site
@@ -191,6 +194,21 @@ def _expansion(body, mapping, forwarded=None):
     return b"".join(parts)
 
 
+def _called_in_loops(bodies):
+    """The functions that some body in bodies calls inside a loop."""
+    called = set()
+    for body in bodies:
+        kinds = []
+        for op, immediate, _ in body.instructions:
+            if op == BLOCK or op == LOOP or op == IF:
+                kinds.append(op)
+            elif op == END and kinds:
+                kinds.pop()
+            elif op == CALL and LOOP in kinds:
+                called.add(immediate)
+    return called
+
+
 def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=()):
     """Expand calls in place in {function index: Function}.
 
@@ -244,12 +262,13 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                 chosen[index] = (decoded, False)
             elif not decoded.calls and decoded.size <= limit:
                 chosen[index] = (decoded, True)
+        repeated = _called_in_loops([body(index) for index in alive if body(index)])
         changed = False
         for index in alive:
             function, decoded = functions[index], body(index)
             if decoded is None or not any(callee in chosen and callee != index for callee in decoded.calls):
                 continue
-            recursive = index in decoded.calls
+            reentered = index in decoded.calls or index in repeated
             pool, shared, parts, kinds, done = pools.setdefault(index, {}), {}, [], [], False
             instructions = decoded.instructions
             for position, (op, immediate, raw) in enumerate(instructions):
@@ -259,7 +278,7 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                     kinds.pop()
                 if op == CALL and immediate in chosen and immediate != index:
                     callee, leaf = chosen[immediate]
-                    if leaf == "hot" and not (recursive or LOOP in kinds):
+                    if leaf == "hot" and not (reentered or LOOP in kinds):
                         parts.append(raw)
                         continue
                     arguments = [None] * callee.params
