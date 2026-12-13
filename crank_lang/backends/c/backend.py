@@ -915,8 +915,10 @@ class CBackend(NativeBoundsFacts):
             return f"(({self.ctype(n.attrs['type'])})({self.expr(n.children[0])}))"
         if k == "cast" and n.attrs.get("c_write"):
             pointee = n.attrs["pointee"]
-            pointer, value = self.expr(n.children[0]), self.expr(n.children[1])
-            self.line(f"*({self.ctype(pointee)} *)({pointer}) = {value};")
+            # Bytes, not a typed access: pointers of two types may address the same memory.
+            pointer, value = self.eager(n.children)
+            stored = self.temporary(pointee, value, track=False)
+            self.line(f"__builtin_memcpy((void *)({pointer}), &{stored}, sizeof {stored});")
             return "0"
         if k == "cast" and n.attrs.get("c_slice_from"):
             # A borrowed view: the C pointer and the element count, no copy.
@@ -928,7 +930,9 @@ class CBackend(NativeBoundsFacts):
         if k == "cast" and n.attrs.get("c_read"):
             pointee = n.attrs["type"]
             pointer = self.expr(n.children[0])
-            return self.temporary(pointee, f"(*(const {self.ctype(pointee)} *)({pointer}))")
+            loaded = self.temporary(pointee, f"({self.ctype(pointee)}){{0}}", track=False)
+            self.line(f"__builtin_memcpy(&{loaded}, (const void *)({pointer}), sizeof {loaded});")
+            return loaded
         if k == "cast" and n.attrs.get("c_non_null"):
             # try c.non_null(p): one compare; null fails with a fixed message.
             pointer = self.expr(n.children[0])
