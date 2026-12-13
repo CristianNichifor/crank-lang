@@ -58,7 +58,7 @@ class GenericFunctionTests(unittest.TestCase):
             ('fn rem(comptime T:Type,x:T,y:T)->T{return x%y}',
              'fn f(){let x=rem(f64,3.0,2.0)}', ('E103',)),
             ('fn fill(comptime T:Type,x:T)->!void{let b=try buffer_fill(1,x) return}',
-             'fn f()->!void{try fill(str,"invalid") return}', ('E122',)),
+             'fn f()->!void{try fill([]u8,view("invalid")) return}', ('E122',)),
             ('type Bin(comptime A:Type){items:[2]A}\n'
              'fn bad_view(comptime T:Type,b:Bin(T))->[]T{return b.items}',
              'fn f()->[]i32{return bad_view(i32,Bin(i32){items:[2]i32{1,2}})}', ('E171',)),
