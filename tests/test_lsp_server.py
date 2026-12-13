@@ -278,12 +278,12 @@ class InProcessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             server, uri, _ = self.serve_text(directory, source)
             document = {"textDocument": {"uri": uri}}
-            line = source.split("\n")[1]
-            self.assertIsNone(server.hover({**document, "position": {"line": 1, "character": line.index("try") + 1}}))
-            self.assertEqual([s["name"] for s in server.document_symbols(document)], ["read"])
-            hints = server.inlay_hints({**document, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 2, "character": 0}}})
+            line = source.split("\n")[3]
+            self.assertIsNone(server.hover({**document, "position": {"line": 3, "character": line.index("try") + 1}}))
+            self.assertEqual([s["name"] for s in server.document_symbols(document)], ["Error", "read"])
+            hints = server.inlay_hints({**document, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 4, "character": 0}}})
             self.assertEqual([(h["position"], h["label"]) for h in hints],
-                             [({"line": 1, "character": line.index("first") + 5}, ": u8")])
+                             [({"line": 3, "character": line.index("first") + 5}, ": u8")])
 
     def test_workspace_symbols_and_folding(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -447,7 +447,8 @@ class InProcessTests(unittest.TestCase):
                              [(row, "level: rank"), (row, "rank")])
             unit = next(n for n, line in enumerate(lines) if "repeat Level.Info" in line)
             found = server.definition({**at, "position": {"line": unit, "character": lines[unit].index("Info") + 1}})
-            self.assertEqual(found[0]["range"]["start"], {"line": 1, "character": lines[1].index("Info")})
+            declared = next(n for n, line in enumerate(lines) if line.startswith("enum Level"))
+            self.assertEqual(found[0]["range"]["start"], {"line": declared, "character": lines[declared].index("Info")})
 
     def test_control_forms_beside_short_forms(self):
         from crank_lang.tooling.source_formatter import format_source
