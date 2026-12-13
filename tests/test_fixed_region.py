@@ -20,8 +20,8 @@ def backing(size, byte=85):
     return f'[{size}]u8' + '{' + ','.join([str(byte)] * size) + '}'
 
 
-def probe(body, extra=''):
-    return extra + '\nimport "base:mem"\npub error Error { include mem.ArenaError, include mem.Error, include mem.PopError }\nfn work()->Error!i32 {\n' + body + '''\n}
+def probe(body, extra='', errors=''):
+    return extra + '\nimport "base:mem"\npub error Error { include mem.ArenaError, include mem.PopError' + errors + ' }\nfn work()->Error!i32 {\n' + body + '''\n}
 export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
 '''
 
@@ -73,9 +73,7 @@ class FixedRegionTests(unittest.TestCase):
         '''), 42)
 
     def test_raw_backing_keeps_array_abi_after_arena_drop(self):
-        extra=f"""import "base:mem"
-pub error Error {{ include mem.ArenaError, include mem.Error }}
-fn first(bytes:[64]u8)->u8 {{return bytes[0]}}
+        extra=f"""fn first(bytes:[64]u8)->u8 {{return bytes[0]}}
             fn fill(bytes:mut [64]u8) {{bytes={backing(64,42)}}}
             fn identity_view(bytes:[]u8)->[]u8 {{return bytes}}
         """
@@ -113,9 +111,7 @@ fn first(bytes:[64]u8)->u8 {{return bytes[0]}}
         self.compare(probe('assert(empty()==invalid())\n' + '\n'.join(f'try {name}()' for name in names) + '\nreturn 19', source), 19)
 
     def test_nested_default_owner_and_bytebuf_reset_scrub(self):
-        source = '''import "base:mem"
-pub error Error { include mem.Error, include mem.ArenaError, include mem.PopError }
-type Box {bytes:Buffer(u8)}
+        source = '''type Box {bytes:Buffer(u8)}
             fn detached()->Error!Buffer(u8) {
                 mut raw=BACKING
                 mut a=try arena_from_slice(mut raw)
@@ -144,8 +140,6 @@ type Box {bytes:Buffer(u8)}
 
     def test_hosted_nested_collections_share_fixed_region_storage(self):
         extra="""import "core:map"
-            import "base:mem"
-            pub error Error { include map.Error, include mem.Error, include mem.PopError, include core_text.Error, include mem.ArenaError }
             import "core:owned_list"
             import "core:set"
             import "core:arena_text"
@@ -173,7 +167,7 @@ type Box {bytes:Buffer(u8)}
             assert_eq(arena_remaining(mut a),1024)
             {canaries(1024,'used')}
             return 53
-        """,extra),53)
+        """,extra,errors=', include map.Error, include core_text.Error'),53)
 
     def test_loan_rejects_raw_access_escape_and_deferred_error_edges(self):
         raw=backing(128)

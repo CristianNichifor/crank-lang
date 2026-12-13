@@ -107,8 +107,8 @@ def probe_source(wire):
     return f'''import "core:config_arena"
 import "core:map"
 import "base:mem"
-pub error Error {{ include map.Error, include mem.ArenaError, AllocationFailed = "allocation failed" }}
-fn oom() -> Error!void {{ fail Error.AllocationFailed }}
+error Error {{ include map.Error, include mem.ArenaError }}
+fn oom() -> Error!void {{ fail Error.OutOfMemory }}
 fn ok() -> Error!void {{ return }}
 fn input() -> [{len(wire)}]u8 {{ return [{len(wire)}]u8 {{{data}}} }}
 type Outcome {{ value: i64 }}

@@ -12,13 +12,15 @@ from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault, Ty
-from crank_lang.interpreter.runtime import Cell, Interpreter, Result, Slice
+from crank_lang.interpreter.runtime import Cell, EnumValue, Interpreter, Result, Slice
 import test_direct_wasm as scalar
 
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/pass/bytebuf.crk'
 IMPORTS = 'import "core:bytebuf"\n'
+
+OUT_OF_MEMORY = Result(error=EnumValue(1))  # the first variant of mem.Error
 
 
 class ByteBufTests(unittest.TestCase):
@@ -194,19 +196,19 @@ error Error { include mem.Error }
                     raise MemoryError('staging second source byte')
                 return super().__getitem__(i)
         source = FaultySource([7,6,5])
-        self.assertEqual(extend(source), Result(error='allocation failed'))
+        self.assertEqual(extend(source), OUT_OF_MEMORY)
         self.assertIs(b.data, initial)
         self.assertEqual((list(b), list(source), vm.live), ([9,8], [7,6,5], 1))
         def room(n):
             return vm.invoke(ir.functions['room'], {'b': Cell(b), 'n': Cell(n)})
         with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
-            self.assertEqual(extend([3]), Result(error='allocation failed'))
+            self.assertEqual(extend([3]), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [4,3])
             alloc.reset_mock()
-            self.assertEqual(room(8), Result(error='allocation failed'))
+            self.assertEqual(room(8), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [10])
             alloc.reset_mock()
-            self.assertEqual(room(2**64-1), Result(error='allocation failed'))
+            self.assertEqual(room(2**64-1), OUT_OF_MEMORY)
             self.assertEqual(room(0), Result())
             self.assertEqual(extend([]), Result())
             alloc.assert_not_called()
@@ -218,7 +220,7 @@ error Error { include mem.Error }
         self.assertEqual((list(b),len(b.data),vm.live), ([9,8,3],3,1))
         self.assertEqual(room(2), Result())
         self.assertEqual(len(b.data),6)
-        self.assertEqual(extend(source), Result(error='allocation failed'))
+        self.assertEqual(extend(source), OUT_OF_MEMORY)
         self.assertEqual((list(b),len(b.data),vm.live), ([9,8,3],6,1))
         vm.invoke(ir.functions['drop'], {'b':Cell(b)})
         self.assertEqual(vm.live, 0)
@@ -237,23 +239,23 @@ error Error { include mem.Error }
             return vm.invoke(ir.functions['exact'], {'n': Cell(n)})
         def more(buf,n):
             return vm.invoke(ir.functions['more'], {'b': Cell(buf),'n': Cell(n)})
-        self.assertEqual(exact(cap+1), Result(error='allocation failed'))
+        self.assertEqual(exact(cap+1), OUT_OF_MEMORY)
         b = exact(0).value
         with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
-            self.assertEqual(more(b,1), Result(error='allocation failed'))
+            self.assertEqual(more(b,1), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [8,1])
             alloc.reset_mock()
-            self.assertEqual(more(b,9), Result(error='allocation failed'))
+            self.assertEqual(more(b,9), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [9])
         self.assertEqual(vm.live, 0)
         vm.invoke(ir.functions['discard'], {'b': Cell(b)})
         b = exact(cap//2+1).value
         backing = b.data
         with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
-            self.assertEqual(more(b,cap), Result(error='allocation failed'))
+            self.assertEqual(more(b,cap), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [cap])
             alloc.reset_mock()
-            self.assertEqual(more(b,cap+1), Result(error='allocation failed'))
+            self.assertEqual(more(b,cap+1), OUT_OF_MEMORY)
             alloc.assert_not_called()
         self.assertIs(b.data, backing)
         self.assertEqual((len(b),vm.live), (0,1))

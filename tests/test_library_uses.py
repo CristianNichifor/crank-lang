@@ -13,9 +13,6 @@ from crank_lang.semantics.host_uses import compute_library_uses, display_chain
 ROOT = Path(__file__).resolve().parents[1]
 CODEC = '''import "base:mem"
 pub error Error { include mem.Error }
-
-import "base:mem"
-pub error Error { include mem.Error }
 pub fn each(data: []u8, step: ref fn(u8) -> i32) -> i32 {
     mut sum: i32 = 0
     for b in data { sum += step(b) }
@@ -85,15 +82,16 @@ class LibraryUsesTests(unittest.TestCase):
         self.assertEqual((set(uses['codec']), set(uses['project'])), ({'output'}, {'output'}))
 
     def test_an_own_closure_counts_for_its_writer_and_who_names_the_maker(self):
-        uses = self.uses('error Error { Failed }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try codec.maker(mut space)\nassert(f(1) == 1)\n}')
+        uses = self.uses('import "base:mem"\nerror Error { include mem.ArenaError, include codec.Error }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try codec.maker(mut space)\nassert(f(1) == 1)\n}')
         self.assertEqual(uses['codec']['output'][-1], 'print')
         self.assertEqual(uses['project']['output'][:2], ['main', 'codec.maker'])
-        uses = self.uses('error Error { Failed }\nfn main() -> Error!void {\nmut space = try arena(64)\n'
+        uses = self.uses('import "base:mem"\nerror Error { include mem.ArenaError }\nfn main() -> Error!void {\nmut space = try arena(64)\n'
                          'assert(codec.hold(try closure_in(mut space, fn (x: i32) -> i32 {\nprint(x)\nreturn x\n})) == 3)\n}')
         self.assertEqual((uses['codec'], set(uses['project'])), ({}, {'output'}))
 
     def test_an_owned_environment_counts_the_same(self):
-        uses = self.uses('''error Error { Failed }
+        uses = self.uses('''import "base:mem"
+error Error { include mem.ArenaError }
 fn wrap(space: mut Arena, b: Buffer(u8)) -> Error!own fn([]u8) -> usize {
     return try closure_in(mut space, fn [move b](x: []u8) -> usize {
         print(x)
@@ -130,7 +128,7 @@ fn main() -> Error!void {
         self.assertEqual(set(self.uses('fn main() { codec.own() }', codec)['codec']), {'output'})
 
     def test_tasks_and_unreached_code(self):
-        uses = self.uses('''error Error { Failed }
+        uses = self.uses('''error Error { include task.Error }
 fn main() -> Error!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, codec.loud(1)

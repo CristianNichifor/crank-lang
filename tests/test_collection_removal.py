@@ -42,7 +42,7 @@ class CollectionRemovalTests(unittest.TestCase):
 
     def test_collisions_survive_update_and_swapped_removal(self):
         keys = congruent_keys(32)
-        declarations = ''.join(f'pub error Error {{ include map.Error }}\nfn key{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n'
+        declarations = 'error Error { include map.Error }\n' + ''.join(f'fn key{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n'
                                for i, k in enumerate(keys))
         body = ''.join(f'try map.add(i32, mut table, view(key{i}()), {i})\n' for i in range(len(keys)))
         for i in range(len(keys)):
@@ -79,9 +79,9 @@ fn main() {}
         source = """import "core:map"
 import "core:set"
 import set_removal.{erase}
-pub error Error { AllocationFailed = "allocation failed", FillerFull = "filler full" }
+error Error { include map.Error, FillerFull = "filler full" }
 type Hog { bytes: Buffer(u8) }
-fn oom() -> Error!void { fail Error.AllocationFailed }
+fn oom() -> Error!void { fail Error.OutOfMemory }
 fn grab(hogs: mut Buffer(Hog), count: usize) -> Error!void {
     let chunk = try buffer(u8, count)
     try buffer_push(mut hogs, Hog {bytes: move chunk})

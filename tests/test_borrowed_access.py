@@ -89,20 +89,20 @@ class BorrowedAccessTests(unittest.TestCase):
     def test_visitor_parser_fails_cleanly_after_committing_a_row(self):
         example = (scalar.ROOT / 'examples/borrowed-visitor.crk').read_text()
         checker = self.checked(example + """
-            fn counted(input:[]u8) -> !i32 {
+            fn counted(input:[]u8) -> Error!i32 {
                 let batch = try parse(input)
                 return consume(move batch) as i32
             }
-            fn problem(message:str) -> !i32 { fail message }
+            fn problem(cause:Error) -> Error!i32 { fail cause }
             test "visitor parser rolls back truncated rows and reports the failing field" {
                 assert_eq(counted([0]u8 {}), 0)
                 assert_eq(counted([3]u8 {1,1,7}), 1)
-                assert_eq(counted([4]u8 {1,1,7,9}), problem("truncated row header"))
+                assert_eq(counted([4]u8 {1,1,7,9}), problem(Error.TruncatedRowHeader))
                 assert_eq(live_allocations(), 0)
-                assert_eq(counted([6]u8 {1,1,7,9,2,6}), problem("truncated row payload"))
+                assert_eq(counted([6]u8 {1,1,7,9,2,6}), problem(Error.TruncatedRowPayload))
                 assert_eq(live_allocations(), 0)
                 let large = [513]u8 {LARGE_BYTES}
-                assert_eq(counted(large), problem("batch is too large"))
+                assert_eq(counted(large), problem(Error.BatchIsTooLarge))
                 assert_eq(large.len, 513)
             }
         """.replace('LARGE_BYTES', ','.join(['0'] * 513)))

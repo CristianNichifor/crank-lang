@@ -67,7 +67,7 @@ fn main() { print(probe()) }
             else:self.assertEqual(scalar.DirectWasmTests.execute(self,out,[('probe',[])]),[{'value':'2'}])
 
     def test_copyable_keys_owning_values_collision_growth_and_take(self):
-        ir=self.source('import "core:key_map"\n'+POLICY+'''
+        ir=self.source(POLICY+'''
 export extern "C" fn probe()->i32 {
  mut table=try key_map.new(i32,Buffer(u8),IntKey,1)
  mut i:i32=0
@@ -110,7 +110,7 @@ fn main() { print(probe()) }
         self.source(source.replace('BODY', 'self.id=0'))
 
     def test_policy_identity_is_part_of_map_type(self):
-        self.reject('import "core:key_map"\n'+POLICY+'''
+        self.reject(POLICY+'''
 keypolicy Another(i32) { hash:hash_key,equal:equal_key }
 fn main()->Error!void { mut m=try key_map.new(i32,i32,IntKey,1) key_map.contains(i32,i32,Another,mut m,1) }
 ''','E103')

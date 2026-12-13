@@ -127,7 +127,7 @@ class CollectionImportTests(unittest.TestCase):
         record = freshness.capture_resolution(entry)
         self.assertEqual([(i.module, i.symbols, i.probes) for i in record.imports],
                          [('core:bytebuf', (), ()), ('base:mem', (), ()), ('base:views', (), ()),
-                          ('base:iter', (), ())])
+                          ('base:iter', (), ()), ('base:mem', (), ())])
         self.assertEqual(Path(record.imports[0].resolved_path),
                          (modules.BUNDLED_CORE / 'bytebuf.crk').resolve())
         record.revalidate()

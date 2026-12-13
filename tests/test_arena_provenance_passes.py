@@ -19,8 +19,11 @@ CHILDREN = 'mut children = try arena(512)'
 LIST = 'mut list = try owned_list.with_capacity_in(Buffer(u8), mut slabs, 0)'
 # The loop reads the list before the push that grows its provenance.
 CARRIED = '''import "core:owned_list"
+import "base:mem"
 
-fn main() -> !void {
+error Error { include mem.ArenaError }
+
+fn main() -> Error!void {
     mut slabs = try arena(1024)
     %s
     %s
@@ -33,8 +36,12 @@ fn main() -> !void {
     }
     return
 }'''
-LEAK = '''fn make(a: mut Arena) -> !Buffer(u8) { return arena_reserve(mut a, u8, 1) }
-fn leak() -> !Buffer(u8) {
+LEAK = '''import "base:mem"
+
+error Error { include mem.ArenaError }
+
+fn make(a: mut Arena) -> Error!Buffer(u8) { return try arena_reserve(mut a, u8, 1) }
+fn leak() -> Error!Buffer(u8) {
     mut a = try arena(64)
     mut n = 0
     while n < 2 {
@@ -42,7 +49,7 @@ fn leak() -> !Buffer(u8) {
         if n == 1 { return move b }
         n += 1
     }
-    return buffer(u8, 1)
+    return try buffer(u8, 1)
 }
 fn main() { let unused = leak() }'''
 
