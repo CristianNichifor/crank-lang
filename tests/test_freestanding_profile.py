@@ -194,6 +194,16 @@ export extern "C" fn probe() -> i32 { return leaf() }
                     self.assertEqual(caught.exception.diagnostic.code, 'P001')
                     self.assertGreater(caught.exception.diagnostic.token.line, 0)
 
+    def test_an_export_of_a_region_program_cannot_fail(self):
+        ir = self.checked('import "base:mem"\nexport extern "C" fn left(base: usize) -> mem.ArenaError!usize {\n    unsafe {\n'
+                          '        mut space = try arena_from_address(base, 64)\n        return arena_remaining(mut space)\n    }\n}\n')
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                with self.assertRaises(Fault) as caught:
+                    self.build(engine, ir, self.directory / engine, profile='freestanding')
+                self.assertEqual(caught.exception.diagnostic.code, 'P001')
+                self.assertIn('external results that can fail are unavailable', caught.exception.diagnostic.message)
+
     def test_unknown_intrinsic_in_concrete_ir_fails_closed(self):
         ir = self.checked('fn main() { assert(true) }')
         # Model a future intrinsic that passes ordinary checking but has no
