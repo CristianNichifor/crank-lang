@@ -2256,13 +2256,20 @@ like every C form; the types keep the bare spellings already in the tree.
   gives `Ptr(T)` / `MutPtr(T)` to the first element of an array or slice (the
   place itself, not a copy); `c.cast(p, U)` retypes keeping mutability;
   `c.read(p)` loads, `c.write(p, v)` stores through a `MutPtr`, and
-  `c.offset(p, n: i64)` moves by `n` elements, unchecked. Each is one C
-  expression. Reading or writing through a nullable pointer is E218.
+  `c.offset(p, n: i64)` moves by `n` elements, unchecked. Reading or writing
+  through a nullable pointer is E218.
+- `c.read` and `c.write` copy the bytes of one `T`. No rule ties memory to a
+  type for them: after a write through `MutPtr(i32)`, a read through a `c.cast`
+  of it to `MutPtr(f32)` gives those bytes as an `f32`, and the reverse.
 - Inside `unsafe`: `c.slice_from(p, n: u64)` is a `[]T` view of `n`
   elements at `p`, and `c.mut_slice_from(p, n)` a writable one over a
   `MutPtr`, passed as `mut c.mut_slice_from(p, n)`. No copy is made;
   indexing keeps its bounds check against `n`. The view borrows from the
   enclosing `unsafe` block: returning or storing it is **E371**.
+- While such a view of `T` lives, do not change its memory through a slice of
+  another type: indexing is a typed access, and the C compiler may keep the old
+  element. This is the author's duty, like the validity of `p`; `c.read` and
+  `c.write` beside the view are fine, and no program without `unsafe` can reach it.
 - An exported function whose signature mentions a pointer or `CFn`, or an
   exported non-C record with such a field, is **E214**: the safe surface is
   slices, owners and `extern "C" type` values.

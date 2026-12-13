@@ -406,7 +406,7 @@ def run_foreign_header_probe(compiler, imports_header, c_records, headers, direc
 
 
 def check_unsafe_c_operation(checker, n, operation, args, c_records):
-    """c.pointer_of(slice), c.cast(p, U), c.read(p): unsafe, one C expression each."""
+    """c.pointer_of(slice), c.cast(p, U), c.read(p) and their kin: unsafe, and free of checks."""
     from crank_lang.frontend.frontend import type_operand, plain_pointee
     arity = 2 if operation in ("cast", "write", "offset", "slice_from", "mut_slice_from") else 1
     if len(args) != arity:

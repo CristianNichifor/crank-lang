@@ -915,8 +915,10 @@ class CBackend(NativeBoundsFacts):
             return f"(({self.ctype(n.attrs['type'])})({self.expr(n.children[0])}))"
         if k == "cast" and n.attrs.get("c_write"):
             pointee = n.attrs["pointee"]
-            pointer, value = self.expr(n.children[0]), self.expr(n.children[1])
-            self.line(f"*({self.ctype(pointee)} *)({pointer}) = {value};")
+            # Bytes, not a typed access: pointers of two types may address the same memory.
+            pointer, value = self.eager(n.children)
+            stored = self.temporary(pointee, value, track=False)
+            self.line(f"__builtin_memcpy((void *)({pointer}), &{stored}, sizeof {stored});")
             return "0"
         if k == "cast" and n.attrs.get("c_slice_from"):
             # A borrowed view: the C pointer and the element count, no copy.
@@ -928,7 +930,9 @@ class CBackend(NativeBoundsFacts):
         if k == "cast" and n.attrs.get("c_read"):
             pointee = n.attrs["type"]
             pointer = self.expr(n.children[0])
-            return self.temporary(pointee, f"(*(const {self.ctype(pointee)} *)({pointer}))")
+            loaded = self.temporary(pointee, f"({self.ctype(pointee)}){{0}}", track=False)
+            self.line(f"__builtin_memcpy(&{loaded}, (const void *)({pointer}), sizeof {loaded});")
+            return loaded
         if k == "cast" and n.attrs.get("c_non_null"):
             # try c.non_null(p): one compare; null fails with a fixed message.
             pointer = self.expr(n.children[0])
@@ -3268,14 +3272,14 @@ class _WasmBuild:
                               text=True, timeout=60).stdout
 
     def _key(self):
-        import os, shlex
-        from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file
+        import os
+        from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file, rule_prerequisites
         output_index = self.command.index("-o")
         compile_only = [arg for arg in self.command[:output_index] + self.command[output_index + 2:]
                         if not arg.startswith("-Wl,")]
         scan = self._spawn([*compile_only, "-Wno-unused-command-line-argument",
                             "-M", "-MT", "wasm"])
-        dependencies = sorted(set(shlex.split(scan.split(":", 1)[1].replace("\\\n", ""))))
+        dependencies = rule_prerequisites(scan, compile_only)
         compiler = Path(shutil.which(self.command[0]) or self.command[0]).resolve()
         linker = shutil.which("wasm-ld")
         return content_key({

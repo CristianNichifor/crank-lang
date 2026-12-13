@@ -68,14 +68,28 @@ def tool_identity(compiler):
     }
 
 
+def rule_prerequisites(rule, inputs):
+    """The files of the one make rule that cc -M writes for inputs, with its quoting undone.
+
+    A compiler writes a space as "\\ " after doubling the backslashes before it, # as "\\#"
+    and $ as "$$"; every other character, quotes included, stands for itself. Clang also
+    turns a backslash of a name into a slash, so an input takes its own spelling back.
+    """
+    given = {path.replace("\\", "/"): path for path in inputs}
+    words = re.findall(r"(?:\\[ #]|\$\$|\\(?!\n)|[^\s\\])+", rule.split(":", 1)[1])
+    def plain(word):
+        word = re.sub(r"(\\*)\\ ", lambda m: m[1][:len(m[1]) // 2] + " ", word)
+        return word.replace("\\#", "#").replace("$$", "$")
+    return sorted({given.get(name, name) for name in map(plain, words)})
+
+
 def dependency_identity(command, header):
     # Resolve includes on every build, including newly shadowed system headers.
     # The generated bodies contain no includes; this is the complete dependency
     # closure for every unit. -M includes system headers, unlike -MM/-MMD.
     result = run([*command, "-x", "c", "-M", "-MT", "native", str(header)],
                  check=True, capture_output=True, text=True, timeout=60)
-    dependencies = shlex.split(result.stdout.split(":", 1)[1].replace("\\\n", ""))
-    return [(path, digest_file(path)) for path in sorted(set(dependencies))]
+    return [(path, digest_file(path)) for path in rule_prerequisites(result.stdout, [str(header)])]
 
 
 def cached_object_valid(object_path, receipt_path, key):

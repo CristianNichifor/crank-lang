@@ -129,7 +129,7 @@ edition = "2021"
 **`build.rs`**
 
 ```rust
-use std::{env, process::Command};
+use std::{env, fs, process::Command};
 
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
@@ -141,7 +141,11 @@ fn main() {
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=module");
     println!("cargo:rustc-link-lib=m");
-    println!("cargo:rerun-if-changed=checksum.crk");
+    // module.d gives each file that the compiler read an empty rule, "file:".
+    let rules = fs::read_to_string(format!("{out}/module.d")).unwrap();
+    for file in rules.lines().filter_map(|line| line.strip_suffix(':')) {
+        println!("cargo:rerun-if-changed={}", file.replace("\\ ", " "));
+    }
 }
 ```
 
