@@ -167,7 +167,7 @@ overlap. A design takes new codes only from its own range.
 | E750-E751 | trap handler (`docs/language-gaps` 4.6) | E750, E751 | new; moved from E713-E714 |
 | E752-E754 | field patterns (`docs/language-gaps` 4.3) | E752-E754 | new; E752 unknown or missing field, E753 field bound twice, E754 fields taken out of a borrowed value |
 | E760-E769 | atomics (`docs/atomics-design`) | E760-E768 | new |
-| E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E800, E802, E805-E818 | E801, E803 and E804 released to the free pool; E806-E808 take the `crank fix` warnings from E297-E299; E818 warns on a `.uni` source during the `.crk` grace period |
+| E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E800, E802, E805-E818 | E801, E803 and E804 released to the free pool; E806-E808 take the `crank fix` warnings from E297-E299; E818 is retired with the `.uni` extension |
 | E900-E909 | self-hosted compiler limits | E900 | none |
 | R011 | stack overflow trap (`docs/language-gaps` 4.6) | R011 | new |
 | R020-R029 | superseded D4 concurrency traps | none | **superseded**; the new D4 has no deadlock trap (no channels) |

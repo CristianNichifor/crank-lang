@@ -52,10 +52,8 @@ class ResolverFreshnessTests(unittest.TestCase):
             with patch.object(Path, 'is_file', is_file):
                 target = modules.resolve_import(entry, 'core.fixture',
                     observe=lambda path, value: observed.append((path, value)))
-            # An absent .crk shadow is followed by the legacy .uni probe.
-            legacy = shadow.with_suffix('.uni')
-            self.assertEqual(calls, [shadow] if selected_local else [shadow, legacy])
-            self.assertEqual(observed, [(shadow, True)] if selected_local else [(shadow, False), (legacy, False)])
+            self.assertEqual(calls, [shadow])
+            self.assertEqual(observed, [(shadow, selected_local)])
             self.assertEqual(target, shadow if selected_local else builtin)
         with patch.object(Path, 'is_file', side_effect=PermissionError('probe failure')):
             with self.assertRaises(PermissionError): modules.resolve_import(entry, 'core.fixture')
@@ -67,8 +65,8 @@ class ResolverFreshnessTests(unittest.TestCase):
         with patch.object(Path, 'is_file', return_value=False) as predicate:
             self.assertEqual(modules.resolve_import(entry, 'missing',
                 observe=lambda path, value: observed.append((path, value))), candidate)
-        self.assertEqual(predicate.call_count, 2)
-        self.assertEqual(observed, [(candidate, False), (candidate.with_suffix('.uni'), False)])
+        self.assertEqual(predicate.call_count, 1)
+        self.assertEqual(observed, [(candidate, False)])
 
     def test_graph_ordinals_import_occurrences_and_decoded_spans_match_loader(self):
         self.write('leaf.crk', 'export fn one(){}\nexport fn two(){}')
@@ -92,8 +90,7 @@ class ResolverFreshnessTests(unittest.TestCase):
         entry, builtin, shadow = self.core()
         record = freshness.capture_resolution(entry)
         edge, = record.imports
-        self.assertEqual(edge.probes, (freshness.SearchProbe(str(shadow), False),
-                                       freshness.SearchProbe(str(shadow.with_suffix('.uni')), False)))
+        self.assertEqual(edge.probes, (freshness.SearchProbe(str(shadow), False),))
         self.assertEqual(edge.selected_path, str(builtin))
         self.write('core/fixture.crk', builtin.read_text())
         with self.assertRaises(freshness.ResolutionChanged): record.revalidate()

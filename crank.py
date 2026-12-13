@@ -303,7 +303,7 @@ def collection_arguments(parser):
                         help="Also warn about export and export(core) (E807); legacy selective core.* "
                              "imports (E806) and value.method() calls (E808) always warn")
     parser.add_argument("--no-deprecations", action="store_true",
-                        help="Silence every deprecation warning (E806, E807, E808, E818)")
+                        help="Silence every deprecation warning (E806, E807, E808)")
 
 def main():
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)

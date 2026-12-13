@@ -662,7 +662,6 @@ them when it adopts this table.
 | E815 | `core:testing` reachable from a non-test entry point | free |
 | E816 | `crank fix` left a site unchanged because the rewrite is not provably meaning-preserving | printed by `crank fix` |
 | E817 | `--reproduce-check` found differing artifacts | free |
-| E818 | warning: a source file still named `.uni`; rename it to `.crk` (on by default; `--no-deprecations` silences it) | taken by the CLI and extension rename |
 | E819 | unassigned | free |
 
 ## Slice plan

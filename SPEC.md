@@ -1768,10 +1768,7 @@ import of a bundled `core.*` module is deprecated (warning E806, shown with
 `--deprecations`). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
-Source files end in `.crk`. An import resolves `name.crk` first and falls
-back to an existing `name.crk` for a grace period; every source still named
-`.crk`, the entry file included, warns E818 (silenced by `--no-deprecations`).
-Rename such files with `git mv`; the fallback will be removed.
+Source files end in `.crk`, and an import of `name` resolves `name.crk` only.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol

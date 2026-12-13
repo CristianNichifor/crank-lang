@@ -10,9 +10,7 @@ Development snapshots are identified by their Git commit; specification mileston
 labels are not product versions. See the [versioning policy](docs/guides/versioning.md).
 
 The command is `crank` (`./crank` from the repository root) and sources end in
-`.crk`. The old `uni.py` command and `.uni` files still work for a grace
-period, with a deprecation warning (E818 for `.uni`). Some historical documents
-still use the earlier name **Unified**.
+`.crk`. Some historical documents still use the earlier name **Unified**.
 
 ## What works
 

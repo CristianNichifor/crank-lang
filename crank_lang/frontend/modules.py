@@ -9,25 +9,7 @@ import copy
 import hashlib
 import os
 import re
-# Crank sources end in .crk. A .uni file still resolves when no .crk file
-# sits at the same place, and warns E818 for the grace period.
 SOURCE_SUFFIX = ".crk"
-LEGACY_SUFFIX = ".uni"
-
-
-def source_file(stem, observe=None):
-    """The source file for a module path without suffix: .crk, else an existing .uni."""
-    target = stem.with_suffix(SOURCE_SUFFIX)
-    is_file = target.is_file()
-    if observe is not None:
-        observe(target, is_file)
-    if is_file:
-        return target, True
-    legacy = stem.with_suffix(LEGACY_SUFFIX)
-    legacy_is_file = legacy.is_file()
-    if observe is not None:
-        observe(legacy, legacy_is_file)
-    return (legacy, True) if legacy_is_file else (target, False)
 
 
 _BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
@@ -388,10 +370,10 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     if ':' in module_name:
         collection, module_path = module_name.split(':', 1)
         root = bundled_root(collection, module_path) or named()[collection]
-        stem = root.joinpath(*module_path.split('/'))
-        # The bundled library is all .crk; only a named root may still hold .uni.
-        return stem.with_suffix(SOURCE_SUFFIX) if collection in COLLECTION_ROOTS else source_file(stem)[0]
-    target, local_is_file = source_file(Path(importer).parent.joinpath(*module_name.split('.')), observe)
+        return root.joinpath(*module_path.split('/')).with_suffix(SOURCE_SUFFIX)
+    target = Path(importer).parent.joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
+    local_is_file = target.is_file()
+    if observe is not None: observe(target, local_is_file)
     if not local_is_file and module_name.startswith(("core.", "base.")):
         target = Path(__file__).parents[2].joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
     return target
@@ -450,8 +432,6 @@ class ModuleLoader:
         self.imports = []  # (importer, module spelling, file, token) of every import of a source file
         # (import token, module spelling, selected names) of legacy core.* imports.
         self.selective_core_imports = []
-        # (path, import token or None for the entry) of sources still named .uni.
-        self.legacy_sources = []
         # Set before discover to collect (token, method) of value.method() calls.
         self.record_method_calls = DEPRECATION_SINK is not None
         self.method_calls = []
@@ -482,14 +462,9 @@ class ModuleLoader:
         E806: a selective import of a bundled core.* module. E807 (only with
         exports): export and export(core), now spelled pub and pub(package).
         E808: a value.method() call that method(value) can replace (collected
-        only when record_method_calls was set before discover). E818: a source file named .uni instead of .crk.
+        only when record_method_calls was set before discover).
         """
         found = self._import_deprecations()
-        found.extend(Diagnostic(
-            "E818", f"Source file {path.name} uses the deprecated .uni extension", token or Token(
-                "id", "", 0, 0, 1, 1, file=str(path)),
-            f"Rename it to {path.stem}.crk (git mv); .uni files resolve only for a grace period")
-            for path, token in self.legacy_sources)
         for path, source in self.sources.items() if exports else ():
             if bundled_core(path): continue
             tokens = [t for t in Parser(source, file=path).lossless if t.text.strip()]
@@ -609,8 +584,6 @@ class ModuleLoader:
         if path in self.inline_sources: source = self.inline_sources[path]
         elif not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
         else: source = self.read_source(path)
-        if path.suffix == LEGACY_SUFFIX and path not in self.inline_sources:
-            self.legacy_sources.append((path, import_token))
         self.sources[str(path)] = source
         from crank_lang.tooling.compiler_profile import phase
         with phase("parse"):
