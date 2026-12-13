@@ -12,6 +12,7 @@ from pathlib import Path
 from hashlib import sha256
 from threading import Lock
 import copy
+import re
 
 from crank_lang.tooling.compiler_profile import phase
 from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, INT_BINARY_INTRINSICS,
@@ -331,13 +332,15 @@ class _Transaction:
     def skip_source_body_check(self, function, checker):
         # GenericData replaces the root when it rewrites declarations. Do not
         # apply certificates from pre-rewrite trees to those checker inputs.
-        # Lexical name lookup checks even unselected nominal declarations first.
+        # Lexical name lookup checks even unselected nominal declarations first;
+        # no source writes the name of an enum that another module declares.
         with_calls = id(function) in self._source_call_candidates
         if (self.disabled or checker.program is not self._source_program
                 or (not with_calls and id(function) not in self._source_candidates)
                 or checker.functions.get(function.value) is not function
-                or len(checker.records) != 1
                 or 'IO' not in checker.records
+                or any(name != 'IO' and not (enum.attrs.get('error_enum') and re.match(r'm\d+__', name))
+                       for name, enum in checker.records.items())
                 or not checker.records['IO'].attrs.get('intrinsic')):
             return False
         key = _key(function, _source=True)
