@@ -3268,14 +3268,14 @@ class _WasmBuild:
                               text=True, timeout=60).stdout
 
     def _key(self):
-        import os, shlex
-        from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file
+        import os
+        from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file, rule_prerequisites
         output_index = self.command.index("-o")
         compile_only = [arg for arg in self.command[:output_index] + self.command[output_index + 2:]
                         if not arg.startswith("-Wl,")]
         scan = self._spawn([*compile_only, "-Wno-unused-command-line-argument",
                             "-M", "-MT", "wasm"])
-        dependencies = sorted(set(shlex.split(scan.split(":", 1)[1].replace("\\\n", ""))))
+        dependencies = rule_prerequisites(scan, compile_only)
         compiler = Path(shutil.which(self.command[0]) or self.command[0]).resolve()
         linker = shutil.which("wasm-ld")
         return content_key({
