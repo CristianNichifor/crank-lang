@@ -122,9 +122,13 @@ class InlineLeavesUnit(unittest.TestCase):
                              + local_get(0) + OP["if"] + b"\x40" + const(0, "i32") + OP["call"] + uleb(3) + OP["end"])
         large = Function(("i32",), None, [], OP["loop"] + b"\x40" + OP["nop"] * 200 + OP["end"])
         hot_large = Function(("i32",), None, [], OP["loop"] + b"\x40" + local_get(0) + OP["call"] + uleb(4) + OP["end"])
-        functions = {0: loop, 1: cold, 2: looping, 3: recursive, 4: large, 5: hot_large}
-        self.assertEqual(inline_calls(functions, {1, 2, 3, 5}), ({0}, set()))
+        # Called inside a loop, so entered again often; too large to expand itself.
+        entered = Function(("i32",), None, [], local_get(0) + OP["call"] + uleb(0) + OP["nop"] * 300)
+        entering = Function(("i32",), None, [], OP["loop"] + b"\x40" + local_get(0) + OP["call"] + uleb(6) + OP["end"])
+        functions = {0: loop, 1: cold, 2: looping, 3: recursive, 4: large, 5: hot_large, 6: entered, 7: entering}
+        self.assertEqual(inline_calls(functions, {1, 2, 3, 5, 6, 7}), ({0}, set()))
         self.assertEqual(calls(cold.code), [0])
+        self.assertEqual(calls(entered.code), [])
         self.assertEqual(calls(looping.code), [])
         self.assertEqual(calls(recursive.code), [3])
         self.assertEqual(calls(hot_large.code), [4])
