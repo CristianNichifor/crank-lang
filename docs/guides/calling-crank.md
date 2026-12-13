@@ -22,7 +22,8 @@ where the tool is installed.
   the C function `adler`. Every other name, the layout of the text and the runtime inside it may change with each
   compiler version: do not call them and do not patch the file.
 - Only the exports are global symbols, so two modules link into one program when
-  their exports have different names.
+  their exports have different names. Two Crank libraries in one program need
+  different library names, set with `--library-name`.
 - `module.d` is a make dependency file, as `cc -MMD -MP` writes it. It names every
   `.crk` file read, those of `core:` included, and the `crank.toml`. Its targets are
   spelled as `-o` spelled the directory.

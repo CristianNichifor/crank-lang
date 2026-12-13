@@ -326,6 +326,9 @@ def main():
     s.add_argument("--emit", choices=["c"],
                    help="Write only module.c, module.h and the make dependency file module.d, for another build "
                         "system to compile; runs no C compiler")
+    s.add_argument("--library-name", metavar="NAME",
+                   help="Start the C names of exported error enums with NAME (default: the name of the source file); "
+                        "two libraries in one program need different names")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
     s.add_argument("--link-library", action="append", default=[], metavar="NAME",
@@ -449,7 +452,10 @@ def main():
         if args.command == "build":
             # The build never reads the AST and lowers the checker once.
             from crank_lang.frontend.modules import _compile_path_owned
-            checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            if args.library_name is not None:
+                from crank_lang.frontend.c_interop import validate_library_name
+                validate_library_name(args.library_name)
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name)
             checker.include_tests = False
             report_warnings(checker, source, args.file)
             if diagnostics:
@@ -479,7 +485,7 @@ def main():
                 from crank_lang.backends.direct_wasm.direct_wasm import build
 
                 def recompile(implicit_modules):
-                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules)
+                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules, args.library_name)
                     if diagnostics:
                         raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
                     checker.include_tests = False

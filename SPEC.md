@@ -2215,9 +2215,9 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
   `out`. Code 0 is success; the others count the variants of `E` from 1, included
   ones in place, so inserting a variant renumbers those after it. `module.h` names
   them, and `LIBRARY_E_message` returns the NUL-terminated message of a code,
-  never null. LIBRARY is the name of the root file without its extension, with `_`
-  for a character that C does not allow, so two libraries may each have an `E`. For
-  `text.crk`:
+  never null. LIBRARY is `--library-name NAME` of the build, else the name of the
+  root file without its extension, with `_` for a character that C does not allow.
+  Two libraries in one program need different names. For `text.crk`:
 
 ```text
 error ParseError { Empty, BadDigit = "not a decimal digit" }
@@ -2255,7 +2255,8 @@ like every C form; the types keep the bare spellings already in the tree.
   fixed arrays, other C-layout records, pointers and `CFn`.
   `module.h` and `module.imports.h` declare the `struct` with the declared
   names, for C and C++, and one file may include those of several modules when a
-  shared name has one definition; `module.c` asserts its size, alignment and every
+  shared name has one definition. Each header has the records that its functions
+  need; two different ones of one name there are **E325**; `module.c` asserts its size, alignment and every
   offset. `--foreign-header H` (repeatable, native only) compiles a probe that
   includes `H` in place of the generated structs, with the generated
   prototypes and an assert for each layout and field type; a differing

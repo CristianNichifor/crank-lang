@@ -402,6 +402,7 @@ class ModuleLoader:
         self._entry = None
         self._named_collections = None
         self.permissions = None
+        self.library_name = None  # --library-name; the stem of the entry file without it
         self.imports = []  # (importer, module spelling, file, token) of every import of a source file
         self._certify_source_node = _certify_source_node
         self._closed_source_bodies = set()
@@ -976,7 +977,7 @@ class ModuleLoader:
             program.attrs["type_spellings"] = self.type_spellings
         if any(node.attrs.get("c_export") for node in self.units):
             from crank_lang.frontend.c_interop import c_library_name
-            program.attrs["c_library"] = c_library_name(self._entry)
+            program.attrs["c_library"] = self.library_name or c_library_name(self._entry)
         return program
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None):
         from crank_lang.tooling.compiler_profile import phase
@@ -998,7 +999,7 @@ def compile_path(path, *, parse_cache=None):
     return ModuleLoader(parse_cache=parse_cache).load(path)
 
 
-def _compile_path_owned(path, implicit_modules=()):
+def _compile_path_owned(path, implicit_modules=(), library_name=None):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
@@ -1006,6 +1007,7 @@ def _compile_path_owned(path, implicit_modules=()):
     with owned lowering and then discard it.
     """
     loader = ModuleLoader()
+    loader.library_name = library_name
     program = loader.discover(path, implicit_modules)
     checker, diagnostics = loader.check(program, _owned_generic_data=True)
     checker.implicit_symbols = loader.implicit_symbols
