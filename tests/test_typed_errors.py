@@ -165,7 +165,6 @@ INCLUDING_MODULES = {
             if n == 5 { fail Error.First }
             return try io.read(n) + try mem.take(n - 5)
         }
-        fn untyped(n: i32) -> !i32 { return try run(n) }
         fn main() {
             mut n = 1
             while n < 9 {
@@ -177,8 +176,7 @@ INCLUDING_MODULES = {
                         Error.Closed { print(4) }
                         Error.First { print(5) }
                     }
-                    let size = untyped(n) catch |text| text.len as i32
-                    print(error_name(e), error_message(e), size)
+                    print(error_name(e), error_message(e), error_message(e).len)
                     n += 1
                     continue
                 }
@@ -495,14 +493,13 @@ class TypedErrors(unittest.TestCase):
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_a_typed_result_is_stored_as_a_code_and_a_value(self):
+    def test_a_result_is_stored_as_a_code_and_a_value(self):
         layouts = BackendLayouts({})
         for target in ('wasm32', 'native64'):
             typed = layouts.layout(Ty('error', Ty('i32'), Ty('ParseError')), target)
-            string = layouts.layout(Ty('error', Ty('i32')), target)
             with self.subTest(target=target):
                 self.assertEqual([field.name for field in typed.fields], ['failed', 'value'])
-                self.assertEqual((typed.size, string.size), (8, 32))
+                self.assertEqual(typed.size, 8)
 
 
 if __name__ == '__main__':

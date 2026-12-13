@@ -319,19 +319,19 @@ class WasmErrorTests(unittest.TestCase):
             ('error Error { Failed }\nfn main() -> Error!i32 { return 7 }', '7', []),
             ('error Error { HU0000 = "hé\\u0000🙂" }\nfn main() -> Error!void { fail Error.HU0000 }', '1', ['hé\0🙂', '\n']),
             ('error Error { E = "" }\nfn main() -> Error!i32 { fail Error.E }', '1', ['', '\n']),
-            # A literal failure is written in place; a computed one is copied.
+            # A variant is a constant code; a computed value is read.
             ('error Error { TooBig = "too big" }\nfn parse(x: i32) -> Error!i32 { if x > 2 { fail Error.TooBig }  return x }\n'
              'fn main() -> Error!i32 { let a = try parse(2)  return try parse(a + 1) }', '1', ['too big', '\n']),
-            ('fn boom(text: str) -> !i32 { fail text }\n'
-             'fn main() -> !i32 { return try boom("computed") }', '1', ['computed', '\n']),
+            ('error Error { Other, Computed = "computed" }\nfn boom(e: Error) -> Error!i32 { fail e }\n'
+             'fn main() -> Error!i32 { return try boom(Error.Computed) }', '1', ['computed', '\n']),
         ]
         for source, status, output in cases:
             with self.subTest(source=source):
                 checker = self.checked(source)
                 result = Interpreter(lower(checker)).run()
                 self.assertIsInstance(result, Result)
-                texts = [v.attrs['message'] for v in checker.records['Error'].children] if 'Error' in checker.records else None
-                error = result.error if result.error is None or texts is None else texts[result.error.tag - 1]
+                texts = [v.attrs['message'] for v in checker.records['Error'].children]
+                error = None if result.error is None else texts[result.error.tag - 1]
                 self.assertEqual(error, ''.join(output[:-1]) if output else None)
                 for fresh in (False, True):
                     actual = self.differential(checker, [('__run', [])] * 4, fresh)

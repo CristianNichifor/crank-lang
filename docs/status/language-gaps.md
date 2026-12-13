@@ -403,7 +403,7 @@ free E range and needs a registry line.
 5. `crank test --backend all` stays the default in CI: a test passes only
    if all four backends agree.
 6. Fuzz and benchmark entry points are ordinary exported functions with a
-   fixed signature (`fn fuzz_NAME(input: []u8) -> !void`), driven by
+   fixed signature (`fn fuzz_NAME(input: []u8) -> E!void`), driven by
    tooling. No new syntax.
 7. Coverage is derived from the existing instruction profiles
    (`tools/profiling/wasm_instruction_profile.py`, `crank_lang/tooling/native_instruction_profile.py`); no

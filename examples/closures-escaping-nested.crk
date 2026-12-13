@@ -1,4 +1,4 @@
-// Escaping closures returning void or !T, and a closure that owns another.
+// Escaping closures returning void or E!T, and a closure that owns another.
 import "base:mem"
 
 error Error { include mem.Error, include mem.ArenaError }

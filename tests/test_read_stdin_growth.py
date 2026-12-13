@@ -10,7 +10,10 @@ from crank_lang.tooling import alloc_profile
 from tools.checks.conformance import checked
 
 SOURCE = """import "core:host" as core_host
-fn digest() -> !u64 using IO {
+import "core:io"
+import "base:mem"
+error Error { include io.Error, include mem.ArenaError }
+fn digest() -> Error!u64 using IO {
     ARENA
     let input = try read_stdin()
     mut sum: u64 = input.len as u64

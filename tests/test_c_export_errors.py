@@ -191,7 +191,7 @@ class WasmErrorTests(CExportTestCase):
 
 class ErrorSignatureTests(CExportTestCase):
     def test_results_without_a_c_form(self):
-        self.rejected('export extern "C" fn f(n: i32) -> !i32 { return n }\n', 'E325', 'its errors have no codes')
+        self.rejected('export extern "C" fn f(n: i32) -> !i32 { return n }\n', 'E316', 'names its error enum')
         self.rejected('error E { A }\nexport extern "C" fn f(n: i32) -> E![]u8 { fail E.A }\n', 'E325', 'C export result []u8')
 
     def test_names(self):

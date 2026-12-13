@@ -90,7 +90,7 @@ class ScalarCContractTests(ScalarCTestCase):
         for ty in ('void', 'str', 'Buffer(u8)', '[]bool', '[]str', '[2]u8', 'ref i32', 'mut i32', 'Error!i32'):
             with self.subTest(parameter=ty):
                 self.reject(f'extern "C" fn bad(x:{ty})->void;\nfn main() {{}}', code='E210')
-        for ty in ('[2]u8', 'str', 'Buffer(u8)', '[]u8', '!i32'):
+        for ty in ('[2]u8', 'str', 'Buffer(u8)', '[]u8', 'Error!i32'):
             with self.subTest(result=ty):
                 self.reject(f'error Error {{ Failed }}\nextern "C" fn bad()->{ty};\nfn main() {{}}', code='E210')
         for declaration in (
