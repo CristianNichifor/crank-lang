@@ -1,6 +1,9 @@
 import "core:text"
 import "core:key_map"
 import "core:key_set"
+import "base:mem"
+
+pub error ProgramError { include key_map.Error, include text.Error, include mem.Error }
 
 // Deliberate collisions exercise equality, bucket growth and rehashing.
 fn hash_key(key: ref text.Text) -> u64 { return text.hash_readonly(key) % 4 }
@@ -8,7 +11,7 @@ fn same_key(a: ref text.Text, b: ref text.Text) -> bool { return text.eq_readonl
 keypolicy TextKey(text.Text) { hash: hash_key, equal: same_key }
 fn duplicate() -> key_map.Error!void { fail key_map.Error.DuplicateKey }
 
-fn work() -> !i32 {
+fn work() -> ProgramError!i32 {
     mut table = try key_map.new(text.Text, Buffer(u8), TextKey, 1)
     mut i: u8 = 0
     while i < 40 {

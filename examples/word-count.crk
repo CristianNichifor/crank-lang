@@ -1,13 +1,16 @@
 module examples.word_count
 import "core:map"
 import "core:host" as core_host
+import "core:io"
+
+error Error { include map.Error, include io.Error, Failed = "error" }
 
 // Counts whitespace-separated ASCII words with core.map. Prints the word
 // total, distinct words, the highest count and the sum of squared counts
 // (kept incrementally: core.map has no iteration).
 fn space(byte: u8) -> bool { return byte == 32 or byte == 10 or byte == 9 or byte == 13 }
 
-fn count(data: []u8) -> !void {
+fn count(data: []u8) -> Error!void {
     mut counts = try map.new(u32, 1024)
     mut words: u64 = 0
     mut most: u32 = 0
@@ -17,7 +20,7 @@ fn count(data: []u8) -> !void {
         while pos < data.len and space(data[pos]) { pos += 1 }
         let start = pos
         while pos < data.len and !space(data[pos]) {
-            if data[pos] > 126 or data[pos] < 33 { fail "error" }
+            if data[pos] > 126 or data[pos] < 33 { fail Error.Failed }
             pos += 1
         }
         if pos > start {
@@ -31,16 +34,16 @@ fn count(data: []u8) -> !void {
     print("words", words, "distinct", map.len(mut counts), "max", most, "squares", squares)
 }
 
-fn run() -> !i32 using IO {
+fn run() -> Error!i32 using IO {
     let input = try read_stdin()
     try count(input)
     return 0
 }
 
-fn main(host: core_host.Host) -> !i32 {
+fn main(host: core_host.Host) -> Error!i32 {
     with IO = core_host.stdio(host) {
         let status = run() catch 1
-        if status != 0 { fail "error" }
+        if status != 0 { fail Error.Failed }
     }
     return 0
 }

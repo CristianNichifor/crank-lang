@@ -1,11 +1,14 @@
 // Copyable-element collections: List over scalars, records and enums, plus a
 // legacy-constructed buffer that grows through the same capacity descriptor.
 import "core:owned_list"
+import "base:mem"
+
+error Error { include mem.Error, include mem.PopError }
 
 type Reading { id: i32, bins: [2]u8 }
 enum Level { Idle, Active(u32) }
 
-fn scalars() -> !i32 {
+fn scalars() -> Error!i32 {
     mut list = try owned_list.new(i32)
     mut i: i32 = 1
     while i <= 5 {
@@ -18,7 +21,7 @@ fn scalars() -> !i32 {
     return total
 }
 
-fn records() -> !i32 {
+fn records() -> Error!i32 {
     mut list = try owned_list.with_capacity(Reading, 1)
     mut r = Reading {id: 3, bins: [2]u8 {1, 2}}
     try owned_list.push(mut list, r)
@@ -32,7 +35,7 @@ fn records() -> !i32 {
     return top.id + first.id + top.bins[0] as i32
 }
 
-fn levels() -> !i32 {
+fn levels() -> Error!i32 {
     mut list = try owned_list.new(Level)
     try owned_list.push(mut list, Level.Idle)
     try owned_list.push(mut list, Level.Active(7))
@@ -41,7 +44,7 @@ fn levels() -> !i32 {
     return 1
 }
 
-fn legacy() -> !i32 {
+fn legacy() -> Error!i32 {
     mut data = try buffer(u8, 2)
     data[0] = 4
     data[1] = 5
@@ -53,7 +56,7 @@ fn legacy() -> !i32 {
     return data[0] as i32 + data[1] as i32 + try buffer_pop(mut data) as i32
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let total = (try scalars()) + (try records()) + (try levels()) + (try legacy())
     assert_eq(live_allocations(), 0)
     print(total)

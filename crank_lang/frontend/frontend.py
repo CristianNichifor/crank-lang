@@ -5258,6 +5258,7 @@ class Checker(ViewTypes):
         return result
 
 def compile_source(source):
+    from crank_lang.frontend.error_handlers import failure_modules as needs_failure_modules
     from crank_lang.tooling.compiler_profile import phase
     with phase("parse"):
         parser = Parser(source)
@@ -5266,10 +5267,10 @@ def compile_source(source):
             parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
             program = Node("program", parser.tokens[0])
     diagnostics = list(parser.diagnostics)
-    if not diagnostics and re.search(r"\b(?:Host|stdio)\b", source) \
-            and not any(node.kind == "import" for node in program.children):
-        # The prelude (Host, stdio) lives in core.host, so such sources go
-        # through the module loader with the source as an in-memory entry.
+    if not diagnostics and (re.search(r"\b(?:Host|stdio|task\.)", source) or needs_failure_modules(source)
+                            or any(node.kind == "import" for node in program.children)):
+        # Imports, the prelude (Host, stdio) and the error enums of the builtins
+        # need the module loader, which takes the source as an in-memory entry.
         from crank_lang.frontend.modules import ModuleLoader
         loader = ModuleLoader()
         from pathlib import Path
@@ -5285,8 +5286,6 @@ def compile_source(source):
         return program, parser, checker, diagnostics
     construct_units(program)
     checker = Checker(program)
-    for node in program.children:
-        if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))
     if not diagnostics:
         try:
             with phase("checking"):

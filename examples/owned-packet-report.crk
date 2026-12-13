@@ -2,6 +2,17 @@ module examples.owned_packet_report
 
 import "core:owned_list"
 import "core:host" as core_host
+import "base:mem"
+import "core:io"
+
+error Error {
+    include mem.Error,
+    include mem.PopError,
+    include io.Error,
+    TruncatedFrame = "truncated frame",
+    InvalidTag = "invalid tag",
+    ChecksumMismatch = "checksum mismatch",
+}
 
 type Frame {
     tag: u8,
@@ -17,7 +28,7 @@ type PacketReport {
     lifo_digest: u32
 }
 
-fn copy_payload(data: []u8) -> !Buffer(u8) {
+fn copy_payload(data: []u8) -> Error!Buffer(u8) {
     mut payload = try buffer(u8, data.len)
     mut i: usize = 0
     for byte in data {
@@ -27,23 +38,23 @@ fn copy_payload(data: []u8) -> !Buffer(u8) {
     return move payload
 }
 
-fn parse(data: []u8) -> !owned_list.List(Frame) {
+fn parse(data: []u8) -> Error!owned_list.List(Frame) {
     mut frames = try owned_list.new(Frame)
     mut offset: usize = 0
     while offset < data.len {
         let remaining = data.len - offset
-        if remaining < 3 { fail "truncated frame" }
+        if remaining < 3 { fail Error.TruncatedFrame }
         let tag = data[offset]
-        if tag < 1 or tag > 3 { fail "invalid tag" }
+        if tag < 1 or tag > 3 { fail Error.InvalidTag }
         let length = (data[offset + 1] as usize) + (data[offset + 2] as usize) * 256
-        if remaining < length + 4 { fail "truncated frame" }
+        if remaining < length + 4 { fail Error.TruncatedFrame }
 
         let start = offset + 3
         let trailer = start + length
         mut sum: u32 = 0
         for byte in data[offset..trailer] { sum += byte as u32 }
         let checksum = data[trailer]
-        if sum % 256 != (checksum as u32) { fail "checksum mismatch" }
+        if sum % 256 != (checksum as u32) { fail Error.ChecksumMismatch }
 
         let payload = try copy_payload(data[start..trailer])
         try owned_list.push(mut frames, Frame { tag, payload: move payload, checksum })
@@ -64,7 +75,7 @@ fn fold_frame(seed: u32, tag: u8, payload: []u8, checksum: u8) -> u32 {
     return mix(digest, checksum)
 }
 
-fn summarize(batch: owned_list.List(Frame)) -> !PacketReport {
+fn summarize(batch: owned_list.List(Frame)) -> Error!PacketReport {
     mut frames = move batch
     mut report = PacketReport {
         frames: frames.storage.len,
@@ -87,13 +98,13 @@ fn summarize(batch: owned_list.List(Frame)) -> !PacketReport {
     return report
 }
 
-fn read_report() -> !PacketReport using IO {
+fn read_report() -> Error!PacketReport using IO {
     let input = try read_stdin()
     let frames = try parse(input)
     return summarize(move frames)
 }
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) {
         let result = read_report()
         assert_eq(live_allocations(), 0)

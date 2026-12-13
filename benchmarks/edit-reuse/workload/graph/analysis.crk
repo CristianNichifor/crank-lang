@@ -1,13 +1,16 @@
 module workload.graph.analysis
 
 import model.{Graph}
+import "base:mem"
+
+pub error AnalysisError { include mem.Error, include mem.PopError }
 
 type Frame { node: usize, edge_at: usize }
 fn none() -> usize { return 18446744073709551615 }
 
 // Iterative DFS over forward-star adjacency. Each node and edge is examined
 // at most once: O(V+E), with an explicit O(V) frame stack.
-export fn has_cycle(graph: ref Graph) -> !bool {
+export fn has_cycle(graph: ref Graph) -> AnalysisError!bool {
     mut state = try buffer(u8, graph.names.len)
     mut i: usize = 0
     while i < state.len { state[i] = 0; i += 1 }

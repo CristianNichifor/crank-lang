@@ -1,4 +1,7 @@
 module demo.generic_data
+import "base:mem"
+
+error Error { include mem.Error }
 
 type Box(comptime T: Type) { value: T }
 enum Choice(comptime T: Type) { Empty, Value(T) }
@@ -9,7 +12,7 @@ fn sum_bytes(bytes: []u8) -> i32 {
     return total
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let scalar = Choice(Box(i32)).Value(Box(i32) { value: 7 })
     print(scalar)
 

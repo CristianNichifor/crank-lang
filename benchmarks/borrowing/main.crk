@@ -4,6 +4,14 @@ import "core:map" as core_map
 import "core:owned_list"
 import "core:text"
 import "core:arena_text"
+import "base:mem"
+
+pub error Error {
+    include core_map.Error,
+    include mem.Error,
+    include text.Error,
+    include mem.ArenaError,
+}
 
 // Fixed input: 64 four-byte keys and two separately owned copies of each Parcel.
 // Construction happens once per exported call. Read loops contain no mutation,
@@ -29,7 +37,7 @@ fn bytes_digest(digest: u64, bytes: []u8) -> u64 {
     return result
 }
 
-fn read_phase(map: ref core_map.Map(Parcel), list: ref owned_list.List(Parcel), rounds: usize) -> !u64 {
+fn read_phase(map: ref core_map.Map(Parcel), list: ref owned_list.List(Parcel), rounds: usize) -> Error!u64 {
     let parcels = owned_list.as_slice(list)
     mut digest: u64 = 17
     for iteration in 0..rounds {
@@ -59,7 +67,7 @@ fn read_phase(map: ref core_map.Map(Parcel), list: ref owned_list.List(Parcel), 
 // Extra-work control: copy each inspected Text byte view to a fresh default-heap
 // Buffer before the identical digest. No UTF-8 validation or changed fold order.
 // This measures allocation/copy work; it is not a compiler or locking comparison.
-fn bytes_digest_clone(digest: u64, bytes: []u8) -> !u64 {
+fn bytes_digest_clone(digest: u64, bytes: []u8) -> Error!u64 {
     mut copy = try buffer(u8, bytes.len)
     for index in 0..bytes.len {
         copy[index] = bytes[index]
@@ -67,7 +75,7 @@ fn bytes_digest_clone(digest: u64, bytes: []u8) -> !u64 {
     return bytes_digest(digest, view(copy))
 }
 
-fn read_phase_clone(map: ref core_map.Map(Parcel), list: ref owned_list.List(Parcel), rounds: usize) -> !u64 {
+fn read_phase_clone(map: ref core_map.Map(Parcel), list: ref owned_list.List(Parcel), rounds: usize) -> Error!u64 {
     let parcels = owned_list.as_slice(list)
     mut digest: u64 = 17
     for iteration in 0..rounds {
@@ -94,7 +102,7 @@ fn read_phase_clone(map: ref core_map.Map(Parcel), list: ref owned_list.List(Par
     return digest
 }
 
-fn workload(rounds: usize, markers: bool, mode: usize) -> !u64 {
+fn workload(rounds: usize, markers: bool, mode: usize) -> Error!u64 {
     mut space = try arena(1048576)
     mut map = try core_map.new_in(Parcel, mut space, 128)
     mut list = try owned_list.with_capacity_in(Parcel, mut space, 64)

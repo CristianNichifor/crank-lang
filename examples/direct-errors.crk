@@ -1,20 +1,22 @@
 module demo.direct_errors
 
+pub error Error { NegativeValue = "negative value", NotAvailable = "not available" }
+
 type Pair { first: i32, second: i32 }
-fn checked(value: i32) -> !i32 {
-    if value < 0 { fail "negative value" }
+fn checked(value: i32) -> Error!i32 {
+    if value < 0 { fail Error.NegativeValue }
     return value * 2
 }
-fn pair(value: i32) -> !Pair {
+fn pair(value: i32) -> Error!Pair {
     let first = try checked(value)
     return Pair {first, second: first + 1}
 }
-fn recursive(depth: i32) -> !i32 {
+fn recursive(depth: i32) -> Error!i32 {
     if depth == 0 { return checked(-1) }
     return try recursive(depth - 1)
 }
-fn done() -> !void { }
-fn missing() -> !void { fail "not available" }
+fn done() -> Error!void { }
+fn missing() -> Error!void { fail Error.NotAvailable }
 fn fallback(count: mut i32) -> i32 { count += 1 return 7 }
 fn mark(count: mut i32) { count += 1 }
 
@@ -43,7 +45,7 @@ export extern "C" fn strings() -> bool {
     let message = "hé\u0000🙂"
     return message.len == 8 and message == "hé\u0000🙂" and message != "hé"
 }
-fn main() -> !void {
+fn main() -> Error!void {
     let result = try pair(4)
     assert_eq(result.second, 9)
 }

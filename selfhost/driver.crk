@@ -1,10 +1,13 @@
 module selfhost.driver
 
-import lexer.{Token, lex}
+import lexer.{Token, lex, LexerError}
 import "core:owned_list"
 import "core:host" as core_host
+import "core:io"
 
-fn drive() -> !void using IO {
+error Error { include LexerError, include io.Error }
+
+fn drive() -> Error!void using IO {
     let source = try read_stdin()
     let tokens = try lex(view(source))
     for token in owned_list.as_slice(Token, tokens) {
@@ -14,7 +17,7 @@ fn drive() -> !void using IO {
     return
 }
 
-fn main(host: core_host.Host) -> !i32 {
+fn main(host: core_host.Host) -> Error!i32 {
     with IO = core_host.stdio(host) {
         // drive's locals have left scope on either outcome before this check.
         let outcome = drive()

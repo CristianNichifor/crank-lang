@@ -2,13 +2,23 @@ module workload.pipeline.lexer
 import "core:text"
 import "core:utf8"
 import "core:owned_list"
+import "base:mem"
+
+pub error LexerError {
+    include mem.Error,
+    include text.Error,
+    include utf8.Error,
+    SourceTooLarge = "source too large",
+    IntegerOverflow = "integer overflow",
+    InvalidCharacter = "invalid character",
+}
 
 // kind: name=1, integer=2, '='=3, '+'=4, '*'=5, ';'=6, let=7.
 pub type Token { kind: u8, spelling: text.Text, value: u64 }
 fn letter(b: u8) -> bool { return b >= 97 and b <= 122 }
 fn digit(b: u8) -> bool { return b >= 48 and b <= 57 }
-export fn tokenize(data: []u8) -> !owned_list.List(Token) {
-    if data.len > 65536 { fail "source too large" }
+export fn tokenize(data: []u8) -> LexerError!owned_list.List(Token) {
+    if data.len > 65536 { fail LexerError.SourceTooLarge }
     try utf8.validate(data)
     mut tokens = try owned_list.new(Token)
     mut i: usize = 0
@@ -26,7 +36,7 @@ export fn tokenize(data: []u8) -> !owned_list.List(Token) {
             kind = 2
             while i < data.len and digit(data[i]) {
                 let d = (data[i] - 48) as u64
-                if value > (2147483647 - d) / 10 { fail "integer overflow" }
+                if value > (2147483647 - d) / 10 { fail LexerError.IntegerOverflow }
                 value = value * 10 + d
                 i += 1
             }
@@ -35,7 +45,7 @@ export fn tokenize(data: []u8) -> !owned_list.List(Token) {
             else if b == 43 { kind = 4 }
             else if b == 42 { kind = 5 }
             else if b == 59 { kind = 6 }
-            else { fail "invalid character" }
+            else { fail LexerError.InvalidCharacter }
             i += 1
         }
         let spelling = try text.from_slice(data[start..i])

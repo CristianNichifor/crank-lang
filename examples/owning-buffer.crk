@@ -1,11 +1,14 @@
 module demo.owning_buffer
+import "base:mem"
+
+error Error { include mem.Error }
 
 type Chunk {
     offset: usize
     bytes: Buffer(u8)
 }
 
-fn copy_chunk(offset: usize, source: []u8) -> !Chunk {
+fn copy_chunk(offset: usize, source: []u8) -> Error!Chunk {
     mut bytes = try buffer(u8, source.len)
     mut i: usize = 0
     for byte in source {
@@ -15,7 +18,7 @@ fn copy_chunk(offset: usize, source: []u8) -> !Chunk {
     return Chunk { offset, bytes: move bytes }
 }
 
-fn chunk_pair(source: []u8, split: usize) -> !Buffer(Chunk) {
+fn chunk_pair(source: []u8, split: usize) -> Error!Buffer(Chunk) {
     mut chunks = try buffer_reserve(Chunk, 2)
     let first = try copy_chunk(0, source[0..split])
     try buffer_push(mut chunks, move first)
@@ -23,7 +26,7 @@ fn chunk_pair(source: []u8, split: usize) -> !Buffer(Chunk) {
     return move chunks
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let source = [4]u8 { 11, 12, 21, 22 }
     let chunks = try chunk_pair(source, 2)
     for i in 0..chunks.len {

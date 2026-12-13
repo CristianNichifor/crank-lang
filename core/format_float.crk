@@ -3,6 +3,7 @@ module core.format_float
 // Shortest round-trip text for f64, matching Python repr.
 // Algorithm: Ryu (Adams 2018) with 128-bit power-of-five tables; f32
 // reuses the upper halves of the f64 tables.
+import "base:mem"
 import "core:pow5"
 
 type Pow5 { low: u64, high: u64 }
@@ -15,13 +16,13 @@ fn pow5_split(index: usize) -> Pow5 {
     return Pow5 { low: pow5.SPLIT_LOW[index], high: pow5.SPLIT_HIGH[index] }
 }
 
-fn push_bytes(out: mut Buffer(u8), first: u8, second: u8, third: u8) -> !void {
+fn push_bytes(out: mut Buffer(u8), first: u8, second: u8, third: u8) -> mem.Error!void {
     try buffer_push(mut out, first)
     try buffer_push(mut out, second)
     if third != 0 { try buffer_push(mut out, third) }
 }
 
-fn push_exponent(out: mut Buffer(u8), exponent: i32) -> !void {
+fn push_exponent(out: mut Buffer(u8), exponent: i32) -> mem.Error!void {
     try buffer_push(mut out, 101 as u8)
     mut magnitude = exponent
     if exponent < 0 {
@@ -35,12 +36,12 @@ fn push_exponent(out: mut Buffer(u8), exponent: i32) -> !void {
     try buffer_push(mut out, (48 + magnitude % 10) as u8)
 }
 
-fn push_zeros(out: mut Buffer(u8), count: i32) -> !void {
+fn push_zeros(out: mut Buffer(u8), count: i32) -> mem.Error!void {
     mut n = count
     while n > 0 { try buffer_push(mut out, 48 as u8); n -= 1 }
 }
 
-fn push_integer(out: mut Buffer(u8), value: u64) -> !void {
+fn push_integer(out: mut Buffer(u8), value: u64) -> mem.Error!void {
     mut scale: u64 = 1
     while value / scale >= 10 { scale = scale * 10 }
     while scale > 0 {
@@ -50,7 +51,7 @@ fn push_integer(out: mut Buffer(u8), value: u64) -> !void {
 }
 
 // Append the shortest round-trip decimal text of the f32 with these IEEE bits.
-export fn append_f32_bits(out: mut Buffer(u8), bits: u32) -> !void {
+export fn append_f32_bits(out: mut Buffer(u8), bits: u32) -> mem.Error!void {
     let negative = (bits >> 31) != 0
     let biased = ((bits >> 23) & 255) as i32
     let mantissa = (bits & 8388607) as u64
@@ -70,7 +71,7 @@ export fn append_f32_bits(out: mut Buffer(u8), bits: u32) -> !void {
 }
 
 // Append the shortest round-trip decimal text of the f64 with these IEEE bits.
-export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
+export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> mem.Error!void {
     let negative = (bits >> 63) != 0
     let biased = ((bits >> 52) & 2047) as i32
     let mantissa = bits & 4503599627370495
@@ -121,7 +122,7 @@ fn mul_shift32(m: u64, factor: u64, shift: i32) -> u64 {
 // Append the shortest decimal that rounds back to the f64 m2 * 2^e2, where
 // e2 already carries Ryu's extra factor of 4 and narrow_low is false only
 // for a power of two whose lower neighbour is half as far as the upper.
-fn append_f64_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) -> !void {
+fn append_f64_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) -> mem.Error!void {
     // Integers below 2^53 print exactly as their digits.
     let e = e2 + 2
     if e <= 0 and e >= 0 - 52 {
@@ -184,7 +185,7 @@ fn append_f64_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) ->
 }
 
 // Append the shortest decimal that rounds back to the f32 m2 * 2^e2.
-fn append_f32_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) -> !void {
+fn append_f32_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) -> mem.Error!void {
     let even = (m2 & 1) == 0
     let mv = 4 * m2
     mut mm_shift: u64 = 0
@@ -292,7 +293,7 @@ fn shortest_digits(vr0: u64, vp0: u64, vm0: u64, accept_bounds: bool, vm_zeros: 
 }
 
 // Lay out value * 10^exponent the way Python repr does.
-fn append_decimal(out: mut Buffer(u8), value: u64, exponent: i32) -> !void {
+fn append_decimal(out: mut Buffer(u8), value: u64, exponent: i32) -> mem.Error!void {
     mut scale: u64 = 1
     mut count: i32 = 1
     while value / scale >= 10 { scale = scale * 10; count += 1 }
@@ -317,7 +318,7 @@ fn append_decimal(out: mut Buffer(u8), value: u64, exponent: i32) -> !void {
 
 // Push the digits of value from its leading power of ten scale down, with a
 // point after the first point_after digits when point_after is positive.
-fn push_digits(out: mut Buffer(u8), value: u64, scale: u64, point_after: i32) -> !void {
+fn push_digits(out: mut Buffer(u8), value: u64, scale: u64, point_after: i32) -> mem.Error!void {
     mut place = scale
     mut i: i32 = 0
     while place > 0 {

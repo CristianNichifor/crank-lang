@@ -1,5 +1,9 @@
 // Creating an escaping closure fails at its try line when the arena is exhausted.
-fn attempt(capacity: usize) -> !i32 {
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+fn attempt(capacity: usize) -> Error!i32 {
     mut space = try arena(capacity)
     let a: i32 = 1
     let b: i32 = 2
@@ -7,7 +11,7 @@ fn attempt(capacity: usize) -> !i32 {
     return f(0)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let small = attempt(4) catch -1
     let large = attempt(64) catch -2
     print("small", small, "large", large)

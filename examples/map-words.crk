@@ -2,6 +2,9 @@
 // Collisions are generated from the library's own (unstable) hash, not assumed.
 import "core:map"
 import "core:text"
+import "base:mem"
+
+error ProgramError { include map.Error, include text.Error, include mem.Error }
 
 fn key(id: usize) -> [5]u8 {
     return [5]u8 { 107, (48 + (id / 1000) % 10) as u8, (48 + (id / 100) % 10) as u8,
@@ -15,7 +18,7 @@ fn collider(from: usize) -> usize {
     return id
 }
 
-fn grow() -> !i32 {
+fn grow() -> ProgramError!i32 {
     mut m = try map.new(i32, 1)
     mut id: usize = 0
     while id < 16 {
@@ -39,7 +42,7 @@ fn grow() -> !i32 {
 
 fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound }
 
-fn collisions() -> !i32 {
+fn collisions() -> ProgramError!i32 {
     mut m = try map.new(i32, 2)
     mut id: usize = 0
     mut kept: usize = 0
@@ -63,7 +66,7 @@ fn collisions() -> !i32 {
     return sum
 }
 
-fn owning() -> !i32 {
+fn owning() -> ProgramError!i32 {
     mut m = try map.new(Buffer(u8), 4)
     for id in 0..6 {
         try map.add(mut m, key(id), try buffer_fill(3, id as u8))
@@ -78,11 +81,11 @@ fn owning() -> !i32 {
     return map.len(mut m) as i32
 }
 
-fn too_large() -> !void {
+fn too_large() -> ProgramError!void {
     let m = try map.new(i32, 2000000)
 }
 
-fn main() -> !void {
+fn main() -> ProgramError!void {
     print("grow sum", try grow(), "live", live_allocations())
     print("collisions sum", try collisions(), "live", live_allocations())
     print("owning len", try owning(), "live", live_allocations())

@@ -1,6 +1,10 @@
 module benchmarks.programs.group_by
 import "core:map"
 import "core:owned_list"
+import "base:mem"
+import "core:io"
+
+error Error { include map.Error, include mem.Error, include io.Error, Failed = "error" }
 
 // Groups "key,value" rows: one core.map lookup per row maps the key to its
 // group's index in a core.owned_list, and the group's count and sum are
@@ -12,7 +16,7 @@ fn key_byte(byte: u8) -> bool {
     return (byte >= 97 and byte <= 122) or (byte >= 48 and byte <= 57) or byte == 95
 }
 
-fn group(data: []u8) -> !void {
+fn group(data: []u8) -> Error!void {
     mut slots = try map.new(usize, 1024)
     mut groups = try owned_list.with_capacity(Group, 1024)
     mut rows: u64 = 0
@@ -23,18 +27,18 @@ fn group(data: []u8) -> !void {
     while pos < data.len {
         let start = pos
         while pos < data.len and pos - start <= 16 and key_byte(data[pos]) { pos += 1 }
-        if pos == start or pos - start > 16 or pos == data.len or data[pos] != 44 { fail "error" }
+        if pos == start or pos - start > 16 or pos == data.len or data[pos] != 44 { fail Error.Failed }
         let key = data[start..pos]
         pos += 1
         mut digits: usize = 0
         mut value: u64 = 0
         while pos < data.len and data[pos] != 10 {
-            if data[pos] < 48 or data[pos] > 57 or digits == 10 { fail "error" }
+            if data[pos] < 48 or data[pos] > 57 or digits == 10 { fail Error.Failed }
             value = value * 10 + ((data[pos] - 48) as u64)
             digits += 1
             pos += 1
         }
-        if digits == 0 or value > 4294967295 { fail "error" }
+        if digits == 0 or value > 4294967295 { fail Error.Failed }
         if pos < data.len { pos += 1 }
         let fresh = groups.storage.len
         let at = try map.get_or_add(mut slots, key, fresh)
@@ -51,16 +55,16 @@ fn group(data: []u8) -> !void {
     print("rows", rows, "groups", map.len(mut slots), "total", total, "top", top, "squares", squares)
 }
 
-fn run() -> !i32 using IO {
+fn run() -> Error!i32 using IO {
     let input = try read_stdin()
     try group(input)
     return 0
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     with IO = stdio(host) {
         let status = run() catch 1
-        if status != 0 { fail "error" }
+        if status != 0 { fail Error.Failed }
     }
     return 0
 }

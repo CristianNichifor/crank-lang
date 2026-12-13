@@ -1,5 +1,8 @@
 module demo.direct_capabilities
 import "core:host" as core_host
+import "core:io"
+
+pub error Error { include io.Error }
 
 context Counter { count: mut i32 }
 fn next() -> i32 using Counter {
@@ -21,12 +24,12 @@ export extern "C" fn counters(start: i32) -> i32 {
     }
 }
 
-fn echo() -> !usize using IO {
+fn echo() -> Error!usize using IO {
     let bytes = try read_stdin()
     try write_stdout(bytes)
     return bytes.len
 }
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     print("Scoped counters:", counters(0))
     with IO = core_host.stdio(host) {
         let count = try echo()

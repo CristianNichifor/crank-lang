@@ -1,20 +1,29 @@
 module workload.main
-import lexer.{Token, tokenize}
-import parser.{Node, parse}
-import evaluator.{evaluate}
+import lexer.{Token, tokenize, LexerError}
+import parser.{Node, parse, ParserError}
+import evaluator.{evaluate, EvaluatorError}
 import "core:owned_list"
+import "base:mem"
+
+pub error Error {
+    include EvaluatorError,
+    include LexerError,
+    include ParserError,
+    include mem.Error,
+    TooManyDeclarations = "too many declarations",
+}
 
 // Stage status: 1=lexical/UTF-8/bound, 2=syntax, 3=symbol/arithmetic.
 // Successful digest is offset by 4, keeping errors disjoint.
-fn parse_owned(tokens: owned_list.List(Token)) -> !owned_list.List(Node) {
-    return parse(owned_list.as_slice(tokens))
+fn parse_owned(tokens: owned_list.List(Token)) -> Error!owned_list.List(Node) {
+    return try parse(owned_list.as_slice(tokens))
 }
-fn evaluated(nodes: []Node) -> !u64 { return (try evaluate(nodes)) + 4 }
-fn syntax_stage(tokens: owned_list.List(Token)) -> !u64 {
+fn evaluated(nodes: []Node) -> Error!u64 { return (try evaluate(nodes)) + 4 }
+fn syntax_stage(tokens: owned_list.List(Token)) -> Error!u64 {
     let nodes = try parse_owned(move tokens)
     return evaluated(owned_list.as_slice(nodes)) catch 3
 }
-fn lexical_stage(data: []u8) -> !u64 {
+fn lexical_stage(data: []u8) -> Error!u64 {
     let tokens = try tokenize(data)
     return syntax_stage(move tokens) catch 2
 }
@@ -83,18 +92,18 @@ export extern "C" fn fixture(which: usize) -> u64 {
     assert_eq(live_allocations(), 0)
     return result
 }
-fn append(data: mut Buffer(u8), bytes: []u8) -> !void {
+fn append(data: mut Buffer(u8), bytes: []u8) -> Error!void {
     for byte in bytes { try buffer_push(mut data, byte) }
 }
-fn name(data: mut Buffer(u8), index: usize) -> !void {
+fn name(data: mut Buffer(u8), index: usize) -> Error!void {
     try buffer_push(mut data, 118)
     try buffer_push(mut data, 48 + ((index / 1000) % 10) as u8)
     try buffer_push(mut data, 48 + ((index / 100) % 10) as u8)
     try buffer_push(mut data, 48 + ((index / 10) % 10) as u8)
     try buffer_push(mut data, 48 + (index % 10) as u8)
 }
-fn generated(count: usize) -> !u64 {
-    if count > 512 { fail "too many declarations" }
+fn generated(count: usize) -> Error!u64 {
+    if count > 512 { fail Error.TooManyDeclarations }
     mut data = try buffer_reserve(u8, count * 40)
     for i in 0..count {
         try append(mut data, [4]u8 {108, 101, 116, 32})
@@ -115,7 +124,7 @@ export extern "C" fn verify(count: usize) -> u64 {
     return result
 }
 // Boundary probes keep the same pipeline; large construction is compiled-only.
-fn stress_input(which: usize) -> !u64 {
+fn stress_input(which: usize) -> Error!u64 {
     mut data = try buffer_reserve(u8, 65537)
     if which == 0 or which == 1 {
         mut length: usize = 65536

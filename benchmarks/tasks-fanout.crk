@@ -1,11 +1,14 @@
 // Slice C1 cost probe: two spawns and two joins per round under the
 // sequential executor. Compare with tasks-fanout-direct.crk.
-fn work(n: u64) -> !u64 {
-    if n == 4000000000 { fail "unreachable input" }
+
+pub error Error { include task.Error, UnreachableInput = "unreachable input" }
+
+fn work(n: u64) -> Error!u64 {
+    if n == 4000000000 { fail Error.UnreachableInput }
     return n % 1000 + 7
 }
 
-fn fanout(rounds: u64) -> !u64 {
+fn fanout(rounds: u64) -> Error!u64 {
     mut sum: u64 = 0
     for round in 0..rounds {
         try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {

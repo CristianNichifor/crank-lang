@@ -1,4 +1,7 @@
 module demo.enums
+import "base:mem"
+
+error Error { include mem.Error }
 
 enum Message {
     Empty,
@@ -14,7 +17,7 @@ fn describe(message: Message) -> i32 {
     }
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     print(Message.Count(42))
     let payload = try buffer(u8, 3)
     let message = Message.Bytes(move payload)

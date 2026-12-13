@@ -1,4 +1,8 @@
 module benchmarks.programs.sort
+import "core:io"
+import "base:mem"
+
+error Error { include io.Error, include mem.Error, Failed = "error" }
 
 // LSD radix sort of newline-separated u32 values: four 8-bit passes that
 // ping-pong between the value buffer and a scratch buffer of equal length,
@@ -15,7 +19,7 @@ fn piece_count(data: []u8) -> usize {
 }
 
 // Each piece is 1..10 ASCII digits whose value fits in u32.
-fn parse(data: []u8, values: mut Buffer(u32)) -> !void {
+fn parse(data: []u8, values: mut Buffer(u32)) -> Error!void {
     mut pos: usize = 0
     mut at: usize = 0
     while pos < data.len {
@@ -23,11 +27,11 @@ fn parse(data: []u8, values: mut Buffer(u32)) -> !void {
         mut n: u64 = 0
         while pos < data.len and data[pos] != 10 {
             let byte = data[pos]
-            if byte < 48 or byte > 57 or pos - start == 10 { fail "error" }
+            if byte < 48 or byte > 57 or pos - start == 10 { fail Error.Failed }
             n = n * 10 + ((byte - 48) as u64)
             pos += 1
         }
-        if pos == start or n > 4294967295 { fail "error" }
+        if pos == start or n > 4294967295 { fail Error.Failed }
         values[at] = n as u32
         at += 1
         pos += 1
@@ -73,7 +77,7 @@ fn report(sorted: []u32) {
     print("count", sorted.len, "distinct", distinct, "min", low, "max", high, "digest", digest)
 }
 
-fn run() -> !i32 using IO {
+fn run() -> Error!i32 using IO {
     let input = try read_stdin()
     let count = piece_count(input)
     mut values = try buffer(u32, count)
@@ -87,10 +91,10 @@ fn run() -> !i32 using IO {
     return 0
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     with IO = stdio(host) {
         let status = run() catch 1
-        if status != 0 { fail "error" }
+        if status != 0 { fail Error.Failed }
     }
     return 0
 }

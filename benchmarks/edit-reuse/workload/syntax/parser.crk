@@ -1,7 +1,10 @@
 module workload.syntax.parser
 
-import lexer.{Token, lex}
+import lexer.{Token, lex, LexerError}
 import "core:owned_list"
+import "base:mem"
+
+pub error ParserError { include LexerError, include mem.Error }
 
 pub type Node {
     kind: u8
@@ -143,7 +146,7 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
 }
 
 fn append_node(state: mut State, kind: u8, token_index: usize, aux_token_index: usize,
-    value_code: usize, value_type: u8, first_child: usize, child_count: usize) -> !usize {
+    value_code: usize, value_type: u8, first_child: usize, child_count: usize) -> ParserError!usize {
     if owned_list.len(Node, mut state.nodes) >= 65536 {
         mark_error(mut state, 4, token_index)
         return 0
@@ -155,13 +158,13 @@ fn append_node(state: mut State, kind: u8, token_index: usize, aux_token_index: 
     return index
 }
 
-fn append_edge(state: mut State, child: usize, token_index: usize) -> !void {
+fn append_edge(state: mut State, child: usize, token_index: usize) -> ParserError!void {
     if owned_list.len(usize, mut state.edges) >= 65536 { mark_error(mut state, 4, token_index); return }
     try owned_list.push(usize, mut state.edges, child)
     return
 }
 
-fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: usize) -> !usize {
+fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: usize) -> ParserError!usize {
     if state.failed { return 0 }
     let token_index = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, token_index); return 0 }
@@ -276,7 +279,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     return left
 }
 
-fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !usize {
+fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let start = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, start); return 0 }
     if tokens[start].kind == 5 and is_text(source, tokens, start, 216172782121411948) {
@@ -335,7 +338,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
     return 0
 }
 
-fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
+fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
     let first_token = current(tokens, mut state)
     mut roots = try owned_list.with_capacity(usize, 0)
     mut count: usize = 0
@@ -431,14 +434,14 @@ fn finish(state: State, root: usize) -> ParseResult {
         nodes: move nodes, edges: move edges, root: root }
 }
 
-fn direct_error(code: u8, start: usize, end: usize, line_no: usize, column: usize) -> !ParseResult {
+fn direct_error(code: u8, start: usize, end: usize, line_no: usize, column: usize) -> ParserError!ParseResult {
     return ParseResult { ok: false, error_code: code, error_token: 18446744073709551615,
         error_span_direct: true, error_start: start, error_end: end,
         error_line: line_no, error_col: column,
         nodes: try owned_list.with_capacity(Node, 0), edges: try owned_list.with_capacity(usize, 0), root: 0 }
 }
 
-export fn parse(source: []u8) -> !ParseResult {
+export fn parse(source: []u8) -> ParserError!ParseResult {
     mut input_check: usize = 0
     mut line_no: usize = 1
     mut column: usize = 1

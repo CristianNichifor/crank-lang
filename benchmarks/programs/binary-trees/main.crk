@@ -1,4 +1,8 @@
 module benchmarks.programs.binary_trees
+import "core:io"
+import "base:mem"
+
+error Error { include io.Error, include mem.Error, include mem.SlabError, Failed = "error" }
 
 // Benchmarks Game binary-trees over a slab: each tree is one Slab(Node)
 // built in preorder, linked by ids that the brand proof leaves unchecked.
@@ -9,7 +13,7 @@ type Node {
     right: Child
 }
 
-fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
+fn build(nodes: mut Slab(Node), depth: i32) -> Error!Id(Node) {
     let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
@@ -33,27 +37,27 @@ fn check(nodes: ref Slab(Node), id: Id(Node)) -> i64 {
     }
 }
 
-fn tree_check(depth: i32) -> !i64 {
+fn tree_check(depth: i32) -> Error!i64 {
     mut nodes = try slab_reserve(Node, ((1 as usize) << ((depth + 1) as usize)) - 1)
     let root = try build(mut nodes, depth)
     return check(nodes, root)
 }
 
 // Decimal maximum depth from 4 through 20, optional trailing LF.
-fn max_depth(data: []u8) -> !i32 {
+fn max_depth(data: []u8) -> Error!i32 {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 2 { fail "error" }
+    if end == 0 or end > 2 { fail Error.Failed }
     mut n: i32 = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { fail "error" }
+        if byte < 48 or byte > 57 { fail Error.Failed }
         n = n * 10 + ((byte - 48) as i32)
     }
-    if n < 4 or n > 20 { fail "error" }
+    if n < 4 or n > 20 { fail Error.Failed }
     return n
 }
 
-fn run() -> !i32 using IO {
+fn run() -> Error!i32 using IO {
     let input = try read_stdin()
     let n = try max_depth(input)
     print("stretch tree of depth", n + 1, "check", try tree_check(n + 1))
@@ -73,10 +77,10 @@ fn run() -> !i32 using IO {
     return 0
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     with IO = stdio(host) {
         let status = run() catch 1
-        if status != 0 { fail "error" }
+        if status != 0 { fail Error.Failed }
     }
     return 0
 }

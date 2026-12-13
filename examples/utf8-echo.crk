@@ -2,14 +2,17 @@ module examples.utf8_echo
 
 import "core:utf8"
 import "core:host" as core_host
+import "core:io"
 
-fn validate_and_echo() -> !void using IO {
+error Error { include utf8.Error, include io.Error }
+
+fn validate_and_echo() -> Error!void using IO {
     let input = try read_stdin()
     try utf8.validate(input)
     try write_stdout(input)
 }
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) {
         let result = validate_and_echo()
         assert_eq(live_allocations(), 0)

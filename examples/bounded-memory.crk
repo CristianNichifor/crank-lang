@@ -1,45 +1,57 @@
 module demo.bounded_memory
+import "base:mem"
+
+pub error Error {
+    include mem.Error,
+    UnexpectedFillLength = "unexpected fill length",
+    ReservationPublishedAnElement = "reservation published an element",
+    UnexpectedCloneContents = "unexpected clone contents",
+    UnexpectedLiveAllocationCount = "unexpected live allocation count",
+    CommittedRowChanged = "committed row changed",
+    CloneSourceChanged = "clone source changed",
+    ReusedBlockWasNotFilled = "reused block was not filled",
+}
 
 type Item {
     id: i32,
     bytes: Buffer(u8)
 }
 
-fn make_rows() -> !Buffer(Item) {
+fn make_rows() -> Error!Buffer(Item) {
     mut rows = try buffer_reserve(Item, 2)
     let bytes = try buffer_fill(24, 5 as u8)
     try buffer_push(mut rows, Item { id: 19, bytes: move bytes })
     return move rows
 }
 
-fn allocation_failed() -> !i32 { fail "allocation failed" }
+fn allocation_failed() -> Error!i32 { fail Error.OutOfMemory }
 
-fn failure_bit(attempt: !i32, bit: i32) -> !i32 {
+fn failure_bit(attempt: Error!i32, bit: i32) -> Error!i32 {
     if attempt == allocation_failed() { return bit }
     return try attempt
 }
 
-fn fill_attempt() -> !i32 {
+fn fill_attempt() -> Error!i32 {
     let bytes = try buffer_fill(131072, 17 as u8)
-    if bytes.len != 131072 { fail "unexpected fill length" }
+    if bytes.len != 131072 { fail Error.UnexpectedFillLength }
     return 0
 }
 
-fn reserve_attempt() -> !i32 {
+fn reserve_attempt() -> Error!i32 {
     let rows = try buffer_reserve(Item, 16384)
-    if rows.len != 0 { fail "reservation published an element" }
+    if rows.len != 0 { fail Error.ReservationPublishedAnElement }
     return 0
 }
 
-fn clone_attempt(source: mut Buffer(u8)) -> !i32 {
+fn clone_attempt(source: mut Buffer(u8)) -> Error!i32 {
     let copy = try clone(source)
     if copy.len != 40960 or copy[0] != 11 or copy[40959] != 29 {
-        fail "unexpected clone contents"
+        fail Error.UnexpectedCloneContents
     }
     return 0
 }
 
-fn pressure() -> !i32 {
+fn pressure() -> Error!i32 {
     // Take the large block first so whole-block reuse cannot spend it on a row.
     mut source = try buffer_fill(40960, 11 as u8)
     source[40959] = 29
@@ -51,20 +63,20 @@ fn pressure() -> !i32 {
     let reserve = try failure_bit(reserve_attempt(), 2)
     let clone_bit = try failure_bit(clone_attempt(mut source), 4)
 
-    if live_allocations() != 3 { fail "unexpected live allocation count" }
+    if live_allocations() != 3 { fail Error.UnexpectedLiveAllocationCount }
     if rows.len != 1 or rows[0].id != 19 or rows[0].bytes.len != 24 or rows[0].bytes[23] != 5 {
-        fail "committed row changed"
+        fail Error.CommittedRowChanged
     }
     if source.len != 40960 or source[0] != 11 or source[40959] != 29 {
-        fail "clone source changed"
+        fail Error.CloneSourceChanged
     }
     return fill + reserve + clone_bit
 }
 
-fn reuse() -> !i32 {
+fn reuse() -> Error!i32 {
     // After pressure returns, its 40 KiB block can serve this request.
     let bytes = try buffer_fill(40960, 47 as u8)
-    if bytes[0] != 47 or bytes[40959] != 47 { fail "reused block was not filled" }
+    if bytes[0] != 47 or bytes[40959] != 47 { fail Error.ReusedBlockWasNotFilled }
     return 47
 }
 
@@ -80,7 +92,7 @@ export extern "C" fn arena_probe() -> i32 {
 
 export extern "C" fn live() -> usize { return live_allocations() }
 
-fn first_item() -> !i32 {
+fn first_item() -> Error!i32 {
     let rows = try make_rows()
     return rows[0].id + (rows[0].bytes[0] as i32)
 }
