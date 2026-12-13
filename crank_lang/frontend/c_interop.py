@@ -259,7 +259,7 @@ def c_error_declarations(enums):
     lines = []
     for name, enum in enums.items():
         codes = ", ".join(f"{name}_{variant} = {code}" for code, variant in enumerate(("success", *(v.value for v in enum.children))))
-        lines += [f"enum {name} {{ {codes} }};", f"const char *{name}_message(int32_t code);"]
+        lines += [_define_once(f"enum {name} {{ {codes} }};"), f"const char *{name}_message(int32_t code);"]
     return lines
 
 
@@ -519,12 +519,19 @@ def c_declarator(ty, name, c_records):
     return f"{spelling} {name}" if not spelling.endswith("*") else f"{spelling}{name}"
 
 
+def _define_once(line):
+    """Let a C file include two headers with this definition; a different one of the same name stays an error."""
+    from hashlib import sha256
+    guard = "CRANK_DEFINED_" + sha256(line.encode()).hexdigest()[:16].upper()
+    return f"#ifndef {guard}\n#define {guard}\n{line}\n#endif"
+
+
 def c_header_records(c_records):
     """The structs as module.h and module.imports.h declare them, for C and C++."""
     lines = []
     for name, record in c_records.items():
         body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
-        lines.append(f"struct {name};" if record.attrs.get("c_opaque") else _c_and_cxx(f"struct {name} {{ {body} }};"))
+        lines.append(f"struct {name};" if record.attrs.get("c_opaque") else _define_once(_c_and_cxx(f"struct {name} {{ {body} }};")))
     return lines
 
 

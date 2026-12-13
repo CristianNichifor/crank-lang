@@ -100,6 +100,22 @@ int main(void) { struct Q q = {{{1, 2, 3}, {4, 5, 6}}, {{-1, 5}, {10, 100}}, {fa
                           '--foreign-header', 'old.h')
         self.assertIn('E213', done.stdout + done.stderr)
 
+    def test_two_module_headers_may_share_records_and_errors(self):
+        shared = 'extern "C" type P { a: [2]i64 }\nerror Bad { Low }\nexport extern "C" fn NAME(p: P) -> Bad!P { if p.a[0] < 0 { fail Bad.Low } return p }\n'
+        self.built('one', shared.replace('NAME', 'first'))
+        self.built('two', shared.replace('NAME', 'second'))
+        self.built('three', shared.replace('NAME', 'third').replace('[2]i64', '[2]u64'))
+        for compiler, standard, suffix in (('clang', '-std=c11', 'c'), ('clang++', '-std=c++17', 'cpp'), ('gcc', '-std=c11', 'c'), ('g++', '-std=c++17', 'cpp')):
+            if not shutil.which(compiler): continue
+            with self.subTest(compiler=compiler):
+                host = self.folder / f'host.{suffix}'
+                host.write_text('#include "one/module.h"\n#include "two/module.h"\n'
+                                'int32_t go(struct P p) { return first(p, &p) + second(p, &p) + Bad_Low; }\n')
+                done = self.run_tool(compiler, standard, '-fsyntax-only', host)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                host.write_text('#include "one/module.h"\n#include "three/module.h"\n')
+                self.assertIn('redefinition', self.run_tool(compiler, standard, '-fsyntax-only', host).stderr)
+
     def test_two_module_headers_fit_in_one_file(self):
         self.built('one', 'export extern "C" fn first(a: i32) -> i32 { return a }\n')
         self.built('two', 'export extern "C" fn second(a: i32) -> i32 { return a }\n')
