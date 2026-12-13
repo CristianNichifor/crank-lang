@@ -19,8 +19,10 @@
    a slot never used. The checker proves that no token outlives its arena, so
    the generation only backs that proof; a token that unsafe or provider code
    kept can match again once in a full cycle. */
-#define UNI_ARENA_NEXT_GENERATION(slot) (((slot)->generation & UNI_ARENA_GENERATION_MAX)==UNI_ARENA_GENERATION_MAX ? 1 \
-    : ((slot)->generation & UNI_ARENA_GENERATION_MAX)+1)
+/* The or keeps the range of the result visible to the compiler, which then drops
+   the check of the token. */
+#define UNI_ARENA_NEXT_GENERATION(slot) ((((slot)->generation+1) & UNI_ARENA_GENERATION_MAX) \
+    | !(((slot)->generation+1) & UNI_ARENA_GENERATION_MAX))
 UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
 typedef struct { uni_u64 size; uni_u32 next; uni_u32 state; } uni_domain_block;
 _Static_assert(sizeof(uni_domain_block)==16, "domain header must occupy 16 bytes");
