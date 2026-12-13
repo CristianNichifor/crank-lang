@@ -169,3 +169,10 @@ def plan_cast(source_name: str, target_name: str) -> OperationPlan:
             if source.bounds.upper > target.bounds.upper:
                 checks += (Check(CheckKind.CAST_UPPER_BOUND, target.bounds),)
     return OperationPlan(OperationKind.CAST, (source,), target, checks, truncate)
+
+
+def report_path(file):
+    """A source path for a trap report: one line of visible characters, cut on the left so that the rest of the report fits."""
+    text = "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in file)
+    data = text.encode()
+    return text if len(data) <= 700 else "..." + data[-697:].decode("utf-8", "ignore")

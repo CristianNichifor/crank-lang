@@ -211,7 +211,7 @@ fn work()->!i32 {
     mut raw=BACKING mut a=try arena_from_slice(mut raw)
     mut table=try map.new_in(i32,mut a,1)
     mut key:u8=0 while key<3 {
-        try map.add_in(i32,mut a,mut table,view([1]u8{97+key}),key as i32)
+        try map.add(i32,mut table,view([1]u8{97+key}),key as i32)
         key+=1
     }
     assert_eq(try map.get(i32,mut table,view([1]u8{99})),2)
@@ -220,7 +220,7 @@ fn work()->!i32 {
     try owned_list.push(Buffer(u8),mut list,move child)
     let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
     mut words=try set.create_in(mut a,1)
-    assert(try set.insert_in(mut a,mut words,view([1]u8{120})))
+    assert(try set.insert(mut words,view([1]u8{120})))
     assert(set.has(mut words,view([1]u8{120})))
     let text=try arena_text.from_slice(mut a,view([2]u8{65,66}))
     let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)

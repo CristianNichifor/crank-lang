@@ -12,11 +12,8 @@ extraction, and checks reset and destruction after scheduled cleanup.
 | `core.arena_text` | `from_slice(mut a, source: []u8) -> text.Error!Text` |
 | `core.arena_bytebuf` | `new(mut a) -> mem.Error!ByteBuf` |
 | `core.arena_bytebuf` | `with_capacity(mut a, capacity) -> mem.Error!ByteBuf` |
-| `core.map` | `new_in(V, mut a, buckets) -> map.Error!Map(V)` |
-| `core.map` | `add_in(V, mut a, mut map, key: []u8, value: V) -> map.Error!void` |
-| `core.map` | `set_in(V, mut a, mut map, key: []u8, value: V) -> map.Error!void` |
-| `core.set` | `create_in(mut a, buckets) -> map.Error!Set` |
-| `core.set` | `insert_in(mut a, mut set, key: []u8) -> map.Error!bool` |
+| `core.map` | `new_in(V, mut a, keys) -> map.Error!Map(V)` |
+| `core.set` | `create_in(mut a, keys) -> map.Error!Set` |
 
 List constructors allocate their storage slab in `a`. Existing `push` grows that
 slab in its original domain. `pop`, `replace` and `swap_remove` transfer the
@@ -26,19 +23,13 @@ Extracting a value does not end that value's dependency on its arena.
 
 `core.arena_text.from_slice` validates before allocating, then reserves arena
 bytes and copies through the core-only `core.text.copy_valid_in`, so the source
-is validated once. Map and Set slice-key inserts do the same: each key is
-validated once, before the duplicate check, growth and key allocation. Text's
+is validated once. Map and Set inserts validate a new key once, before any
+growth. Text's
 `into_bytes` transfers its existing Buffer rather than allocating a copy.
 
-Map and Set allocating operations take the arena on each call. Every newly
-created outer slab, bucket, key copy and rehash scratch buffer uses that call's
-arena. Growing a slab already owned by the table follows the slab's original
-domain. There is no requirement that the supplied arena match earlier calls.
-An offered value keeps its existing domain. Map's `get` and `set` variants still
-require copyable values; `add`, `update`, `take` and `remove` support owning
-values. Hashing, lookup, bucket growth, exact fallback and rehash phases match
-the default APIs. These allocation choices add no ordering or collision
-resistance guarantee.
+A Map or Set made with `new_in` or `create_in` keeps its three slabs in that
+arena. Inserts take no arena: each slab grows in its own domain. An offered value
+keeps its existing domain. See [core.map](map.md).
 
 Each arena carve costs a 16-byte header plus payload rounded up to 16 bytes.
 Zero-capacity slabs still cost a header, retain their domain and can fail.
@@ -46,7 +37,7 @@ Destroying a carve reduces its live allocation count without reclaiming bump
 space. Growth consumes a fresh carve before retiring the old one; failed growth
 keeps the original descriptor and bump position unchanged. Successful private
 preparation before a later Map/Set error can still consume budget while preserving
-logical contents. Rehash scratch consumes budget on each successful reservation.
+logical contents.
 
 Reset reclaims the arena only after every dependent owner and view has finished.
 Dropping a collection can leave extracted owners alive, so the collection's
@@ -69,8 +60,8 @@ Header tags route live blocks during release and growth. They do not prove that
 stale pointers are detected after address reuse. Native sanitizer checks do not
 provide redzones between individual bump allocations.
 
-The current lowering retains nongeneric imported functions. Adding `create_in`
-and `insert_in` therefore selects the arena-capable hosted runtime for every
+The current lowering retains nongeneric imported functions. `create_in`
+therefore selects the arena-capable hosted runtime for every
 `core.set` import, including callers that use only default methods. Default Set
 allocation policy remains unchanged; generated artifacts and native allocation
 headers do not remain identical to programs without Arena support. Unused

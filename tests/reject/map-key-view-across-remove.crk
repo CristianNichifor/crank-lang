@@ -1,0 +1,10 @@
+// expect: E172
+import "core:map"
+fn work() -> map.Error!usize {
+    mut m = try map.new(u32, 4)
+    try map.add(mut m, "a", 1)
+    let key = try map.get_key_ref(m, "a")
+    let gone = map.remove(mut m, "a")
+    return key.len
+}
+fn main() { print(work() catch 0) }

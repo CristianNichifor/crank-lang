@@ -32,18 +32,9 @@ export fn from_slice(source: []u8) -> Error!Text {
     return Text { bytes: move copy }
 }
 
-// Library-only copies for tables that validate a slice key before their
-// duplicate check and growth and copy it after them. pub(package) makes them
-// importable only by bundled core.* modules, so user code cannot reach a Text
-// that skipped validation.
-pub(package) fn copy_valid(source: []u8) -> mem.Error!Text {
-    mut copy = try buffer(u8, source.len)
-    for i in 0..source.len {
-        copy[i] = source[i]
-    }
-    return Text { bytes: move copy }
-}
-
+// Library-only copy for core.arena_text, which validates the slice first.
+// pub(package) makes it importable only by bundled core.* modules, so user code
+// cannot reach a Text that skipped validation.
 pub(package) fn copy_valid_in(a: mut Allocator, source: []u8) -> mem.Error!Text {
     mut owned = try allocator_reserve(mut a, u8, source.len)
     for byte in source { try buffer_push(mut owned, byte) }

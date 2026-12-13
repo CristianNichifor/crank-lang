@@ -27,9 +27,18 @@ where the tool is installed.
 - `module.d` is a make dependency file, as `cc -MMD -MP` writes it. It names every
   `.crk` file read, those of `core:` included, and the `crank.toml`. Its targets are
   spelled as `-o` spelled the directory.
-- With `--release` the text holds no path of your machine, so you can commit `module.c`
+- With `--release` the text names `.crk` files from the directory of the root file and holds no path of your machine, so you can commit `module.c`
   and `module.h`, and others build the project without Crank.
-- A trap (overflow, index out of range) ends the process.
+- A trap (overflow, index out of range) ends the process, after a line
+  `file:line:col: error[CODE]: message` on stderr. A program that has its own log takes
+  that line with `checksum_on_trap`, named after the library. The process still ends, and
+  text still buffered in `stdout` may be lost: flush it in the hook if you need it.
+
+  ```text
+  static void log_trap(const char *report) { syslog(LOG_CRIT, "%s", report); }
+  checksum_on_trap(log_trap);  // once, at the start; any thread may call log_trap
+  ```
+
 - A program that imports C functions leaves them undefined. The build that links the
   program names the objects and libraries.
 

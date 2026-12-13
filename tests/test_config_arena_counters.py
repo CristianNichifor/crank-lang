@@ -54,7 +54,7 @@ class CounterTests(unittest.TestCase):
     def test_summary_derives_per_entry_work_and_requires_the_oracle(self):
         expected = (0, b'entries 4 section-bytes 6 key-bytes 8 value-bytes 3 digest 1\n')
         raw = {'status': 0, 'stdout_hex': expected[1].hex(), 'live': 0, 'input_bytes': 99, 'steps': 7,
-               'calls': {'core.map.rehash_in': 2, 'core.map.add_in': 4},
+               'calls': {'core.map.rebuild_index': 2, 'core.map.add': 4},
                'validations_by_length': {'99': 1, '4': 8},
                'hashes': {'growth': 6, 'lookup': 8}, 'index_initial_buckets': [8],
                'u8_bytes_by_function': {}, 'u8_bytes_by_phase': {'parse_keys': 54, 'parse_values': 3}}

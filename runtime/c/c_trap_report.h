@@ -1,9 +1,12 @@
-/* Debug builds only: a failed check names its trap code and Crank source line
-   before the abort. backend.py inserts this after uni_trap; release builds
-   never contain it. */
+/* Debug builds, and libraries with C exports: a failed check names its trap code
+   and Crank source line before the abort. backend.py inserts this after
+   uni_trap; a release executable never contains it. */
 #define UNI_AT(site) , site
 #define UNI_SITE_PARAMETER , const char *uni_site
-#ifdef __wasm__
+#if defined(__wasm__) && defined(UNI_RELEASE_REPORTS)
+#define uni_trap_at(code, message, site) __builtin_trap()
+#define uni_trap_index(index, length, site) __builtin_trap()
+#elif defined(__wasm__)
 /* A module has no stderr: it leaves the line in memory, and the host asks for
    it after the trap (HOST-ABI.md, "Trap reports"). */
 static char uni_trap_text[1000];
@@ -56,10 +59,16 @@ __asm__(
     "end_function\n");
 #else
 static __attribute__((unused, noinline, cold, noreturn)) void uni_trap_at(const char *code, const char *message, const char *site) {
+#ifdef UNI_TRAP_HOOK
+    char report[1000];
+    snprintf(report, sizeof report, "%s: error[%s]: %s", site, code, message);
+    uni_trap_end(report);
+#else
     fflush(stdout);
     fprintf(stderr, "%s: error[%s]: %s\n", site, code, message);
     fflush(stderr);
     __builtin_trap();
+#endif
 }
 static __attribute__((unused, noinline, cold, noreturn)) void uni_trap_index(uni_i64 index, uni_u64 length, const char *site) {
     char message[80];

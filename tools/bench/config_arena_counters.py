@@ -42,7 +42,7 @@ def qualified(fn, root):
 
 def growth(name):
     module, _, base = name.rpartition('.')
-    return module in INDEX_MODULES and base.startswith('rehash')
+    return module in INDEX_MODULES and (base == 'rebuild_index' or base.startswith('rehash'))
 
 
 def counting_interpreter(interpreter, root):
@@ -67,7 +67,7 @@ def counting_interpreter(interpreter, root):
             elif name == HASH:
                 self.hashes['growth' if any(map(growth, self.stack)) else 'lookup'] += 1
             elif name.rpartition('.')[0] in INDEX_MODULES and name.rpartition('.')[2] in ('new', 'new_in'):
-                self.index_sizes.append(bindings['buckets'].get())
+                self.index_sizes.append(bindings['keys'].get())
             self.stack.append(name)
             try:
                 return super().invoke(fn, bindings, mapping)

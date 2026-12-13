@@ -1,0 +1,129 @@
+import "core:map"
+import "core:set"
+
+// Key n as "k" and its digits, so keys have different lengths.
+fn key(out: mut [12]u8, n: usize) -> usize {
+    out[0] = 107
+    mut len: usize = 1
+    mut rest = n
+    while rest > 0 or len == 1 {
+        out[len] = 48 + (rest % 10) as u8
+        rest = rest / 10
+        len += 1
+    }
+    return len
+}
+
+fn check(m: mut map.Map(usize), live: []bool) -> map.Error!bool {
+    mut count: usize = 0
+    for n in 0..live.len {
+        mut raw = [12]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+        let len = key(mut raw, n)
+        if map.contains(mut m, raw[0..len]) != live[n] { return false }
+        if live[n] {
+            count += 1
+            if try map.get(mut m, raw[0..len]) != n or try map.get_key_ref(m, raw[0..len]) != raw[0..len] { return false }
+        }
+    }
+    mut seen: usize = 0
+    for entry in m {
+        mut raw = [12]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+        let len = key(mut raw, entry.value)
+        if !live[entry.value] or map.key_of(m, entry) != raw[0..len] { return false }
+        seen += 1
+    }
+    return seen == count and map.len(mut m) == count
+}
+
+// Pseudorandom inserts and removals: growth, moved entries and reused key bytes.
+fn churn(keys: usize, steps: usize) -> map.Error!bool {
+    mut m = try map.new(usize, 0)
+    mut live = try buffer_fill(keys, false)
+    mut state: u64 = 7
+    for step in 0..steps {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let n = (state / 65536) as usize % keys
+        mut raw = [12]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+        let len = key(mut raw, n)
+        if live[n] {
+            if try map.take(mut m, raw[0..len]) != n { return false }
+        } else {
+            try map.add(mut m, raw[0..len], n)
+        }
+        live[n] = !live[n]
+        if step % 25 == 0 and !try check(mut m, live) { return false }
+    }
+    return try check(mut m, live)
+}
+
+test "a churned map keeps every key and value" {
+    assert(churn(12, 50) catch false)
+    assert_eq(live_allocations(), 0)
+}
+
+fn order() -> map.Error!usize {
+    mut m = try map.new(usize, 2)
+    let names = [5]u8 {97, 98, 99, 100, 101}
+    for n in 0..5 { try map.add(mut m, names[n..n + 1], n) }
+    mut digits: usize = 0
+    for entry in m { digits = digits * 10 + entry.value }
+    // The last entry takes the place of the removed one.
+    assert(map.remove(mut m, "b"))
+    for entry in m { digits = digits * 10 + entry.value }
+    return digits
+}
+
+test "iteration is insertion order until a removal" {
+    assert_eq(order() catch 0, 12340423)
+    assert_eq(live_allocations(), 0)
+}
+
+// The key buffer of a fixed set of keys stops growing: compaction reuses it.
+fn bounded() -> !bool {
+    mut space = try arena(512)
+    mut m = try map.new_in(u8, mut space, 8)
+    for round in 0..12 {
+        try map.set(mut m, "first key", 1)
+        try map.set(mut m, "the second key", 2)
+        if !map.remove(mut m, "first key") or !map.remove(mut m, "the second key") { return false }
+    }
+    try map.add(mut m, "", 3)
+    let last = try map.get(mut m, "")
+    return map.len(mut m) == 1 and last == 3
+}
+
+test "removed keys give their bytes back" {
+    assert(bounded() catch false)
+    assert_eq(live_allocations(), 0)
+}
+
+// An empty key has no bytes to move, so compaction must not leave it behind.
+fn empty_key() -> !bool {
+    mut m = try map.new(u8, 4)
+    try map.add(mut m, "a key that leaves", 1)
+    try map.add(mut m, "", 2)
+    if !map.remove(mut m, "a key that leaves") { return false }
+    // The slab is full of removed bytes, so this compacts it to one byte.
+    try map.add(mut m, "b", 3)
+    mut bytes: usize = 0
+    for entry in m { bytes += map.key_of(m, entry).len }
+    return bytes == 1 and try map.get(mut m, "") == 2 and (try map.get_key_ref(m, "")).len == 0
+}
+
+test "an empty key survives a compaction" { assert(empty_key() catch false) }
+
+fn stored() -> map.Error!usize {
+    mut names = try set.create(1)
+    assert(try set.insert(mut names, "alpha"))
+    assert(!try set.insert(mut names, "alpha"))
+    return (try set.get_ref(names, "alpha")).len
+}
+
+test "a set gives the stored bytes" { assert_eq(stored() catch 0, 5) }
+
+fn main() {
+    print(churn(16, 60) catch false)
+    print(order() catch 0)
+    print(bounded() catch false)
+    assert(empty_key() catch false)
+}
