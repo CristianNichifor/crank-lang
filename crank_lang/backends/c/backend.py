@@ -2301,8 +2301,9 @@ class CBackend(NativeBoundsFacts):
             self.proven = outer
             self.scopes.restore(join_owners(after_body, self.scopes.snapshot()))
         elif k == "while":
+            condition = self.range_end(n)
             self.line("while (1) {"); self.indent += 1
-            condition = self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
+            condition = condition or self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
             self.line(f"if (!{condition}) break;")
             # The body starts right after the condition held; each body
             # statement drops the facts it may invalidate.
@@ -2407,6 +2408,21 @@ class CBackend(NativeBoundsFacts):
             if frame is self.loops[-1]: self.line(k + ";")
             else: self.line(f"goto {frame.goto(k, self.fresh)};")
         else: self.fail(n, f"Unsupported statement {k}")
+    def range_end(self, n):
+        """The condition of a range loop that only counts rounds up to a variable,
+        whose value goes into a local of its own (UNI_LOOP_END), or None.
+
+        A body that reads the index keeps the end as it is: what Clang knows
+        about it removes checks there."""
+        from crank_lang.semantics.arena_provenance import walk
+        if not (n.attrs["body"] and "step_proof" in n.attrs["body"][-1].attrs): return None
+        index, end = n.children[0].children
+        if end.kind != "name": return None
+        if any(node.kind == "name" and node.value == index.value
+               for statement in n.attrs["body"][:-1] for node in walk(statement)): return None
+        held = self.fresh("end")
+        self.line(f"{self.ctype(self.ty(end))} {held} = {self.expr(end)}; UNI_LOOP_END({held});")
+        return f"({self.place(index)} < {held})"
     def loop_body(self, n, body, bindings=None):
         """Emit a loop body and close the loop opened by the caller.
 
