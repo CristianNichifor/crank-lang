@@ -327,17 +327,66 @@ UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
 #ifdef __wasm__
 extern unsigned char __heap_base;
 typedef struct uni_block { uni_u64 size; struct uni_block *next; int free; } uni_block;
-/* Released blocks only, so a search never walks live blocks. */
-UNI_RUNTIME_STORAGE uni_block *uni_free_blocks UNI_RUNTIME_INIT(= 0);
+/* Released blocks only, so a search never walks live blocks. A release pushes
+   on the recent list. The next allocation takes the last one released that has
+   its size and sorts those it passes into lists by size: one per multiple of 16
+   below 256, then one per power of two, [256, 512) up to the limit. Bit i is set
+   while list i may hold a block; a search clears it when it finds the list
+   empty. No sorted block is larger than the bound, so memory that only grows
+   skips the search. */
+UNI_RUNTIME_STORAGE uni_block *uni_free_recent UNI_RUNTIME_INIT(= 0);
+UNI_RUNTIME_STORAGE uni_block *uni_free_blocks[35] UNI_RUNTIME_INIT(= {0});
+UNI_RUNTIME_STORAGE uni_u64 uni_free_filled UNI_RUNTIME_INIT(= 0);
+UNI_RUNTIME_STORAGE uni_u64 uni_free_bound UNI_RUNTIME_INIT(= 0);
+static __attribute__((unused)) uni_u32 uni_free_list(uni_u32 size) {
+    return size < 256 ? size >> 4 : 39 - (uni_u32)__builtin_clz(size);
+}
+static __attribute__((noinline, unused)) uni_block *uni_free_take(uni_u32 size) {
+    /* One released block and no other: a loop that frees a large block and
+       allocates a smaller one. */
+    uni_block *only = uni_free_recent;
+    if (only && !only->next && !uni_free_filled && only->size >= size) { uni_free_recent = 0; return only; }
+    for (uni_block *b; (b = uni_free_recent);) {
+        uni_free_recent = b->next;
+        if (b->size == size) return b;
+        uni_u32 list = uni_free_list((uni_u32)b->size);
+        uni_free_filled |= 1ULL << list;
+        if (b->size > uni_free_bound) uni_free_bound = b->size;
+        b->next = uni_free_blocks[list]; uni_free_blocks[list] = b;
+    }
+    if (size > uni_free_bound) return 0;
+    /* Only in a power-of-two list can a block be too small for a request of that
+       list. A few blocks are looked at first; the rest only before memory grows. */
+    uni_u32 list = uni_free_list(size), near = 8;
+    uni_block **link = &uni_free_blocks[list];
+    for (; near && *link; --near, link = &(*link)->next) {
+        uni_block *b = *link;
+        if (b->size >= size) { *link = b->next; return b; }
+    }
+    /* Every block of a later list is large enough. */
+    for (uni_u64 later; (later = uni_free_filled & (~1ULL << list));) {
+        list = (uni_u32)__builtin_ctzll(later);
+        uni_block *b = uni_free_blocks[list];
+        if (b) uni_free_blocks[list] = b->next;
+        if (!uni_free_blocks[list]) uni_free_filled &= ~(1ULL << list);
+        if (b) return b;
+    }
+    for (; *link; link = &(*link)->next) {
+        uni_block *b = *link;
+        if (b->size >= size) { *link = b->next; return b; }
+    }
+    uni_free_bound = size - 16;
+    return 0;
+}
 UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!bytes) return 0;
     if (bytes > UNI_ALLOCATION_LIMIT) return 0;
     bytes = (bytes + 15) & ~15ULL;
-    for (uni_block **link=&uni_free_blocks; *link; link=&(*link)->next) {
-        uni_block *b=*link;
-        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; ++uni_live_allocations; return b+1; }
-    }
+    uni_block *b = uni_free_recent;
+    if (b && b->size == bytes) uni_free_recent = b->next;
+    else if (b || bytes <= uni_free_bound) b = uni_free_take((uni_u32)bytes);
+    if (b) { b->next=0; b->free=0; ++uni_live_allocations; return b+1; }
     if (!uni_heap_end) uni_heap_end = ((uni_u64)(unsigned long)&__heap_base + 15) & ~15ULL;
     uni_u64 end = uni_heap_end + sizeof(uni_block) + bytes;
     if (end > 0xffffffffULL) return 0;
@@ -353,7 +402,7 @@ static __attribute__((unused)) void uni_release(void *ptr) {
     uni_block *block = ((uni_block *)ptr)-1;
     if (block->free) uni_trap();
     block->free=1; --uni_live_allocations;
-    block->next=uni_free_blocks; uni_free_blocks=block;
+    block->next=uni_free_recent; uni_free_recent=block;
 }
 #else
 #ifdef UNI_ALLOC_PROFILE

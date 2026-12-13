@@ -308,7 +308,7 @@ Try the [owning chunk collection](../../examples/owning-buffer.crk), and see the
 
 The allocator has
 process/instance lifetime: native storage uses malloc/free; Wasm uses linear-memory
-blocks with a reusable free list. A deterministic 64 MiB **per-allocation** limit
+blocks and keeps released ones in lists by size. A deterministic 64 MiB **per-allocation** limit
 makes failures testable. This is not a custom scoped allocator API, a total heap
 quota, or a sandbox resource limit. Wasm memory is reused, not returned to the host.
 

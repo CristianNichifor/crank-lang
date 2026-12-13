@@ -188,12 +188,12 @@ class HashedConfigTests(unittest.TestCase):
                 # Every oracle case on one reused two-page instance, like the linear parser.
                 check(2, [exact(w, e) for w, e in oracle_cases])
                 # The 300-key collision documents on one reused 64-page instance; the
-                # first-fit, non-coalescing allocators fragment across repeated runs.
+                # non-coalescing allocators fragment across repeated runs.
                 check(64, [exact(w, oracle(w)) for w in collisions] * 2)
                 # Each collision document and the large input on a FRESH two-page
                 # instance: only the oracle result or allocation failure, and the
                 # same instance must stay exact afterwards. Freed blocks are reused
-                # first-fit without coalescing, so later large inputs may also fail.
+                # whole, without coalescing, so later large inputs may also fail.
                 for wire in collisions + [large, large.replace(b'b="', b'a="', 1)]:
                     check(2, [exact(*valid), (wire, [oracle(wire), OOM]), exact(*valid), exact(*duplicate)])
 
