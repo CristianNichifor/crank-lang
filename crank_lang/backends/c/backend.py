@@ -35,6 +35,7 @@ from crank_lang.tooling.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
+from crank_lang.backends.c import c_concurrent
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
@@ -197,6 +198,8 @@ class CBackend(NativeBoundsFacts):
         # keep hidden external linkage instead of unit-local static linkage.
         # Callback bodies are reached from their C symbol wrapper in the entry unit.
         self.c_exports = list(self.ir.exports.values())
+        # A C host may call exports from any number of threads at once (c_concurrent.py).
+        self.concurrent = bool(self.c_exports)
         self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")} | set(self.c_exports)
         from crank_lang.backends.c.native_build import internal_function_symbol
         self.function_symbols = {
@@ -1589,8 +1592,7 @@ class CBackend(NativeBoundsFacts):
         if name == "__time_monotonic_ns":
             return self.temporary(ty, "uni_monotonic_ns()")
         if name == "live_allocations":
-            count = "uni_live_allocations + uni_native_provider_runtime.live_allocations" if self.provider_enabled else "uni_live_allocations"
-            return self.temporary(ty, count)
+            return self.temporary(ty, self.live_count())
         if name in {"bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[1])
@@ -2105,6 +2107,14 @@ class CBackend(NativeBoundsFacts):
         for owner in scope.release_temporaries(start):
             self.destroy(owner.value, owner.ty)
 
+    def counter_value(self, counter):
+        """A read of a runtime counter that other threads may change in a concurrent build."""
+        return f"UNI_COUNT_READ({counter})" if self.concurrent else counter
+
+    def live_count(self):
+        counters = ["uni_live_allocations", *(["uni_native_provider_runtime.live_allocations"] if self.provider_enabled else [])]
+        return " + ".join(map(self.counter_value, counters))
+
     def task_spawn(self, n):
         """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
 
@@ -2535,7 +2545,7 @@ class CBackend(NativeBoundsFacts):
                 self.profile, self.region_enabled, self.region_only,
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)),
-                self.trap_reports)
+                self.trap_reports, self.concurrent)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -2651,9 +2661,8 @@ class CBackend(NativeBoundsFacts):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         if self.ir.tests and self.profile != "freestanding":
             # crank test reads these around a test that returns; __wasm__ exports them by name.
-            live = "uni_live_allocations" + (" + uni_native_provider_runtime.live_allocations" if self.provider_enabled else "")
-            readers = [("crank_live_allocations", live)]
-            if self.memory_limit is not None: readers.append(("crank_live_bytes", "uni_live_bytes"))
+            readers = [("crank_live_allocations", self.live_count())]
+            if self.memory_limit is not None: readers.append(("crank_live_bytes", self.counter_value("uni_live_bytes")))
             for reader, value in readers:
                 bodies.append(f'#ifdef __wasm__\n__attribute__((export_name("{reader}")))\n#endif\n'
                               f"uni_u64 {reader}(void) {{ return {value}; }}")
@@ -2663,6 +2672,8 @@ class CBackend(NativeBoundsFacts):
         header=(Path(__file__).parents[3]/"runtime/c/c_runtime.h").read_text()
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
+        if self.concurrent:
+            header = c_concurrent.concurrent_runtime(header, self.memory_limit is not None)
         if self.trap_reports:
             marker = "/* Runtime identity namespace;"
             if marker not in header: raise ValueError("c_runtime.h has no place for c_trap_report.h")
@@ -2675,13 +2686,19 @@ class CBackend(NativeBoundsFacts):
             arena_runtime = (Path(__file__).parents[3] / "runtime/c/c_arena_runtime.h").read_text()
             if self.memory_limit is not None:
                 arena_runtime = apply_memory_limit("c_arena_runtime.h", arena_runtime)
+            if self.concurrent:
+                arena_runtime = c_concurrent.concurrent_arena_runtime(arena_runtime, self.memory_limit is not None)
             if self.provider_enabled:
                 for name in ("uni_release", "uni_allocate_from", "uni_allocate_like"):
                     arena_runtime = arena_runtime.replace(name + "(", "uni_builtin_" + name[4:] + "(")
                 self.provider_abi_header = (Path(__file__).parents[3] / "runtime/c/uni_allocator_provider.h").read_text()
                 abi = self.provider_abi_header
-                provider = (Path(__file__).parents[3] / "runtime/c/c_provider_runtime.h").read_text().replace('#include "uni_allocator_provider.h"', abi)
-                arena_runtime += "\n" + provider + "\n" + (Path(__file__).parents[3] / "runtime/c/c_provider_domains.h").read_text()
+                provider = (Path(__file__).parents[3] / "runtime/c/c_provider_runtime.h").read_text()
+                domains = (Path(__file__).parents[3] / "runtime/c/c_provider_domains.h").read_text()
+                if self.concurrent:
+                    provider = c_concurrent.concurrent_provider_runtime(provider)
+                    domains = c_concurrent.concurrent_provider_domains(domains)
+                arena_runtime += "\n" + provider.replace('#include "uni_allocator_provider.h"', abi) + "\n" + domains
             if self.region_only:
                 header = "#define UNI_FREESTANDING 1\n" + header + "\n#define UNI_REGION_ONLY 1\n" + arena_runtime
             else:
@@ -2694,7 +2711,8 @@ class CBackend(NativeBoundsFacts):
             # The arena runtime refuses instead of trapping (c_arena_runtime.h).
             header = "#define UNI_NO_TRAP 1\n" + header
         if self.arena_enabled and not self.region_only:
-            header += "\n" + (Path(__file__).parents[3] / "runtime/c/c_arena_read_runtime.h").read_text()
+            arena_read = (Path(__file__).parents[3] / "runtime/c/c_arena_read_runtime.h").read_text()
+            header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)
         if getattr(self, "uses_files", False):
             header += "\n" + (Path(__file__).parents[3] / "runtime/c/c_files_runtime.h").read_text()
         if getattr(self, "uses_dirs", False):
@@ -2966,6 +2984,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
+    if native_artifact == "exe" and not (foreign_objects or foreign_bitcode or link_libraries):
+        # No C code that could start a thread and call an export is in this program.
+        emitter.concurrent = False
     # Only hosted debug code reports: release text never changes, and a
     # freestanding object has no stderr.
     if trap_reports is None:

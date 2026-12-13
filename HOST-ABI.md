@@ -138,6 +138,10 @@ exports.crank_free(at);
 Calls follow the no-reentry rule below. `module.json` lists these exports with
 `"c_export": true`. `module.h` describes the native library only.
 
+A Wasm instance is for one thread. Any number of threads may call a native library
+at once; memory that one call can write must not be passed to another call that runs
+at the same time.
+
 ## JavaScript integration
 
 `instantiate(bytes, write, io)` in `runtime/js/wasm-runtime.mjs` accepts a text callback and

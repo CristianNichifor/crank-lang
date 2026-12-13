@@ -153,6 +153,13 @@ program can use two libraries that each have a `ParseError`. Two libraries in on
 program need different names. When a root file has a common name such as `lib.crk`,
 give the library its own: `crank build lib.crk --library-name text ...`.
 
+Any number of threads may call the exports at once, in `module.so` and in a program
+that compiles `module.c`: the runtime claims arena slots atomically, counts with
+atomics and keeps the error of a call per thread. Memory that one call can write must
+not be passed to another call that runs at the same time. An executable built alone
+(`--native-artifact exe`) with no C code linked in keeps the plain runtime, so do not
+take its `module.c` for a library.
+
 A symbol that the C library also has, such as `write` or `index`, is refused
 (E325): the runtime and the host program would call the Crank function instead.
 
@@ -254,9 +261,9 @@ Foreign calls have unknown allocation and side effects, propagated through guest
 wrappers and recursion. They cannot establish allocation-free read-kernel evidence
 or qualify for the freestanding resource profile.
 
-C must return normally. Longjmp across guest frames, foreign exceptions,
-same-runtime reentry and concurrent/background access to the guest runtime are
-unsupported. The native runtime marks an active foreign call after evaluating its
+C must return normally. Longjmp across guest frames, foreign exceptions and
+reentry on the thread that is inside a foreign call are unsupported. Other threads
+may call the C exports meanwhile. The native runtime marks an active foreign call after evaluating its
 arguments, captures its result, then clears the marker. Public guest entry while
 that marker is set traps. This catches synchronous reentry through generated
 public entry points; it is not thread synchronization, a malicious-code defense,

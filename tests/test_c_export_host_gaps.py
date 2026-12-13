@@ -45,6 +45,41 @@ int main(void) {
 }
 '''
 
+ARENA = '''error E { Arena }
+fn fill(space: mut Arena, n: i32) -> !i64 {
+    mut b = try arena_reserve(mut space, i32, 64)
+    for i in 0 as i32..64 { try buffer_push(mut b, n + i) }
+    mut s: i64 = 0
+    for x in b { s += x as i64 }
+    return s
+}
+fn inner(n: i32) -> !i64 {
+    mut space = try arena(1024)
+    return try fill(mut space, n)
+}
+export extern "C" fn job(n: i32) -> E!i64 { return inner(n) catch |_e| { fail E.Arena } }
+'''
+ARENA_HOST = '''#include <pthread.h>
+#include <stdio.h>
+#include "library/module.h"
+static void *run(void *argument) {
+    long bad = 0;
+    for (int32_t n = 0; n < 20000; n++) {
+        int64_t sum = -1;
+        if (job(n, &sum) || sum != 64LL * n + 2016) bad++;
+    }
+    return (void *)bad;
+}
+int main(void) {
+    pthread_t threads[4];
+    long bad = 0;
+    for (int i = 0; i < 4; i++) pthread_create(&threads[i], 0, run, 0);
+    for (int i = 0; i < 4; i++) { void *one; pthread_join(threads[i], &one); bad += (long)one; }
+    printf("%ld\\n", bad);
+    return 0;
+}
+'''
+
 
 @unittest.skipUnless(shutil.which('clang'), 'clang not installed')
 class HostGapTests(unittest.TestCase):
@@ -113,6 +148,13 @@ class HostGapTests(unittest.TestCase):
         self.check_header('my-codec.v2')
         self.assertIn('which is not a C name', self.refused('2d', SHARED.replace('NAME', 'go')))
         self.assertIn('which is reserved for the runtime', self.refused('uni_x', SHARED.replace('NAME', 'go')))
+
+    def test_an_export_with_an_arena_runs_on_several_threads(self):
+        for options in ((), ('--memory-limit', '1MiB')):
+            with self.subTest(options=options):
+                shutil.rmtree(self.folder / 'library', ignore_errors=True)
+                self.built('library', ARENA, *options)
+                self.assertEqual(self.host(ARENA_HOST, self.folder / 'library/module.so'), '0\n')
 
     def test_pointer_fields_keep_their_type(self):
         header = self.built('library', 'extern "C" type R { q: MutPtr(i32), r: Ptr(u8), n: i32 }\n'

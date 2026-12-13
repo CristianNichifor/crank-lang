@@ -132,6 +132,11 @@ share one runtime instance. Scalar foreign activity uses that instance's
 `foreign_active` field. These markers detect synchronous public-entry reentry;
 they are not locks or protection against malicious C/internal generated calls.
 
+In a program with C exports the markers are per thread, the slots are claimed
+atomically and the counts are atomic, so several threads may use providers at
+once. The provider's C functions must then be safe to call from several threads; one
+`state` is used by one call at a time.
+
 The standalone `runtime/c/c_provider_runtime.h` remains independently usable by trusted C
 with an explicitly zero-initialized, stable, noncopied instance. Its allocate API
 accepts an initialized-byte prefix to zero; its raw grow API accepts a valid
