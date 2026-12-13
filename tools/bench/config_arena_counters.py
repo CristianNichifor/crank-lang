@@ -42,7 +42,7 @@ def qualified(fn, root):
 
 def growth(name):
     module, _, base = name.rpartition('.')
-    return module in INDEX_MODULES and base.startswith('rehash')
+    return module in INDEX_MODULES and (base == 'rebuild_index' or base.startswith('rehash'))
 
 
 def counting_interpreter(interpreter, root):
