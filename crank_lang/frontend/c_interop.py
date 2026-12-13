@@ -5,7 +5,7 @@ pointer types keep the bare spellings Ptr/MutPtr already in the tree; the
 nullable forms are NullablePtr/NullableMutPtr and a C function pointer is
 CFn(fn(A..) -> R). Everything here is native-only (E212 elsewhere).
 """
-from crank_lang.frontend.frontend import Fault, Node, Ty, VOID, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
+from crank_lang.frontend.frontend import Fault, Node, Ty, VOID, expression_children, is_function_type, _SCALAR_LAYOUT, _C_KEYWORDS
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 
 NON_NULL_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
@@ -684,6 +684,25 @@ def c_array_names(c_records):
     return names
 
 
+def reads_c_bools(ir):
+    """Whether C may have written a bool that this program reads from memory.
+
+    Such a byte can hold more than 0 and 1, so the compiled backends then read
+    every bool as "not 0". Only a field of a C record or a []bool made from a
+    C pointer gives one; any other program keeps its plain loads.
+    """
+    def holds(ty): return ty.name == "bool" or ty.name == "array" and holds(ty.elem)
+    if any(holds(f.attrs["type"]) for r in c_layout_records(ir.records).values() for f in r.children): return True
+    if not ir.foreign_functions: return False
+    pending = [*ir.functions.values(), *ir.tests]
+    while pending:
+        node = pending.pop()
+        if node.attrs.get("c_slice_from") and node.attrs["type"].elem.name == "bool": return True
+        pending += expression_children(node)
+        pending += [*(node.attrs.get("body") or ()), *(node.attrs.get("else") or ())]
+    return False
+
+
 def c_struct_definitions(c_records, array_names):
     """The structs as generated code reads them, plus layout asserts.
 
@@ -694,7 +713,8 @@ def c_struct_definitions(c_records, array_names):
     """
     lines, defined = [], set()
     def held(ty, name):
-        if ty.name == "bool": return f"unsigned char {name}"  # what generated code takes the address of
+        # A bool is a byte, as in every other place of the backend, so its address fits there.
+        if ty.name == "bool": return f"unsigned char {name}"
         return f"{array_names[ty]} {name}" if ty.name == "array" else c_declarator(ty, name, c_records)
     def define(ty):
         if ty.name != "array" or ty in defined: return

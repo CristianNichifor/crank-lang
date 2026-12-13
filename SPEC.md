@@ -2252,6 +2252,10 @@ like every C form; the types keep the bare spellings already in the tree.
   prototypes and an assert for each layout and field type; a differing
   prototype, field type or layout, or a missing struct or field, is **E213**
   naming it.
+  A `bool` in such a record is one byte. Crank writes 0 or 1 and reads any other
+  byte that C left there as `true`, on the native target and both Wasm backends; so
+  it reads a `bool` behind a C pointer. Copying or returning the record keeps the
+  byte. A `bool` passed by value follows the C ABI, where the caller makes it 0 or 1.
   `extern "C" type Name;` is an opaque handle:
   it has no size and appears only behind a pointer. Invalid layout is **E213**.
 - `Ptr(T)`/`MutPtr(T)` are non-null; `NullablePtr(T)`/`NullableMutPtr(T)`

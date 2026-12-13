@@ -79,6 +79,7 @@ TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
 
 class DirectWasmBackend:
     no_trap = False
+    c_bools = None  # whether a bool in memory may hold another byte than 0 and 1
     # Debug builds name the code and source line of a failed check (HOST-ABI.md,
     # "Trap reports"); _build() turns this on before generate().
     trap_reports = False
@@ -664,6 +665,15 @@ class DirectWasmBackend:
         self.manifest[public] = {"symbol": symbol,
             "params": [str(p.attrs["type"]) for p in fn.attrs["params"]],
             "return": str(fn.attrs["return"]), **extra}
+
+    def load(self, ty):
+        """Load a scalar of the program from the address on the stack."""
+        from crank_lang.backends.direct_wasm.direct_wasm_memory import load
+        if ty != BOOL: return load(ty)
+        if self.c_bools is None:
+            from crank_lang.frontend.c_interop import reads_c_bools
+            self.c_bools = reads_c_bools(self.ir)
+        return load(ty) + (const(0, "i32") + OP["i32.ne"] if self.c_bools else b"")
 
     def equality(self, left, right, node):
         key = (left, right)
