@@ -1,0 +1,12 @@
+// expect: E713
+// A copy of the inner record would be a second writer.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+type Writer { out: mut []u8 }
+type Job { writer: Writer }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {}

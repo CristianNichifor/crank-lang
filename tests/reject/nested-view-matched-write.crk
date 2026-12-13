@@ -1,0 +1,21 @@
+// expect: E172
+// An arm of match borrow points into the field that is replaced.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+enum Token { Full(Out), End }
+type Held { token: Token }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {
+    mut held = Held { token: Token.Full(wrap("ab")) }
+    match borrow held.token {
+        Token.Full(out) {
+            held.token = Token.End
+            print(out.entry.name[0])
+        }
+        Token.End {}
+    }
+}

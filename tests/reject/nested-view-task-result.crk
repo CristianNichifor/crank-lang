@@ -1,0 +1,19 @@
+// expect: E171
+// The result of a joined task has no known origin.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn work() -> !void {
+    let text = [2]u8 { 1, 2 }
+    let all = text[0..]
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, wrap(all)
+        let out = try task.join(move a)
+        print(out.entry.name[0])
+    }
+}
+
+fn main() { work() catch return }

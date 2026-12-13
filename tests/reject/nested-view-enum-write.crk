@@ -1,0 +1,20 @@
+// expect: E715
+// The same through an enum in a record.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+enum Token { Full(Out), End }
+type Held { token: Token }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {
+    mut text = [2]u8 { 1, 2 }
+    let held = Held { token: Token.Full(wrap(text[0..])) }
+    text[0] = 9
+    match held.token {
+        Token.Full(out) { print(out.entry.name[0]) }
+        Token.End {}
+    }
+}

@@ -1,0 +1,12 @@
+// expect: E171
+// The digits of a copy live in the copy.
+type Word { digits: [2]u8, text: []u8 }
+
+const WORD: Word = Word { digits: [2]u8 { 1, 2 }, text: "ab" }
+
+fn digits() -> []u8 {
+    let copy = WORD
+    return copy.digits[0..]
+}
+
+fn main() {}

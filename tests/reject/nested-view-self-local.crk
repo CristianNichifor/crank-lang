@@ -1,0 +1,16 @@
+// expect: E245
+// A local cannot view its own bytes either.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+type Job { entry: Entry, scratch: [4]u8 }
+fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {
+    mut job = Job { entry: entry_of("ab"), scratch: [4]u8 { 1, 2, 3, 4 } }
+    job.entry = entry_of(job.scratch[0..])
+    print(job.entry.name[0])
+}

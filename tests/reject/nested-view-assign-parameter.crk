@@ -1,0 +1,11 @@
+// expect: E245
+// The caller would not know that out now borrows text.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+fn set(out: mut Out, text: []u8) { out.entry = Entry { name: text, count: 2 } }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {}

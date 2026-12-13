@@ -159,6 +159,7 @@ overlap. A design takes new codes only from its own range.
 | E370-E379, W370-W379 | unsafe model (`docs/unsafe-model-design`) | E370-E378, W370 | new |
 | E380-E389, W380-W389 | numerics (`docs/numerics-design`) | E380-E388, W380 | new |
 | E390-E399 | iteration | none yet | reserved |
+| E410-E419, W410-W419 | permissions and effects (SPEC.md "Permissions per library"; `docs/design/capability-effects-design.md`) | E410, E414 | new |
 | E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E712, E715-E719, W700 | new; E710 and E711 are function values (SPEC.md); E712 is a function that calls itself on every path; E713 and E714 are stored views (D2, `feat/stored-views`) |
 | E713-E714 | stored views (D2, `feat/stored-views`) | E713, E714 | new; with E245 |
 | E720-E739 | kernel suitability (`docs/kernel-suitability`) | E720-E730 | new |
@@ -266,6 +267,8 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E403 | operation not exportable from a distinct type, or listed twice |
 | E404 | operator, indexing, iteration or `match` on a distinct type |
 | E405 | builtin applied to a value of a distinct type |
+| E410 | library reaches a host use that its `[permissions]` list does not allow, or code the check has no entry for |
+| E414 | bad `crank.toml`: an unknown table, permission or library, a malformed line, or a module without one certain owner |
 | E717 | expected trap of a `test` is missing or is not a code every backend reports |
 | P001 | freestanding profile violation in a reachable function |
 | R001 | interpreter resource limit exceeded: steps, call depth or output (64 KiB) |

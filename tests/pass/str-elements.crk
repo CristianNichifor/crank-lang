@@ -1,0 +1,87 @@
+// A str is a pointer and a length to static bytes, so a Buffer or a List stores it like a number.
+import "core:owned_list"
+
+enum Kind { Whole { low: u64, high: u64 }, Choice { first: str, second: str }, Free(str), Any }
+
+type Field { name: str, kind: Kind, aliases: [2]str }
+
+type Group { title: str, fields: Buffer(Field) }
+
+fn row(name: str, kind: Kind) -> Field { return Field { name, kind, aliases: [2]str { name, "none" } } }
+
+fn describe(field: ref Field) -> str {
+    match borrow field.kind {
+        Kind.Whole { low: _, high: _ } { return "whole" }
+        Kind.Choice { first, second: _ } { return first }
+        Kind.Free(text) { return text }
+        Kind.Any { return field.aliases[1] }
+    }
+}
+
+fn total(rows: []Field) -> usize {
+    mut sum: usize = 0
+    for item in rows { sum += item.name.len }
+    return sum
+}
+
+fn first_name(rows: []Field) -> []u8 { return view(rows[0].name) }
+
+fn strings() -> !void {
+    mut words = try buffer_fill(2, "fill")
+    buffer_grow(mut words, 5) catch print("full")
+    try buffer_push(mut words, "port")
+    try buffer_push(mut words, "")
+    words[0] = "host"
+    let copy = try clone(words)
+    let last = try buffer_pop(mut words)
+    print(copy.len, words.len, last.len)
+    for word in copy { print(word) }
+    assert(copy[2] == "port" and copy[0] != copy[1])
+}
+
+fn records() -> !void {
+    mut rows = try owned_list.new(Field)
+    for i in 0..5 {
+        try owned_list.push(Field, mut rows, row("port", Kind.Whole { low: i as u64, high: 9 }))
+        try owned_list.push(Field, mut rows, row("host", Kind.Choice { first: "v4", second: "v6" }))
+    }
+    let old = owned_list.replace(Field, mut rows, 0, row("mode", Kind.Free("text")))
+    let taken = owned_list.swap_remove(Field, mut rows, 1)
+    print(old.name, taken.name, rows.storage.len, total(view(rows.storage)))
+    print(describe(rows.storage[0]), describe(rows.storage[1]), describe(taken), describe(row("x", Kind.Any)))
+    let kept = rows.storage[0]
+    assert(first_name(view(rows.storage)) == "mode")
+    release(move rows)
+    print(kept.name, kept.aliases[0])
+}
+
+fn nested() -> !void {
+    mut space = try arena(4096)
+    mut fields = try arena_reserve(mut space, Field, 2)
+    try buffer_push(mut fields, row("deep", Kind.Any))
+    mut groups = try buffer_reserve(Group, 2)
+    try buffer_push(mut groups, Group { title: "main", fields: move fields })
+    for group in groups {
+        print(group.title, group.fields[0].name)
+    }
+}
+
+fn owners() -> !void {
+    mut groups = try buffer_reserve(Group, 1)
+    try buffer_push(mut groups, Group { title: "old", fields: try buffer_reserve(Field, 0) })
+    let before = groups[0].title
+    for mut group in groups { group.title = "new" }
+    print(before, groups[0].title)
+    mut slab = try slab_reserve(Field, 1)
+    let id = try slab_push(mut slab, row("slab", Kind.Any))
+    print(slab[id].name)
+}
+
+fn release(rows: owned_list.List(Field)) {}
+
+fn main() -> !void {
+    try strings()
+    try records()
+    try nested()
+    try owners()
+}

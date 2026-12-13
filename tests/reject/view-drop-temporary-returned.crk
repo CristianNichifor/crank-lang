@@ -1,0 +1,23 @@
+// expect: E172
+// Deferred calls run before the temporary of the returned value is destroyed.
+import base.drop.{Drop}
+
+type Entry { name: []u8, count: u64 }
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }
+
+fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
+
+fn work(early: bool) -> u64 {
+    mut bytes = [2]u8 { 1, 2 }
+    defer poke(mut bytes)
+    return guard_of(bytes[0..]).entry.count
+}
+
+fn main() { print(work(true)) }

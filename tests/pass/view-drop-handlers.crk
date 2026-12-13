@@ -1,0 +1,70 @@
+// A failed call made no value, so its handler may move or write the storage that the value
+// would have viewed (docs/reference/stored-views.md, slice 7).
+import base.drop.{Drop}
+
+type Guard { name: []u8, n: u64 }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
+
+fn take(guard: Guard, count: u64) -> u64 { return guard.n + count }
+
+fn open(text: []u8, good: bool) -> !Guard {
+    if good { return guard_of(text) }
+    fail "no"
+}
+
+fn eat(bytes: Buffer(u8)) { print(bytes.len) }
+
+fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
+
+fn bound(good: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    let guard = open(view(bytes), good) catch |_e| {
+        eat(move bytes)
+        return
+    }
+    print(guard.n)
+}
+
+fn argument(good: bool) -> !void {
+    let bytes = try clone(view("bcd"))
+    let total = take(open(view(bytes), good) catch |_e| {
+            eat(move bytes)
+            return
+        }, 1)
+    print(total)
+}
+
+fn branched(good: bool) -> !void {
+    let bytes = try clone(view("cde"))
+    let guard = open(view(bytes), good) catch |e| {
+        print(e)
+        if good { print(1) } else { eat(move bytes) }
+        return
+    }
+    print(guard.n)
+}
+
+fn looped() {
+    mut bytes = [2]u8 { 1, 2 }
+    for i in 0..3 {
+        let guard = open(bytes[0..], i != 1) catch |_e| {
+            poke(mut bytes)
+            continue
+        }
+        print(i, guard.n)
+    }
+}
+
+fn main() -> !void {
+    for good in [2]bool { true, false } {
+        try bound(good)
+        try argument(good)
+        try branched(good)
+    }
+    looped()
+}

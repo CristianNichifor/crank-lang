@@ -60,6 +60,22 @@ __int128 __multi3(__int128 a, __int128 b) {
     return (__int128)(((unsigned __int128)hi << 64) | lo);
 }
 #endif"""
+def _clang_builtin(name, builtin, fallback):
+    """A name that is the Clang builtin where the compiler has it and the fallback elsewhere, as in GCC."""
+    return (f"#if defined(__has_builtin)\n#if __has_builtin({builtin})\n#define {name} {builtin}\n#endif\n#endif\n"
+            f"#ifndef {name}\n{fallback}\n#endif")
+def _rotate(direction, bits):
+    """C for one rotate. The count is below the width; the mask keeps a count of 0 from shifting by the width."""
+    name, unsigned, wide = f"uni_rotate_{direction}{bits}", f"uni_u{bits}", "uni_u64" if bits == 64 else "uni_u32"
+    there, back = ("<<", ">>") if direction == "left" else (">>", "<<")
+    return _clang_builtin(name, f"__builtin_rotate{direction}{bits}",
+                          f"static __attribute__((unused)) {unsigned} {name}({unsigned} x, uni_u32 n) {{ "
+                          f"return ({unsigned})((({wide})x {there} n) | (({wide})x {back} (({bits}u - n) & {bits - 1}u))); }}")
+# Names for the builtins that only Clang has. Like WIDE_MULTIPLY, the keys live in the helper set.
+CLANG_BUILTINS = {("rotate", f"{direction}{bits}"): _rotate(direction, bits) for direction in ("left", "right") for bits in (8, 16, 32, 64)} | {
+    # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
+    ("sqrt", name): _clang_builtin(f"uni_sqrt_{name}", "__builtin_elementwise_sqrt", f"#define uni_sqrt_{name} {builtin}")
+    for name, builtin in (("f32", "__builtin_sqrtf"), ("f64", "__builtin_sqrt"))}
 # Largest single-call function (IR nodes, arena_provenance.walk) marked
 # UNI_SINGLE_CALL; see CBackend.single_call_functions.
 SINGLE_CALL_INLINE_NODES = 120
@@ -742,10 +758,28 @@ class CBackend(NativeBoundsFacts):
         roots = [*self.ir.functions.values(), *self.ir.tests]
         lines = []
         for table in static_tables(roots):
+            if table.key is not None:
+                lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {self.static_value(table.values, table.ty)};")
+                continue
             elem = table.ty.elem
             items = ", ".join(str(int(v)) if elem == BOOL else self.numeric_literal(v, elem) for v in table.values)
             lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {{.data={{{items}}}}};")
         return "\n".join(lines) + ("\n" if lines else "")
+    def static_value(self, value, ty):
+        """A folded constant (constant_values.py) as a C static initialiser."""
+        if ty.name == "array": return "{.data={" + ", ".join(self.static_value(v, ty.elem) for v in value) + "}}"
+        if ty.name in {"str", "slice"}:
+            return self.text(value).removeprefix("(uni_str)") if ty.name == "str" else "{(uni_u8 *)" + self.text(value).removeprefix("(uni_str){")
+        if ty == BOOL: return str(int(value))
+        if ty.name not in self.ir.records: return self.numeric_literal(value, ty)
+        record = self.ir.records[ty.name]
+        if record.kind == "type":
+            return "{" + ", ".join(f".f_{f.value}={self.static_value(v, f.attrs['type'])}" for f, v in zip(record.children, value)) + "}"
+        tag, payload = value
+        niche = niche_tag(record)
+        if niche: return f"{{.payload.v_{niche}={NICHE_EMPTY}u}}"  # an Id is never a constant
+        held = "" if payload is None else f", .payload.v_{tag}={self.static_value(payload, record.children[tag - 1].attrs['type'])}"
+        return f"{{.tag={tag}{held}}}"
     def numeric_literal(self,value,ty):
         if ty.name.startswith("f"): text=repr(float(value))
         elif value == -(1<<63): text="(-9223372036854775807LL - 1LL)"
@@ -1296,10 +1330,10 @@ class CBackend(NativeBoundsFacts):
         self.line(f"{word} = {f'({self.ctype(ty)}){swap}' if row.signed else swap};")
         self.line("#endif")
     def numeric_intrinsic(self, name, values, ty, args=()):
-        """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
+        """base:int and base:float operations as compiler builtins, so release builds emit no calls."""
         if name == "float.sqrt":
-            # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
-            return self.temporary(ty, f"__builtin_elementwise_sqrt({values[0]})")
+            self.helpers.add(("sqrt", ty.name))
+            return self.temporary(ty, f"uni_sqrt_{ty.name}({values[0]})")
         if name == "int.add_carry":
             # Two overflow flags fold to one carry: an add and adc, no call.
             element = CTYPES[self.ir.records[ty.name].children[0].attrs["type"].name]
@@ -1369,7 +1403,8 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
             direction = "left" if name == "int.rotate_left" else "right"
-            return self.temporary(ty, f"({ctype})__builtin_rotate{direction}{bits}({a}, {count})")
+            self.helpers.add(("rotate", f"{direction}{bits}"))
+            return self.temporary(ty, f"({ctype})uni_rotate_{direction}{bits}({a}, {count})")
         op = {"int.wrapping_add": "+", "int.wrapping_sub": "-", "int.wrapping_mul": "*"}[name]
         # Promote through uni_u64 so a 32-bit product never becomes signed int arithmetic.
         return self.temporary(ty, f"({ctype})({unsigned})((uni_u64){a} {op} (uni_u64){b})")
@@ -2327,7 +2362,8 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def helper_source(self):
         lines = []
-        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY)
+        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY and helper not in CLANG_BUILTINS)
+        lines.extend(text for helper, text in CLANG_BUILTINS.items() if helper in self.helpers)
         if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
             lines.append(WASM_MULTI3)
         for ty, operator in arithmetic:

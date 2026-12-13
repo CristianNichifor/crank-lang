@@ -1,0 +1,14 @@
+// expect: E245
+// A view field is fixed at construction, also one level down.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() {
+    let text = [2]u8 { 1, 2 }
+    mut out = wrap("ab")
+    out.entry.name = text[0..]
+    print(out.entry.name[0])
+}

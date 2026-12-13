@@ -1,0 +1,50 @@
+// Every width of integer, text and views of constants stand in constant tables, and a value
+// that holds views may take them from there, also through a mut parameter.
+type Row { level: i8, port: u16, name: str, depth: i16 }
+
+enum Pick { Low(i8), High(u16), Deep { at: i16, flag: bool }, None }
+
+const ROWS: [3]Row = [3]Row {
+    Row { level: -128, port: 65535, name: "low", depth: -32768 },
+    Row { level: 127, port: 0, name: "high", depth: 32767 },
+    Row { level: -1, port: 443, name: "mid", depth: -1 }
+}
+
+const LOWEST: i8 = -128
+const PICKS: [5]Pick = [5]Pick { Pick.Low(LOWEST), Pick.High(65535), Pick.Deep { at: -300, flag: true }, Pick.None, Pick.Low(5) }
+const GRID: [2][2]i16 = [2][2]i16 { [2]i16 { -32768, 1 }, [2]i16 { 2, 32767 } }
+const FIRST: Row = Row { level: LOWEST, port: 1, name: "first", depth: 9 }
+
+type Entry { text: []u8, level: i8 }
+
+type Held { entry: Entry, count: u16 }
+
+const ENTRIES: [2]Entry = [2]Entry { Entry { text: "one", level: -1 }, Entry { text: "three", level: 3 } }
+
+fn choose(held: mut Held, index: usize) {
+    held.entry = ENTRIES[index]
+    held.count += 1
+}
+
+fn weight(pick: Pick) -> i64 {
+    match pick {
+        Pick.Low(n) { return n as i64 }
+        Pick.High(n) { return n as i64 }
+        Pick.Deep { at, flag: _ } { return at as i64 }
+        Pick.None { return 0 }
+    }
+}
+
+fn main() {
+    for row in ROWS { print(row.level, row.port, row.name, row.depth) }
+    for pick in PICKS { print(weight(pick)) }
+    for i in 0..2 { for j in 0..2 { print(GRID[i][j]) } }
+    print(FIRST.level, FIRST.name, FIRST.depth)
+    let text = [2]u8 { 7, 8 }
+    mut held = Held { entry: Entry { text: text[0..], level: 0 }, count: 65533 }
+    print(held.entry.text[1], held.entry.level)
+    choose(mut held, 1)
+    print(held.entry.text.len, held.entry.level, held.count)
+    held.entry = Entry { text: text[1..], level: LOWEST }
+    print(held.entry.text[0], held.entry.level)
+}

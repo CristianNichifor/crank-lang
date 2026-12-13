@@ -16,7 +16,7 @@ from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignm
 from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions
 from crank_lang.ir.float_facts import never_negative, record_binding
-from crank_lang.backends.shared.backend_layouts import BackendLayouts
+from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
 from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_TOP, MEMORY_PAGES
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans
@@ -265,6 +265,15 @@ class DirectWasmBackend:
 
     def intern_table(self, table, node):
         """Place a static table in the data pool, aligned like its type."""
+        if table.symbol not in self.tables and table.key is not None:
+            layout = self.layouts.layout(table.ty, "wasm32")
+            data = bytearray(layout.size)
+            self.static_value(data, 0, table.values, table.ty, node)
+            start = -(-self.pool_end // layout.alignment) * layout.alignment
+            if start + len(data) > 1 << 32:
+                self.fail(node, "static data exceeds wasm32 address space")
+            self.tables[table.symbol] = (start, bytes(data))
+            self.pool_end = start + len(data)
         if table.symbol not in self.tables:
             layout = self.layouts.layout(table.ty, "wasm32")
             stride = self.layouts.layout(table.ty.elem, "wasm32").size
@@ -279,6 +288,29 @@ class DirectWasmBackend:
             self.tables[table.symbol] = (start, data)
             self.pool_end = start + len(data)
         return self.tables[table.symbol][0]
+
+    def static_value(self, data, at, value, ty, node):
+        """Write a folded constant (constant_values.py) into data at offset at."""
+        layout = self.layouts.layout(ty, "wasm32")
+        def put(offset, number, size): data[offset:offset + size] = (number % (1 << 8 * size)).to_bytes(size, "little")
+        if ty.name == "array":
+            stride = self.layouts.layout(ty.elem, "wasm32").size
+            for i, item in enumerate(value): self.static_value(data, at + i * stride, item, ty.elem, node)
+        elif ty.name in {"str", "slice"}:
+            pointer, length = self.intern_string(value, node)
+            put(at + layout.offset("data"), pointer, 4)
+            put(at + layout.offset("len"), length, 8)
+        elif ty.name not in self.ir.records: put(at, int(value), layout.size)
+        elif self.ir.records[ty.name].kind == "type":
+            for field, item in zip(self.ir.records[ty.name].children, value):
+                self.static_value(data, at + layout.offset("f_" + field.value), item, field.attrs["type"], node)
+        elif niche_tag(self.ir.records[ty.name]): put(at, -1, 4)  # an Id is never a constant
+        else:
+            tag, payload = value
+            put(at + layout.offset("tag"), tag, 4)
+            if payload is not None:
+                self.static_value(data, at + layout.offset("payload", f"v_{tag}"), payload,
+                                  self.ir.records[ty.name].children[tag - 1].attrs["type"], node)
 
     def fail(self, node, message):
         raise Fault("W001", "Direct Wasm: " + message, node.token)

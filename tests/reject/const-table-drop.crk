@@ -1,0 +1,15 @@
+// expect: E708
+// Each copy of the constant would be dropped.
+import base.drop.{Drop}
+
+type Guard { n: u64 }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print(self.n) }
+}
+
+type Field { guard: Guard }
+
+const FIELD: Field = Field { guard: Guard { n: 1 } }
+
+fn main() { print(FIELD.guard.n) }

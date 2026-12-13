@@ -1,0 +1,20 @@
+// Constant tables are exported, imported by name and read through their module.
+import "project:limits"
+import limits.{FIELDS, Field, TITLE, RAW}
+import "core:option"
+const MINE: [2]limits.Wrap = [2]limits.Wrap { limits.Wrap { field: Field { name: "mine", low: 7, high: limits.TOP }, at: 1 }, limits.Wrap { field: Field { name: TITLE, low: 1, high: 2 }, at: 2 } }
+const WORD: str = TITLE
+type Box(comptime T: Type) { value: T }
+const BOX: Box(Field) = Box(Field) { value: Field { name: "box", low: 0, high: 0 } }
+fn name_at(comptime T: Type, v: T, i: usize) -> str { return FIELDS[i].name }
+fn shadow(FIELDS: u64) -> u64 { let MINE = FIELDS + 1 return MINE }
+fn total(fields: []Field) -> u64 { mut sum: u64 = 0 for f in fields { sum += f.high } return sum }
+fn text(k: ref limits.Kind) -> []u8 { match k { limits.Kind.Port { return "port" } limits.Kind.Size(f) { return "size" } limits.Kind.Text(t) { return t } } }
+fn main() {
+    print(limits.FIELDS[1].name, FIELDS[0].name, FIELDS.len, limits.secret(), limits.at(1).high, TITLE, limits.TITLE, RAW.len, limits.RAW[0])
+    print(MINE[0].field.name, MINE[1].field.name, MINE[0].field.high, WORD, BOX.value.name, name_at(u64, 3, 1), shadow(4))
+    for i in 0..limits.KINDS.len { print(text(limits.KINDS[i]).len) }
+    print(total(FIELDS[0..]), total(FIELDS[1..2]))
+    match limits.MAYBE { option.Option.Some(f) { print(f.name) } option.Option.None {} }
+}
+test "constants in a test" { assert_eq(FIELDS[1].high, 4096) }

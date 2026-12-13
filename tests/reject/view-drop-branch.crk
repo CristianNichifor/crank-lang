@@ -1,0 +1,23 @@
+// expect: E715
+// guard is destroyed after the whole if, whichever branch used it last.
+import base.drop.{Drop}
+
+type Entry { name: []u8, count: u64 }
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+}
+
+fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }
+
+fn eat(bytes: Buffer(u8)) { print(bytes.len) }
+
+fn work(early: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    let guard = guard_of(view(bytes))
+    if early { eat(move bytes) } else { print(guard.entry.count) }
+}
+
+fn main() -> !void { try work(true) }

@@ -24,13 +24,10 @@ class BufferFoundationTests(unittest.TestCase):
 
     def test_fill_type_boundary(self):
         for declarations, expression, code in [
-            ('', 'buffer_fill(0, "x")', 'E122'),
             ('fn f(a: []u8) {}', 'buffer_fill(0, view([2]u8 {1,2}))', 'E122'),
             ('fn value() -> !i32 { return 1 }', 'buffer_fill(1, value())', 'E122'),
             ('context C { x: i32 }', 'buffer_fill(0, C {x: 1})', 'E122'),
             ('context C { x: i32 } type R { c: C }', 'buffer_fill(1, R {c: C {x: 1}})', 'E122'),
-            ('', 'buffer_fill(0, [0]str {})', 'E122'),
-            ('type R { elements: [0]str }', 'buffer_fill(0, R {elements: [0]str {}})', 'E122'),
             ('fn empty() {}', 'buffer_fill(1, empty())', 'E122'),
             ('type R { x: i32 }', 'buffer(R, 2)', 'E108'),
             ('', 'buffer(bool, 2)', 'E108'),
@@ -45,7 +42,7 @@ class BufferFoundationTests(unittest.TestCase):
 
     def test_unsupported_element_types_in_signatures(self):
         for declarations, params in [
-            ('', 'a: Buffer(str)'),
+            ('', 'a: Buffer(!str)'),
             ('', 'a: Buffer(!bool)'),
             ('', 'a: Buffer([]u8)'),
             ('', 'comptime T: Type, a: Buffer(!T)'),
@@ -55,6 +52,7 @@ class BufferFoundationTests(unittest.TestCase):
                 errors = compile_source(declarations + ' fn use(' + params + ') {}')[-1]
                 self.assertEqual([d.code for d in errors], ['E122'])
 
+        self.checked('fn use(a: Buffer(str)) {}')  # the bytes of a str are static
         self.checked('type Owner { a: [2]Buffer(i32) } fn use(a: Buffer(Owner)) {}')
         # Nested owners and zero-length owner arrays are storable since nested admission.
         self.checked('fn use(a: Buffer([0]Buffer(u8))) {}')
@@ -76,7 +74,7 @@ class BufferFoundationTests(unittest.TestCase):
             }
         """
         lower(self.checked(source + 'fn main()->!void { try use(u8) return }'))
-        checker = self.checked(source + 'fn main()->!void { try use(str) return }')
+        checker = self.checked(source + 'fn main()->!void { try use([]u8) return }')
         with self.assertRaises(Fault) as err:
             lower(checker)
         self.assertEqual(err.exception.diagnostic.code, 'E122')

@@ -1,0 +1,12 @@
+// expect: E122
+// Elements do not record what they borrow.
+type Entry { name: []u8, count: u64 }
+
+type Out { entry: Entry, tag: u64 }
+
+fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
+
+fn main() -> !void {
+    mut outs = try buffer_reserve(Out, 2)
+    print(outs.len)
+}

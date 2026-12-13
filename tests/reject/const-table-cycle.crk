@@ -1,0 +1,8 @@
+// expect: E707
+// Neither has a value.
+type Field { code: u8 }
+
+const A: Field = B
+const B: Field = A
+
+fn main() {}

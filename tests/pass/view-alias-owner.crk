@@ -1,0 +1,102 @@
+// An alias keeps the value it points into until its own last use, also when that value
+// holds views of other storage (docs/reference/stored-views.md, slice 7).
+import base.drop.{Drop}
+
+type Entry { name: []u8, count: u64 }
+
+type Guard { entry: Entry }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+}
+
+type Job { entry: Entry, bytes: Buffer(u8) }
+
+type Held { guard: Guard, entry: Entry }
+
+type Outer { job: Job, n: u64 }
+
+fn job_of(text: []u8) -> !Job { return Job { entry: Entry { name: "s", count: 1 }, bytes: try clone(text) } }
+
+fn each(body: ref fn(u64)) { body(0) }
+
+fn show(job: ref Job) { print(job.bytes[2]) }
+
+fn select(outer: mut Outer) -> mut Job { return mut outer.job }
+
+fn read() -> !void {
+    mut job = try job_of("abc")
+    let alias = mut job
+    print(alias.bytes[0])
+}
+
+fn nested() -> !void {
+    mut job = try job_of("bcd")
+    let outer = mut job
+    let inner = mut outer
+    inner.bytes[0] = 7
+    print(inner.bytes[0])
+}
+
+fn viewed() -> !void {
+    mut job = try job_of("cde")
+    let alias = mut job
+    let bytes = view(alias.bytes)
+    print(bytes[1])
+}
+
+fn captured() -> !void {
+    mut job = try job_of("def")
+    let alias = mut job
+    each(fn [ref alias](x) { print(alias.bytes[x]) })
+}
+
+fn walked() -> !void {
+    mut job = try job_of("efg")
+    let alias = mut job
+    for mut byte in alias.bytes {
+        byte += 1
+        print(byte)
+    }
+}
+
+fn selected() -> !void {
+    mut outer = Outer { job: try job_of("fgh"), n: 1 }
+    let alias = mut select(mut outer)
+    print(alias.bytes[0])
+}
+
+fn beside_a_drop() {
+    mut held = Held { guard: Guard { entry: Entry { name: "zz", count: 1 } }, entry: Entry { name: "q", count: 2 } }
+    let alias = mut held.entry
+    alias.count = 5
+    print(alias.count)
+}
+
+fn looped() -> !void {
+    for round in 0..2 {
+        mut job = try job_of("ghi")
+        let alias = mut job
+        if round == 0 { continue }
+        print(alias.bytes[0])
+    }
+}
+
+fn deferred() -> !void {
+    mut job = try job_of("hij")
+    let alias = mut job
+    defer show(alias)
+    print("end")
+}
+
+fn main() -> !void {
+    try read()
+    try nested()
+    try viewed()
+    try captured()
+    try walked()
+    try selected()
+    beside_a_drop()
+    try looped()
+    try deferred()
+}
