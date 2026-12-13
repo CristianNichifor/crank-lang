@@ -307,6 +307,22 @@ class WasmOwnershipTests(unittest.TestCase):
             const blocks = [small];
             assert.throws(() => free(blocks[0]), WebAssembly.RuntimeError);
         }
+        {
+            // Only a few blocks that are too small are looked at before the next
+            // list, and all of them before memory grows.
+            const {alloc, free} = start();
+            const fits = alloc(1000n), small = Array.from({length: 20}, () => alloc(528n));
+            const next = alloc(2048n), newest = alloc(16n);
+            small.forEach(free);
+            // Sorting turns the order round, so the block that fits is the last of its list.
+            free(fits);
+            assert.equal(alloc(528n), small[19]);
+            for (const block of [small[19], next]) free(block);
+            assert.equal(alloc(900n), next);
+            assert.equal(alloc(900n), fits);
+            assert.ok(alloc(900n) > newest);
+            assert.ok(small.includes(alloc(512n)));
+        }
         // Random sizes: blocks never overlap and memory stays within a bound of the live bytes.
         let state = 12345;
         const random = limit => {

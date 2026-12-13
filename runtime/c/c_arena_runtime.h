@@ -78,11 +78,14 @@ static __attribute__((noinline, unused)) uni_u32 uni_domain_take(uni_u32 size) {
         if (block->size==size) return address;
         uni_u32 list=uni_domain_list((uni_u32)block->size);
         uni_domain_filled|=1ULL<<list;
-        uni_domain_bound=UNI_ALLOCATION_LIMIT;
+        if (block->size>uni_domain_bound) uni_domain_bound=block->size;
         block->next=uni_domain_free[list]; uni_domain_free[list]=address;
     }
-    uni_u32 list=uni_domain_list(size);
-    for (uni_u32 *link=&uni_domain_free[list]; *link; link=&UNI_DOMAIN_BLOCK(*link)->next) {
+    if (size>uni_domain_bound) return 0;
+    /* Only in a power-of-two list can a block be too small for a request of that
+       list. A few blocks are looked at first; the rest only before memory grows. */
+    uni_u32 list=uni_domain_list(size), near=8, *link=&uni_domain_free[list];
+    for (; near && *link; --near, link=&UNI_DOMAIN_BLOCK(*link)->next) {
         uni_u32 address=*link;
         if (UNI_DOMAIN_BLOCK(address)->size>=size) { *link=UNI_DOMAIN_BLOCK(address)->next; return address; }
     }
@@ -93,6 +96,10 @@ static __attribute__((noinline, unused)) uni_u32 uni_domain_take(uni_u32 size) {
         if (address) uni_domain_free[list]=UNI_DOMAIN_BLOCK(address)->next;
         if (!uni_domain_free[list]) uni_domain_filled&=~(1ULL<<list);
         if (address) return address;
+    }
+    for (; *link; link=&UNI_DOMAIN_BLOCK(*link)->next) {
+        uni_u32 address=*link;
+        if (UNI_DOMAIN_BLOCK(address)->size>=size) { *link=UNI_DOMAIN_BLOCK(address)->next; return address; }
     }
     uni_domain_bound=size-16;
     return 0;

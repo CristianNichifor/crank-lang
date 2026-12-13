@@ -351,11 +351,15 @@ static __attribute__((noinline, unused)) uni_block *uni_free_take(uni_u32 size) 
         if (b->size == size) return b;
         uni_u32 list = uni_free_list((uni_u32)b->size);
         uni_free_filled |= 1ULL << list;
-        uni_free_bound = UNI_ALLOCATION_LIMIT;
+        if (b->size > uni_free_bound) uni_free_bound = b->size;
         b->next = uni_free_blocks[list]; uni_free_blocks[list] = b;
     }
-    uni_u32 list = uni_free_list(size);
-    for (uni_block **link = &uni_free_blocks[list]; *link; link = &(*link)->next) {
+    if (size > uni_free_bound) return 0;
+    /* Only in a power-of-two list can a block be too small for a request of that
+       list. A few blocks are looked at first; the rest only before memory grows. */
+    uni_u32 list = uni_free_list(size), near = 8;
+    uni_block **link = &uni_free_blocks[list];
+    for (; near && *link; --near, link = &(*link)->next) {
         uni_block *b = *link;
         if (b->size >= size) { *link = b->next; return b; }
     }
@@ -366,6 +370,10 @@ static __attribute__((noinline, unused)) uni_block *uni_free_take(uni_u32 size) 
         if (b) uni_free_blocks[list] = b->next;
         if (!uni_free_blocks[list]) uni_free_filled &= ~(1ULL << list);
         if (b) return b;
+    }
+    for (; *link; link = &(*link)->next) {
+        uni_block *b = *link;
+        if (b->size >= size) { *link = b->next; return b; }
     }
     uni_free_bound = size - 16;
     return 0;

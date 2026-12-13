@@ -2057,10 +2057,12 @@ released blocks by size, and checked `memory.grow`. It retains whole blocks with
 splitting or coalescing them; memory is not returned to the host. Released blocks
 wait in lists by capacity, one per multiple of 16 bytes below 256 and one per power
 of two from there. A request takes the block released last if that has its exact
-size, else the first block that fits in its own list, else one from the next larger
-list that has any, and memory grows only when no released block fits. Clang Wasm uses the same lists. The 64 MiB limit applies to each
-allocation request, not the whole heap. Size overflow, oversized requests, and
-failed growth produce the ordinary allocation error. Empty buffers own no allocation.
+size, else one that fits among the first 8 in its own list, else one from the next
+larger list that has any, else one from the rest of its own list. Memory grows only
+when no released block fits. Clang Wasm uses the same lists. The 64 MiB limit
+applies to each allocation request, not the whole heap. Size overflow, oversized
+requests, and failed growth produce the ordinary allocation error. Empty buffers
+own no allocation.
 
 Shared destruction and lexical cleanup plans release active owner payloads and
 run deferred calls in reverse order on scope exit, return, break, continue, and

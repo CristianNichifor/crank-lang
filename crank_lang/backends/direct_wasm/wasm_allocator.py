@@ -9,6 +9,7 @@ PAGE = 65536
 EXACT = 256
 FREE_LISTS = 35
 FREE_LIST_BYTES = (4 * FREE_LISTS + 15) // 16 * 16  # one 4-byte head per list
+NEAR = 8  # blocks of its own list that a request looks at before the next list
 
 
 def list_index(capacity):
@@ -74,7 +75,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     code += global_get(live) + const(1, "i64") + OP["i64.sub"] + global_set(live)
     module.define_function(release, (("i32", "i32") if arena_table is not None else ("i32",)), bytes(code))
     # Validate the full i64 request before narrowing it.
-    end, capacity, node, link, required_pages, current_pages, index = range(1, 8)
+    end, capacity, node, link, required_pages, current_pages, index, near, rest = range(1, 10)
     c = bytearray()
     c += local_get(0) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
     c += local_get(0) + const(CAP, "i64") + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
@@ -82,8 +83,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     if live_bytes is not None:
         c += local_get(capacity) + const(memory_limit, "i64") + global_get(live_bytes) + OP["i64.sub"] + OP["i64.gt_u"]
         c += OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
-    head_address = (local_get(index) + OP["i32.wrap_i64"] + const(2, "i32") + OP["i32.shl"]
-                    + const(heap_base, "i32") + OP["i32.add"])
+    list_address = OP["i32.wrap_i64"] + const(2, "i32") + OP["i32.shl"] + const(heap_base, "i32") + OP["i32.add"]
     load_node = memory_op("i32.load", 2, 0) + local_tee(node)
     successor = local_get(node) + memory_op("i32.load", 2, 0)
     c += OP["block"] + BLOCK_VOID  # done: the block is out of its list, or new
@@ -95,28 +95,35 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     c += OP["i64.eq"] + OP["br_if"] + b"\x04"
     c += list_index(end) + local_set(index)
     c += global_get(filled) + const(1, "i64") + local_get(index) + OP["i64.shl"] + OP["i64.or"] + global_set(filled)
-    c += local_get(node) + head_address + local_tee(link) + memory_op("i32.load", 2, 0) + memory_op("i32.store", 2, 0)
-    c += local_get(link) + local_get(node) + memory_op("i32.store", 2, 0) + const(CAP, "i64") + global_set(bound)
+    c += local_get(node) + local_get(index) + list_address + local_tee(link) + memory_op("i32.load", 2, 0) + memory_op("i32.store", 2, 0)
+    c += local_get(link) + local_get(node) + memory_op("i32.store", 2, 0)
+    c += local_get(end) + global_get(bound) + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+    c += local_get(end) + global_set(bound) + OP["end"]
     c += global_get(recent) + local_tee(node) + OP["br_if"] + b"\x00" + OP["end"] + OP["end"]
     c += local_get(capacity) + global_get(bound) + OP["i64.gt_u"] + OP["br_if"] + b"\x00"
     # Only in a power-of-two list can a block be too small for a request of that
-    # list: search it. Then take the first block of the next filled list: all of
-    # its blocks fit. link is the address that holds node: a list head or a
-    # block's next field.
-    c += list_index(capacity) + local_set(index) + head_address + local_set(link)
+    # list. Look at the first few, then take the first block of the next filled
+    # list: all of its blocks fit. Without one, look at the rest before memory
+    # grows. link is the address that holds node: a list head or a block's next
+    # field. rest is the block after which the search of the own list stopped.
+    c += list_index(capacity) + local_tee(index) + list_address + local_set(link) + const(NEAR, "i32") + local_set(near)
     c += OP["loop"] + BLOCK_VOID
     c += local_get(link) + load_node + OP["if"] + BLOCK_VOID
     c += local_get(node) + memory_op("i32.load", 2, 4) + local_get(capacity) + OP["i32.wrap_i64"] + OP["i32.ge_u"]
-    c += OP["br_if"] + b"\x03" + local_get(node) + local_set(link) + OP["br"] + b"\x01"
-    c += OP["end"] + OP["end"]
+    c += OP["br_if"] + b"\x03" + local_get(node) + local_set(link)
+    c += local_get(near) + const(1, "i32") + OP["i32.sub"] + local_tee(near) + OP["br_if"] + b"\x01"
+    c += local_get(node) + local_set(rest) + OP["end"]
     c += OP["loop"] + BLOCK_VOID
     c += global_get(filled) + const(-2, "i64") + local_get(index) + OP["i64.shl"] + OP["i64.and"] + local_tee(end)
     c += OP["i64.eqz"] + OP["if"] + BLOCK_VOID
-    c += local_get(capacity) + const(16, "i64") + OP["i64.sub"] + global_set(bound) + OP["br"] + b"\x02" + OP["end"]
-    c += local_get(end) + OP["i64.ctz"] + local_set(index)
-    c += head_address + local_tee(link) + load_node + OP["br_if"] + b"\x02"
+    # near starts at zero now, so it does not stop the search again.
+    c += local_get(rest) + local_tee(link) + OP["if"] + BLOCK_VOID
+    c += const(0, "i32") + local_set(rest) + OP["br"] + b"\x03" + OP["end"]
+    c += local_get(capacity) + const(16, "i64") + OP["i64.sub"] + global_set(bound) + OP["br"] + b"\x03" + OP["end"]
+    c += local_get(end) + OP["i64.ctz"] + local_tee(index)
+    c += list_address + local_tee(link) + load_node + OP["br_if"] + b"\x03"
     c += global_get(filled) + const(-2, "i64") + local_get(index) + OP["i64.rotl"] + OP["i64.and"] + global_set(filled)
-    c += OP["br"] + b"\x00" + OP["end"] + OP["end"]
+    c += OP["br"] + b"\x00" + OP["end"] + OP["end"] + OP["end"]
 
     # No fit. Compute the bump in i64 and commit only after growth succeeds.
     c += global_get(top) + local_tee(node) + OP["i64.extend_i32_u"]
@@ -145,7 +152,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     if live_bytes is not None:
         c += global_get(live_bytes) + local_get(capacity) + OP["i64.add"] + global_set(live_bytes)
     c += local_get(node) + const(16, "i32") + OP["i32.add"]
-    module.define_function(allocate, ("i64", "i64", "i32", "i32", "i64", "i64", "i64"), bytes(c))
+    module.define_function(allocate, ("i64", "i64", "i32", "i32", "i64", "i64", "i64", "i32", "i32"), bytes(c))
     return handles
 
 
