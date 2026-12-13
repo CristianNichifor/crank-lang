@@ -139,7 +139,7 @@ class StorageSliceTests(unittest.TestCase):
                 args[param.value] = Cell(value)
             result = vm.invoke(fn, args)
             if not isinstance(result, Result) or result.error is None: return result
-            return Result(error=error_messages(vm.checker.records, fn.attrs['return'])[result.error.tag])
+            return Result(error=error_messages(vm.checker.records, fn.attrs['return'])[result.error.tag - 1])
         for make, values in (('legacy', [1, 2, 3]), ('finished', [4, 5])):
             with self.subTest(make=make):
                 buffer = vm.run(make).value
