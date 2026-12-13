@@ -161,7 +161,7 @@ export extern "C" fn checksum(data: []u8) -> u32 {
 | Owned values | an opaque pointer plus a generated `parser_free`. Only Crank frees what Crank made. C memory stays with C |
 | Callbacks | `CFn(fn(i32) -> i32)` plus a user pointer. Works today when Crank calls C and C calls back on the same thread (probe) |
 | Threads | an export has no global state, so calls on different data are safe. Probe: 8,000 calls from four Python threads agreed. Two threads passing the same `mut` slice is the host's bug, as in C |
-| Traps | the process ends (today: SIGILL; the message appears in debug builds only, probe). Add one hook, `crank_on_trap(report)`, that may log and not return. For critical libraries, build with `--no-trap` |
+| Traps | the process ends by the trap signal, after a report with code, message and `.crk` line, in `--release` too. The host may take the report with `LIBRARY_on_trap(hook)`, which logs it; then the process ends (SPEC.md, "C exports"). For critical libraries, build with `--no-trap` |
 | Unwinding and `longjmp` | must not cross a Crank frame, as today |
 | Debugging | debug builds carry debug sections, but `module.c` has no `#line`, so a debugger shows generated C (probe). Emit `#line`; this is F12 |
 | ABI stability | the generated header is the ABI. `crank api` plus a committed header makes a change visible in review. From 1.0, a language version per package, as Rust editions do [13] |

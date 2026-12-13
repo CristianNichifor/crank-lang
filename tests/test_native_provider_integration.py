@@ -348,7 +348,11 @@ class NativeProviderIntegrationTests(unittest.TestCase):
                 env = dict(os.environ, UNI_PROVIDER_REENTER='foreign', UNI_PROVIDER_ENTRY=entry)
                 result = subprocess.run([str(self.output / 'program')], env=env,
                                         capture_output=True, preexec_fn=no_core_dump)
-                self.assertEqual(result.returncode, -signal.SIGABRT, result.stderr.decode())
+                if entry == 'export':  # the wrapper reports before the guard of the provider runtime
+                    self.assertIn(result.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+                    self.assertIn(b'error[R013]', result.stderr)
+                else:
+                    self.assertEqual(result.returncode, -signal.SIGABRT, result.stderr.decode())
 
     def test_error_and_loop_cleanup_under_native_sanitizers(self):
         source = DECL + CONTROL + '''

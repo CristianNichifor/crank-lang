@@ -29,7 +29,7 @@ from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Paramet
                               plan_condition, plan_move)
 from crank_lang.backends.shared.backend_access import plan_index, plan_range
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
-from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
+from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
@@ -254,8 +254,11 @@ class CBackend(NativeBoundsFacts):
     # Hosted debug builds name the code and source line of a failed
     # check (c_trap_report.h); build() turns this on before generate().
     trap_reports = False
+    # A native library with C exports: it reports in --release too, and its host may take the report.
+    trap_hook = release_reports = False
+    source_folder, source_collections = None, ()
     def report_traps(self):
-        self.trap_reports = True
+        self.trap_reports, self.report_files = True, {}
         self.expr, self.place = self.site_expr, self.site_place
     def site_place(self, n):
         outer, self.trap_site = self.trap_site, n
@@ -265,7 +268,11 @@ class CBackend(NativeBoundsFacts):
             self.trap_site = outer
     def source_site(self):
         token = self.trap_site.token
-        return c_string(f"{token.file or '<source>'}:{token.line}:{token.col}")
+        file = token.file or "<source>"
+        if file not in self.report_files:
+            name = release_source_name(file, self.source_folder, self.source_collections) if self.release_reports else file
+            self.report_files[file] = report_path(name)
+        return c_string(f"{self.report_files[file]}:{token.line}:{token.col}")
     def site_argument(self):
         """The trailing argument naming the source line for a checked helper, or nothing."""
         return f" UNI_AT({self.source_site()})" if self.trap_reports else ""
@@ -2518,13 +2525,18 @@ class CBackend(NativeBoundsFacts):
     def c_export_wrappers(self):
         """The entry points of export extern "C" fn: C symbols natively, exports of the same name in a Wasm module."""
         from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_error_enums, c_error_function, c_export_wrapper,
+                                                   c_trap_hook_prototype,
                                                    wasm_export_uses_memory, wasm_export_wrapper)
-        guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
-                 "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
+        silent_guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
+                        "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
         functions = [self.ir.functions[name] for name in self.c_exports]
         native, wasm = [], []
         for fn in functions:
             self.trap_site = fn
+            reentry = self.trap("R013", "A C export was called during a foreign call of the same thread")
+            guard = ((f"if (uni_foreign_depth) {reentry}; " if self.foreign_functions else "")
+                     + ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else "")
+                     if self.trap_reports else silent_guard)
             # A --no-trap build has no checks of addresses: they become the caller's precondition (SPEC.md, "C exports").
             trap = None if self.no_trap else lambda message: self.trap("R012", message)
             def call(arguments, name=fn.value): return self.internal_call(name, f"{self.function_symbols[name]}({arguments})")
@@ -2534,6 +2546,8 @@ class CBackend(NativeBoundsFacts):
             self.trap_site = None
         if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
         includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
+        if self.trap_hook:
+            native.append(f"{c_trap_hook_prototype(self.ir.c_library)} {{ __atomic_store_n(&uni_trap_hook, hook, __ATOMIC_RELEASE); }}")
         return "\n".join([*includes, "#ifndef __wasm__", *native, "#else", *wasm, "#endif",
                           *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records, self.ir.c_library).items())])
 
@@ -2547,7 +2561,7 @@ class CBackend(NativeBoundsFacts):
                 self.profile, self.region_enabled, self.region_only,
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)),
-                self.trap_reports, self.concurrent)
+                self.trap_reports, self.release_reports, self.source_folder, self.concurrent)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -2676,12 +2690,14 @@ class CBackend(NativeBoundsFacts):
             header = apply_memory_limit("c_runtime.h", header)
         if self.concurrent:
             header = c_concurrent.concurrent_runtime(header, self.memory_limit is not None)
+        if self.trap_hook: header = with_trap_hook(header)
+        if self.release_reports: header = "#define UNI_RELEASE_REPORTS 1\n" + header
         if self.trap_reports:
             marker = "/* Runtime identity namespace;"
             if marker not in header: raise ValueError("c_runtime.h has no place for c_trap_report.h")
             report = (Path(__file__).parents[3] / "runtime/c/c_trap_report.h").read_text()
             header = header.replace(marker, report + marker, 1)
-            if not (self.foreign_functions or self.c_records):
+            if not (self.foreign_functions or self.c_records or self.release_reports):
                 # The POSIX headers declare names a C import may declare itself.
                 header = "#ifdef __linux__\n#define _GNU_SOURCE 1\n#define UNI_WATCH_STACK 1\n#endif\n" + header
         if self.arena_enabled:
@@ -2696,6 +2712,10 @@ class CBackend(NativeBoundsFacts):
                 self.provider_abi_header = (Path(__file__).parents[3] / "runtime/c/uni_allocator_provider.h").read_text()
                 abi = self.provider_abi_header
                 provider = (Path(__file__).parents[3] / "runtime/c/c_provider_runtime.h").read_text()
+                if self.trap_hook:
+                    silent = "uni_provider_trap(void) { abort(); }"
+                    if silent not in provider: raise ValueError("c_provider_runtime.h has no place for the trap hook")
+                    provider = provider.replace(silent, "uni_provider_trap(void) { uni_trap(); }")
                 domains = (Path(__file__).parents[3] / "runtime/c/c_provider_domains.h").read_text()
                 if self.concurrent:
                     provider = c_concurrent.concurrent_provider_runtime(provider)
@@ -2989,10 +3009,18 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if native_artifact == "exe" and not (foreign_objects or foreign_bitcode or link_libraries):
         # No C code that could start a thread and call an export is in this program.
         emitter.concurrent = False
-    # Only hosted debug code reports: release text never changes, and a
+    # crank test is its own host and shows what a test printed before a trap.
+    if (emitter.c_exports and profile == "hosted" and target != "wasm" and not getattr(checker, "testing", False)
+            and (native_artifact in {"shared", "static"} or native_artifact is None and "main" not in emitter.ir.functions)):
+        emitter.trap_hook = True
+        emitter.release_reports = optimize and not no_trap and trap_reports is None
+        emitter.source_folder = getattr(checker, "source_folder", None)
+        emitter.source_collections = getattr(checker, "source_collections", ())
+    # Hosted debug code reports, and a library with C exports always does: its host has no
+    # other sign of what failed. The text of a release executable never changes, and a
     # freestanding object has no stderr.
     if trap_reports is None:
-        trap_reports = not optimize and profile == "hosted" and not no_trap
+        trap_reports = (not optimize or emitter.release_reports) and profile == "hosted" and not no_trap
     if trap_reports:
         emitter.report_traps()
     with phase("emission"):
@@ -3405,6 +3433,29 @@ def dependency_file(output, targets, sources):
             + "".join(f"\n{spelled(path)}:\n" for path in files))
 
 
+def release_source_name(file, folder, collections):
+    """A source path that names nothing of this machine: from the root file's directory, else COLLECTION:path, else the name."""
+    path = Path(file).resolve()
+    if folder is not None and path.is_relative_to(folder): return path.relative_to(folder).as_posix()
+    bundled = Path(__file__).resolve().parents[3]
+    roots = [(name, Path(root).resolve()) for name, root in (*collections, ("core", bundled / "core"), ("base", bundled / "base"))]
+    owners = [(name, root) for name, root in roots if path.is_relative_to(root)]
+    if not owners: return path.name
+    name, root = max(owners, key=lambda owner: len(owner[1].parts))  # one root may lie in another
+    return f"{name}:{path.relative_to(root).as_posix()}"
+
+
+def with_trap_hook(header):
+    """c_runtime.h for a native library with C exports: every trap ends in uni_trap_end of c_trap_hook.h."""
+    start = "#if defined(__wasm__) || defined(UNI_FREESTANDING)\nstatic __attribute__((unused)) void uni_trap(void)"
+    silent = "static __attribute__((unused)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }"
+    if header.count(start) != 1 or header.count(silent) != 1: raise ValueError("c_runtime.h has no place for c_trap_hook.h")
+    hook = (Path(__file__).parents[3] / "runtime/c/c_trap_hook.h").read_text()
+    header = header.replace(silent, "static __attribute__((unused, noinline, cold, noreturn)) void uni_trap(void) "
+                                    '{ uni_trap_end("error: A check of the Crank runtime failed"); }')
+    return "#define UNI_TRAP_HOOK 1\n" + header.replace(start, "#ifndef __wasm__\n" + hook + "#endif\n" + start)
+
+
 def module_header(emitter):
     """module.h: what C and C++ callers of a native build include."""
     includes, declarations = [], []
@@ -3412,7 +3463,8 @@ def module_header(emitter):
         from crank_lang.frontend.c_interop import c_error_enums, c_export_header
         functions = [emitter.ir.functions[name] for name in emitter.c_exports]
         includes, declarations = c_export_header(functions, emitter.c_records,
-                                                 c_error_enums(functions, emitter.ir.records, emitter.ir.c_library), checked=not emitter.no_trap)
+                                                 c_error_enums(functions, emitter.ir.records, emitter.ir.c_library), checked=not emitter.no_trap,
+                                                 hook=emitter.ir.c_library if emitter.trap_hook else None)
     return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
                       "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
                       "#ifdef __cplusplus", "}", "#endif", ""])
@@ -3457,7 +3509,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
-        if emitter.trap_reports:
+        if emitter.trap_reports and not emitter.release_reports:
             # crank_trap_report tells an exhausted stack by its place at address 0.
             wasm_command.append("-Wl,--stack-first")
         if emitter.region_only and wasm_memory_pages is None:

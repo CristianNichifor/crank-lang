@@ -1848,9 +1848,11 @@ writes it to stderr itself. The code and position are the interpreter's for the
 same fault; the message may leave out the offending value. An index or slice bound
 is evaluated before it is checked, so `s[i - 6]` with `i < 6` and an
 overflowing `s[a..a + n]` report R002 at the arithmetic, not R004. Standard output printed before the trap is
-flushed first. The process still ends by the trap signal, the module by a Wasm
+flushed first, except in a native library with C exports ("C exports"). The process still ends by the trap signal, the module by a Wasm
 trap. Release, freestanding
-and `--no-trap` builds contain no report and no source path. Checks inside the
+and `--no-trap` builds contain no report and no source path, except that a native
+library with C exports reports in `--release` too: there a path starts at the
+directory of the root file ("C exports"). Checks inside the
 runtime itself carry no code (a C callback entered outside
 a foreign call, a corrupted block). Native builds from a `CEmissionSession`
 also carry none: a reused function body may have moved to other lines.
@@ -2211,8 +2213,11 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
 - A null pointer with a count other than 0 traps (**R012**); with 0 it is an
   empty slice. A `--no-trap` build has no such check: there a non-null pointer is
   the caller's obligation, like its validity, and `module.h` says so.
+- A `bool` by value must hold 0 or 1: any other value from C is undefined behavior,
+  as it is in C, and is not checked.
 - `E!T` returns an `int32_t` code and takes a last parameter `T *out`, which
-  must not be null (**R012**) and is written only on success. `E!void` has no
+  must not be null (**R012**) and is written only on success. Under `--no-trap` a
+  null `out` is undefined behavior, which the comment in `module.h` says. `E!void` has no
   `out`. Code 0 is success; the others count the variants of `E` from 1, included
   ones in place, so inserting a variant renumbers those after it. `module.h` names
   them, and `LIBRARY_E_message` returns the NUL-terminated message of a code,
@@ -2230,12 +2235,32 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
 
   Two error enums of one name, or a variant named `success` or `message`, are
   **E325** there.
+- A trap ends the process, in every build. A hosted native library (no `main`, or
+  `--native-artifact shared` or `static`) first reports it as
+  `file:line:col: error[CODE]: message`, also with `--release`, on stderr or to the host:
+  `void LIBRARY_on_trap(void (*hook)(const char *report));` in `module.h` sets a
+  function that gets the line, without a newline, instead of stderr. With `--release`,
+  `file` starts at the directory of the root file, or is `COLLECTION:path` for a file of
+  a collection elsewhere. A long path loses its start (`...`), and a control character in
+  it is an escape such as `\n`, in every build. Checks inside the runtime report
+  `error: A check of the Crank runtime failed` instead, without a position. A null hook
+  restores stderr.
+  - Text still buffered in `stdout` may be lost, as with `abort()` in C: flush it in
+    the hook if you need it.
+  - The text is valid during the call. When the hook returns, the process ends by
+    the trap signal. The hook must not call the library, nor leave by `longjmp` or
+    a C++ exception; a trap inside it goes to stderr and ends the process.
+  - Any thread may set the hook; the last one set counts. Threads that trap at the
+    same time each call it at once, so it must be thread-safe, and the first that
+    returns ends the process.
+  - A `--no-trap` build has the function and never calls the hook. Stack overflow
+    calls no hook: the host owns the stack and its guard.
 - Every name in `module.h` must work in C to C23 and in C++: an export, a name of
   an error enum, a record or a field that is a keyword, a macro or type of the
   standard or POSIX headers, or that another of them has too, is **E325**. A record
   has the name that its module declares. Parameters are not part of the
   interface: `module.h` adds a `_` where it must.
-- A call while this thread is inside a foreign call that Crank made traps. Only
+- A call while this thread is inside a foreign call that Crank made traps (**R013**). Only
   an `extern "C" fn` with a body and no `export`, a callback, may be called there.
 - Any number of threads may call the exports of a native build at once. Memory that
   one call can write must not be passed to another call that runs at the same time:
