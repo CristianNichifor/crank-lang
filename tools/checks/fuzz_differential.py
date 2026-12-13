@@ -28,11 +28,12 @@ ROOT = Path(__file__).resolve().parents[2]
 RECORD = 'type Rec { x: i32, y: i64, z: u8, a: i8, b: i16, c: u16 }'
 ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
 # A fallible helper (fail/try) and its caller, called from main through catch.
-FALLIBLE = '''fn check(value: i32, limit: i32) -> !i32 {
-    if value > limit { fail "over limit" }
+FALLIBLE = '''error Failure { OverLimit = "over limit" }
+fn check(value: i32, limit: i32) -> Failure!i32 {
+    if value > limit { fail Failure.OverLimit }
     return value
 }
-fn checked_pair(a: i32, b: i32) -> !i64 {
+fn checked_pair(a: i32, b: i32) -> Failure!i64 {
     let first = try check(a, 100)
     let second = try check(b, first)
     return (first as i64) + (second as i64)
