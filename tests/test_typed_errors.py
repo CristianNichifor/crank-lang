@@ -264,6 +264,11 @@ class TypedErrors(unittest.TestCase):
                                (5000, b'Failure.InputTooLarge allocation failed\n')):
             self.agree(source, expected, b'x' * size)
 
+    def test_a_read_that_does_not_fit_leaves_the_rest(self):
+        # An arena of 64 bytes holds 48 bytes of input.
+        for size, expected in ((48, b'48\n'), (49, b'Error.InputTooLarge 0 64\n'), (100, b'Error.InputTooLarge 51 64\n')):
+            self.agree(ROOT / 'tests/pass/error-read-stdin-rest.crk', expected, b'x' * size)
+
     def test_the_benchmark_agrees_on_four_backends(self):
         for data, status in BENCHMARK_CASES.items():
             expected = b'error\n' if status else benchmark_programs.typed_errors_output(int(data))

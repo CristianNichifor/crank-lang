@@ -1116,6 +1116,9 @@ class Interpreter:
             reader = lambda count: os.read(handle, count)
         else: reader = self.input_reader
         if reader is None: return Result(error="input read failed")
+        # An arena takes what its free tail holds; one byte more tells that the input goes on.
+        authority = self.ref(args[0].children[0]).get()
+        if isinstance(authority, Arena): limit = min(limit, max(0, (authority.budget - authority.used & ~15) - 16))
         try:
             while total <= limit:
                 chunk = reader(limit + 1 - total)
