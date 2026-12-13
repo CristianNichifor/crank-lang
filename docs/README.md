@@ -77,6 +77,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 - [Language direction: what to take, what to refuse, how to replace code step by step](design/language-direction.md)
 - [Lean 4 as an out-of-band verification oracle](design/lean-oracle.md)
 - [Memory design: allocators, bounds, profiles and failure](design/memory-design.md)
+- [Module interfaces: check a module against its imports, not their source (design)](design/module-interfaces-design.md)
 - [Numerics: integers, floats, conversions and SIMD (design)](design/numerics-design.md)
 - [Small integers: `i8`, `i16`, `u16` (design)](design/small-integers-design.md)
 - [Syntax ergonomics: less to write, nothing hidden](design/syntax-ergonomics.md)
