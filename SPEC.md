@@ -1124,6 +1124,15 @@ change, its descriptor cannot.
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
   dropped when another operand of the same condition may write the index.
+- Length facts: `a.len <= b.len`, `<` or `==` between two stable views (also `!=`
+  negated) records `(("covers", b), a, 0)`, so an index proven below `a.len` is
+  below `b.len`, also through a chain of views. `a.len >= L` with a literal `L`
+  records `(("atleast", L), a, 0)`: a literal index below `L`, or `i + k` with
+  `i < L - k`, needs no check. The length of a stable view never changes, so these
+  facts end only with the region that learned them.
+- Assertions: past `assert(c)` the condition held, since a false one trapped
+  (R010). `assert(left.len == out.len)` before `for i in 0..out.len` thus removes
+  the check of `left[i]`; the assertion itself stays.
 - Range loops: `for i in a..b` tests `i < b` and writes `i` only in its step, so
   the facts of that test hold in the whole body, also after a `continue`. A
   literal `a >= 1` adds `i >= a`, so `s[i - 1]` needs no check under `1..s.len`.
@@ -1232,6 +1241,17 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
   One entry test `len <= (max - sum) / step` selects an unchecked copy of the
   loop; when it fails the fully checked loop runs. Any other use of the sum,
   or a nested loop around the statement, disqualifies it.
+  A signed sum of narrower elements (`total += x as i64` with `x: i32`) moves by
+  at most the largest magnitude `m` of the narrow type per statement. With
+  `-2^(w-2) <= sum < 2^(w-2)` and `len <= 2^(w-2) / m`, `w` the width of the sum,
+  every partial sum stays inside the type.
+- Sums of one width (native, `magnitude_sum`): a loop that only does `sum += x`
+  with `i32` or `u32` elements first adds, in 64 bits, the elements and their
+  magnitudes. When `|sum|` plus all magnitudes fits the type, no partial sum can
+  overflow and the total is stored. Otherwise the checked loop runs from the
+  first element and traps where it always did, or does not trap. The first pass
+  needs 16 to `2^31` elements, so its own totals cannot overflow; it has no other
+  effect. Clang Wasm keeps the checked loop, as it has no vector instructions.
 
 ## Errors, capabilities, and allocation
 
