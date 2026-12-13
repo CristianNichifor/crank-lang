@@ -162,24 +162,25 @@ static void success(void) {
     }
     assert(closes == 10);
 }
-static void retirement(void) {
-    runtime.slots[0].generation = UNI_PROVIDER_GENERATION_MAX-1;
-    fail_open = 1; assert(!uni_provider_open(&runtime, &provider));
-    assert(runtime.slots[0].phase == UNI_PROVIDER_RETIRED);
-    fail_open = 0;
+static void wrap(void) {
+    uint64_t held = uni_provider_open(&runtime, &provider);
     runtime.slots[1].generation = UNI_PROVIDER_GENERATION_MAX-1;
     authority = uni_provider_open(&runtime, &provider);
-    assert((authority & 15) == 2); uni_provider_close(&runtime, &authority);
-    assert(runtime.slots[1].phase == UNI_PROVIDER_RETIRED);
-    uint64_t owners[6];
-    for (unsigned i=0; i<6; ++i) assert((owners[i] = uni_provider_open(&runtime, &provider)));
-    unsigned before = opens; assert(!uni_provider_open(&runtime, &provider) && opens == before);
-    for (unsigned i=0; i<6; ++i) { authority=owners[i]; uni_provider_close(&runtime, &authority); }
+    uint64_t last = authority;
+    assert((authority & 15) == 2 && (uint32_t)authority >> 4 == UNI_PROVIDER_GENERATION_MAX);
+    uni_provider_close(&runtime, &authority);
+    fail_open = 1; assert(!uni_provider_open(&runtime, &provider));
+    assert(runtime.slots[1].phase == UNI_PROVIDER_FREE && runtime.slots[1].generation == 1);
+    fail_open = 0;
+    authority = uni_provider_open(&runtime, &provider);
+    assert((uint32_t)authority == (2 << 4 | 2) && authority != last);
+    uni_provider_close(&runtime, &authority);
+    assert(runtime.slots[0].phase == UNI_PROVIDER_OPEN); uni_provider_close(&runtime, &held);
 }
 int main(int argc, char **argv) {
     if (argc == 1) { success(); nonnull_context(); return 0; }
     const char *test = argv[1];
-    if (!strcmp(test,"retire")) { retirement(); return 0; }
+    if (!strcmp(test,"wrap")) { wrap(); return 0; }
     uni_allocator_provider_v1 bad = provider;
     if (!strcmp(test,"version")) { bad.abi_version=2; uni_provider_open(&runtime,&bad); }
     if (!strcmp(test,"size")) { bad.struct_size--; uni_provider_open(&runtime,&bad); }
@@ -247,7 +248,7 @@ class NativeProviderRuntimeTests(unittest.TestCase):
 
     def test_native_storage_atomicity_metadata_and_lifecycle(self):
         subprocess.run([str(self.binary)], check=True)
-        subprocess.run([str(self.binary), "retire"], check=True)
+        subprocess.run([str(self.binary), "wrap"], check=True)
 
     def test_contract_violations_trap(self):
         for case in ("version", "size", "callback", "status", "reopen", "realloc", "rerelease",
@@ -262,6 +263,6 @@ class NativeProviderRuntimeTests(unittest.TestCase):
         binary = self.build("sanitized", ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"])
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1:abort_on_error=1",
                    UBSAN_OPTIONS="halt_on_error=1")
-        for args in ([], ["retire"]):
+        for args in ([], ["wrap"]):
             result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -1545,7 +1545,8 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   backend reads a handle. The literal `IO {}` is E141 everywhere outside
   `core.host`, including `main`, tests and root exports; a test that needs
   `IO` calls the code through `main` or an export that takes `Host`.
-  `print` stays capability-free as a diagnostic channel.
+  `print` stays capability-free as a diagnostic channel. One `print` comes out
+  whole, also when several threads print at once.
 - **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
   records with no host call of their own, and programs that do not import
   `core.host` compile as before (`tools/bench/bench_changed.py` count gate against
@@ -2717,6 +2718,9 @@ There are eight live arena slots per instance, 256 in a native build with C expo
 backing storage and carved blocks. Releasing a carve does not restore bump space;
 reset requires no live children. Runtime tags route live blocks but do not detect
 all stale pointers after address reuse. Static provenance establishes safety.
+A slot can be used again without limit: its generation wraps, so the check of a token
+that unsafe or provider code kept past the arena's release may miss once in a full
+cycle. No safe program can keep one.
 Fixed local byte-array backing is supplied by `arena_from_slice(mut backing)`.
 Its exclusive loan lasts until actual Arena destruction; reset retains the loan.
 Reset/drop scrub the used prefix, preserving the untouched tail. Such arenas
@@ -2781,7 +2785,8 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   destroy a value whose `Drop` body prints, or has another effect a second task
   can see, runs on the caller, so its output keeps the sequential order. With
   `--memory-limit` every task runs on the caller, since which allocation meets
-  the bound depends on their order.
+  the bound depends on their order. The `module.so` of such a build stays loaded
+  after `dlclose`, because its workers never end.
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.

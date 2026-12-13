@@ -9,7 +9,7 @@
 #define UNI_PROVIDER_AUTHORITY_TAG (UINT64_C(1) << 63)
 #define UNI_PROVIDER_ALLOCATION_LIMIT (UINT64_C(64) * 1024 * 1024)
 typedef enum { UNI_PROVIDER_FREE, UNI_PROVIDER_RESERVED, UNI_PROVIDER_OPEN,
-    UNI_PROVIDER_BUSY, UNI_PROVIDER_CLOSING, UNI_PROVIDER_RETIRED } uni_provider_phase;
+    UNI_PROVIDER_BUSY, UNI_PROVIDER_CLOSING } uni_provider_phase;
 typedef struct {
     uni_provider_phase phase;
     uint32_t generation;
@@ -48,7 +48,7 @@ static __attribute__((unused)) inline uni_provider_slot *uni_provider_lookup(uni
 }
 static __attribute__((unused)) inline void uni_provider_clear(uni_provider_slot *slot) {
     slot->descriptor = NULL; slot->state = NULL; slot->live = 0;
-    slot->phase = slot->generation == UNI_PROVIDER_GENERATION_MAX ? UNI_PROVIDER_RETIRED : UNI_PROVIDER_FREE;
+    slot->phase = UNI_PROVIDER_FREE;
 }
 static __attribute__((unused)) inline uint64_t uni_provider_open(uni_provider_runtime *runtime, const uni_allocator_provider_v1 *descriptor) {
     uni_provider_entry_guard(runtime);
@@ -58,10 +58,9 @@ static __attribute__((unused)) inline uint64_t uni_provider_open(uni_provider_ru
     for (unsigned i = 0; i < 8; ++i) {
         uni_provider_slot *slot = &runtime->slots[i];
         if (slot->phase != UNI_PROVIDER_FREE) continue;
-        if (slot->generation >= UNI_PROVIDER_GENERATION_MAX) {
-            slot->phase = UNI_PROVIDER_RETIRED; continue;
-        }
-        ++slot->generation; slot->phase = UNI_PROVIDER_RESERVED;
+        /* Wraps past 0, like the generation of an arena slot. */
+        slot->generation = slot->generation == UNI_PROVIDER_GENERATION_MAX ? 1 : slot->generation+1;
+        slot->phase = UNI_PROVIDER_RESERVED;
         slot->descriptor = descriptor; slot->state = NULL; slot->live = 0;
         void *state = NULL;
         runtime->provider_active = 1;

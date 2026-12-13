@@ -1,11 +1,15 @@
 """Independent static lifetime and four-engine hosted arena checks."""
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault
-from crank_lang.backends.c.backend import build, native_call
+from crank_lang.backends.c.backend import CBackend, build, native_call
+from crank_lang.backends.direct_wasm import wasm_arena
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
@@ -254,6 +258,49 @@ class ArenaDomainTests(unittest.TestCase):
             }
             export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         '''.replace('DECLARATIONS',declarations).replace('USES',uses),8,native=256)  # a native library has more slots
+
+    def test_generations_wrap_while_other_slots_are_live(self):
+        # With three generations, 40 arenas in the same slots go around many times.
+        generate = CBackend.generate
+        def worn(backend):
+            source, manifest = generate(backend)
+            wear = lambda text: re.sub(r'(#define UNI_ARENA_GENERATION_MAX) 0x7f+U', r'\1 3U', text)
+            self.assertNotEqual(wear(source), source)
+            backend.native_header = wear(backend.native_header)
+            return wear(source), manifest
+        fixed = '''
+            fn cycle(i:i32)->!i32 {
+                mut raw=[64]u8 { repeat 1 }
+                mut a=try arena_from_slice(mut raw) mut b=try arena_reserve(mut a,i32,2)
+                try buffer_push(mut b,i) return b[0]
+            }
+            fn work()->!i32 {
+                mut first=[64]u8 { repeat 1 } mut second=[64]u8 { repeat 1 }
+                mut a=try arena_from_slice(mut first) mut kept=try arena_reserve(mut a,i32,4) try buffer_push(mut kept,5)
+                mut sum=0 as i32
+                for i in 0 as i32..40 { sum+=try cycle(i) }
+                mut c=try arena_from_slice(mut second) mut late=try arena_reserve(mut c,i32,4)
+                for i in 0 as i32..40 { sum+=try cycle(i) }
+                try buffer_push(mut kept,6) try buffer_push(mut late,7)
+                return sum+kept[0]+kept[1]+late[0]
+            }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 return n }
+        '''
+        hosted = (fixed.replace('mut raw=[64]u8 { repeat 1 }', '').replace('mut first=[64]u8 { repeat 1 } mut second=[64]u8 { repeat 1 }', '')
+                  .replace('arena_from_slice(mut raw)', 'arena(64)').replace('arena_from_slice(mut first)', 'arena(64)')
+                  .replace('arena_from_slice(mut second)', 'arena(64)') + 'fn main()->i32 { return probe()-1578 }')
+        with patch.object(CBackend, 'generate', worn), patch.object(wasm_arena, 'GENERATION_MASK', 3):
+            for source in (fixed, hosted): self.compare(source, 1578)
+            with tempfile.TemporaryDirectory() as directory:
+                build(self.compile(hosted), directory, target='native', native_artifact='exe')
+                self.assertIn('uni_arenas[8];', (Path(directory) / 'module.c').read_text())
+                self.assertEqual(subprocess.run([Path(directory) / 'program']).returncode, 0)
+            ir = self.compile(fixed)
+            for engine in ('direct', 'clang'):
+                with tempfile.TemporaryDirectory() as directory:
+                    if engine == 'direct': build_direct(ir, directory, profile='freestanding', wasm_memory_pages=2)
+                    else: build(ir, directory, target='wasm', profile='freestanding', wasm_memory_pages=2)
+                    self.assertEqual(self.execute(Path(directory), [('probe', [])] * 3), [{'value': '1578'}] * 3)
 
     def test_freestanding_arena_is_rejected(self):
         ir=self.compile('''

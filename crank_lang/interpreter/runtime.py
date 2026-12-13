@@ -111,7 +111,6 @@ class SystemAllocator:
 @dataclass
 class Arena:
     budget: int
-    generation: int
     slot: int
     backing: list | None = None
     used: int = 0
@@ -308,7 +307,6 @@ class Interpreter:
         self.identity_counter = 0
         self.temporaries = {}
         self.arena_slots = [None] * 8
-        self.arena_generations = [0] * 8
     def tick(self, n):
         self.steps += 1
         if self.steps > self.limit: raise Fault("R001", f"Execution budget exceeded ({self.limit} steps)", n.token, "Check for an infinite loop or raise --steps.")
@@ -1294,11 +1292,9 @@ class Interpreter:
             if not budget: return Result(error="invalid arena size")
             if budget > 64 * 1024 * 1024: return Result(error="allocation failed")
             if backing is None and not self.heap_fits(budget): return Result(error="allocation failed")
-            slot = next((i for i in range(8) if self.arena_slots[i] is None
-                         and self.arena_generations[i] < 0x7ffffff), None)
+            slot = next((i for i in range(8) if self.arena_slots[i] is None), None)
             if slot is None: return Result(error="allocation failed")
-            self.arena_generations[slot] += 1
-            arena = Arena(budget, self.arena_generations[slot], slot, backing=backing)
+            arena = Arena(budget, slot, backing=backing)
             self.arena_slots[slot] = arena
             if backing is None:
                 self.live += 1

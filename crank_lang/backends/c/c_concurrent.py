@@ -28,8 +28,23 @@ def wasm_only(name, text, start, end, native=""):
     return f"{text[:first]}#ifdef __wasm__\n{text[first:last]}#else\n{native}#endif\n{text[last:]}"
 
 
+# One print statement is several writes; the lock of stdout keeps its line whole.
+# Its arguments are evaluated before, so no Crank code runs under the lock.
+PRINT_LOCK = """#ifdef _WIN32
+#define UNI_PRINT_LOCK() _lock_file(stdout)
+#define UNI_PRINT_UNLOCK() _unlock_file(stdout)
+#else /* -std=c11 hides the POSIX declarations */
+extern void flockfile(FILE *);
+extern void funlockfile(FILE *);
+#define UNI_PRINT_LOCK() flockfile(stdout)
+#define UNI_PRINT_UNLOCK() funlockfile(stdout)
+#endif
+"""
+
 # Generated code reads a counter only through UNI_COUNT_READ.
 COUNT_READ = """#ifdef __wasm__
+#define UNI_PRINT_LOCK() ((void)0)
+#define UNI_PRINT_UNLOCK() ((void)0)
 #define UNI_COUNT_READ(x) (x)
 #else
 #define UNI_COUNT_READ(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)
@@ -91,6 +106,8 @@ def concurrent_runtime(text, memory_limit):
                         RESULT_BY_VALUE + "typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;\n")
     text = replace_once(name, text, "#if UNI_THREADS\nstatic volatile char uni_alloc_profile_busy;\n",
                         "#ifndef __wasm__\nstatic volatile char uni_alloc_profile_busy;\n")
+    writer = "static __attribute__((unused)) void uni_write(uni_str s) { fwrite("
+    text = replace_once(name, text, writer, PRINT_LOCK + writer)
     if memory_limit:
         text = replace_once(name, text, LIMIT_PLAIN, LIMIT_ATOMIC)
         text = replace_once(name, text, "    if (!p) return 0;\n    p[0]=bytes; UNI_COUNT_UP(uni_live_allocations); UNI_MEMORY_CHARGE",
@@ -129,15 +146,15 @@ def concurrent_provider_runtime(text):
     """c_provider_runtime.h, native only: atomic slot claims and counts, and one call marker per thread.
 
     A slot is claimed by a bit of slot_claims, so its phase and counts stay
-    plain data of its owner. A retired slot keeps its claim."""
+    plain data of its owner."""
     name = "c_provider_runtime.h"
     text = replace_once(name, text, "    unsigned provider_active, foreign_active;\n} uni_provider_runtime;\n",
                         "    unsigned slot_claims;\n} uni_provider_runtime;\n"
                         "/* The calls this thread is inside. */\n"
                         "UNI_RUNTIME_STORAGE _Thread_local unsigned uni_provider_active UNI_RUNTIME_INIT(= 0);\n"
                         "UNI_RUNTIME_STORAGE _Thread_local unsigned uni_provider_foreign_active UNI_RUNTIME_INIT(= 0);\n"
-                        "#define UNI_PROVIDER_UNCLAIM(runtime, slot) ((void)((slot)->phase == UNI_PROVIDER_FREE && \\\n"
-                        "    __atomic_fetch_and(&(runtime)->slot_claims, ~(1u << ((slot) - (runtime)->slots)), __ATOMIC_RELEASE)))\n")
+                        "#define UNI_PROVIDER_UNCLAIM(runtime, slot) \\\n"
+                        "    ((void)__atomic_fetch_and(&(runtime)->slot_claims, ~(1u << ((slot) - (runtime)->slots)), __ATOMIC_RELEASE))\n")
     text = replace_once(name, text, "    if (runtime->provider_active || runtime->foreign_active) uni_provider_trap();\n",
                         "    (void)runtime;\n    if (uni_provider_active || uni_provider_foreign_active) uni_provider_trap();\n")
     text = text.replace("runtime->provider_active", "uni_provider_active")
@@ -147,8 +164,7 @@ def concurrent_provider_runtime(text):
                         "    if (!token || token > UINT32_C(0x7fffffff) || ((authority & UNI_PROVIDER_AUTHORITY_TAG) &&\n"
                         "        (!(token & 15) || (token & 15) > 8 || !(token >> 4)))) uni_provider_trap();\n")
     text = replace_once(name, text, "        if (slot->phase != UNI_PROVIDER_FREE) continue;\n",
-                        "        if (__atomic_fetch_or(&runtime->slot_claims, 1u << i, __ATOMIC_ACQUIRE) >> i & 1) continue;\n"
-                        "        if (slot->phase != UNI_PROVIDER_FREE) continue;\n")
+                        "        if (__atomic_fetch_or(&runtime->slot_claims, 1u << i, __ATOMIC_ACQUIRE) >> i & 1) continue;\n")
     text = replace_once(name, text, "{ uni_provider_clear(slot); return 0; }",
                         "{ uni_provider_clear(slot); UNI_PROVIDER_UNCLAIM(runtime, slot); return 0; }")
     text = replace_once(name, text, "    uni_provider_clear(slot);\n}\n",

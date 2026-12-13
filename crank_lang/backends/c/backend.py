@@ -1708,10 +1708,12 @@ class CBackend(NativeBoundsFacts):
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = self.eager(args)
             if name == "print":
+                if self.concurrent: self.line("UNI_PRINT_LOCK();")
                 for i,(v,a) in enumerate(zip(values,args)):
                     if i: self.line(f"uni_write({self.text(' ')});")
                     self.print_value(v, self.ty(a))
                 self.line(f"uni_write({self.text(chr(10))});")
+                if self.concurrent: self.line("UNI_PRINT_UNLOCK();")
                 return "0"
             if name in {"assert", "assert_eq"}:
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))
@@ -3210,7 +3212,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     library_options = [f"-l{item['name']}" for item in libraries]
     if native_artifact != "exe":
         dest=output/"module.so"
-        links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),"-lm","-o",str(dest)])
+        # The pool's workers never end, so dlclose must not unmap their code.
+        resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and platform.system() not in {"Darwin", "Windows"} else []
+        links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),"-lm","-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/"program"
