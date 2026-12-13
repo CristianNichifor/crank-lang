@@ -25,7 +25,7 @@ class ArenaDomainTests(unittest.TestCase):
             self.compile(source)
         self.assertIn(caught.exception.diagnostic.code, codes)
 
-    def compare(self, source, expected, pages=3):
+    def compare(self, source, expected, pages=3, native=None):
         ir = self.compile(source)
         vm = Interpreter(ir, limit=2000000)
         for _ in range(3):
@@ -34,7 +34,7 @@ class ArenaDomainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             build(ir, directory, target='native', optimize=True)
             for _ in range(3):
-                self.assertEqual(native_call(directory, 'probe', []), expected)
+                self.assertEqual(native_call(directory, 'probe', []), native or expected)
         for engine in ('direct', 'clang'):
             with tempfile.TemporaryDirectory() as directory:
                 if engine == 'direct':
@@ -240,18 +240,20 @@ class ArenaDomainTests(unittest.TestCase):
             fn attempt(n:usize)->!void { mut a=try arena(n) assert_eq(arena_remaining(mut a),n) return }
             fn invalid()->!void { return fail("invalid arena size") }
             fn oom()->!void { return fail("allocation failed") }
+            fn free()->!i32 { mut a=try arena(64) let more=free() catch 0 assert_eq(arena_remaining(mut a),64) return more+1 }
             fn work()->!i32 {
                 assert(attempt(0)==invalid())
                 assert(attempt(67108865)==oom())
                 assert(attempt(18446744073709551615)==oom())
                 DECLARATIONS
-                assert(attempt(64)==oom())
+                let more=free() catch 0
+                if more==0 { assert(attempt(64)==oom()) }
                 USES
                 try attempt(64)
-                return 8
+                return 8+more
             }
             export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
-        '''.replace('DECLARATIONS',declarations).replace('USES',uses),8)
+        '''.replace('DECLARATIONS',declarations).replace('USES',uses),8,native=256)  # a native library has more slots
 
     def test_freestanding_arena_is_rejected(self):
         ir=self.compile('''

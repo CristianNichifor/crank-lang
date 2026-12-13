@@ -2227,6 +2227,9 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
   interface: `module.h` adds a `_` where it must.
 - A call while this thread is inside a foreign call that Crank made traps. Only
   an `extern "C" fn` with a body and no `export`, a callback, may be called there.
+- Any number of threads may call the exports of a native build at once. Memory that
+  one call can write must not be passed to another call that runs at the same time:
+  that is the host's duty.
 - `module.h` declares the exports and their records for C and C++, also beside
   the object of a freestanding build.
   `--foreign-header` checks them against an existing header (**E213**).
@@ -2689,7 +2692,9 @@ containers and normalized mutable iteration retain component provenance.
 Copies of scalar values can escape normally. Unsupported alias or escape forms
 remain rejected; see docs/reference/arena-collections.md.
 
-There are eight live arena slots per instance. `live_allocations()` counts both
+There are eight live arena slots per instance, 256 in a native build with C exports
+(64 when freestanding); without a free slot, creating an arena fails with
+`allocation failed`. `live_allocations()` counts both
 backing storage and carved blocks. Releasing a carve does not restore bump space;
 reset requires no live children. Runtime tags route live blocks but do not detect
 all stale pointers after address reuse. Static provenance establishes safety.

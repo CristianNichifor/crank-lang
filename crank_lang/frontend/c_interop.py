@@ -540,6 +540,7 @@ def c_export_header(functions, c_records, enums, *, checked=True):
     if not checked and (slices or results):
         nulls = ["a null pointer with a length other than 0"] * slices + ["a null pointer for the result"] * results
         records.append(f"/* Built with --no-trap: {' or '.join(nulls)} is undefined behavior here. */")
+    records.append("/* Threads may call these functions at the same time. Memory that one call can write must not be in use by another. */")
     return lines, records + c_error_declarations(enums) + [c_export_prototype(fn) for fn in functions]
 
 
