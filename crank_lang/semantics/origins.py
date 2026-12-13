@@ -932,9 +932,12 @@ class Origins:
                 before, given_before = self.redirects.copy(), self.given
                 test = node.children[0]
                 failed = {test.children[0].attrs.get("binding")} if test.kind == "enum_is" and test.attrs["tag"] == "error" else set()
-                self.given = self.given | failed  # a failed result holds no value to destroy
+                # In the branch of a failed result there is no value to destroy, at any depth.
+                guards, pinned = self.guards, self.pinned
+                self.guards, self.pinned = guards - failed, pinned - failed
                 yes = self.redirects if self.block(node.attrs["body"]) else None
-                self.redirects, given_then, self.given = before, self.given - failed, given_before
+                self.guards, self.pinned = guards, pinned
+                self.redirects, given_then, self.given = before, self.given, given_before
                 no = self.redirects if self.block(node.attrs["else"]) else None
                 self.given = self.given | given_then
                 joined = self.join_redirects(yes, no)
