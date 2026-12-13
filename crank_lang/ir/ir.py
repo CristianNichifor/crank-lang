@@ -508,6 +508,7 @@ class Lowerer:
             if not self.erase_raw_pointers: break
             for member in record.children:
                 if isinstance(member.attrs.get("type"), Ty) and _mentions_raw_pointer(member.attrs["type"]):
+                    if record.attrs.get("c_layout"): member.attrs["c_type"] = member.attrs["type"]
                     member.attrs["type"] = self.subst(member.attrs["type"], {})
         program = Node("program", self.checker.program.token,
                        children=[*self.ir.records.values(), *self.ir.native_providers.values(), *(fn for fn in self.ir.foreign_functions.values() if not fn.attrs.get('callback')), *self.ir.functions.values()])

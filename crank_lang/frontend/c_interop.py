@@ -197,6 +197,11 @@ def validate_callback(fn, c_records):
         reject(f"Callback result {ret} has no C representation")
 
 
+def c_field_type(field):
+    """The declared type of a field: lowering makes a pointer an address word in a program without C imports."""
+    return field.attrs.get("c_type", field.attrs["type"])
+
+
 def validate_c_export(fn, c_records):
     """E325: the signature of an export extern "C" fn must have a C spelling that needs no unsafe body."""
     def reject(message, node=fn, hint=""): raise Fault("E325", message, node.token, hint)
@@ -529,10 +534,44 @@ def _define_once(line):
 def c_header_records(c_records):
     """The structs as module.h and module.imports.h declare them, for C and C++."""
     lines = []
+    for name, record, forward in _in_definition_order(c_records):
+        lines += [_c_and_cxx(f"struct {other};") for other in forward]
+        body = " ".join(c_declarator(c_field_type(f), f.value, c_records) + ";" for f in record.children)
+        definition = _c_and_cxx(f"struct {name} {{ {body} }};")
+        lines.append(_c_and_cxx(f"struct {name};") if record.attrs.get("c_opaque") else _define_once(definition))
+    return list(dict.fromkeys(lines))
+
+
+def c_ordered_records(records):
+    """The C-layout records, each after the ones it holds by value."""
+    c_records, ordered = c_layout_records(records), {}
+    def add(name):
+        if name in ordered or name not in c_records: return
+        for field in c_records[name].children:
+            ty = field.attrs["type"]
+            while ty.name == "array": ty = ty.elem
+            add(ty.name)
+        ordered[name] = c_records[name]
+    for name in c_records: add(name)
+    return ordered
+
+
+def _in_definition_order(c_records):
+    """(name, record, records to declare before it: C scopes a struct first named in a parameter list to that list)."""
+    known = set()
     for name, record in c_records.items():
-        body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
-        lines.append(f"struct {name};" if record.attrs.get("c_opaque") else _define_once(_c_and_cxx(f"struct {name} {{ {body} }};")))
-    return lines
+        forward = []
+        def visit(ty):
+            if not isinstance(ty, Ty): return
+            for part in (ty.elem, *ty.args): visit(part)
+            if ty.name in c_records and ty.name not in known and ty.name != name:
+                known.add(ty.name)
+                forward.append(ty.name)
+        if not record.attrs.get("c_opaque"):
+            for field in record.children:
+                if "CFn" in str(c_field_type(field)): visit(c_field_type(field))
+        known.add(name)
+        yield name, record, forward
 
 
 def c_array_names(c_records):
@@ -550,20 +589,22 @@ def c_array_names(c_records):
 def c_struct_definitions(c_records, array_names):
     """The structs as generated code reads them, plus layout asserts.
 
-    Each field shares an anonymous union with its backend spelling f_<name>,
-    which generated code uses for every record; a union of one layout has that
-    size and alignment, so the layout is the declared one. The backend holds an
-    array in a struct, defined before the first record that has it.
+    A field has its backend spelling f_<name>, as in every record, so its name
+    in C may be anything, f_ names and macros included. The backend holds an
+    array in a struct, defined before the first record that has it; the
+    asserts show that the layout is still the declared one.
     """
     lines, defined = [], set()
     def held(ty, name):
+        if ty.name == "bool": return f"unsigned char {name}"  # what generated code takes the address of
         return f"{array_names[ty]} {name}" if ty.name == "array" else c_declarator(ty, name, c_records)
     def define(ty):
         if ty.name != "array" or ty in defined: return
         define(ty.elem)
         defined.add(ty)
         lines.append(f"typedef struct {{ {held(ty.elem, f'data[{ty.size}]')}; }} {array_names[ty]};")
-    for name, record in c_records.items():
+    for name, record, forward in _in_definition_order(c_records):
+        lines += [f"struct {other};" for other in forward]
         if record.attrs.get("c_opaque"):
             lines.append(f"struct {name};")
             continue
@@ -571,14 +612,14 @@ def c_struct_definitions(c_records, array_names):
         for field in record.children:
             ty = field.attrs["type"]
             define(ty)
-            fields.append(f"union {{ {c_declarator(ty, field.value, c_records)}; {held(ty, 'f_' + field.value)}; }};")
+            fields.append(held(ty, "f_" + field.value) + ";")
         lines.append(f"struct {name} {{ {' '.join(fields)} }};")
-        lines.extend(c_layout_asserts(name, record, c_records))
+        lines.extend(c_layout_asserts(name, record, c_records, "f_"))
     return lines
 
 
-def c_layout_asserts(name, record, c_records):
-    """sizeof/_Alignof/offsetof asserts by declared field name (A.1).
+def c_layout_asserts(name, record, c_records, prefix=""):
+    """sizeof/_Alignof/offsetof asserts; prefix is what the struct has before each declared field name (A.1).
 
     They hold against the generated struct and, in the --foreign-header
     probe, against the C header's own definition of the same tag.
@@ -589,7 +630,7 @@ def c_layout_asserts(name, record, c_records):
     lines = [f"_Static_assert(sizeof(struct {name}) == {size}, \"{name} size\");",
              f"_Static_assert(_Alignof(struct {name}) == {alignment}, \"{name} alignment\");"]
     for field, offset in zip(record.children, offsets):
-        lines.append(f"_Static_assert(offsetof(struct {name}, {field.value}) == {offset}, \"{name}.{field.value} offset\");")
+        lines.append(f"_Static_assert(offsetof(struct {name}, {prefix}{field.value}) == {offset}, \"{name}.{field.value} offset\");")
     return lines
 
 
@@ -597,7 +638,7 @@ def c_field_type_asserts(name, record, c_records):
     """One assert per field that the header gives it this type: int32_t and float have one size."""
     lines = []
     for field in record.children:
-        pointer = c_declarator(field.attrs["type"], "(*)", c_records)
+        pointer = c_declarator(c_field_type(field), "(*)", c_records)
         lines.append(f'_Static_assert(_Generic(&((struct {name} *)0)->{field.value}, {pointer}: 1, default: 0), "{name}.{field.value} type");')
     return lines
 

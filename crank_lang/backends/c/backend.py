@@ -281,7 +281,8 @@ class CBackend(NativeBoundsFacts):
         return name
     @property
     def c_records(self):
-        return {name: r for name, r in self.ir.records.items() if getattr(r, "attrs", {}).get("c_layout")}
+        from crank_lang.frontend.c_interop import c_ordered_records
+        return c_ordered_records(self.ir.records)
     def c_boundary_ctype(self, ty):
         """C spelling of base:c types: pointers, CFn typedefs and C-layout structs."""
         from crank_lang.frontend.c_interop import is_c_pointer, is_c_function, c_type_name
