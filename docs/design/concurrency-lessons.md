@@ -173,7 +173,7 @@ its scope wait forever. See G7 and edit P6.
 **Monitors.** `task.join` is the monitor: the parent observes a task's
 result as a value and is not affected unless it writes `try`. `trap_exit`
 turning a signal into a message is the same move as cancellation surfacing
-as an ordinary `!T` at a `try`. Nothing to change.
+as an ordinary `E!T` at a `try`. Nothing to change.
 
 ### E4. Mailboxes and selective receive
 
@@ -424,7 +424,7 @@ has a cheaper form than blocking, because strategy A is a legal schedule:
 when the queue is at its limit, `spawn` runs the task on the caller, at
 the spawn, exactly as the sequential executor does. That needs no record
 and cannot fail. This does not reopen open question 1 (`spawn` stays
-`!Task(T)` and is written `try spawn`); it changes how often the failure
+`E!Task(T)` and is written `try spawn`); it changes how often the failure
 can occur, and it is an owner decision. Edit P15.
 
 ### G5. The race detector

@@ -1,9 +1,0 @@
-// expect: E325
-export extern "C" fn half(n: i32) -> !i32 {
-    if n % 2 == 1 { fail "odd" }
-    return n / 2
-}
-
-fn main() -> i32 {
-    return 0
-}

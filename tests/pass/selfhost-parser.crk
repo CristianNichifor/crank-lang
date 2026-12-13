@@ -1,8 +1,8 @@
-import selfhost.parser.{Node, parse}
+import selfhost.parser.{Node, ParserError, parse}
 import selfhost.lexer.{Token, lex}
 import "core:owned_list"
 
-fn parse_valid() -> !void {
+fn parse_valid() -> ParserError!void {
     let bytes = [28]u8 {102, 110, 32, 118, 97, 108, 117, 101, 40, 41, 45, 62, 105, 51, 50, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 55, 32, 125}
     let source = view(bytes)
     let result = try parse(source)
@@ -28,7 +28,7 @@ fn parse_valid() -> !void {
     assert_eq(literal.token_index, 12)
 }
 
-fn parse_invalid() -> !void {
+fn parse_invalid() -> ParserError!void {
     let bytes = [31]u8 {102, 110, 32, 98, 97, 100, 40, 120, 32, 105, 51, 50, 41, 45, 62, 105, 51, 50, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 125}
     let source = view(bytes)
     let result = try parse(source)
@@ -40,7 +40,7 @@ fn parse_invalid() -> !void {
     assert_eq(token.start, 9)
 }
 
-fn verify_parser() -> !i32 {
+fn verify_parser() -> ParserError!i32 {
     try parse_valid()
     assert_eq(live_allocations(), 0)
     try parse_invalid()

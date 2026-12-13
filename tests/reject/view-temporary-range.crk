@@ -1,9 +1,11 @@
 // expect: E171
 // A range of an owned field of a temporary record.
-type Own { text: []u8, data: Buffer(u8), arr: [4]u8 }
-fn own(t: []u8) -> !Own { return Own { text: t, data: try buffer_fill(50, 4 as u8), arr: [4]u8 { 1, 2, 3, 4 } } }
+import "base:mem"
 
-fn work() -> !void {
+type Own { text: []u8, data: Buffer(u8), arr: [4]u8 }
+fn own(t: []u8) -> mem.Error!Own { return Own { text: t, data: try buffer_fill(50, 4 as u8), arr: [4]u8 { 1, 2, 3, 4 } } }
+
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     let found = (try own("ab")).data[0..2]
     print(found[0])

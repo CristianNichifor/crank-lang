@@ -3,6 +3,15 @@ module examples.readonly_views
 import "core:text" as core_text
 import "core:arena_text"
 import "core:owned_list"
+import "base:mem"
+import "core:utf8"
+
+error Error {
+    include mem.Error,
+    include core_text.Error,
+    include utf8.Error,
+    include mem.ArenaError,
+}
 
 type Entry { bytes: Buffer(u8) }
 
@@ -14,7 +23,7 @@ fn payload(entry: ref Entry) -> []u8 {
     return view(entry.bytes)
 }
 
-fn work() -> !i32 {
+fn work() -> Error!i32 {
     let text = try core_text.from_bytes(try buffer_fill(3, 65 as u8))
     let first = core_text.as_bytes(text)
     let second = text_bytes(text)
@@ -42,7 +51,7 @@ fn work() -> !i32 {
     return 42
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let value = try work()
     assert_eq(live_allocations(), 0)
     print("readonly", value)

@@ -14,12 +14,13 @@ import test_direct_wasm as scalar
 from tools.profiling import wasm_instruction_profile as profile
 from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, memory_op
 
-SOURCE = """
+SOURCE = """pub error Error { Three = "three", Nine = "nine" }
+
 type Row { tag: u8, value: u64, small: u32 }
-fn checked(x: u64) -> !u64 { if x == 3 { fail "three" }  return x }
-fn relay(x: u64) -> !u64 { let value = try checked(x)  return value + 1 }
+fn checked(x: u64) -> Error!u64 { if x == 3 { fail Error.Three }  return x }
+fn relay(x: u64) -> Error!u64 { let value = try checked(x)  return value + 1 }
 fn label(x: u64) -> str { if x == 0 { return "zero" }  return "other" }
-fn row(x: u64) -> !Row { if x == 9 { fail "nine" }  return Row {tag: 7, value: x, small: 5} }
+fn row(x: u64) -> Error!Row { if x == 9 { fail Error.Nine }  return Row {tag: 7, value: x, small: 5} }
 export extern "C" fn recovered(x: u64) -> u64 { return relay(x) catch 99 }
 export extern "C" fn length(x: u64) -> usize { return label(x).len }
 export extern "C" fn same(x: u64) -> bool { return label(x) == "zero" }

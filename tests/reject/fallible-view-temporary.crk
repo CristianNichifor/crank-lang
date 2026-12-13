@@ -1,5 +1,7 @@
 // expect: E171
 // A view of a call's own result: the union hid that it had no binding behind it.
-fn bad() -> ![]u8 { return view(try buffer_fill(3, 7 as u8)) }
+import "base:mem"
+
+fn bad() -> mem.Error![]u8 { return view(try buffer_fill(3, 7 as u8)) }
 
 fn main() { print((bad() catch view("x"))[0]) }

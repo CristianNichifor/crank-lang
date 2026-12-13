@@ -1,13 +1,15 @@
+error Error { Negative = "negative" }
+
 type Point { x: i32, y: i32 }
 
-fn total(points: []Point, weight: ref fn(Point) -> !i64) -> !i64 {
+fn total(points: []Point, weight: ref fn(Point) -> Error!i64) -> Error!i64 {
     mut sum: i64 = 0
     for p in points { sum += try weight(p) }
     return sum
 }
 
-fn checked(x: i32) -> !i64 {
-    if x < 0 { fail "negative" }
+fn checked(x: i32) -> Error!i64 {
+    if x < 0 { fail Error.Negative }
     return x as i64
 }
 

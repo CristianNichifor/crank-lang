@@ -12,14 +12,14 @@ Wasm instructions and 64,545 -> 36,574 `memory.fill` calls, and 40 alternating
 fourth-call timings were level (median 3.85 ms against 3.86 ms).
 
 When enabled, the Direct emitter specializes exactly `try buffer_push(mut buffer, item)` when
-the call returns `!void` and the enclosing function returns an error union.
+the call returns `mem.Error!void` and the enclosing function returns an error union.
 It shares the existing push implementation; no general error-union or zeroing
 rule changes.
 
 The destination is captured first, then the item is evaluated once, then the
 current length/capacity is tested. Success writes the element, clears a moved
 source and increments length as before. Because the surrounding `try` consumes
-the status immediately, success needs no local `!void` record, zero fill or
+the status immediately, success needs no local result record, zero fill or
 subsequent tag test.
 
 On full capacity, the offered owner is destroyed and cleared once. The complete

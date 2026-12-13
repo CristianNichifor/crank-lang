@@ -12,13 +12,15 @@ from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault, Ty
-from crank_lang.interpreter.runtime import Cell, Interpreter, Result, Slice
+from crank_lang.interpreter.runtime import Cell, EnumValue, Interpreter, Result, Slice
 import test_direct_wasm as scalar
 
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/pass/bytebuf.crk'
 IMPORTS = 'import "core:bytebuf"\n'
+
+OUT_OF_MEMORY = Result(error=EnumValue(1))  # the first variant of mem.Error
 
 
 class ByteBufTests(unittest.TestCase):
@@ -108,10 +110,11 @@ class ByteBufTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_bounded_growth_fallback_rollback_and_unmoved_finish(self):
-        ir = self.program("""
+        ir = self.program("""error ProgramError { include mem.Error }
+
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
-            fn work()->!i32 {
+            fn work()->ProgramError!i32 {
                 mut b=try bytebuf.with_capacity(24000)
                 let chunk=try buffer_fill(1000,7 as u8)
                 mut n=0
@@ -135,7 +138,7 @@ class ByteBufTests(unittest.TestCase):
                 assert_eq(live_allocations(),0)
                 return v
             }
-            fn finish_full()->!i32 {
+            fn finish_full()->ProgramError!i32 {
                 mut b=try bytebuf.with_capacity(40000)
                 let chunk=try buffer_fill(1000,19 as u8)
                 mut n=0
@@ -155,7 +158,7 @@ class ByteBufTests(unittest.TestCase):
                 assert_eq(live_allocations(),0)
                 return v
             }
-            fn finish_small()->!i32 {
+            fn finish_small()->ProgramError!i32 {
                 mut b=try bytebuf.new()
                 try bytebuf.append_byte(mut b,13)
                 bytebuf.clear(mut b)
@@ -173,10 +176,12 @@ class ByteBufTests(unittest.TestCase):
                                      [{'value': str(v)} for v in (value,8,8)])
 
     def test_distinct_allocation_attempts_and_atomic_source_staging(self):
-        ir = self.program("""
-            fn make(n:usize)->!ByteBuf {return try bytebuf.with_capacity(n)}
-            fn extend(b:mut ByteBuf,s:[]u8)->!void {try bytebuf.append_slice(mut b,s) return}
-            fn room(b:mut ByteBuf,n:usize)->!void {try bytebuf.reserve(mut b,n) return}
+        ir = self.program("""import "base:mem"
+error Error { include mem.Error }
+
+            fn make(n:usize)->Error!ByteBuf {return try bytebuf.with_capacity(n)}
+            fn extend(b:mut ByteBuf,s:[]u8)->Error!void {try bytebuf.append_slice(mut b,s) return}
+            fn room(b:mut ByteBuf,n:usize)->Error!void {try bytebuf.reserve(mut b,n) return}
             fn drop(b:ByteBuf) {}
         """)
         vm = Interpreter(ir)
@@ -191,19 +196,19 @@ class ByteBufTests(unittest.TestCase):
                     raise MemoryError('staging second source byte')
                 return super().__getitem__(i)
         source = FaultySource([7,6,5])
-        self.assertEqual(extend(source), Result(error='allocation failed'))
+        self.assertEqual(extend(source), OUT_OF_MEMORY)
         self.assertIs(b.data, initial)
         self.assertEqual((list(b), list(source), vm.live), ([9,8], [7,6,5], 1))
         def room(n):
             return vm.invoke(ir.functions['room'], {'b': Cell(b), 'n': Cell(n)})
         with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
-            self.assertEqual(extend([3]), Result(error='allocation failed'))
+            self.assertEqual(extend([3]), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [4,3])
             alloc.reset_mock()
-            self.assertEqual(room(8), Result(error='allocation failed'))
+            self.assertEqual(room(8), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [10])
             alloc.reset_mock()
-            self.assertEqual(room(2**64-1), Result(error='allocation failed'))
+            self.assertEqual(room(2**64-1), OUT_OF_MEMORY)
             self.assertEqual(room(0), Result())
             self.assertEqual(extend([]), Result())
             alloc.assert_not_called()
@@ -215,15 +220,17 @@ class ByteBufTests(unittest.TestCase):
         self.assertEqual((list(b),len(b.data),vm.live), ([9,8,3],3,1))
         self.assertEqual(room(2), Result())
         self.assertEqual(len(b.data),6)
-        self.assertEqual(extend(source), Result(error='allocation failed'))
+        self.assertEqual(extend(source), OUT_OF_MEMORY)
         self.assertEqual((list(b),len(b.data),vm.live), ([9,8,3],6,1))
         vm.invoke(ir.functions['drop'], {'b':Cell(b)})
         self.assertEqual(vm.live, 0)
 
     def test_zero_capacity_floor_and_allocation_limit(self):
-        ir = self.program("""
-            fn exact(n:usize)->!ByteBuf {return try bytebuf.with_capacity(n)}
-            fn more(b:mut ByteBuf,n:usize)->!void {try bytebuf.reserve(mut b,n) return}
+        ir = self.program("""import "base:mem"
+error Error { include mem.Error }
+
+            fn exact(n:usize)->Error!ByteBuf {return try bytebuf.with_capacity(n)}
+            fn more(b:mut ByteBuf,n:usize)->Error!void {try bytebuf.reserve(mut b,n) return}
             fn discard(b:ByteBuf) {}
         """)
         cap = 64 * 1024 * 1024
@@ -232,23 +239,23 @@ class ByteBufTests(unittest.TestCase):
             return vm.invoke(ir.functions['exact'], {'n': Cell(n)})
         def more(buf,n):
             return vm.invoke(ir.functions['more'], {'b': Cell(buf),'n': Cell(n)})
-        self.assertEqual(exact(cap+1), Result(error='allocation failed'))
+        self.assertEqual(exact(cap+1), OUT_OF_MEMORY)
         b = exact(0).value
         with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
-            self.assertEqual(more(b,1), Result(error='allocation failed'))
+            self.assertEqual(more(b,1), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [8,1])
             alloc.reset_mock()
-            self.assertEqual(more(b,9), Result(error='allocation failed'))
+            self.assertEqual(more(b,9), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [9])
         self.assertEqual(vm.live, 0)
         vm.invoke(ir.functions['discard'], {'b': Cell(b)})
         b = exact(cap//2+1).value
         backing = b.data
         with patch('crank_lang.interpreter.runtime.bytearray', create=True, side_effect=MemoryError) as alloc:
-            self.assertEqual(more(b,cap), Result(error='allocation failed'))
+            self.assertEqual(more(b,cap), OUT_OF_MEMORY)
             self.assertEqual([c.args[0] for c in alloc.call_args_list], [cap])
             alloc.reset_mock()
-            self.assertEqual(more(b,cap+1), Result(error='allocation failed'))
+            self.assertEqual(more(b,cap+1), OUT_OF_MEMORY)
             alloc.assert_not_called()
         self.assertIs(b.data, backing)
         self.assertEqual((len(b),vm.live), (0,1))
@@ -256,7 +263,9 @@ class ByteBufTests(unittest.TestCase):
         self.assertEqual(vm.live, 0)
 
     def test_opacity_ownership_and_transitive_alias_rejections(self):
-        declarations = """
+        declarations = """import "base:mem"
+error Error { include mem.Error }
+
             type State {sink:ByteBuf, input:[2]u8}
             fn tail(x:[]u8)->[]u8 {return x[1..x.len]}
             fn token(comptime T:Type)->i32 {return 1}
@@ -279,7 +288,7 @@ class ByteBufTests(unittest.TestCase):
         ]:
             with self.subTest(body=body):
                 with self.assertRaises(Fault) as err:
-                    self.program(declarations + f'fn test_it(b:ByteBuf,state:mut State)->!void {{{body} return}}')
+                    self.program(declarations + f'fn test_it(b:ByteBuf,state:mut State)->Error!void {{{body} return}}')
                 self.assertEqual(err.exception.diagnostic.code, code)
 
     def test_descriptor_layout_cleanup_and_resource_profile(self):
@@ -292,7 +301,7 @@ class ByteBufTests(unittest.TestCase):
                               layout.offset('capacity')), (24,0,8,16))
             self.assertEqual(layouts.layout(plain, target).size, 24)
         self.assertEqual(DestructionPlans({}).plan(bytebuf).actions, (ReleaseBuffer(),))
-        ir = self.program('fn main()->!void {let b=try bytebuf.new() return}')
+        ir = self.program('import "base:mem"\nerror Error { include mem.Error }\nfn main()->Error!void {let b=try bytebuf.new() return}')
         for engine in ('clang','direct'):
             with self.subTest(engine=engine), self.assertRaises(Fault) as err:
                 self.wasm(ir, engine, profile='freestanding')

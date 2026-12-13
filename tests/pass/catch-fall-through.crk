@@ -1,5 +1,7 @@
 import "base:drop"
 
+error Error { Zero = "zero" }
+
 error SaveError { Full = "disk full", Closed }
 
 fn save(n: i32) -> SaveError!void {
@@ -7,12 +9,12 @@ fn save(n: i32) -> SaveError!void {
     if n < 0 { fail SaveError.Closed }
 }
 
-fn check(n: i32) -> !void {
-    if n == 0 { fail "zero" }
+fn check(n: i32) -> Error!void {
+    if n == 0 { fail Error.Zero }
 }
 
-fn last(log: mut i32, n: i32) -> !void {
-    check(n) catch |e| { log += e.len as i32 }
+fn last(log: mut i32, n: i32) -> Error!void {
+    check(n) catch |e| { log += error_message(e).len as i32 }
 }
 
 fn last_typed(log: mut i32, n: i32) -> SaveError!void {
@@ -89,7 +91,7 @@ test "the program goes on after a handled failure" {
     assert_eq(log, 9)
     save(0) catch |_| { }
     check(0) catch |e| {
-        assert_eq(e, "zero")
+        assert_eq(error_message(e), "zero")
         log = 1
     }
     assert_eq(log, 1)

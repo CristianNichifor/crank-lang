@@ -1,6 +1,7 @@
 import "core:set"
+import "core:map"
 
-fn work() -> !i32 {
+fn work() -> map.Error!i32 {
     mut words = try set.create(1)
     let a = [1]u8 {97}
     let b = [1]u8 {98}

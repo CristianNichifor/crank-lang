@@ -287,7 +287,7 @@ The library contract is `docs/reference/text.md`, owned by pA. This section list
   - A malformed input reports `invalid UTF-8` from `from_slice`, which proves validation runs before allocation, and from `from_bytes`, which drops the consumed buffer.
   - A valid input reports `allocation failed` from `from_slice`, leaves the source intact, and is then adopted by `from_bytes` without copying.
   - Alternating calls on one instance recover to zero live allocations on both guests.
-- **Privacy, E206.** Outside `core.text` the following are rejected: reading, writing, viewing or iterating the field; buffer operations on it; a literal; destructuring; printing `Text` or a record containing one; and structural `==` on `Text` or `!Text`. A generic body cannot name the field of an unconstrained `T` (E107). Moving a whole `Text` through a generic wrapper stays legal. The reject fixtures are `tests/reject/text-*.crk`.
+- **Privacy, E206.** Outside `core.text` the following are rejected: reading, writing, viewing or iterating the field; buffer operations on it; a literal; destructuring; printing `Text` or a record containing one; and structural `==` on `Text` or `E!Text`. A generic body cannot name the field of an unconstrained `T` (E107). Moving a whole `Text` through a generic wrapper stays legal. The reject fixtures are `tests/reject/text-*.crk`.
 - **Semantics fixture.** `tests/pass/text.crk` prints 233 and covers:
   - the BOM, NUL, noncharacters and empty text;
   - index boundaries at `len` and at `usize` max;

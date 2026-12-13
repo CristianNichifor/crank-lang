@@ -1,4 +1,5 @@
 // expect: E206
 import "core:text"
+
 type Named { label: text.Text, id: i32 }
-fn main() -> !void { let s = [1]u8 {65} let n = Named {label: try text.from_slice(s), id: 1} print(n) return }
+fn main() -> text.Error!void { let s = [1]u8 {65} let n = Named {label: try text.from_slice(s), id: 1} print(n) return }

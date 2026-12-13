@@ -1,0 +1,8 @@
+// expect: E311
+error Odd { Odd = "odd" }
+fn f(n: usize) -> Odd!usize {
+    let made = buffer(u8, n)
+    let b = try move made
+    return b.len
+}
+fn main() -> i32 { return (f(1) catch 0) as i32 }

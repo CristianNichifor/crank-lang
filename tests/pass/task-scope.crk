@@ -1,11 +1,20 @@
 // Slice C1 of docs/design/concurrency-design.md: the sequential executor.
-fn step(n: i64) -> !void {
-    if n == 2 { fail "step two failed" }
+
+error Error {
+    include task.Error,
+    StepTwoFailed = "step two failed",
+    ValueThreeFailed = "value three failed",
+    NegativeAddend = "negative addend",
+    FlagTwoFailed = "flag two failed",
+}
+
+fn step(n: i64) -> Error!void {
+    if n == 2 { fail Error.StepTwoFailed }
     print("ran", n)
 }
 
-fn value(n: i64) -> !i64 {
-    if n == 3 { fail "value three failed" }
+fn value(n: i64) -> Error!i64 {
+    if n == 3 { fail Error.ValueThreeFailed }
     print("value", n)
     return n * 10
 }
@@ -14,20 +23,20 @@ fn double(n: i64) -> i64 {
     return n * 2
 }
 
-fn add(total: mut i64, n: i64) -> !void {
-    if n < 0 { fail "negative addend" }
+fn add(total: mut i64, n: i64) -> Error!void {
+    if n < 0 { fail Error.NegativeAddend }
     total += n
 }
 
-fn flag(n: i64) -> !bool {
-    if n == 2 { fail "flag two failed" }
+fn flag(n: i64) -> Error!bool {
+    if n == 2 { fail Error.FlagTwoFailed }
     print("flag", n)
     return n > 2
 }
 
 // A bool and an i64 handle are probed in place: the first binds the scope
 // flag, the second updates it, the last spawn only reads it.
-fn probed(first: i64) -> !i64 {
+fn probed(first: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, flag(first)
@@ -41,7 +50,7 @@ fn probed(first: i64) -> !i64 {
 }
 
 // Explicit joins deliver each result at its own line.
-fn joined(first: i64) -> !i64 {
+fn joined(first: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, value(first)
@@ -54,7 +63,7 @@ fn joined(first: i64) -> !i64 {
 
 // Unjoined tasks are joined at the closing brace in spawn order: the body
 // runs to its end first, and the lowest spawn index that failed is selected.
-fn closing_brace(first: i64, policy_all: bool) -> !i64 {
+fn closing_brace(first: i64, policy_all: bool) -> Error!i64 {
     mut total: i64 = 0
     if policy_all {
         try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
@@ -78,7 +87,7 @@ fn closing_brace(first: i64, policy_all: bool) -> !i64 {
 
 // A caught join belongs to the caller; under fail_fast the tasks spawned
 // after the failure do not run and the scope reports the cancellation.
-fn caught(policy_all: bool) -> !i64 {
+fn caught(policy_all: bool) -> Error!i64 {
     mut total: i64 = 0
     if policy_all {
         try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
@@ -97,7 +106,7 @@ fn caught(policy_all: bool) -> !i64 {
 }
 
 // An error leaving the body wins over every task error.
-fn body_error() -> !i64 {
+fn body_error() -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, step(2)
@@ -107,7 +116,7 @@ fn body_error() -> !i64 {
 }
 
 // A void task joined by a statement is probed like a bool handle.
-fn void_joined(first: i64) -> !i64 {
+fn void_joined(first: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, step(first)
@@ -119,7 +128,7 @@ fn void_joined(first: i64) -> !i64 {
 }
 
 // A mut lend is returned at the closing brace; scopes nest.
-fn lends() -> !i64 {
+fn lends() -> Error!i64 {
     mut left: i64 = 0
     mut right: i64 = 0
     try task_scope outer = task.scope(task.sequential(), task.Policy.fail_fast) {

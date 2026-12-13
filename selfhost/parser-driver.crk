@@ -1,11 +1,14 @@
 module selfhost.parser_driver
 
-import parser.{Node, ParseResult, parse}
-import lexer.{Token, lex}
+import parser.{Node, ParseResult, parse, ParserError}
+import lexer.{Token, lex, LexerError}
 import "core:owned_list"
 import "core:host" as core_host
+import "core:io"
 
-fn drive() -> !void using IO {
+error Error { include LexerError, include ParserError, include io.Error }
+
+fn drive() -> Error!void using IO {
     let source = try read_stdin()
     mut result = try parse(view(source))
     if result.ok {
@@ -36,7 +39,7 @@ fn drive() -> !void using IO {
     return
 }
 
-fn main(host: core_host.Host) -> !i32 {
+fn main(host: core_host.Host) -> Error!i32 {
     with IO = core_host.stdio(host) {
         let outcome = drive()
         assert_eq(live_allocations(), 0)

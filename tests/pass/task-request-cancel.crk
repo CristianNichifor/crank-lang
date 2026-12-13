@@ -1,17 +1,20 @@
 // Section 4: task.request_cancel, in join_all and fail_fast scopes and in
 // conditionals; a never-started handle joins as "task cancelled".
-fn work(n: i64, cancel: task.Cancel) -> !i64 {
+
+error Error { include task.Error, InputTooLarge = "input too large" }
+
+fn work(n: i64, cancel: task.Cancel) -> Error!i64 {
     try task.check(cancel)
     return n * 2
 }
 fn plain(n: i64) -> i64 {
     return n + 1
 }
-fn fails(n: i64) -> !i64 {
-    if n > 1 { fail "input too large" }
+fn fails(n: i64) -> Error!i64 {
+    if n > 1 { fail Error.InputTooLarge }
     return n
 }
-fn joined_all(stop: bool) -> !i64 {
+fn joined_all(stop: bool) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let cancel = task.cancel_token(tasks)
@@ -24,7 +27,7 @@ fn joined_all(stop: bool) -> !i64 {
     }
     return total
 }
-fn unjoined(stop: bool) -> !i64 {
+fn unjoined(stop: bool) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         if stop { task.request_cancel(tasks) }
@@ -33,7 +36,7 @@ fn unjoined(stop: bool) -> !i64 {
     }
     return total
 }
-fn real_error_first() -> !i64 {
+fn real_error_first() -> Error!i64 {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, fails(4)
         task.request_cancel(tasks)
@@ -41,7 +44,7 @@ fn real_error_first() -> !i64 {
     }
     return 0
 }
-fn main() -> !void {
+fn main() -> Error!void {
     print(try joined_all(false))
     print(joined_all(true) catch -1)
     print(try unjoined(false))

@@ -1,4 +1,12 @@
 module demo.borrowed_visitor
+import "base:mem"
+
+error Error {
+    include mem.Error,
+    BatchIsTooLarge = "batch is too large",
+    TruncatedRowHeader = "truncated row header",
+    TruncatedRowPayload = "truncated row payload",
+}
 
 type Row {
     id: u8,
@@ -7,7 +15,7 @@ type Row {
 
 enum Batch { Empty, Rows(Buffer(Row)) }
 
-fn copy_bytes(input: []u8) -> !Buffer(u8) {
+fn copy_bytes(input: []u8) -> Error!Buffer(u8) {
     mut bytes = try buffer(u8, input.len)
     mut i: usize = 0
     for byte in input {
@@ -18,17 +26,17 @@ fn copy_bytes(input: []u8) -> !Buffer(u8) {
 }
 
 // Each row starts with a one-byte ID and a one-byte payload length.
-fn parse(input: []u8) -> !Batch {
+fn parse(input: []u8) -> Error!Batch {
     if input.len == 0 { return Batch.Empty }
-    if input.len > 512 { fail "batch is too large" }
+    if input.len > 512 { fail Error.BatchIsTooLarge }
     mut rows = try buffer_reserve(Row, input.len / 2)
     mut cursor: usize = 0
     while cursor < input.len {
-        if input.len - cursor < 2 { fail "truncated row header" }
+        if input.len - cursor < 2 { fail Error.TruncatedRowHeader }
         let id = input[cursor]
         let count = input[cursor + 1] as usize
         cursor += 2
-        if count > input.len - cursor { fail "truncated row payload" }
+        if count > input.len - cursor { fail Error.TruncatedRowPayload }
         let bytes = try copy_bytes(input[cursor..cursor + count])
         try buffer_push(mut rows, Row { id, bytes: move bytes })
         cursor += count
@@ -49,7 +57,7 @@ fn consume(batch: Batch) -> usize {
     }
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let input = [7]u8 { 4, 2, 9, 10, 7, 1, 6 }
     let batch = try parse(input)
     mut pass = 0

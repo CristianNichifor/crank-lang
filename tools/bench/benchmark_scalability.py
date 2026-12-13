@@ -252,8 +252,9 @@ def verify_kernel(root):
     root.mkdir()
     source = root / 'scan.crk'
     data = ','.join(str(byte) for byte in KERNEL_INPUT)
-    source.write_text('''type Token { kind: u8, text: Buffer(u8) }
-fn scan(input: []u8) -> !Buffer(Token) {
+    source.write_text('''import "base:mem"
+type Token { kind: u8, text: Buffer(u8) }
+fn scan(input: []u8) -> mem.Error!Buffer(Token) {
     mut tokens = try buffer_reserve(Token, 8)
     mut index: usize = 0
     while index < input.len {
@@ -269,7 +270,7 @@ fn scan(input: []u8) -> !Buffer(Token) {
     }
     return move tokens
 }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let input = [''' + str(len(KERNEL_INPUT)) + ']u8 {' + data + '''}
     let tokens = try scan(input)
     mut digest: i32 = 0

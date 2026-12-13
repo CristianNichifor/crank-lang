@@ -97,7 +97,7 @@ literals stay E112.
 ## Slice 4: views in fallible results
 
 A function that can fail returns the same views as one that cannot:
-`fn entry(line: []u8) -> Bad!Entry`, `fn word(line: []u8) -> ![]u8`.
+`fn entry(line: []u8) -> Bad!Entry`, `fn word(line: []u8) -> Bad![]u8`.
 
 **The origins of `E!V` are those of `V`. Taking the value out (`try`,
 `catch value`, `catch |e|` and the short catch forms) passes them on, and a

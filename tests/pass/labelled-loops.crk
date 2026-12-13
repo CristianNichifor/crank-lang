@@ -1,4 +1,6 @@
 import "base:iter"
+import "base:mem"
+
 type Ring { data: [8]i32, len: u64 }
 impl iter.Iter for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
@@ -76,7 +78,7 @@ fn innermost_label(limit: i32) -> i32 {
     return total
 }
 
-fn released_on_outer_break() -> !i32 {
+fn released_on_outer_break() -> mem.Error!i32 {
     mut rounds = 0
     outer: while true {
         let held = try buffer(u8, 4)

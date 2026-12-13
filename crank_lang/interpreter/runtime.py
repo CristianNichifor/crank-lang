@@ -7,6 +7,7 @@ import math
 import struct
 import sys
 import threading
+from crank_lang.frontend.error_handlers import failure_code, shown_name
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -826,15 +827,13 @@ class Interpreter:
             if n.value == "try":
                 self.consume(v)
                 if v.error is not None:
+                    if len(n.children) > 1:  # a try of a test
+                        from crank_lang.frontend.error_handlers import Node, report_call
+                        self.expr(report_call(n, Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)))
                     if "error_code" in n.attrs: v = Result(None, EnumValue(n.attrs["error_code"]))
-                    elif "error_codes" in n.attrs: v = Result(None, EnumValue(dict(n.attrs["error_codes"])[v.error]))
                     elif "error_runs" in n.attrs:
                         from crank_lang.frontend.error_handlers import mapped_code
                         v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag)))
-                    elif len(n.children) > 1:
-                        from crank_lang.frontend.error_handlers import Node, bridge_call
-                        caught = Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)
-                        v = Result(None, self.expr(bridge_call(n, caught)))
                     raise Propagate(v)
                 return v.value
             if n.value == "-": return -v
@@ -1188,6 +1187,11 @@ class Interpreter:
         return result
 
     def call(self, n):
+        result = self.dispatch_call(n)
+        if isinstance(result, Result) and isinstance(result.error, str):
+            return Result(None, EnumValue(failure_code(self.checker.records, n.attrs["resolved"], result.error)))
+        return result
+    def dispatch_call(self, n):
         if n.attrs.get("indirect"):
             fn = self.checker.functions[self.expr(n.children[0]).name]
             bindings = {p.value: Cell(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg))
@@ -1205,7 +1209,7 @@ class Interpreter:
         if name == "view": return view_of(self.expr(args[0]))
         if name in {"allocator_read_stdin", "allocator_read_file"}:
             result = self.read_all(name, args)
-            if result.error is not None and n.attrs["resolved"].size:
+            if result.error is not None and len(args) > 2:
                 return Result(error=self.expr(args[-2 if result.error == "input read failed" else -1]))
             return result
         if name == "read_stdin":
@@ -1650,10 +1654,10 @@ class Interpreter:
             declaration = self.checker.records[ty.name]
             variant = declaration.children[value.tag-1]
             payload = "" if variant.attrs["type"] == VOID else "(" + self.format(value.value,variant.attrs["type"]) + ")"
-            return declaration.attrs.get("display_name", ty.name) + "." + variant.value + payload
+            return shown_name(declaration) + "." + variant.value + payload
         if ty.name in self.checker.records:
             declaration = self.checker.records[ty.name]
-            return declaration.attrs.get("display_name", ty.name)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"
+            return shown_name(declaration)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"
         return str(value)
     def call_count_sums(self, fn):
         if fn.kind != "fn": return frozenset()

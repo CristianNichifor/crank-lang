@@ -142,6 +142,9 @@ def bundled_root(collection, module_path):
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
 COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
                     "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS} | C_MODULE_TYPES}
+# The error enums of task.* and base:c, names the compiler knows; a module that
+# uses the namespace reads them from here.
+COMPILER_ENUMS = Path(__file__).resolve().parent / "compiler_enums"
 # vendor: is reserved and ships no binding yet, so it stays an unknown collection.
 RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
 # project: is implicit: the directory of the nearest crank.toml at or above the
@@ -351,7 +354,9 @@ def parse_import(node, named=None):
 
 def builtin_module_name(path):
     """The dotted name of a module shipped with the compiler (base/, core/), or None for user code."""
-    try: relative = Path(path).resolve().relative_to(Path(__file__).resolve().parents[2])
+    path = Path(path).resolve()
+    if path.parent == COMPILER_ENUMS: return f"compiler.{path.stem}"
+    try: relative = path.relative_to(Path(__file__).resolve().parents[2])
     except ValueError: return None
     return ".".join(relative.with_suffix("").parts) if relative.parts[0] in {"base", "core"} else None
 
@@ -384,6 +389,8 @@ class ModuleLoader:
         # One realpath per path in this load: each import resolves its target several times.
         self._real_paths = {}
         self.modules = {}
+        self.read_for_enum = False  # a module was read for the enum of a builtin, see drop_unimported
+        self.unnamed_imports = set()  # modules that are part of the program although no import names them
         self.core_only = {}
         self.exported_constants = {}
         self.exported_aliases = {}
@@ -618,6 +625,8 @@ class ModuleLoader:
                         spelled = module_name.replace(".", ":", 1).replace(".", "/")
                         self.error("E203", f'{module_name} is imported as a whole: import "{spelled}"', n.token,
                                    f"Qualify its names: {module_name.rsplit('.', 1)[-1]}.{names[0]}")
+                if path in self.inline_sources and not module_name.startswith(("base:", "core:")):
+                    self.error("E203", "A program given as text has no folder: it can import only base: and core: modules", n.token)
                 self.imports.append((path, module_name, self.real(target), n.token))
                 symbols = self.visit(target, import_token=n.token)
                 # Names the target exports only to its package, hidden from this importer.
@@ -667,8 +676,25 @@ class ModuleLoader:
                       and re.search(rf"\b{name}\b", source)]
             if wanted:
                 token = program.children[0].token if program.children else None
-                symbols = self.visit(self.resolve_import(path, "core:host"), import_token=token)
+                prelude = self.resolve_import(path, "core:host")
+                self.unnamed_imports.add(self.real(prelude))
+                symbols = self.visit(prelude, import_token=token)
                 for name in wanted: imported[name] = symbols[name]
+        # The enums that the builtins called here fail with; no name is bound.
+        from crank_lang.frontend.error_handlers import failure_modules
+        for module in failure_modules(source):
+            declared = BUNDLED_CORE.parent.joinpath(*module.split(".")).with_suffix(SOURCE_SUFFIX)
+            if declared.resolve() != Path(path).resolve():
+                self.visit(declared)
+                self.read_for_enum = True
+        if path.parent != COMPILER_ENUMS:
+            for namespace in [name for name, (module, *_) in namespaces.items() if module == "base:c"]:
+                if "non_null" in source or f"{namespace}.Error" in source:
+                    module, symbols, package_only, scope = namespaces[namespace]
+                    namespaces[namespace] = module, {**symbols, **self.compiler_enum("c")}, package_only, scope
+            task_enum = "task" not in namespaces and re.search(r"\btask\.", source) is not None
+            if task_enum: namespaces["task"] = "task", self.compiler_enum("task"), frozenset(), ""
+        else: task_enum = False
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
             if namespace not in namespaces:
@@ -685,7 +711,8 @@ class ModuleLoader:
         resolved_symbols = set()
         def bind_namespace_members(n):
             """Replace every namespace.member expression by the symbol it names."""
-            if n.kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces:
+            if (n.kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces
+                    and (n.value == "Error" or n.children[0].value != "task" or not task_enum)):
                 symbol = qualified(n.children[0].value, n.value, n.token)
                 resolved_symbols.add(symbol)
                 n.kind, n.value, n.children = "name", symbol, []
@@ -796,7 +823,7 @@ class ModuleLoader:
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
             if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
             if n.kind == "name":
-                if n.value in namespaces:
+                if n.value in namespaces and not (task_enum and n.value == "task"):
                     self.error("E294", f"Namespace {n.value} is not a value", n.token,
                                f"Call one of its exported functions: {n.value}.name(...)")
                 n.value=mapping.get(n.value,n.value)
@@ -870,7 +897,7 @@ class ModuleLoader:
             def verify_local(node):
                 if node.kind in {"bind","param","for"} and node.value in mapping:
                     self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
-                if node.kind in {"bind","param","for"} and node.value in namespaces:
+                if node.kind in {"bind","param","for"} and node.value in namespaces and not (task_enum and node.value == "task"):
                     self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token)
                 if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
                     for binding in node.attrs["pattern"].values():
@@ -953,6 +980,16 @@ class ModuleLoader:
             restamp(minted)
             unit.attrs["params"] = unit.attrs["params"][1:]
             unit.children.insert(0, minted)
+    def compiler_enum(self, name):
+        self.read_for_enum = True
+        return self.visit(COMPILER_ENUMS / f"{name}{SOURCE_SUFFIX}")
+    def drop_unimported(self):
+        """Keep only the error enums of a module that was read for a builtin and is not imported."""
+        if not self.read_for_enum: return
+        used = {self._entry, *self.unnamed_imports}
+        while added := {target for source, _, target, _ in self.imports if source in used} - used: used |= added
+        unused = {str(path) for path in self.modules.keys() - used}
+        self.units = [unit for unit in self.units if unit.attrs.get("error_enum") or unit.token.file not in unused]
     def discover(self, path, implicit_modules=()):
         """Resolve and rewrite fresh module trees without running the checker.
 
@@ -964,9 +1001,11 @@ class ModuleLoader:
         with phase("resolution"):
             self.visit(path,entry=True)
             self.adapt_entry()
-            self.implicit_symbols = {
-                name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX))
-                for name in implicit_modules}
+            implicit = {name: BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX)
+                        for name in implicit_modules}
+            self.unnamed_imports |= {self.real(declared) for declared in implicit.values()}
+            self.implicit_symbols = {name: self.visit(declared) for name, declared in implicit.items()}
+            self.drop_unimported()
         token = self.units[0].token if self.units else Parser("").t
         self.permissions = self.load_permissions(token)
         if self.permissions is not None:

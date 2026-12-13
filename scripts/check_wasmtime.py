@@ -174,15 +174,18 @@ READONLY = [
 ]
 READONLY_INPUT = bytes(range(256)) * 3
 READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
-READONLY_INPUT_SOURCE = '''fn reserve(comptime T:Type,n:usize)->!Buffer(T){return buffer_reserve(T,n)}
-fn head(values:[]Buffer(u8))->!ref Buffer(u8){
-    if values.len==0 {fail "empty"}
+READONLY_INPUT_SOURCE = '''import "base:mem"
+import "core:io"
+error Error { include mem.Error, include io.Error, Empty = "empty" }
+fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){return buffer_reserve(T,n)}
+fn head(values:[]Buffer(u8))->Error!ref Buffer(u8){
+    if values.len==0 {fail Error.Empty}
     return ref values[0]
 }
-fn forward(values:[]Buffer(u8))->!ref Buffer(u8){return head(values)}
+fn forward(values:[]Buffer(u8))->Error!ref Buffer(u8){return head(values)}
 fn bytes(value:ref Buffer(u8))->[]u8{return view(value)}
 type Summary{length:usize,digest:u32}
-fn work()->!Summary using IO {
+fn work()->Error!Summary using IO {
     let input=try read_stdin()
     mut items=try reserve(Buffer(u8),1) try buffer_push(mut items,move input)
     let view=view(items) let first=try forward(view[0..1])
@@ -192,7 +195,7 @@ fn work()->!Summary using IO {
     return Summary{length:borrowed.len,digest:sum}
 }
 export extern "C" fn live()->usize{return live_allocations()}
-fn main(host:Host)->!void {
+fn main(host:Host)->Error!void {
     with IO=stdio(host) {
         let result=try work()
         assert_eq(live_allocations(),0)
@@ -207,7 +210,9 @@ import "core:owned_list"
 import "core:set"
 import "core:arena_text"
 import "core:text" as core_text
-fn work()->!i32 {
+import "base:mem"
+error Error { include mem.ArenaError, include mem.PopError, include map.Error, include core_text.Error }
+fn work()->Error!i32 {
     mut raw=BACKING mut a=try arena_from_slice(mut raw)
     mut table=try map.new_in(i32,mut a,1)
     mut key:u8=0 while key<3 {

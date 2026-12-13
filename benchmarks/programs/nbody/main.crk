@@ -1,4 +1,7 @@
 module benchmarks.programs.nbody
+import "core:io"
+
+error Error { include io.Error, Failed = "error" }
 
 // Five-body Jovian planet simulation (Benchmarks Game n-body). The step
 // count arrives on stdin; energy is printed in units of 1e-9, truncated.
@@ -97,20 +100,20 @@ fn energy(bodies: [5]Body) -> f64 {
 fn nano(e: f64) -> i64 { return (e * 1000000000.0) as i64 }
 
 // Decimal digits with optional trailing LF; at most 100,000,000 steps.
-fn steps(data: []u8) -> !i64 {
+fn steps(data: []u8) -> Error!i64 {
     mut end = data.len
     if end > 0 and data[end - 1] == 10 { end -= 1 }
-    if end == 0 or end > 9 { fail "error" }
+    if end == 0 or end > 9 { fail Error.Failed }
     mut n: i64 = 0
     for byte in data[0..end] {
-        if byte < 48 or byte > 57 { fail "error" }
+        if byte < 48 or byte > 57 { fail Error.Failed }
         n = n * 10 + ((byte - 48) as i64)
     }
-    if n > 100000000 { fail "error" }
+    if n > 100000000 { fail Error.Failed }
     return n
 }
 
-fn simulate() -> !i32 using IO {
+fn simulate() -> Error!i32 using IO {
     let input = try read_stdin()
     let n = try steps(input)
     mut bodies = system()
@@ -122,10 +125,10 @@ fn simulate() -> !i32 using IO {
     return 0
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     with IO = stdio(host) {
         let status = simulate() catch 1
-        if status != 0 { fail "error" }
+        if status != 0 { fail Error.Failed }
     }
     return 0
 }

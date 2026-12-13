@@ -1,5 +1,7 @@
 // expect: E140
-fn main() -> !void {
+import "core:io"
+
+fn main() -> io.Error!void {
     let input = try read_stdin()
     return
 }

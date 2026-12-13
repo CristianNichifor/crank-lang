@@ -1,6 +1,7 @@
 module demo.alloc_profile
+import "base:mem"
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut a = try buffer_reserve(i32, 4)
     try buffer_push(mut a, 1)
     let b = try buffer_fill(10, 7 as u8)

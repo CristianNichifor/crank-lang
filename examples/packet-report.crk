@@ -1,6 +1,14 @@
 module examples.packet_report
 import "core:bytes"
 import "core:host" as core_host
+import "core:io"
+
+error Error {
+    include io.Error,
+    TruncatedFrame = "truncated frame",
+    InvalidTag = "invalid tag",
+    ChecksumMismatch = "checksum mismatch",
+}
 
 type PacketReport {
     frames: usize
@@ -9,7 +17,7 @@ type PacketReport {
     digest: u32
 }
 
-fn summarize(data: []u8) -> !PacketReport {
+fn summarize(data: []u8) -> Error!PacketReport {
     mut frames: usize = 0
     mut payload_bytes: usize = 0
     mut by_tag = [3]usize { repeat 0 }
@@ -17,11 +25,11 @@ fn summarize(data: []u8) -> !PacketReport {
     mut offset: usize = 0
     while offset < data.len {
         let remaining = data.len - offset
-        if remaining < 3 { fail "truncated frame" }
+        if remaining < 3 { fail Error.TruncatedFrame }
         let tag = data[offset]
-        if tag < 1 or tag > 3 { fail "invalid tag" }
+        if tag < 1 or tag > 3 { fail Error.InvalidTag }
         let length = bytes.read_le(u16, data, offset + 1) as usize
-        if remaining < length + 4 { fail "truncated frame" }
+        if remaining < length + 4 { fail Error.TruncatedFrame }
 
         let trailer = offset + 3 + length
         mut sum: u32 = 0
@@ -30,7 +38,7 @@ fn summarize(data: []u8) -> !PacketReport {
             digest = (digest * 257 + (byte as u32)) % 65521
         }
         let checksum = data[trailer] as u32
-        if sum % 256 != checksum { fail "checksum mismatch" }
+        if sum % 256 != checksum { fail Error.ChecksumMismatch }
         digest = (digest * 257 + checksum) % 65521
         frames += 1
         by_tag[(tag as usize) - 1] += 1
@@ -40,7 +48,7 @@ fn summarize(data: []u8) -> !PacketReport {
     return PacketReport {frames, payload_bytes, by_tag, digest}
 }
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) {
         let input = try read_stdin()
         let report = try summarize(input)

@@ -11,14 +11,14 @@ types. See [docs/reference/readonly-library-access.md](../reference/readonly-lib
 
 Proposed `ref T` results denote nonowning, read-only access to stable storage.
 They neither copy T nor become an owner of its fields. Generic lookup uses the
-existing error-union mechanism, with the proposed return type `!ref V`:
+existing error-union mechanism, with the proposed return type `E!ref V`:
 
 ```text
 // Proposed syntax; not currently implemented.
-get_ref(..., map: ref Map(...), key: ...) -> !ref V
+get_ref(..., map: ref Map(...), key: ...) -> map.Error!ref V
 ```
 
-A missing key returns `fail("key not found")`. A present empty Text is a
+A missing key fails with `KeyNotFound`. A present empty Text is a
 successful borrowed Text whose byte view has length zero; it is not absence.
 The new API is additive: existing value-returning `get`, consuming `take`,
 update, remove and missing-key behavior remain unchanged. No `?borrow`, Option
@@ -48,7 +48,7 @@ shared readers may still snapshot copyable expressions. A temporary result
 wrapper holding an already rooted reference is distinct from a temporary owner
 or snapshot being used as its backing storage.
 
-The entire `!ref V` result retains its possible backing roots while live, before
+The entire `E!ref V` result retains its possible backing roots while live, before
 the caller inspects success/failure. `try`, `catch` and forwarding helpers must
 preserve those origins. A conservative implementation may retain the map even
 on a missing-key path; it must not release a root merely because failure has no

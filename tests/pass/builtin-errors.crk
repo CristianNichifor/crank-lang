@@ -1,0 +1,83 @@
+// A builtin fails with a declared enum: its result can be stored, matched and
+// passed on by a later try, with or without an import of the module.
+import "base:mem"
+import "core:io"
+import "core:number"
+
+error Error { include mem.ArenaError, include number.Error, include io.Error, Odd = "odd" }
+
+fn stored(n: usize) -> Error!usize {
+    let r = buffer(u8, n)
+    let b = try move r
+    return b.len
+}
+
+fn added(a: i32, b: i32) -> Error!i32 {
+    let total = int.checked_add(a, b)
+    return try total
+}
+
+fn direct(a: i32, b: i32) -> number.Error!i32 { return try int.checked_mul(a, b) }
+
+fn pushed(n: usize) -> str {
+    mut b = buffer_reserve(u8, 1) catch |e| { return error_message(e) }
+    for i in 0..n {
+        buffer_push(mut b, i as u8) catch |e| {
+            match e {
+                mem.Error.OutOfMemory { return "memory" }
+                mem.Error.BufferFull { return "full" }
+            }
+        }
+    }
+    return "ok"
+}
+
+fn popped() -> str {
+    mut b = buffer_reserve(u8, 1) catch |_e| { return "memory" }
+    let last = buffer_pop(mut b) catch |e| { return error_name(e) }
+    return "popped"
+}
+
+fn adder(space: mut Arena, n: i32) -> Error!own fn(i32) -> i32 {
+    let made = closure_in(mut space, fn[copy n](x: i32) -> i32 { return x + n })
+    return try move made
+}
+
+fn closures(room: usize) -> Error!i32 {
+    mut space = try arena(room)
+    let add = try adder(mut space, 3)
+    return add(4)
+}
+
+fn report(n: usize) {
+    let size = stored(n) catch |e| { print(e, error_message(e)) return }
+    print(size)
+}
+
+fn sum(a: i32, b: i32) {
+    let value = added(a, b) catch |e| { print(e) return }
+    print(value)
+}
+
+fn main() {
+    report(4)
+    report(4000000000)
+    sum(1, 2)
+    sum(2147483647, 1)
+    print(direct(65536, 65536) catch |e| code(e))
+    print(closures(64) catch |e| code_of(e))
+    print(closures(1) catch |e| code_of(e))
+    print(pushed(1), pushed(2), popped())
+}
+
+fn code_of(e: Error) -> i32 {
+    print(error_name(e))
+    return -2
+}
+
+fn code(e: number.Error) -> i32 { return -1 }
+
+test "a stored result of a builtin keeps its enum" {
+    assert_eq(try stored(4), 4)
+    assert_eq(added(2147483647, 1) catch |e| code_of(e), -2)
+}

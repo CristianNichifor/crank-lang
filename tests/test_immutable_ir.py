@@ -14,9 +14,13 @@ from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
 
 
-SOURCE = '''type Pair {second:i32,first:i32}
+SOURCE = '''import "base:mem"
+
+error Error { include mem.Error }
+
+type Pair {second:i32,first:i32}
 fn inspect(bytes:ref Buffer(u8))->usize {return bytes.len}
-fn work()->!usize {
+fn work()->Error!usize {
     let bytes = try buffer(u8,2)
     let pair = Pair{second:2,first:1}
     assert_eq(pair.first,1)

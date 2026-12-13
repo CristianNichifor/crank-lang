@@ -1,4 +1,6 @@
-fn make() -> !i32 {
+import "base:mem"
+
+fn make() -> mem.ArenaError!i32 {
     let space = try arena(5000)
     return 1
 }

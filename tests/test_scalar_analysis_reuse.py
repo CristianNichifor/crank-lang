@@ -233,7 +233,9 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
             path = root / 'main.crk'
             ordinary = ('fn leaf(x:i32)->i32 { return x+1 }\n'
                         'fn view_passthrough(s:[]u8)->[]u8 { return s }\n'
-                        'fn owner()->!Buffer(u8) { return buffer_fill(1,7 as u8) }\n')
+                        'import "base:mem"\n'
+                        'error Error { include mem.Error }\n'
+                        'fn owner()->Error!Buffer(u8) { return try buffer_fill(1,7 as u8) }\n')
             path.write_text(ordinary)
             session = FunctionReuseSession()
             observed = {'origin': [], 'literal': []}

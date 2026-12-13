@@ -1,4 +1,8 @@
 // A string literal is a []u8 where one is expected: view("...") without the call.
+import "base:mem"
+
+error Error { include mem.Error, UnknownLevel = "unknown level", TooQuiet = "too quiet" }
+
 enum Level { Info, Warn }
 
 fn count(data: []u8, wanted: u8) -> usize {
@@ -7,10 +11,10 @@ fn count(data: []u8, wanted: u8) -> usize {
     return found
 }
 
-fn level_of(word: []u8) -> !Level {
+fn level_of(word: []u8) -> Error!Level {
     if word == "INFO" { return Level.Info }
     if "WARN" == word { return Level.Warn }
-    fail "unknown level"
+    fail Error.UnknownLevel
 }
 
 fn name(level: Level) -> []u8 {
@@ -20,9 +24,9 @@ fn name(level: Level) -> []u8 {
     }
 }
 
-fn checked(level: Level) -> ![]u8 {
+fn checked(level: Level) -> Error![]u8 {
     match level {
-        Level.Info { fail "too quiet" }
+        Level.Info { fail Error.TooQuiet }
         Level.Warn { return "loud" }
     }
 }
@@ -37,7 +41,7 @@ fn pick(long: bool, other: []u8) -> []u8 {
     return "short"
 }
 
-fn append(data: mut Buffer(u8), bytes: []u8) -> !void {
+fn append(data: mut Buffer(u8), bytes: []u8) -> Error!void {
     for byte in bytes { try buffer_push(mut data, byte) }
 }
 
@@ -50,7 +54,7 @@ fn stored() -> Word {
 
 fn mark() -> u8 { return '!' }
 
-fn main() -> !i32 {
+fn main() -> Error!i32 {
     let line: []u8 = "let x = 1"
     mut data = try buffer_reserve(u8, 32)
     try append(mut data, "# ")

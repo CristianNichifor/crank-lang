@@ -1,6 +1,9 @@
 // expect: E715
 // After the handler the value exists and is destroyed on every path.
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, No = "no" }
 
 type Guard { name: []u8, n: u64 }
 
@@ -10,14 +13,14 @@ impl drop.Drop for Guard {
 
 fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
 
-fn open(text: []u8, good: bool) -> !Guard {
+fn open(text: []u8, good: bool) -> Error!Guard {
     if good { return guard_of(text) }
-    fail "no"
+    fail Error.No
 }
 
 fn eat(bytes: Buffer(u8)) { print(bytes.len) }
 
-fn work(good: bool) -> !void {
+fn work(good: bool) -> Error!void {
     let bytes = try clone(view("abc"))
     let guard = open(view(bytes), good) catch |_e| { return }
     if good {
@@ -27,7 +30,7 @@ fn work(good: bool) -> !void {
     print(guard.n)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     try work(true)
     try work(false)
 }

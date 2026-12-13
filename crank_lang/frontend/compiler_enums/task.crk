@@ -1,0 +1,2 @@
+// task.Error. The compiler knows task.*, so no import reads this file.
+pub error Error { Cancelled = "task cancelled", DeadlineExceeded = "deadline exceeded" }

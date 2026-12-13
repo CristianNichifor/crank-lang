@@ -1,4 +1,6 @@
 // A mut slice may be redirected to writable storage and written, or to a read-only view and read.
+import "base:mem"
+
 type Entry { text: []u8, n: i32 }
 type Rebound { text: []u8, n: usize }
 type Writer { out: mut []u8, n: i32 }
@@ -75,7 +77,7 @@ fn rebound(text: []u8) {
     }
 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     let fixed = [2]u8 { 1, 2 }
     mut x0 = try buffer_fill(3, 'a')
     set_read(mut x0[0..], fixed[0..])

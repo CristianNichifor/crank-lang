@@ -1,5 +1,7 @@
 // expect: E112
 import "base:iter"
+import "base:mem"
+
 type Stack(comptime T: Type) { items: Buffer(T) }
 impl(comptime T: Type) iter.Iter for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
@@ -7,7 +9,7 @@ impl(comptime T: Type) iter.Iter for Stack(T) {
     fn item(self: ref Stack(T), cursor: usize) -> ref T { return ref self.items[cursor] }
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut items = try buffer_reserve(u32, 2)
     try buffer_push(mut items, 7)
     mut s = Stack(u32) { items: move items }

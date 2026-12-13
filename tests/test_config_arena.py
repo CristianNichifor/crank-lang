@@ -133,12 +133,21 @@ class ArenaConfigTests(unittest.TestCase):
         # owned-key insert the index uses validates its moved buffer.
         source = '''import "core:config_arena"
 import "core:map"
+import "base:mem"
+
+pub error ProgramError {
+    include map.Error,
+    include mem.ArenaError,
+    include mem.Error,
+    AcceptedInvalidUTF8 = "accepted invalid UTF-8",
+}
+
 fn invalid_utf8()->map.Error!void {fail map.Error.InvalidUtf8}
 fn duplicate()->map.Error!void {fail map.Error.DuplicateKey}
-fn rejected(space:mut Arena,input:[]u8)->!usize {
+fn rejected(space:mut Arena,input:[]u8)->ProgramError!usize {
     let parsed=try config_arena.parse(mut space,input)
     match move parsed {
-        config_arena.ParseResult.Parsed(rows) { fail "accepted invalid UTF-8" }
+        config_arena.ParseResult.Parsed(rows) { fail ProgramError.AcceptedInvalidUTF8 }
         config_arena.ParseResult.Invalid(problem) {
             assert_eq(problem.kind,config_arena.DiagnosticKind.InvalidUtf8)
             assert_eq(problem.start,0)
@@ -147,13 +156,13 @@ fn rejected(space:mut Arena,input:[]u8)->!usize {
         }
     }
 }
-fn owned(space:mut Arena,first:u8,second:u8,count:usize)->!Buffer(u8) {
+fn owned(space:mut Arena,first:u8,second:u8,count:usize)->ProgramError!Buffer(u8) {
     mut raw=try arena_reserve(mut space,u8,count)
     try buffer_push(mut raw,first)
     if count>1 { try buffer_push(mut raw,second) }
     return move raw
 }
-fn work()->!i32 {
+fn work()->ProgramError!i32 {
     mut space=try arena(8192)
     mut total:usize=0
     total+=try rejected(mut space,view([1]u8 {255}))
@@ -187,28 +196,49 @@ export extern "C" fn probe()->i32 {
         helper = helpers.ArenaDomainTests()
         sources = [
             '''import "core:owned_list"
-            fn work()->!void {mut a=try arena(1024)
+import "base:mem"
+
+error Error { include mem.Error, include mem.PopError, include mem.ArenaError }
+
+            fn work()->Error!void {mut a=try arena(1024)
                 mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,1)
                 try owned_list.push(Buffer(u8),mut list,try arena_reserve(mut a,u8,1))
                 let extracted=try owned_list.pop(Buffer(u8),mut list)
                 arena_reset(mut a) print(extracted.len) return}''',
             '''import "core:map"
-            fn work()->!void {mut a=try arena(2048)
+import "base:mem"
+
+error Error { include map.Error, include mem.ArenaError, include mem.Error }
+
+            fn work()->Error!void {mut a=try arena(2048)
                 mut table=try map.new_in(Buffer(u8),mut a,1)
                 let child=try arena_reserve(mut a,u8,1)
                 try map.add(Buffer(u8),mut table,[1]u8{97},move child)
                 let extracted=try map.take(Buffer(u8),mut table,[1]u8{97})
                 arena_reset(mut a) print(extracted.len) return}''',
             '''import "core:arena_text"
+import "base:mem"
+
+error Error { include core_text.Error, include mem.ArenaError }
+
             import "core:text" as core_text
-            fn work()->!void {mut a=try arena(128)
+            fn work()->Error!void {mut a=try arena(128)
                 let text=try arena_text.from_slice(mut a,[1]u8{97}) let bytes=core_text.into_bytes(move text)
                 arena_reset(mut a) print(bytes.len) return}''',
             '''import "core:set"
-            fn work()->!void {mut a=try arena(1024) mut words=try set.create_in(mut a,1)
+import "core:map"
+import "base:mem"
+
+error Error { include map.Error, include mem.ArenaError }
+
+            fn work()->Error!void {mut a=try arena(1024) mut words=try set.create_in(mut a,1)
                 assert(try set.insert(mut words,[1]u8{97}))
                 arena_reset(mut a) assert(set.has(mut words,[1]u8{97})) return}''',
-            '''fn work()->!void {mut a=try arena(128) mut rows=try arena_reserve(mut a,i32,1)
+            '''import "base:mem"
+
+error Error { include mem.ArenaError, include mem.Error }
+
+fn work()->Error!void {mut a=try arena(128) mut rows=try arena_reserve(mut a,i32,1)
                 try buffer_push(mut rows,1)
                 for mut row in rows {arena_reset(mut a)} return}''',
         ]

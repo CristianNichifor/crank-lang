@@ -4,10 +4,12 @@ import unittest
 import test_arena_domains as helpers
 
 ELEMENT_FIELDS = '''
+import "base:mem"
+pub error Error { include mem.Error }
 type Inner { x: i32, y: i32 }
 type Row { id: i32, inner: Inner, bytes: Buffer(u8) }
 fn bump(rows: mut Buffer(Row)) { rows[1].inner.x=rows[1].inner.x+40 rows[0].id+=3 }
-fn run()->!i32 {
+fn run()->Error!i32 {
     mut rows=try buffer_reserve(Row,2)
     try buffer_push(mut rows,Row{id:1,inner:Inner{x:2,y:3},bytes:try buffer_reserve(u8,1)})
     try buffer_push(mut rows,Row{id:4,inner:Inner{x:5,y:6},bytes:try buffer_reserve(u8,1)})
@@ -21,14 +23,16 @@ export extern "C" fn probe()->i32 {return run() catch 0}
 '''
 
 FIELD_REPLACE = '''
+import "base:mem"
+pub error Error { include mem.Error }
 type Holder { id: i32, bytes: Buffer(u8) }
-fn fill(n: usize)->!Buffer(u8) {
+fn fill(n: usize)->Error!Buffer(u8) {
     mut b=try buffer_reserve(u8,n)
     mut i:usize=0
     while i<n { try buffer_push(mut b, 7) i+=1 }
     return move b
 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut h=Holder{id:1,bytes:try fill(2)}
     mut total:usize=0
     mut i:usize=0
@@ -47,13 +51,15 @@ export extern "C" fn probe()->usize {return run() catch 0}
 # Group-by over core.owned_list: one key lookup per row, then the group's
 # counter and member buffer are updated in place through the element.
 GROUP_BY = '''import "core:owned_list"
+import "base:mem"
+pub error Error { include mem.Error }
 type Group { key: u8, count: i32, members: Buffer(u8) }
 fn find(groups: ref owned_list.List(Group), key: u8)->usize {
     mut i:usize=0
     while i<groups.storage.len { if groups.storage[i].key==key { return i } i+=1 }
     return i
 }
-fn run()->!i32 {
+fn run()->Error!i32 {
     mut groups=try owned_list.with_capacity(Group,2)
     mut row:u8=0
     while row<20 {
@@ -71,15 +77,17 @@ export extern "C" fn probe()->i32 {return run() catch 0}
 
 # Replacement through a mut parameter and through a buffer element.
 REPLACE_THROUGH = '''
+import "base:mem"
+pub error Error { include mem.Error }
 type Holder { id: i32, bytes: Buffer(u8) }
-fn fill(n: usize)->!Buffer(u8) {
+fn fill(n: usize)->Error!Buffer(u8) {
     mut b=try buffer_reserve(u8,n)
     mut i:usize=0
     while i<n { try buffer_push(mut b, 1) i+=1 }
     return move b
 }
-fn regrow(h: mut Holder, n: usize)->!void { h.bytes=try fill(n) return }
-fn run()->!usize {
+fn regrow(h: mut Holder, n: usize)->Error!void { h.bytes=try fill(n) return }
+fn run()->Error!usize {
     mut h=Holder{id:1,bytes:try fill(1)}
     try regrow(mut h, 4)
     mut rows=try buffer_reserve(Holder,2)
@@ -93,11 +101,13 @@ export extern "C" fn probe()->usize {return run() catch 0}
 '''
 
 # A mut element argument lets the callee write and replace fields of the element.
-ELEMENT_ARGUMENT = '''type Holder { id: i32, bytes: Buffer(u8) }
-fn fill(n: usize)->!Buffer(u8) { mut b=try buffer_reserve(u8,n) return move b }
-fn regrow(h: mut Holder, n: usize)->!void { h.bytes=try fill(n) return }
+ELEMENT_ARGUMENT = '''import "base:mem"
+pub error Error { include mem.Error }
+type Holder { id: i32, bytes: Buffer(u8) }
+fn fill(n: usize)->Error!Buffer(u8) { mut b=try buffer_reserve(u8,n) return move b }
+fn regrow(h: mut Holder, n: usize)->Error!void { h.bytes=try fill(n) return }
 fn bump(h: mut Holder) { h.id+=1 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut rows=try buffer_reserve(Holder,2)
     try buffer_push(mut rows,Holder{id:2,bytes:try fill(2)})
     bump(mut rows[0])
@@ -111,15 +121,17 @@ export extern "C" fn probe()->usize {return run() catch 0}
 # Arena-backed owners replaced in a local field, an element field and through
 # a mut parameter. The probe adds the live allocation count, so a leaked or
 # twice-destroyed old owner changes the answer on every engine.
-ARENA_FIELD_REPLACE = '''type Holder { id: i32, bytes: Buffer(u8) }
-fn fill(a: mut Arena, n: usize)->!Buffer(u8) {
+ARENA_FIELD_REPLACE = '''import "base:mem"
+pub error Error { include mem.Error, include mem.ArenaError }
+type Holder { id: i32, bytes: Buffer(u8) }
+fn fill(a: mut Arena, n: usize)->Error!Buffer(u8) {
     mut b=try arena_reserve(mut a,u8,n)
     mut i:usize=0
     while i<n { try buffer_push(mut b, 7 as u8) i+=1 }
     return move b
 }
-fn regrow(h: mut Holder, a: mut Arena, n: usize)->!void { h.bytes=try fill(mut a,n) return }
-fn run()->!usize {
+fn regrow(h: mut Holder, a: mut Arena, n: usize)->Error!void { h.bytes=try fill(mut a,n) return }
+fn run()->Error!usize {
     mut a=try arena(4096)
     mut h=Holder{id:1,bytes:try fill(mut a,2)}
     let start=live_allocations()
@@ -163,8 +175,8 @@ class OwnedElementTests(unittest.TestCase):
         self.compare(REPLACE_THROUGH, 4 * 100 + 5 * 10 + 6)
 
     def test_failed_replacement_keeps_the_old_owner(self):
-        keep = '''fn attempt(h: mut Holder)->!usize { try regrow(mut h, 1152921504606846976) return 0 }
-fn keep()->!usize {
+        keep = '''fn attempt(h: mut Holder)->Error!usize { try regrow(mut h, 1152921504606846976) return 0 }
+fn keep()->Error!usize {
     mut h=Holder{id:1,bytes:try fill(3)}
     let failed=attempt(mut h) catch 7
     return h.bytes.len*10+failed
@@ -183,7 +195,7 @@ export extern "C" fn probe()->usize {return keep() catch 0}
         # the same owner would drop the count below the starting value.
         import tempfile
         from crank_lang.backends.c.backend import build, native_call
-        source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('export extern "C" fn probe')] + '''fn steps()->!usize {
+        source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('export extern "C" fn probe')] + '''fn steps()->Error!usize {
     mut a=try arena(4096)
     mut h=Holder{id:1,bytes:try fill(mut a,2)}
     let start=live_allocations()
@@ -210,8 +222,10 @@ export extern "C" fn probe()->usize {let same=steps() catch 0 return same*10+liv
 
     def test_fixed_region_field_replacement_returns_blocks(self):
         raw = '[256]u8{' + ','.join(['0'] * 256) + '}'
-        source = '''type Holder { id: i32, bytes: Buffer(u8) }
-fn run()->!usize {
+        source = '''import "base:mem"
+error Error { include mem.ArenaError }
+type Holder { id: i32, bytes: Buffer(u8) }
+fn run()->Error!usize {
     mut raw=BACKING
     mut a=try arena_from_slice(mut raw)
     mut h=Holder{id:1,bytes:try allocator_reserve(mut a,u8,4)}
@@ -231,8 +245,8 @@ export extern "C" fn probe()->usize {let n=run() catch 1 return n*10+(live_alloc
     def test_failed_arena_replacement_keeps_the_old_owner(self):
         # The right-hand side fails before the old owner is destroyed: the
         # record keeps its storage and the live count does not move.
-        source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('fn run()')] + '''fn attempt(h: mut Holder, a: mut Arena)->!usize { h.bytes=try fill(mut a,100000) return 0 }
-fn keep()->!usize {
+        source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('fn run()')] + '''fn attempt(h: mut Holder, a: mut Arena)->Error!usize { h.bytes=try fill(mut a,100000) return 0 }
+fn keep()->Error!usize {
     mut a=try arena(256)
     mut h=Holder{id:1,bytes:try fill(mut a,3)}
     let start=live_allocations()
@@ -268,18 +282,18 @@ export extern "C" fn probe()->usize {let n=keep() catch 1 return n*10+(live_allo
         self.compare(ELEMENT_ARGUMENT, 3 * 100 + 5)
 
     def test_owning_field_replacement_requires_a_move(self):
-        types = 'type Holder { id: i32, bytes: Buffer(u8) }\n'
+        types = 'error Error { Failed }\ntype Holder { id: i32, bytes: Buffer(u8) }\n'
         self.reject(types + 'fn f(h: mut Holder, b: Buffer(u8)) { h.bytes=b }', ('E160',))
-        self.reject(types + 'fn f(h: ref Holder)->!void { h.bytes=try buffer_reserve(u8,1) }', ('E110', 'E160', 'E122'))
+        self.reject(types + 'fn f(h: ref Holder)->Error!void { h.bytes=try buffer_reserve(u8,1) }', ('E110', 'E160', 'E122'))
 
     def test_owned_list_group_by_updates_elements_in_place(self):
         self.compare(GROUP_BY, 7 * 10000 + 7 * 100 + 6)
 
     def test_owning_parts_of_elements_stay_read_only(self):
-        types = 'type Row { id: i32, bytes: Buffer(u8) }\n'
+        types = 'error Error { Failed }\ntype Row { id: i32, bytes: Buffer(u8) }\n'
         for function in (
                 'fn f(rows: ref Buffer(Row)) { rows[0].id=1 }',
-                'fn f(rows: ref Buffer(Row))->!void { rows[0].bytes=try buffer_reserve(u8,1) }',
+                'fn f(rows: ref Buffer(Row))->Error!void { rows[0].bytes=try buffer_reserve(u8,1) }',
                 'fn f(rows: mut Buffer(Row), b: Buffer(u8)) { rows[0].bytes=b }',
                 'fn f(rows: mut Buffer(Row)) { for r in rows { r.id=1 } }'):
             with self.subTest(function=function):

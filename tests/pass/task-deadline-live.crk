@@ -1,5 +1,6 @@
 // task.check reads a running deadline live: a task already running notices it passing.
-fn spin(cancel: task.Cancel) -> !i64 {
+
+fn spin(cancel: task.Cancel) -> task.Error!i64 {
     mut rounds: i64 = 0
     while rounds >= 0 {
         try task.check(cancel)
@@ -7,7 +8,7 @@ fn spin(cancel: task.Cancel) -> !i64 {
     }
     return rounds
 }
-fn bounded(clock: time.Clock, ns: i64) -> !i64 {
+fn bounded(clock: time.Clock, ns: i64) -> task.Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let cancel = task.cancel_token(tasks)
@@ -17,11 +18,11 @@ fn bounded(clock: time.Clock, ns: i64) -> !i64 {
     }
     return total
 }
-fn unbounded() -> !i64 {
+fn unbounded() -> task.Error!i64 {
     try task.check(task.never_cancelled())
     return 7
 }
-fn main(host: Host) -> !void {
+fn main(host: Host) -> task.Error!void {
     print(try bounded(time.monotonic(host), 1000000))
     print(try bounded(time.test_clock(), 0))
     print(try unbounded())

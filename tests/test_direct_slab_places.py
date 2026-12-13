@@ -10,10 +10,13 @@ from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
 import test_arena_domains as helpers
 from test_wasm_stable_views import copy_counts
 
-TREE = '''
+TREE = '''import "base:mem"
+
+pub error Error { include mem.Error, include mem.SlabError }
+
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
-fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
+fn build(nodes: mut Slab(Node), depth: i32) -> Error!Id(Node) {
     let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
@@ -44,14 +47,14 @@ fn detach(nodes: mut Slab(Node), id: Id(Node)) -> usize {
     match nodes[id].left { Child.None { seen += 1 } Child.Some(left) { seen += 100 } }
     return seen
 }
-fn run() -> !usize {
+fn run() -> Error!usize {
     mut nodes = try slab_reserve(Node, 31)
     let root = try build(mut nodes, 4)
     let counted = check(nodes, root)
     let detached = detach(mut nodes, root)
     return counted + nodes.len * 1000 + detached * 100000 + check(nodes, root) * 10000000
 }
-fn overflow() -> !usize {
+fn overflow() -> Error!usize {
     mut nodes = try slab_reserve(Node, 6)
     let root = try build(mut nodes, 2)
     return check(nodes, root)

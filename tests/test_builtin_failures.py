@@ -25,13 +25,13 @@ from crank_lang.frontend.error_handlers import BUILTIN_FAILURES
 from crank_lang.interpreter.runtime import Interpreter
 
 # The method of each backend that turns a call into its result, by the name.
-DISPATCH = {"interpreter": (Interpreter, "call"), "c": (CBackend, "call"), "direct": (MemoryEmitter, "invoke_call")}
+DISPATCH = {"interpreter": (Interpreter, "dispatch_call"), "c": (CBackend, "call"), "direct": (MemoryEmitter, "invoke_call")}
 # These evaluate an operand or run a destructor: what fails there is another call.
 OPERANDS = {"expr", "eager", "ref", "place", "base_place", "capture_place", "borrow", "release", "destroy", "invoke"}
 # These refuse the program at compile time; their text is a diagnostic.
 DIAGNOSTICS = {"fail", "reject_trap_site"}
 # Helpers that a backend calls through a table it filled earlier.
-TABLES = {"os_collect": direct_wasm_io.install_os_helpers}
+TABLES = {"os_collect": direct_wasm_io.install_os_helpers, "read_all": direct_wasm_io.read_all_helper}
 MESSAGE = re.compile(r"[a-z]+(?: [a-z0-9]+)+")
 UNKNOWN = object()
 CALL = "<call>"  # stands for the node of the call, wherever it is passed
@@ -50,12 +50,14 @@ def c_functions():
     bodies = {}
     for name, body in re.findall(r"^[^\n#/ ][^\n;]*?\b(uni_\w+)\([^;{}]*\)\s*\{(.*?)(?:^\}|\}$)", text, re.M | re.S):
         bodies[name] = bodies.get(name, "") + body
+    for name, body in re.findall(r"^#define (UNI_\w+_BODY)\([^)]*\)((?:[^\n]*\\\n)*[^\n]*)", text, re.M):
+        bodies[name] = bodies.get(name, "") + body
     return bodies
 
 
 def c_messages(code, seen):
     found = set()
-    for name in set(re.findall(r"\buni_\w+", code)) & c_functions().keys() - seen:
+    for name in set(re.findall(r"\b(?:uni_\w+|UNI_\w+_BODY)", code)) & c_functions().keys() - seen:
         seen.add(name)
         body = c_functions()[name]
         found |= set(re.findall(r'\(uni_str\)\{"([^"]*)"', body)) | c_messages(body, seen)
@@ -204,8 +206,9 @@ class BuiltinFailureTests(unittest.TestCase):
                 found = {backend: messages(backend, builtin) for backend in DISPATCH}
                 self.assertEqual(set().union(*found.values()), set(variants), found)
                 for backend, texts in found.items():
-                    # Direct Wasm has no arena at a raw address.
-                    if (backend, builtin) != ("direct", "arena_from_address"):
+                    # Direct Wasm has no arena at a raw address; only C has the native allocator.
+                    if (backend, builtin) not in {("direct", "arena_from_address"), ("direct", "native_allocator"),
+                                                  ("interpreter", "native_allocator")}:
                         self.assertTrue(texts, f"{backend} names no message: the walk lost the builtin")
 
 

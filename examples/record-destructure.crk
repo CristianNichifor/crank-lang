@@ -1,10 +1,14 @@
 // Consuming record destructuring: a Text-like wrapper gives up its buffer, a
 // two-owner entry splits into independent owners, and a copyable record copies.
+import "base:mem"
+
+error Error { include mem.Error, AfterDestructure = "after destructure" }
+
 type Text { private bytes: Buffer(u8), private checks: u32 }
 type Entry { key: Buffer(u8), cells: Buffer(i32), id: i32 }
 type Pair { a: i32, b: u8 }
 
-fn text(n: usize) -> !Text {
+fn text(n: usize) -> Error!Text {
     return Text { bytes: try buffer_fill(n, 65 as u8), checks: 1 }
 }
 
@@ -14,11 +18,11 @@ fn into_bytes(t: Text) -> Buffer(u8) {
     return move bytes
 }
 
-fn entry(id: i32) -> !Entry {
+fn entry(id: i32) -> Error!Entry {
     return Entry { key: try buffer_fill(2, 7 as u8), cells: try buffer_fill(3, id), id }
 }
 
-fn split() -> !i32 {
+fn split() -> Error!i32 {
     let Entry {id: id, cells: cells, key: key} = try entry(5)
     assert_eq(live_allocations(), 2)
     let kept = cells[2] + id
@@ -26,13 +30,13 @@ fn split() -> !i32 {
     return kept + key[1] as i32
 }
 
-fn failing() -> !void {
+fn failing() -> Error!void {
     let Entry {key: key, cells: cells, id: id} = try entry(1)
     assert_eq(id + key[0] as i32 + cells[0], 9)
-    fail "after destructure"
+    fail Error.AfterDestructure
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let bytes = into_bytes(try text(4))
     print("bytes", bytes.len, "live", live_allocations())
     print("split", try split(), "live", live_allocations())

@@ -1,5 +1,8 @@
 // expect: E002
-fn f() -> !i32 {
+
+error Error { Failed }
+
+fn f() -> Error!i32 {
     fail
 }
 fn main() {}

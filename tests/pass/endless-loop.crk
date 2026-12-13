@@ -1,4 +1,8 @@
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, Negative = "negative" }
+
 type Token { bytes: Buffer(u8) }
 impl drop.MustConsume for Token {}
 type Noisy { bytes: Buffer(u8), id: i32 }
@@ -8,7 +12,7 @@ fn finish(t: Token) -> usize {
     return bytes.len
 }
 // The token never reaches the end of its scope, so it needs no consumer.
-fn forever() -> !void {
+fn forever() -> Error!void {
     let t = Token { bytes: try buffer(u8, 1) }
     while true { if t.bytes.len > 5 { say(1) } }
 }
@@ -31,7 +35,7 @@ fn nested(limit: u32) -> u32 {
         }
     }
 }
-fn cleaned(limit: i32) -> !i32 {
+fn cleaned(limit: i32) -> Error!i32 {
     defer say(100)
     let held = Noisy { bytes: try buffer(u8, 4), id: 7 }
     mut i: i32 = 0
@@ -42,7 +46,7 @@ fn cleaned(limit: i32) -> !i32 {
         if i == limit { return inner.id + held.id }
     }
 }
-fn consumed(limit: i32) -> !usize {
+fn consumed(limit: i32) -> Error!usize {
     mut i: i32 = 0
     while true {
         let t = Token { bytes: try buffer(u8, 4) }
@@ -55,8 +59,8 @@ fn handled(n: i32) -> i32 {
     let v = number(n) catch |_e| { while true { return 5 } }
     return v
 }
-fn number(n: i32) -> !i32 {
-    if n < 0 { fail "negative" }
+fn number(n: i32) -> Error!i32 {
+    if n < 0 { fail Error.Negative }
     return n
 }
 fn unreached(n: i32) -> i32 {

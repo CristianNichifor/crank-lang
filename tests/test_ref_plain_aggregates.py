@@ -4,6 +4,8 @@ import unittest
 import test_arena_domains as helpers
 
 TYPES = '''
+import "base:mem"
+pub error Error { include mem.Error }
 type Inner { x: i32, y: i32 }
 enum Tag { None, Some(u32) }
 type P { a: i32, inner: Inner, arr: [2]u8, tag: Tag }
@@ -24,7 +26,7 @@ fn whole(ps: ref Buffer(P), i: usize)->usize {
     match ps[i].tag { Tag.None {} Tag.Some(v) { t=v as usize } }
     return (p.a as usize)+(p.inner.y as usize)*1000+(inner.y as usize)*10000+(arr[1] as usize)*100000+t*1000000
 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut ps=try buffer_reserve(P,2)
     try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None})
     try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
@@ -37,9 +39,11 @@ export extern "C" fn probe()->usize {return run() catch 0}
 '''
 BUFFER_EXPECTED = 106 + 9 * 1000 + 8 * 10000 + 2 * 100000 + 3 * 1000000 + 14 * 10000000 + 42 * 1000000000
 SLAB = '''
+import "base:mem"
+pub error Error { include mem.Error, include mem.SlabError }
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
-fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
+fn build(nodes: mut Slab(Node), depth: i32) -> Error!Id(Node) {
     let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
@@ -61,7 +65,7 @@ fn check(nodes: ref Slab(Node), id: Id(Node)) -> usize {
         }
     }
 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut nodes=try slab_reserve(Node,31)
     let root=try build(mut nodes,4)
     return check(nodes,root)+nodes.len*1000
@@ -69,6 +73,8 @@ fn run()->!usize {
 export extern "C" fn probe()->usize {return run() catch 0}
 '''
 OWNING = '''
+import "base:mem"
+pub error Error { include mem.Error }
 type Inner { x: i32, y: i32 }
 type Row { id: i32, inner: Inner, bytes: Buffer(u8) }
 type Wrap { row: Row, inner: Inner }
@@ -101,7 +107,7 @@ fn sum(ps: ref Buffer(P))->usize {
     }
     return s
 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut ps=try buffer_reserve(P,2)
     try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None})
     try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
@@ -114,7 +120,7 @@ MATCH_FOR_EXPECTED = (3 + 40 + 200) + (8 + 90 + 700) + (7 + 20 + 300) * 1000 + 1
 OWNING_FIELD = '''
 fn idx(rows: ref Buffer(Row))->i32 { let i=rows[1].inner let w=rows[0].inner.y return i.x*100+w }
 fn alias(rows: ref Buffer(Row))->i32 { mut s:i32=0 for r in rows { let i=r.inner s=s+i.x } return s }
-fn run()->!i32 {
+fn run()->Error!i32 {
     mut rows=try buffer_reserve(Row,2)
     try buffer_push(mut rows,Row{id:1,inner:Inner{x:2,y:3},bytes:try buffer_reserve(u8,1)})
     try buffer_push(mut rows,Row{id:4,inner:Inner{x:5,y:6},bytes:try buffer_reserve(u8,1)})

@@ -79,7 +79,7 @@ These come from the owner and are not reopened:
 | L11 | Strings | `char*`, no encoding | `str`/`String`, UTF-8 | `string`, bytes, UTF-8 by convention | `[]const u8` | **dev**: `str` UTF-8 literal type, `core/utf8.crk` validation, `core/text.crk`, `core/bytebuf.crk` | **br** `feat/str-bytes` (`str` as `[]u8` view), `feat/text-intern` (`core/text_builder.crk`, `core/text_intern.crk`), `feat/iteration` (`core/code_points.crk`) | G6 |
 | L12 | Iterators | no | `Iterator` trait + adapters | range-over-func (1.23) | by convention (`next()`) | **dev**: `for` over built-in sequences only | **br** `feat/iteration` (slices 1-5: trait-based `for item in PLACE`), `feat/generic-for-mut`, `feat/itermut-map` | G7 |
 | L13 | Compile-time evaluation | preprocessor, `constexpr` (C23, objects only) | `const fn`, const generics | constants only | `comptime` (general) | **dev**: affine integer `comptime` forms and `where` intervals; general execution rejected (SPEC.md:81) | **br** `feat/static-tables` (module constant arrays as read-only tables) | G8 |
-| L14 | Error handling | return codes, `errno` | `Result<T, E>` + `?` | `error` values | error unions `!T` + `try`, error return traces | **dev**: `!T`, `try` at the failing line, string errors | **br** `feat/typed-errors` (typed error unions, `main` may return one); **des** `docs/typed-errors-design` | G9 |
+| L14 | Error handling | return codes, `errno` | `Result<T, E>` + `?` | `error` values | error unions `!T` + `try`, error return traces | **dev**: `E!T` with error enums, `include`, `try` at the failing line; no string errors | **br** `feat/typed-errors` (typed error unions, `main` may return one); **des** `docs/typed-errors-design` | G9 |
 | L15 | defer / cleanup | no (`goto` cleanup) | `Drop` (RAII) | `defer` (function scope) | `defer`, `errdefer` | **dev**: last-use destruction of owners, `defer` of a void call | **br** `feat/cleanup-s1` (user `Drop` on every engine, W330); **des** `docs/cleanup-design` | G10 |
 | L16 | Ownership and borrow checking | no | yes | no (GC) | no | **dev**: affine owners, borrows, origins (SPEC.md "Ownership") | **br** `feat/owned-elements`, `feat/field-borrows` | none (Crank leads C, Go, Zig) |
 | L17 | Integer types and overflow | UB on signed overflow | trap in debug, wrap in release | wrap | trap in safe modes, `+%` wrap | **dev**: i32, i64, u8, u32, u64, usize, f32, f64; overflow traps; `u64` wrapping add/mul only | **br** `feat/numerics-n1` (`base:int`: checked, saturating, carry, wide multiply, byte swap, `float.sqrt`); **des** `docs/numerics-design` (i8/i16/u16) | G11 |
@@ -195,7 +195,7 @@ because they lower to today's tag switch and record payload.
 *Design:* one generic enum `Option(T) { none, some(T) }` in `base:option`
 (freestanding, no allocation), with `option.unwrap_or(value, fallback)` and
 `option.is_some(value)`. No `?T` sugar and no implicit unwrap: absence is a
-value, failure stays `!T` + `try`. Existing ad hoc shapes in `core/` keep
+value, failure stays `E!T` + `try`. Existing ad hoc shapes in `core/` keep
 their names until their callers migrate.
 *Effort:* S for the type; M to migrate `core/` lookups (not moving files).
 
@@ -254,7 +254,7 @@ and its result is `try`'d at that line, keeping the one failure rule).
 
 **G11. Integer types and arithmetic.** C, Rust and Zig have 8-, 16- and
 128-bit integers, wrapping/saturating/checked forms and bit intrinsics.
-*Design:* `feat/numerics-n1` adds `base:int` (checked returning `!T`,
+*Design:* `feat/numerics-n1` adds `base:int` (checked returning `number.Error!T`,
 saturating, carry, wide multiply, byte swap). Missing: `i8`, `i16`, `u16`
 per NUMERICS-DESIGN section 4 (needed for C layouts, G13), and
 `int.count_ones`, `int.leading_zeros`, `int.rotate_left`. No 128-bit type;
@@ -391,7 +391,7 @@ constructors take the seed as an argument; `main` obtains it once from
 **S4. Deque, heap and ordered map.** Rust `VecDeque`, `BinaryHeap`,
 `BTreeMap`; Go `container/heap`; Zig `PriorityQueue`.
 *Design:* three new files, each taking its allocator as an argument and
-returning `!T` from every growing call: `core/ring.crk` (`ring.push_back`,
+returning `mem.Error!T` from every growing call: `core/ring.crk` (`ring.push_back`,
 `ring.pop_front -> Option(T)`), `core/heap.crk` over `Ord`,
 `core/sorted_map.crk` as a sorted array with binary search (B-tree only if
 counts show inserts dominate). Names say what they are; no `Deque` alias.

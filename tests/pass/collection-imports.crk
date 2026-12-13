@@ -8,7 +8,7 @@ import "core:utf8"
 
 type Named { label: text.Text, id: i32 }
 
-fn label(a: u8, b: u8) -> !text.Text {
+fn label(a: u8, b: u8) -> text.Error!text.Text {
     mut out = try bytes.with_capacity(2)
     try bytes.append_byte(mut out, a)
     try bytes.append_byte(mut out, b)
@@ -19,7 +19,7 @@ fn total(values: []i32) -> i32 {
     for value in views.take(values, 2) { sum += value }
     return sum
 }
-fn main() -> !void {
+fn main() -> text.Error!void {
     mut named = Named { label: try label(104, 105), id: 7 }
     print(text.len(mut named.label))
     print(try text.byte_at(mut named.label, 1))

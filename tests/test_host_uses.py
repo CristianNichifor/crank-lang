@@ -22,13 +22,14 @@ class HostUsesTests(unittest.TestCase):
         self.assertLessEqual(set(HOST_FUNCTIONS.values()), set(NAMES))
 
     def test_drop_task_and_generic_code(self):
-        uses = self.uses('''
+        uses = self.uses('''error Error { include task.Error }
+
             import "base:drop"
             type Noisy {id:i32}
             impl drop.Drop for Noisy {fn drop(self:mut Self) {print(self.id)}}
             type Box(comptime T:Type) {value:T}
             fn leaf()->i32 {let b=Box(Noisy) {value:Noisy {id:1}} return b.value.id}
-            fn spawns()->!void {
+            fn spawns()->Error!void {
                 try task_scope tasks=task.scope(task.sequential(),task.Policy.join_all) {
                     let a=try spawn tasks, leaf()
                 }
@@ -59,12 +60,15 @@ class HostUsesTests(unittest.TestCase):
         self.assertEqual((uses['writes']['output'][0], uses['writes']['output'][-1]), ('writes', 'print'))
 
     def test_owned_closure_counts_where_it_is_written(self):
-        uses = self.uses('''
-            fn make(space:mut Arena)->!own fn(i32)->i32 {
+        uses = self.uses('''import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+            fn make(space:mut Arena)->Error!own fn(i32)->i32 {
                 return try closure_in(mut space,fn (x:i32)->i32 {print(x) return x})
             }
             fn use(f:own fn(i32)->i32)->i32 {return f(3)}
-            fn main()->!void {
+            fn main()->Error!void {
                 mut space=try arena(64)
                 let made=use(try make(mut space))
                 assert(made==3)
@@ -76,8 +80,9 @@ class HostUsesTests(unittest.TestCase):
         self.assertEqual((uses['main']['output'][0], uses['main']['output'][-1]), ('main', 'print'))
 
     def test_clock_and_shortest_chain(self):
-        uses = self.uses('''
-            fn bounded(clock:time.Clock)->!void {
+        uses = self.uses('''error Error { Failed }
+
+            fn bounded(clock:time.Clock)->Error!void {
                 try task_scope tasks=task.scope(task.sequential(),task.Policy.fail_fast) {
                     time.cancel_after(tasks,clock,1000)
                 }

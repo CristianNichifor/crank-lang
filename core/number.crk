@@ -1,0 +1,5 @@
+module core.number
+
+// int.checked_add, int.checked_sub and int.checked_mul: the exact result is
+// outside the type. parse.Error.OutOfRange is the same for a number in a text.
+pub error Error { Overflow = "integer overflow" }

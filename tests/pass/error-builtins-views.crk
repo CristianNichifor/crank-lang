@@ -41,10 +41,7 @@ fn maybe(text: []u8, stack: mut Buffer(u64)) -> Failure!option.Option([]u8) {
     return option.Option([]u8).Some(found)
 }
 
-// The bridge to a string.
-fn bridged(text: []u8, stack: mut Buffer(u64)) -> ![]u8 {
-    return rest(text, mut stack) catch |e| { fail error_message(e) }
-}
+fn again(text: []u8, stack: mut Buffer(u64)) -> Failure![]u8 { return try rest(text, mut stack) }
 
 fn show_next(text: []u8, size: usize) {
     let found = next(text, size) catch |e| {
@@ -65,23 +62,23 @@ fn show_maybe(text: []u8, stack: mut Buffer(u64)) {
     print(option.unwrap_or([]u8, found, "nothing").len)
 }
 
-fn show_bridged(text: []u8, stack: mut Buffer(u64)) {
-    let found = bridged(text, mut stack) catch |e| {
-        print(e)
+fn show_again(text: []u8, stack: mut Buffer(u64)) {
+    let found = again(text, mut stack) catch |e| {
+        print(error_message(e))
         return
     }
     print(found.len, found[0])
 }
 
-fn run() -> !void {
+fn run() -> mem.Error!void {
     mut stack = try buffer_reserve(u64, 1)
     show_maybe("abc", mut stack)
-    show_bridged("abc", mut stack)
+    show_again("abc", mut stack)
     for at in [4]u64 { 2, 3, 9, 1 } {
         try buffer_push(mut stack, at)
         show_maybe("abc", mut stack)
         try buffer_push(mut stack, at)
-        show_bridged("abcd", mut stack)
+        show_again("abcd", mut stack)
     }
     let first = entry("abcd", mut stack) catch |e| {
         print(error_name(e))

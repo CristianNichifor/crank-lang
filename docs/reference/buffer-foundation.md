@@ -11,7 +11,7 @@
 
 At baseline `82e824d`, `buffer(T, n)` zero-initializes numeric elements. `clone` borrows the source buffer and creates an independent owner. A buffer's destruction plan releases its backing allocation and clears the descriptor. Records, fixed arrays, enums and error unions containing owners already use typed destruction of their live contents. Baseline buffers contain only numeric elements, so release alone suffices for their backing storage. [Frontend](../../crank_lang/frontend/frontend.py) · [Destruction plans](../../crank_lang/backends/shared/backend_cleanup.py)
 
-The approved first slice adds `buffer_fill(count: usize, value: T) -> !Buffer(T)`. It infers the concrete element type from the initializer. This constructor needs a copyable value. It requires no default value or all-zero representation. The existing zero constructor keeps its numeric-only contract.
+The approved first slice adds `buffer_fill(count: usize, value: T) -> mem.Error!Buffer(T)`. It infers the concrete element type from the initializer. This constructor needs a copyable value. It requires no default value or all-zero representation. The existing zero constructor keeps its numeric-only contract.
 
 | Element type | Fill and clone contract |
 | --- | --- |

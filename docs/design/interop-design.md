@@ -7,7 +7,7 @@ supersedes the earlier D5 version of this file (branch `docs/design-interop`,
 means appendix A section n and "D5 slice n" a row of its implementation plan.
 This document keeps D5's surface and codes E213-E217 where it names them, and
 D5's decisions D5-1 to D5-3 (section 8). It adds what D5 leaves open:
-a measured overhead target, cross-language inlining, status-to-`!T` wrappers,
+a measured overhead target, cross-language inlining, status-to-error wrappers,
 user Wasm imports, the WASI 0.1 / 0.2 choice and `vendor:` packages. Section 7
 lists every place where this document changes D5.
 
@@ -95,7 +95,7 @@ in `base:`. So the C layer is one module, `import "base:c"`, which binds `c`:
 | `c.NullablePtr(T)`, `c.NullableMutPtr(T)` | C pointer that may be null | to use |
 | `c.Opaque` | C `void` or an incomplete type; only behind a pointer | - |
 | `c.Fn(fn(A..) -> R)` | C function pointer (D5 `CFn`) | to call |
-| `c.non_null(p) -> !c.Ptr(T)` | the null test; fails with a fixed message | no |
+| `c.non_null(p) -> c.Error!c.Ptr(T)` | the null test; fails with `c.Error.Null` | no |
 | `c.read`, `c.write`, `c.offset`, `c.cast` | load, store, arithmetic, retype | yes |
 | `c.pointer_of(slice)` | first-element pointer of a slice | yes |
 | `c.slice_from(p, count)`, `c.mut_slice_from(p, count)` | borrowed slice over foreign memory | yes |
@@ -170,7 +170,7 @@ state (https://ziglang.org/documentation/master/#Optional-Pointers,
 
 Keep D5 section 3: an `extern "C" fn` with a body has the C calling convention
 and a stable symbol; it declares no `using`, no generic parameters and no
-`!T` result, so every fallible line in it is handled there with `catch`. A
+`E!T` result, so every fallible line in it is handled there with `catch`. A
 trap in a callback aborts the process and never unwinds through C frames.
 Invalid callbacks are **E215**.
 
@@ -207,7 +207,7 @@ C-to-C indirect call.
 There are no closures at the boundary; state travels through user data. D1's
 closures do not cross C (DESIGN-ORDER, D5 row).
 
-### 1.6 `errno` and status codes to `!T` in safe wrappers
+### 1.6 `errno` and status codes to error enums in safe wrappers
 
 No new syntax. A wrapper is ordinary code: call, test, `fail`.
 
@@ -215,12 +215,14 @@ No new syntax. A wrapper is ordinary code: call, test, `fail`.
 // vendor/posix/file.crk  (illustrative; the collection syntax is feat/collections)
 import "base:c"
 
+pub error Error { Interrupted = "interrupted", NoSpace = "no space left", Failed = "write failed" }
+
 extern "C" fn write(fd: i32, bytes: []u8) -> i64;   // ssize_t write(int, const void *, size_t)
 
-export fn write_some(fd: Descriptor, bytes: []u8) -> !usize {
+export fn write_some(fd: Descriptor, bytes: []u8) -> Error!usize {
     unsafe {
         let written = write(fd.number, bytes)
-        if written < 0 { fail error_name(c.errno()) }
+        if written < 0 { fail from_errno(c.errno()) }
         return written as usize
     }
 }
@@ -233,16 +235,15 @@ Rules that keep it correct and free:
   order is **E219**. The read is on the failure branch only, so the success
   path pays one compare and one branch, the same as the C caller's
   `if (n < 0)`.
-- Errors are immutable static strings (SPEC "`!T` is either a T or an immutable
-  UTF-8 string error"). `error_name` is a guest function returning string
-  literals, so a failure allocates nothing.
+- An error is a code of the wrapper's own error enum. `from_errno` is a guest
+  function that maps the number to a variant, so a failure allocates nothing.
 - Libraries that return their status directly (zlib `Z_BUF_ERROR`, SQLite
   result codes) use the same pattern without `c.errno()`.
 - The caller writes `try posix_file.write_some(fd, bytes)`. Nothing is sticky:
   the foreign status is converted at the call line and never stored for a
   later check (owner decision, evidence `perf/slab-reserve-proof` d70cb4f).
 - NUL-terminated strings are the one unavoidable copy on the C side: a Crank
-  slice is pointer plus length with no terminator. `c.terminated_in(mut scratch, text) -> !c.Ptr(u8)`
+  slice is pointer plus length with no terminator. `c.terminated_in(mut scratch, text) -> Error!c.Ptr(u8)`
   copies into caller-named storage and fails when it does not fit or `text`
   contains a zero byte. Wrappers should prefer length-taking C entry points
   where the library has them.
@@ -499,7 +500,7 @@ pub type Inflater { state: c.MutPtr(raw.z_stream) }
 
 // The allocator is an argument. zlib's zalloc/zfree are routed to it through
 // callbacks; nothing is taken from malloc behind the caller's back.
-export fn inflater_in(arena: mut Arena) -> !Inflater {
+export fn inflater_in(arena: mut Arena) -> Error!Inflater {
     unsafe {
         let state = try c.non_null(raw.crank_inflate_new(c.function_of(allocate_from_arena),
                                                          c.pointer_of_arena(mut arena)))
@@ -509,10 +510,10 @@ export fn inflater_in(arena: mut Arena) -> !Inflater {
 
 // Caller owns both buffers. Returns bytes produced. No allocation, no copy
 // beyond what inflate itself writes into output.
-export fn inflate_into(inflater: mut Inflater, input: []u8, output: mut []u8) -> !usize {
+export fn inflate_into(inflater: mut Inflater, input: []u8, output: mut []u8) -> Error!usize {
     unsafe {
         let produced = raw.crank_inflate(inflater.state, input, output)
-        if produced < 0 { fail status_name(produced as i32) }
+        if produced < 0 { fail from_status(produced as i32) }
         return produced as usize
     }
 }
@@ -525,13 +526,13 @@ Rules for a vendor module:
 
 1. `unsafe`, `extern` and `base:c` types stay inside the package. No exported
    signature mentions a pointer (E214). The safe surface is slices, C-layout
-   value records, owner records and `!T`.
+   value records, owner records and `E!T`.
 2. Every function that can make the C side allocate takes an allocator or an
    arena argument, or writes into caller storage. A library with a fixed
    internal `malloc` is wrapped only with that fact in the function name
    (`open_with_c_heap`) and its memory counted against `--memory-limit` by
    the D5 provider descriptor (`take` / `give ... in A`).
-3. Every C status becomes `!T` at the call line (section 1.6).
+3. Every C status becomes an error enum value at the call line (section 1.6).
 4. Small C shims (`crank_inflate` above: set `next_in`, call `inflate`,
    return produced or negative status) are allowed in `c/`, pinned like any
    source. Under bitcode LTO they inline away; they keep struct poking in C,
@@ -749,10 +750,12 @@ Types use the existing `identifier "(" type ")"` grammar, so no parser change:
 extern "C" fn ctx_new() -> MutPtr(Opaque);
 extern "C" fn ctx_feed(c: MutPtr(Opaque), data: []u8) -> i32;
 
-fn checksum(data: []u8) -> !u32 {
+error FeedError { NoContext = "ctx_new failed" }
+
+fn checksum(data: []u8) -> FeedError!u32 {
     unsafe {
         let c = ctx_new()
-        if ptr_is_null(c) { fail "ctx_new failed" }
+        if ptr_is_null(c) { fail FeedError.NoContext }
         defer ctx_free(c)
         let header = ptr_read(ptr_cast(c, Header))      // copy out, checked bool
         let view = slice_from_raw(ptr_cast(c, u8), 16)  // borrowed, lexical
@@ -804,7 +807,7 @@ fn sort_pairs(items: mut []Pair) {
 - `extern "C" fn` **with a body** defines a function with the C calling convention
   and a stable C symbol (the declaration name). Parameters and result follow the
   foreign type rules of sections 1-2. It cannot declare `using`, constraints,
-  comptime parameters or a `!T` result: a C caller cannot see a Crank error, so the
+  comptime parameters or an `E!T` result: a C caller cannot see a Crank error, so the
   body must `catch`. A trap inside a callback aborts the process (same as Rust's
   `extern "C"` panic-abort since 1.81); it never unwinds through C frames.
 - `CFn(fn(A..) -> R)` is the function-pointer type; `c_fn(name)` names a
@@ -820,7 +823,7 @@ fn sort_pairs(items: mut []Pair) {
   foreign call that receives a `CFn` inherits the callback's effects in
   `crank_lang/semantics/function_effects.py`, so allocation evidence stays sound.
 
-Diagnostics: **E215** invalid callback (body with `using`/`!T`/generic parameters,
+Diagnostics: **E215** invalid callback (body with `using`/`E!T`/generic parameters,
 `c_fn` of a non-callback function, `CFn` signature mismatch).
 
 ### A.4 Ownership transfer contracts
@@ -832,7 +835,7 @@ allocator that allocated. Default stays borrow-for-the-call.
 ```uni
 extern "C" allocator zlib_heap;
 extern "C" fn deflate_into(src: []u8, out: take Buffer(u8) in zlib_heap) -> i32;
-extern "C" fn read_blob(path: []u8) -> !give Buffer(u8) in zlib_heap;
+extern "C" fn read_blob(path: []u8) -> c.Error!give Buffer(u8) in zlib_heap;
 ```
 
 - `take T in A` (Crank -> C): the argument must be an owner allocated by `A`
@@ -841,8 +844,8 @@ extern "C" fn read_blob(path: []u8) -> !give Buffer(u8) in zlib_heap;
   ownership transfer, and C receives `(T *data, size_t len, size_t cap)`.
 - `give T in A` (C -> Crank result): C returns the triple; the guest checks
   `len <= cap`, non-null when `cap > 0` and alignment, then adopts it as an owner
-  whose drop releases through `A`. `!give` maps a C status out-parameter to an
-  error (null/negative status fails with a fixed message).
+  whose drop releases through `A`. `E!give` maps a C status out-parameter to an
+  error enum value (null or negative status fails).
 - Admitted `T`: `Buffer(E)` where `E` is an admitted C element. Nested owners do
   not cross; a `Text` crosses as `Buffer(u8)` plus UTF-8 validation on `give`.
 - The prototypes in `module.imports.h` carry the contract as comments and as
@@ -879,7 +882,7 @@ Type mapping (WIT <-> Crank):
 | `list<T>` | `Buffer(T)` result, `[]T` param |
 | `record` | `type` (field names kebab-case <-> snake_case) |
 | `variant` / `enum` / `option<T>` | `enum` with payloads / without / a generated two-variant generic enum (Crank has no `Option` today) |
-| `result<T, E>` | `!T` when E is `string` or an error enum mapped to its message; otherwise an explicit `Result(T, E)` enum |
+| `result<T, E>` | `E!T` when E is an enum, with an error enum of the same names; otherwise an explicit `Result(T, E)` enum |
 | `own<R>` | affine owner of a resource type, dropped by `[resource-drop]` |
 | `borrow<R>` | borrowed parameter of that owner (existing loan rules) |
 
@@ -890,7 +893,7 @@ that context, so authority is visible in signatures:
 ```uni
 import "wasi:filesystem/types@0.2.3" as fs      // generated by crank wit-bindgen
 
-fn count_lines(dir: fs.Descriptor, name: Text) -> !u64 using fs.Fs {
+fn count_lines(dir: fs.Descriptor, name: Text) -> fs.Error!u64 using fs.Fs {
     let file = try fs.open_at(dir, name, fs.READ)   // own<descriptor>, dropped at scope end
     let bytes = try fs.read_all(file)
     return count(bytes, '
@@ -939,8 +942,8 @@ exactly today's module (no `cabi_realloc`, no extra imports).
   wrapper may call several foreign functions; `extern "C" type` may be a type
   argument of ordinary generics (it is a plain value). A new comptime intrinsic
   `size_of(T)` (C `sizeof` for admitted types) is needed by callbacks.
-- **Errors:** errors never cross C (callbacks cannot return `!T`; `!give` maps a
-  status). On components `!T` is `result<T, string>`.
+- **Errors:** errors never cross C (callbacks cannot return `E!T`; `E!give` maps a
+  status). On components `E!T` is `result<T, enum>`.
 - **Capabilities:** C calls stay unknown-effect and context-free. Component
   imports are reachable only through `using` contexts, so the WASI authority of a
   function is in its signature.
@@ -990,8 +993,8 @@ exactly today's module (no `cabi_realloc`, no extra imports).
    identical instruction counts via `tools/bench/bench_changed.py`.
 7. **Standards.** C11 layout and `_Static_assert` on the target ABI (SysV x86-64,
    AAPCS64); Clang's JSON AST for ingestion; WIT, the canonical ABI and WASI 0.2;
-   `wasm-tools` for packaging. Departure: `result<T, E>` with non-string E maps to an
-   explicit `Result` enum rather than `!T`, recorded here.
+   `wasm-tools` for packaging. Departure: `result<T, E>` whose E is not an enum maps to an
+   explicit `Result` enum rather than `E!T`, recorded here.
 8. **Measure, record.** Each slice below lands with its benchmark under the count
    gate and its numbers in `docs/INTEROP-BENCHMARK.md`, including negative results.
 
@@ -1009,7 +1012,7 @@ exactly today's module (no `cabi_realloc`, no extra imports).
 ### Test plan
 
 - Checker: one rejection test per new diagnostic E213-E217 and per rule bullet
-  (pointer in safe signature, `slice_from_raw` escape, callback with `!T`,
+  (pointer in safe signature, `slice_from_raw` escape, callback with `E!T`,
   allocator mismatch on `take`), mirroring the existing C-INTEROP tests.
 - Layout: `backend_layouts` unit tests against `offsetof` from a compiled probe
   on native64; a deliberately mismatched header must fail the build.

@@ -14,26 +14,29 @@ SANITIZERS = {"plain": ["-O2"], "thread": ["-O1", "-g", "-fsanitize=thread"],
               "address": ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]}
 BUILDS = [(compiler, sanitizer) for compiler in COMPILERS for sanitizer in SANITIZERS]
 
-LIBRARY = '''error E { Arena, Odd, Full = "no memory left" }
+LIBRARY = '''import "base:mem"
 
-fn fill(space: mut Arena, n: i32) -> !i64 {
+error Error { include mem.ArenaError, TwoOwners = "an arena of two owners", Even = "even", Third = "a third of it" }
+error E { Arena, Odd, Full = "no memory left" }
+
+fn fill(space: mut Arena, n: i32) -> Error!i64 {
     mut b = try arena_reserve(mut space, i32, 4)
     for i in 0 as i32..4 { try buffer_push(mut b, n + i) }
     mut s: i64 = 0
     for x in b { s += x as i64 }
     return s
 }
-fn heap_arena(n: i32) -> !i64 { mut space = try arena(1024) return try fill(mut space, n) }
-fn local_arena(n: i32) -> !i64 {
+fn heap_arena(n: i32) -> Error!i64 { mut space = try arena(1024) return try fill(mut space, n) }
+fn local_arena(n: i32) -> Error!i64 {
     mut backing = [256]u8 { repeat 0 }
     mut space = try arena_from_slice(mut backing)
     return try fill(mut space, n)
 }
-fn nested(n: i32) -> !void {
+fn nested(n: i32) -> Error!void {
     if n == 0 { return }
     mut space = try arena(64)
     try nested(n - 1)
-    if arena_remaining(mut space) != 64 { fail "an arena of two owners" }
+    if arena_remaining(mut space) != 64 { fail Error.TwoOwners }
 }
 // Not a tail call, so the error travels through the internal result of each level.
 fn check(n: i32) -> E!i32 {
@@ -49,12 +52,12 @@ export extern "C" fn job(n: i32) -> E!i64 {
     return a + b
 }
 export extern "C" fn text(n: i32) -> i32 {
-    let length = spoken(n) catch |message| { return message.len as i32 }
+    let length = spoken(n) catch |e| { return error_message(e).len as i32 }
     return length
 }
-fn spoken(n: i32) -> !i32 {
-    if n % 2 == 0 { fail "even" }
-    if n % 3 == 0 { fail "a third of it" }
+fn spoken(n: i32) -> Error!i32 {
+    if n % 2 == 0 { fail Error.Even }
+    if n % 3 == 0 { fail Error.Third }
     if n > 1000 { return 1 + try spoken(n - 6) }
     return 0
 }
@@ -118,7 +121,9 @@ int main(int count, char **arguments) {
 }
 '''
 
-TASKS = '''fn part(n: i64) -> !i64 {
+TASKS = '''import "base:mem"
+pub error Error { include mem.ArenaError, include mem.Error }
+fn part(n: i64) -> Error!i64 {
     mut sum: i64 = 0
     for k in 0 as i64..200 {
         mut space = try arena(512)
@@ -129,7 +134,7 @@ TASKS = '''fn part(n: i64) -> !i64 {
     return sum
 }
 // Runs on the pool: it uses the system heap alone.
-fn pooled(n: i64) -> !i64 {
+fn pooled(n: i64) -> Error!i64 {
     mut sum: i64 = 0
     for k in 0 as i64..200 {
         mut b = try buffer(i64, 4)
@@ -138,7 +143,7 @@ fn pooled(n: i64) -> !i64 {
     }
     return sum
 }
-fn all() -> !i64 {
+fn all() -> Error!i64 {
     mut sum: i64 = 0
     for round in 0 as i64..50 {
         try task_scope s = task.scope(task.sequential(), task.Policy.join_all) {
@@ -213,8 +218,10 @@ int main(void) {
 }
 '''
 
-PROVIDED = '''extern "C" allocator storage;
-fn fill(n: i32) -> !i64 {
+PROVIDED = '''import "base:mem"
+pub error Error { include mem.ArenaError, include mem.Error }
+extern "C" allocator storage;
+fn fill(n: i32) -> Error!i64 {
     mut space = try arena(256)
     mut own = try arena_reserve(mut space, i32, 2)
     try buffer_push(mut own, n)
@@ -259,12 +266,14 @@ int main(void) {
 }
 '''
 
-FREESTANDING = '''fn check(n: i32) -> !i32 {
-    if n % 2 == 1 { fail "odd" }
+FREESTANDING = '''import "base:mem"
+pub error Error { include mem.ArenaError, include mem.Error, Odd = "odd" }
+fn check(n: i32) -> Error!i32 {
+    if n % 2 == 1 { fail Error.Odd }
     if n <= 0 { return 0 }
     return 1 + try check(n - 2)
 }
-fn carve(base: usize, bytes: usize, n: i32) -> !usize {
+fn carve(base: usize, bytes: usize, n: i32) -> Error!usize {
     let half = try check(n)
     unsafe {
         mut space = try arena_from_address(base, bytes)
@@ -303,23 +312,26 @@ int main(void) {
 
 
 # NAME is a library; several with different options are in one program.
-MIXED = '''error E { Full = "no memory left", Odd }
-fn filled(n: i32) -> !i64 {
+MIXED = '''import "base:mem"
+
+error Error { include mem.ArenaError, include task.Error, From = "from NAME" }
+error E { Full = "no memory left", Odd }
+fn filled(n: i32) -> Error!i64 {
     mut space = try arena(256)
     mut b = try arena_reserve(mut space, i32, 4)
     try buffer_push(mut b, n)
     return b[0] as i64
 }
-fn spoken(n: i32) -> !i32 {
-    if n == 0 { fail "from NAME" }
+fn spoken(n: i32) -> Error!i32 {
+    if n == 0 { fail Error.From }
     return 1 + try spoken(n - 1)
 }
-fn pooled(n: i64) -> !i64 {
+fn pooled(n: i64) -> Error!i64 {
     mut sum: i64 = 0
     for k in 0 as i64..40 { mut b = try buffer(i64, 4) b[1] = n + k sum += b[0] + b[1] }
     return sum
 }
-fn both(n: i64) -> !i64 {
+fn both(n: i64) -> Error!i64 {
     mut sum: i64 = 0
     try task_scope s = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn s, pooled(n)
@@ -330,7 +342,7 @@ fn both(n: i64) -> !i64 {
 }
 export extern "C" fn NAME_job(n: i32) -> E!i64 {
     let first = filled(n) catch |_e| { fail E.Full }
-    let length = spoken(n % 5) catch |message| { return first + message.len as i64 }
+    let length = spoken(n % 5) catch |e| { return first + error_message(e).len as i64 }
     if length > 0 { fail E.Odd }
     return 0
 }

@@ -1,10 +1,12 @@
+import "base:mem"
+
 type Row { id: i32, bytes: Buffer(u8) }
 enum Event { Absent, Items(Buffer(Row)) }
 enum Word { Data([2]u8) }
 
 fn expect_live(count: usize) { assert_eq(live_allocations(), count) }
 
-fn make_rows(n: usize) -> !Buffer(Row) {
+fn make_rows(n: usize) -> mem.Error!Buffer(Row) {
     mut rows = try buffer_reserve(Row, n + 1)
     for i in 0..n {
         let bytes = try buffer_fill(2, (i + 1) as u8)
@@ -13,7 +15,7 @@ fn make_rows(n: usize) -> !Buffer(Row) {
     return move rows
 }
 
-fn ignored() -> !void {
+fn ignored() -> mem.Error!void {
     let source = Event.Items(try make_rows(2))
     match borrow source {
         Event.Absent { assert(false) }
@@ -28,7 +30,7 @@ fn choose(i: mut usize, calls: mut i32) -> usize {
     return selected
 }
 
-fn indexed() -> !i32 {
+fn indexed() -> mem.Error!i32 {
     let a = try make_rows(0)
     let b = try make_rows(2)
     let sets = [2]Buffer(Row) {move a, move b}

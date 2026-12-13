@@ -1,4 +1,5 @@
 import "core:bytes"
+import "base:mem"
 
 // The simple loop through a second array, which no overlap can disturb.
 fn slow(data: mut [20]u8, start: usize, end: usize, to: usize) {
@@ -39,7 +40,7 @@ fn agree(count: usize) -> bool {
     return true
 }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut left = try clone(view("abcdefgh"))
     bytes.copy_within(mut left, 2, 8, 0)
     print(left[0], left[5], left[6], left[7])

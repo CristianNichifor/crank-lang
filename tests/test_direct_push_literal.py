@@ -7,19 +7,22 @@ from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
 import test_arena_domains as helpers
 from test_wasm_stable_views import copy_counts
 
-PUSHES = '''
+PUSHES = '''import "base:mem"
+
+pub error Error { include mem.Error }
+
 type Node { left: usize, right: usize }
 type Padded { tag: u8, value: u32 }
 fn bump(counter:mut usize)->usize {counter+=1 return counter}
-fn fill(nodes:mut Buffer(Node),counter:mut usize)->!usize {
+fn fill(nodes:mut Buffer(Node),counter:mut usize)->Error!usize {
     try buffer_push(mut nodes,Node{left:bump(mut counter),right:bump(mut counter)*10})
     return nodes.len
 }
-fn padded(items:mut Buffer(Padded))->!u32 {
+fn padded(items:mut Buffer(Padded))->Error!u32 {
     try buffer_push(mut items,Padded{tag:3 as u8,value:9 as u32})
     return items[0].value+items[0].tag as u32
 }
-fn run()->!usize {
+fn run()->Error!usize {
     mut nodes=try buffer_reserve(Node,2)
     mut counter:usize=0
     let first=fill(mut nodes,mut counter) catch 100

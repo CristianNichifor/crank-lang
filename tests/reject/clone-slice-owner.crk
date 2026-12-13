@@ -1,5 +1,7 @@
 // expect: E122
-fn copy(rows: []Buffer(u8)) -> !void {
+import "base:mem"
+
+fn copy(rows: []Buffer(u8)) -> mem.Error!void {
     let again = try clone(rows)
 }
 fn main() {}

@@ -1,15 +1,17 @@
 // Within the defining module, private fields behave like ordinary fields.
+import "base:mem"
+
 type Point { x: i32, private y: i32 }
 type Box { private bytes: Buffer(u8), label: u8 }
 enum Shape { Dot(Point), Empty }
 
 fn make(x: i32, y: i32) -> Point { return Point {x, y} }
-fn grow(b: mut Box) -> !void {
+fn grow(b: mut Box) -> mem.Error!void {
     try buffer_grow(mut b.bytes, 2)
     try buffer_push(mut b.bytes, 7)
 }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut p = make(1, 2)
     p.y += 3
     let q = move p
@@ -25,5 +27,5 @@ fn main() -> !void {
     print(private)
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> mem.Error!void { }
 test "private fields local main succeeds" { assert(main() == succeeded()) }

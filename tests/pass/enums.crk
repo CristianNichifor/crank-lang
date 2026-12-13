@@ -1,4 +1,7 @@
 import support.events.{Signal, Ready}
+import "base:mem"
+
+error Error { include mem.Error, Empty = "empty", Pair = "pair", Count = "count" }
 
 enum Mode { Off, On }
 enum Value { Nothing, Number(i32), Text(str), List([3]i32) }
@@ -19,12 +22,12 @@ fn read(value: Value) -> i32 {
     }
 }
 fn inspect(bytes: []u8) { assert(bytes.len == 3) }
-fn take(packet: Packet) -> !Buffer(u8) {
+fn take(packet: Packet) -> Error!Buffer(u8) {
     match move packet {
-        Packet.Empty { fail "empty" }
+        Packet.Empty { fail Error.Empty }
         Packet.Bytes(bytes) { return move bytes }
-        Packet.Pair(pair) { fail "pair" }
-        Packet.Count(_) { fail "count" }
+        Packet.Pair(pair) { fail Error.Pair }
+        Packet.Count(_) { fail Error.Count }
     }
 }
 fn deferred(packet: Packet) {
@@ -39,7 +42,7 @@ fn deferred(packet: Packet) {
         Packet.Count(_) {}
     }
 }
-fn owning() -> !void {
+fn owning() -> Error!void {
     let buffer_one = try buffer(u8, 3)
     let packet = Packet.Bytes(move buffer_one)
     let extracted = try take(move packet)
@@ -56,7 +59,7 @@ fn owning() -> !void {
     deferred(Packet.Bytes(try buffer(u8, 3)))
     assert(live_allocations() == 0)
 }
-fn loop_cleanup() -> !void {
+fn loop_cleanup() -> Error!void {
     mut count = 0
     while count < 4 {
         count += 1
@@ -75,7 +78,7 @@ fn loop_cleanup() -> !void {
     assert(count == 3)
     assert(live_allocations() == 0)
 }
-fn nested() -> !void {
+fn nested() -> Error!void {
     let wrapped = Envelope.Inner(Packet.Bytes(try buffer(u8, 3)))
     match move wrapped {
         Envelope.Inner(inner) { deferred(move inner) }
@@ -83,7 +86,7 @@ fn nested() -> !void {
     }
     assert(live_allocations() == 0)
 }
-fn compare_owners() -> !void {
+fn compare_owners() -> Error!void {
     let first = Packet.Bytes(try buffer(u8, 3))
     let second = Packet.Bytes(try buffer(u8, 3))
     assert(first == second)
@@ -128,8 +131,8 @@ test "owning equality reads only the active variant" {
     assert(live_allocations() == 0)
 }
 
-enum Attempt { Data(!Buffer(u8)) }
-fn consume_attempt(value: Attempt) -> !void {
+enum Attempt { Data(mem.Error!Buffer(u8)) }
+fn consume_attempt(value: Attempt) -> Error!void {
     match move value {
         Attempt.Data(result) {
             let bytes = try move result
@@ -143,7 +146,7 @@ fn arms(comptime N: usize, mode: Mode) -> usize {
 fn choose_view(mode: Mode, a: []i32, b: []i32) -> []i32 {
     match mode { Mode.Off { return a } Mode.On { return b } }
 }
-fn shadow() -> !void {
+fn shadow() -> Error!void {
     let bytes = 9
     let packet = Packet.Bytes(try buffer(u8, 3))
     match move packet {

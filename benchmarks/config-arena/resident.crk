@@ -2,6 +2,10 @@
 // belong to the host. A fresh parser Arena and all cleanup remain in each call.
 import "core:config_arena"
 import "core:owned_list"
+import "core:map"
+import "base:mem"
+
+error Error { include map.Error, include mem.ArenaError }
 
 type ResidentReport {
     status: i32, diagnostic: i32, start: usize, end: usize,
@@ -43,7 +47,7 @@ fn diagnostic_code(kind: config_arena.DiagnosticKind) -> i32 {
     }
 }
 
-fn work(input: []u8, budget: usize) -> !ResidentReport {
+fn work(input: []u8, budget: usize) -> Error!ResidentReport {
     mut space = try arena(budget)
     let parsed = try config_arena.parse(mut space, input)
     match move parsed {
@@ -54,7 +58,7 @@ fn work(input: []u8, budget: usize) -> !ResidentReport {
     }
 }
 
-fn resident_evaluate(input: []u8, budget: usize) -> !ResidentReport {
+fn resident_evaluate(input: []u8, budget: usize) -> Error!ResidentReport {
     let report = work(input, budget)
     assert_eq(live_allocations(), 0)
     return report

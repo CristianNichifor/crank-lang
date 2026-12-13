@@ -1,7 +1,9 @@
 // The first statement after pooled spawns waits for them whatever it lowers to.
+import "base:mem"
+
 enum Pick { some(usize), none }
 
-fn filled(value: u8) -> !Buffer(u8) {
+fn filled(value: u8) -> mem.Error!Buffer(u8) {
     mut items = try buffer(u8, 300)
     for i in 0..items.len { items[i] = value }
     return move items
@@ -11,7 +13,7 @@ fn pick(count: usize) -> Pick {
     return Pick.some(count)
 }
 
-fn before_range(count: usize) -> !void {
+fn before_range(count: usize) -> mem.Error!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, filled(1 as u8)
         let b = try spawn tasks, filled(2 as u8)
@@ -22,7 +24,7 @@ fn before_range(count: usize) -> !void {
         print("range", sum, x[299], y[299])
     }
 }
-fn range_first(count: usize) -> !void {
+fn range_first(count: usize) -> mem.Error!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, filled(1 as u8)
         let b = try spawn tasks, filled(2 as u8)
@@ -32,7 +34,7 @@ fn range_first(count: usize) -> !void {
         print("range first", x[299], y[299])
     }
 }
-fn match_first(count: usize) -> !void {
+fn match_first(count: usize) -> mem.Error!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, filled(3 as u8)
         let b = try spawn tasks, filled(4 as u8)
@@ -42,7 +44,7 @@ fn match_first(count: usize) -> !void {
         print("match first", x[299], y[299])
     }
 }
-fn scope_first() -> !void {
+fn scope_first() -> mem.Error!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, filled(5 as u8)
         let b = try spawn tasks, filled(6 as u8)

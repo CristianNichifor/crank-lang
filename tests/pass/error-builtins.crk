@@ -59,14 +59,6 @@ fn list() -> StackError!i32 {
     return try owned_list.pop(mut items)
 }
 
-// Beside a string error the message stays what it was.
-fn text(bytes: usize) -> !usize {
-    mut space = try arena(bytes)
-    mut items = try buffer_reserve(u8, 1)
-    let item = try buffer_pop(mut items)
-    return arena_remaining(mut space)
-}
-
 fn show_size(result: StackError!usize) {
     let size = result catch |e| {
         print(error_name(e), error_message(e))
@@ -107,14 +99,6 @@ fn show_add(items: mut Slab(Node)) {
     print(id_index(id))
 }
 
-fn show_text(bytes: usize) {
-    let left = text(bytes) catch |e| {
-        print(e)
-        return
-    }
-    print(left)
-}
-
 fn run() -> StackError!void {
     mut items = try buffer_fill(1, 'a')
     show_last(mut items)
@@ -136,8 +120,6 @@ fn run() -> StackError!void {
     mut pair = try slab_reserve(Node, 1)
     show_add(mut pair)
     show_add(mut pair)
-    show_text(0)
-    show_text(64)
     print(try list())
 }
 

@@ -16,8 +16,8 @@ class AllocatorTests(unittest.TestCase):
     execute=helpers.ArenaDomainTests.execute
 
     def test_one_forwarded_helper_accepts_three_providers(self):
-        extra='''fn storage(comptime T:Type,p:mut Allocator,n:usize)->!Buffer(T) {return allocator_reserve(mut p,T,n)}
-        fn use(p:mut Allocator)->!i32 {
+        extra='''fn storage(comptime T:Type,p:mut Allocator,n:usize)->Error!Buffer(T) {return try allocator_reserve(mut p,T,n)}
+        fn use(p:mut Allocator)->Error!i32 {
             mut b=try storage(u8,mut p,0) assert_eq(buffer_capacity(b),0)
             try buffer_grow(mut b,1) try buffer_push(mut b,43 as u8)
             return (try buffer_pop(mut b)) as i32
@@ -34,7 +34,7 @@ class AllocatorTests(unittest.TestCase):
     def test_reserve_returned_from_the_caller_result(self):
         # filled's binding lives in its caller's result: a push failure must
         # still release it, and a success must survive the return.
-        extra='''fn filled(p:mut Allocator,n:usize,more:usize)->!Buffer(u8) {
+        extra='''fn filled(p:mut Allocator,n:usize,more:usize)->Error!Buffer(u8) {
             mut b=try allocator_reserve(mut p,u8,n)
             mut i:usize=0
             while i<n+more {
@@ -43,11 +43,11 @@ class AllocatorTests(unittest.TestCase):
             }
             return move b
         }
-        fn full(p:mut Allocator)->!i32 {
+        fn full(p:mut Allocator)->Error!i32 {
             mut b=try filled(mut p,3,0) assert_eq(b.len,3)
             return (try buffer_pop(mut b)) as i32
         }
-        fn overflow(p:mut Allocator)->!i32 {
+        fn overflow(p:mut Allocator)->Error!i32 {
             let b=filled(mut p,2,1) catch try allocator_reserve(mut p,u8,0)
             return b.len as i32
         }'''
@@ -59,10 +59,10 @@ class AllocatorTests(unittest.TestCase):
             return 31''',extra),31)
 
     def test_bytebuf_empty_transfer_and_origin_growth(self):
-        extra='''fn empty(p:mut Allocator)->!Buffer(u8) {
+        extra='''fn empty(p:mut Allocator)->Error!Buffer(u8) {
             let b=try allocator_bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
         }
-        fn change(other:mut Allocator,b:mut Buffer(u8))->!void {
+        fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
             let temporary=try allocator_reserve(mut other,u8,0)
             assert_eq(buffer_capacity(temporary),0) try buffer_grow(mut b,1) return
         }'''
@@ -75,11 +75,11 @@ class AllocatorTests(unittest.TestCase):
             return 17''',extra),17)
 
     def test_recursive_forwarding_and_system_owner_escape(self):
-        extra='''fn left(p:mut Allocator,n:i32)->!Buffer(u8) {
-            if n==0 {return allocator_reserve(mut p,u8,1)} return right(mut p,n-1)
+        extra='''fn left(p:mut Allocator,n:i32)->Error!Buffer(u8) {
+            if n==0 {return try allocator_reserve(mut p,u8,1)} return right(mut p,n-1)
         }
-        fn right(p:mut Allocator,n:i32)->!Buffer(u8) {return left(mut p,n)}
-        fn owned()->!Buffer(u8) {mut heap=system_allocator() return left(mut heap,3)}'''
+        fn right(p:mut Allocator,n:i32)->Error!Buffer(u8) {return left(mut p,n)}
+        fn owned()->Error!Buffer(u8) {mut heap=system_allocator() return left(mut heap,3)}'''
         source=probe('''let value=try owned() assert_eq(buffer_capacity(value),1)
             mut a=try arena(128) let rooted=try left(mut a,3)
             assert_eq(buffer_capacity(rooted),1) assert_eq(arena_remaining(mut a),96) return 23''',extra)
@@ -98,16 +98,16 @@ class AllocatorTests(unittest.TestCase):
             'fn bad(){mut a=system_allocator() let n=a as u64}',
             'fn bad(){mut p:Allocator=system_allocator()}',
             'fn noop(p:mut Allocator){} fn bad(){mut a=system_allocator() defer noop(mut a)}',
-            'fn alloc(p:mut Allocator)->!Buffer(u8){return allocator_reserve(mut p,u8,1)} '
-            'fn leak()->!Buffer(u8){mut a=try arena(64) return alloc(mut a)}',
-            'fn alloc(p:mut Allocator)->!Buffer(u8){return allocator_reserve(mut p,u8,1)} '
-            'fn bad()->!void {mut a=try arena(64) let b=try alloc(mut a) arena_reset(mut a) print(b.len) return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn alloc(p:mut Allocator)->Error!Buffer(u8){return try allocator_reserve(mut p,u8,1)} '
+            'fn leak()->Error!Buffer(u8){mut a=try arena(64) return alloc(mut a)}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn alloc(p:mut Allocator)->Error!Buffer(u8){return try allocator_reserve(mut p,u8,1)} '
+            'fn bad()->Error!void {mut a=try arena(64) let b=try alloc(mut a) arena_reset(mut a) print(b.len) return}',
         ]
         for source in sources:
             with self.subTest(source=source[:90]): self.reject(source,('E172','E103','E130','E122'))
 
     def test_fixed_only_authority_freestanding_and_system_rejection(self):
-        extra='fn allocate(p:mut Allocator)->!Buffer(u8) {return allocator_reserve(mut p,u8,1)}'
+        extra='fn allocate(p:mut Allocator)->Error!Buffer(u8) {return try allocator_reserve(mut p,u8,1)}'
         source=probe(f'''mut raw={backing(64)} mut a=try arena_from_slice(mut raw)
             let b=try allocate(mut a) assert_eq(buffer_capacity(b),1)
             assert_eq(arena_remaining(mut a),32)
@@ -128,7 +128,7 @@ class AllocatorTests(unittest.TestCase):
     def test_cross_authority_list_and_map_extractions(self):
         extra='''import "core:owned_list"
         import "core:map"
-        fn child(p:mut Allocator)->!Buffer(u8) {
+        fn child(p:mut Allocator)->Error!Buffer(u8) {
             mut b=try allocator_reserve(mut p,u8,1) try buffer_push(mut b,7 as u8) return move b
         }
         '''
@@ -141,11 +141,11 @@ class AllocatorTests(unittest.TestCase):
                 create='mut c=try map.new_in(Buffer(u8),mut local,1)'
                 put='try map.add(Buffer(u8),mut c,[1]u8{97},try child(mut source))'
                 get='return try map.take(Buffer(u8),mut c,[1]u8{97})'
-            extra+=f'''fn fixed_{container}(source:mut Allocator)->!Buffer(u8) {{
+            extra+=f'''fn fixed_{container}(source:mut Allocator)->Error!Buffer(u8) {{
                 mut raw={backing(512)} mut local=try arena_from_slice(mut raw)
                 {create} {put} {get}
             }}
-            fn hosted_{container}(source:mut Allocator)->!Buffer(u8) {{
+            fn hosted_{container}(source:mut Allocator)->Error!Buffer(u8) {{
                 mut local=try arena(1024) {create} {put} {get}
             }}\n'''
         self.compare(probe(f'''
@@ -157,7 +157,7 @@ class AllocatorTests(unittest.TestCase):
             let c=try hosted_list(mut fixed) assert_eq(c[0],7 as u8)
             let d=try hosted_map(mut fixed) assert_eq(d[0],7 as u8)
             assert_eq(arena_remaining(mut fixed),64)
-            {canaries(128,64)} return 61''',extra),61)
+            {canaries(128,64)} return 61''',extra,errors=', include map.Error'),61)
 
     def test_fixed_oom_preserves_stored_child_and_releases_offered_owner(self):
         extra='''import "core:map"
@@ -182,7 +182,7 @@ class AllocatorTests(unittest.TestCase):
             assert_eq(map.len(Buffer(u8),mut m),3) assert_eq(existing[0],7 as u8)
             assert_eq(live_allocations(),0)
             assert_eq(arena_remaining(mut fixed),16)
-            {canaries(512,496)} return 67''',extra),67)
+            {canaries(512,496)} return 67''',extra,errors=', include map.Error'),67)
 
     # Four 4-byte keys fill the 16-byte key slab, and nothing is left to grow it.
     FULL_KEYS='''import "core:map"
@@ -234,7 +234,7 @@ class AllocatorTests(unittest.TestCase):
                     let filler=try allocator_reserve(mut a,u8,rest)
                     assert_eq(arena_remaining(mut a),0)
                     try refused(mut m)
-                    return 71''',self.FULL_KEYS),71)
+                    return 71''',self.FULL_KEYS,errors=', include map.Error'),71)
 
     def test_refused_key_growth_reuses_removed_bytes_at_the_memory_limit(self):
         ir=self.compile(probe('''
@@ -249,7 +249,7 @@ class AllocatorTests(unittest.TestCase):
             }
             try refused(mut m)
             assert(hogs.len<4096) // Read last: the blocks stay allocated until here.
-            return 72''',self.FULL_KEYS+'\ntype Hog {bytes:Buffer(u8)}'))
+            return 72''',self.FULL_KEYS+'\ntype Hog {bytes:Buffer(u8)}',errors=', include map.Error'))
         with tempfile.TemporaryDirectory() as temporary:
             out=Path(temporary)
             build_direct(ir,out/'direct',wasm_memory_pages=3)
@@ -260,8 +260,10 @@ class AllocatorTests(unittest.TestCase):
 
     def test_cross_authority_store_order_is_checked_at_caller(self):
         self.reject('''import "core:owned_list"
-            fn child(p:mut Allocator)->!Buffer(u8) {return allocator_reserve(mut p,u8,1)}
-            fn bad()->!void {mut heap=system_allocator()
+            import "base:mem"
+            error Error { include mem.Error, include mem.ArenaError }
+            fn child(p:mut Allocator)->Error!Buffer(u8) {return try allocator_reserve(mut p,u8,1)}
+            fn bad()->Error!void {mut heap=system_allocator()
                 mut list=try owned_list.with_capacity_in(Buffer(u8),mut heap,1)
                 mut a=try arena(64) try owned_list.push(Buffer(u8),mut list,try child(mut a))
                 print(list.storage.len) return}''')

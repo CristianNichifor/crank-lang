@@ -2,6 +2,9 @@
 // instance yet, and views that core:bytes returns inside results.
 import "core:bytes"
 import "core:option"
+import "base:mem"
+
+error Error { include mem.Error, Empty = "empty" }
 
 type Cursor(comptime T: Type) { items: []T, at: usize }
 enum Step(comptime T: Type) { Items([]T), Rest(Cursor(T)), Both { head: []T, tail: []T }, End }
@@ -76,11 +79,11 @@ fn shown(text: []u8, key: []u8) {
 }
 
 // A number read from a view is free of it, so the buffer may then change.
-fn grown() -> !usize {
+fn grown() -> Error!usize {
     mut xs = try buffer_reserve(u8, 8)
     try buffer_push(mut xs, 'a')
     try buffer_push(mut xs, '=')
-    let first = cursor(view(xs), 1) catch fail "empty"
+    let first = cursor(view(xs), 1) catch fail Error.Empty
     let end = first.items.len
     try buffer_push(mut xs, end as u8)
     try buffer_push(mut xs, option.unwrap_or(bytes.index_of(view(xs), '='), 9) as u8)

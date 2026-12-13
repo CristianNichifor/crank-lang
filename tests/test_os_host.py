@@ -14,8 +14,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from check_wasi import wasi_command  # noqa: E402
 
 PROGRAM = """import "core:host" as core_host
-fn unset() -> !Buffer(u8) { fail "environment variable not set" }
-fn show(host: ref core_host.Host) -> !void using IO {
+import "base:mem"
+import "core:io"
+error Error { include Failure, include mem.ArenaError, include io.Error }
+fn unset() -> core_host.Error!Buffer(u8) { fail core_host.Error.VariableNotSet }
+fn show(host: ref core_host.Host) -> Error!void using IO {
     mut system = system_allocator()
     let args = try os.args(host, mut system)
     print("args", args.len)
@@ -35,14 +38,25 @@ fn show(host: ref core_host.Host) -> !void using IO {
     return
 }
 error Failure { Own, include core_host.Error }
-// A try of either query gives the variant of its message.
+// A try of either query gives the variant of its message, and a stored result holds it.
 fn typed(host: ref core_host.Host, name: []u8) -> Failure!usize {
     mut system = system_allocator()
     let args = try os.args(host, mut system)
     let value = try os.env(host, mut system, name)
-    return value.len
+    let stored_args = os.args(host, mut system)
+    let stored_value = os.env(host, mut system, name)
+    let again = try move stored_args
+    let same = try move stored_value
+    assert_eq(again.len, args.len)
+    assert_eq(same.len, value.len)
+    let missing = os.env(host, mut system, "UNI_OS_TEST_MISSING")
+    let none = move missing catch |e| {
+        assert(e == core_host.Error.VariableNotSet)
+        return value.len
+    }
+    return none.len
 }
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) { try show(host) }
     assert_eq(live_allocations(), 0)
     return
@@ -78,7 +92,7 @@ fn show(host: ref core_host.Host) -> Failure!void using IO {
     print("")
     return
 }
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Failure!void {
     with IO = core_host.stdio(host) {
         if show(host) == failed() { print("host query failed") }
     }
@@ -175,7 +189,7 @@ class OsHost(unittest.TestCase):
 
     def test_requires_host_capability(self):
         source = self.dir / "nohost.crk"
-        source.write_text("fn main() -> !void {\n    mut system = system_allocator()\n    let a = try os.args(1, mut system)\n    return\n}\n")
+        source.write_text("import \"core:host\" as core_host\nerror Error { include core_host.Error }\nfn main() -> Error!void {\n    mut system = system_allocator()\n    let a = try os.args(1, mut system)\n    return\n}\n")
         result = subprocess.run([sys.executable, str(ROOT / "crank"), "check", str(source)],
                                 capture_output=True, text=True, timeout=120)
         self.assertNotEqual(result.returncode, 0)

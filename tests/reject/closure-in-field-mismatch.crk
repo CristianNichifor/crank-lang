@@ -1,7 +1,9 @@
 // expect: E103
+import "base:mem"
+
 type Handler { run: own fn(i32) -> i32 }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut space = try arena(256)
     let handler = Handler { run: try closure_in(mut space, fn (x: i64) -> i64 { return x }) }
 }

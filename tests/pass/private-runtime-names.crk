@@ -1,5 +1,7 @@
+import "base:mem"
+
 type Pair { first: i32, second: i32 }
-fn allocate() -> !Buffer(u8) { return buffer(u8, 2) }
+fn allocate() -> mem.Error!Buffer(u8) { return buffer(u8, 2) }
 fn release(data: Buffer(u8)) -> usize { return data.len }
 fn checked_i32_add(value: i32) -> i32 { return value + 1 }
 fn type_0() -> Pair { return Pair {first: 7, second: 9} }
@@ -8,7 +10,7 @@ fn run(depth: i32) -> i32 {
     return checked_i32_add(run(depth - 1))
 }
 export extern "C" fn private_names() -> i32 { return run(3) }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let data = try allocate()
     assert_eq(release(move data), 2)
     assert_eq(private_names(), 10)

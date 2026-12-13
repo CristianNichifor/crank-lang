@@ -1,8 +1,10 @@
 // expect: E171
 // The buffer lives in the local record, not in the line its view borrows.
+import "base:mem"
+
 type Entry { service: []u8, data: Buffer(u8) }
 
-fn bad(line: []u8) -> ![]u8 {
+fn bad(line: []u8) -> mem.Error![]u8 {
     let found = Entry { service: line, data: try buffer_fill(2, 7 as u8) }
     return view(found.data)
 }

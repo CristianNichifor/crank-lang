@@ -23,7 +23,7 @@ LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
 SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
-SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":10:40:"), "spawn-argument-count.crk": ("E108", ":10:39:")}
+SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
 PLAIN = ROOT / "examples" / "errors.crk"
 
@@ -93,7 +93,8 @@ class TaskScopeTest(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (expected.returncode, expected.stdout, expected.stderr), fixture.name)
 
     def test_small_callee_runs_inline_and_a_loop_goes_to_the_pool(self):
-        source = """fn sq(x: i64) -> i64 {
+        source = """error Error { include task.Error }
+fn sq(x: i64) -> i64 {
     return x * x + 1
 }
 
@@ -107,7 +108,7 @@ fn spin(x: i64) -> i64 {
     return acc
 }
 
-fn fan(base: i64) -> !i64 {
+fn fan(base: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, sq(base)
@@ -165,14 +166,15 @@ fn main() {
         self.batches(SHARED, "--memory-limit", "1MiB")
 
     def test_observable_effects_and_mut_captures_stay_on_the_caller(self):
-        source = """fn noisy(x: i64) -> i64 {
+        source = """error Error { include task.Error }
+fn noisy(x: i64) -> i64 {
     mut i: i64 = 0
     while i < x { i += 1 }
     print("noisy", x)
     return i
 }
 
-fn fold(count: i64, step: ref fn(i64) -> i64) -> !i64 {
+fn fold(count: i64, step: ref fn(i64) -> i64) -> Error!i64 {
     mut acc: i64 = 0
     mut i: i64 = 0
     while i < count {
@@ -182,7 +184,7 @@ fn fold(count: i64, step: ref fn(i64) -> i64) -> !i64 {
     return acc
 }
 
-fn fan(base: i64) -> !i64 {
+fn fan(base: i64) -> Error!i64 {
     mut total: i64 = 0
     mut seen: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
@@ -223,19 +225,21 @@ fn main() {
             self.assertEqual(set(re.findall(r"uni_task_group\(u_task_group\w*, (\d+)\)", text)), {"2"})
 
     def test_a_move_after_a_pooled_view_ends_the_batch(self):
-        source = """fn first(data: []u8) -> !i64 {
+        source = """import "base:mem"
+error Error { include mem.Error }
+fn first(data: []u8) -> Error!i64 {
     mut sum: i64 = 0
     for byte in data { sum += byte as i64 }
     return sum
 }
 
-fn total(data: Buffer(u8)) -> !i64 {
+fn total(data: Buffer(u8)) -> Error!i64 {
     mut sum: i64 = 0
     for byte in data[0..data.len] { sum += byte as i64 }
     return sum
 }
 
-fn run() -> !i64 {
+fn run() -> Error!i64 {
     let bytes = try buffer_fill(64, 3 as u8)
     mut sum: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
@@ -260,11 +264,12 @@ fn main() {
             self.assertEqual(run(native / "program").stdout, "hazard 384\n")
 
     def test_a_loop_in_a_closure_argument_sends_the_spawn_to_the_pool(self):
-        source = """fn apply(x: i64, f: ref fn(i64) -> i64) -> !i64 {
+        source = """error Error { include task.Error }
+fn apply(x: i64, f: ref fn(i64) -> i64) -> Error!i64 {
     return f(x)
 }
 
-fn fan(base: i64) -> !i64 {
+fn fan(base: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, apply(base, fn [](x: i64) -> i64 {
@@ -340,7 +345,7 @@ fn main() {
         def fan(width):
             spawns = "\n".join(f"        let t{i} = try spawn tasks, mid(base + {i})" for i in range(width))
             joins = " + ".join(f"try task.join(move t{i})" for i in range(width))
-            return f"""fn fan{width}(base: i64) -> !i64 {{
+            return f"""fn fan{width}(base: i64) -> Error!i64 {{
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {{
 {spawns}
@@ -349,7 +354,7 @@ fn main() {
     return total
 }}
 """
-        source = f"fn mid(x: i64) -> i64 {{\n    return {terms}\n}}\n\n{fan(2)}\n{fan(4)}\nfn main() {{\n    print(\"pair\", fan2(1000) catch -1)\n    print(\"wide\", fan4(1000) catch -1)\n}}\n"
+        source = f"error Error {{ include task.Error }}\n\nfn mid(x: i64) -> i64 {{\n    return {terms}\n}}\n\n{fan(2)}\n{fan(4)}\nfn main() {{\n    print(\"pair\", fan2(1000) catch -1)\n    print(\"wide\", fan4(1000) catch -1)\n}}\n"
         with tempfile.TemporaryDirectory() as folder:
             fixture = Path(folder) / "batch.crk"
             fixture.write_text(source)
@@ -370,11 +375,12 @@ fn main() {
         self.assertEqual(task_forms._node_cost(allocation), task_forms._ALLOCATING_CALL_COST)
 
     def test_spawn_in_an_imported_module(self):
-        library = """fn sq(x: i64) -> i64 {
+        library = """pub error Error { include task.Error }
+fn sq(x: i64) -> i64 {
     return x * x
 }
 
-export fn fan(base: i64) -> !i64 {
+export fn fan(base: i64) -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, sq(base + 1)

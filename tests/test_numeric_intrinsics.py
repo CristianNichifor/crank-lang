@@ -26,11 +26,12 @@ LITERAL = {'left3': 'rotate_left', 'right3': 'rotate_right', 'shift3': 'wrapping
 FAILED = 77  # what a failed checked operation is turned into
 # (target, source) of every int.truncate.
 CUTS = [(to, ty) for ty in INTEGERS for to in INTEGERS if BITS[to] <= BITS[ty]]
-SOURCE = ''.join(f'export extern "C" fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return int.{op}(a, b) }}\n'
+SOURCE = 'import "core:number"\n'
+SOURCE += ''.join(f'export extern "C" fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return int.{op}(a, b) }}\n'
                  for ty in INTEGERS for op in BINARY)
 SOURCE += ''.join(f'export extern "C" fn {op}_{ty}(a: {ty}) -> {ty} {{ return int.{op}(a) }}\n' for ty in INTEGERS for op in UNARY
                   if op != 'byte_swap' or BITS[ty] > 8)
-SOURCE += ''.join(f'fn try_{op}_{ty}(a: {ty}, b: {ty}) -> !{ty} {{ let r = try int.{op}(a, b) return r }}\n'
+SOURCE += ''.join(f'fn try_{op}_{ty}(a: {ty}, b: {ty}) -> number.Error!{ty} {{ let r = try int.{op}(a, b) return r }}\n'
                   f'export extern "C" fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return try_{op}_{ty}(a, b) catch {FAILED} }}\n'
                   for ty in INTEGERS for op in CHECKED)
 # A literal count leaves out the range check.

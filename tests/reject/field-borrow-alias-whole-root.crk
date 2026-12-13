@@ -1,4 +1,7 @@
 // expect: E172
+
+error Error { Failed }
+
 type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 type Holder { items: Buffer(Pair), tag: i32 }
 fn reset(h: mut Holder) { h.tag = 0 }
@@ -8,4 +11,4 @@ fn tally(h: mut Holder) {
         reset(mut h)
     }
 }
-fn main() -> !void { return }
+fn main() -> Error!void { return }

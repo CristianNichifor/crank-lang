@@ -1,9 +1,10 @@
 // expect: E112
-fn bump(total: mut i64, n: i64) -> !i64 {
+
+fn bump(total: mut i64, n: i64) -> task.Error!i64 {
     total += n
     return n
 }
-fn spawned() -> !i64 {
+fn spawned() -> task.Error!i64 {
     mut total: i64 = 3
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, bump(mut total, total + 1)

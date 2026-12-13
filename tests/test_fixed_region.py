@@ -20,8 +20,8 @@ def backing(size, byte=85):
     return f'[{size}]u8' + '{' + ','.join([str(byte)] * size) + '}'
 
 
-def probe(body, extra=''):
-    return extra + '\nfn work()->!i32 {\n' + body + '''\n}
+def probe(body, extra='', errors=''):
+    return extra + '\nimport "base:mem"\npub error Error { include mem.ArenaError, include mem.PopError' + errors + ' }\nfn work()->Error!i32 {\n' + body + '''\n}
 export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
 '''
 
@@ -91,16 +91,16 @@ class FixedRegionTests(unittest.TestCase):
         """,extra),43)
 
     def test_boundary_budgets_zero_headers_and_empty_constructor(self):
-        source = 'fn oom()->!void {fail "allocation failed"}\n'
-        source += 'fn invalid()->!void {fail "invalid arena size"}\n'
-        source += 'fn attempt(a:mut Arena,n:usize)->!void {let b=try arena_reserve(mut a,u8,n) return}\n'
-        source += 'fn empty()->!void {mut raw=[0]u8{} mut a=try arena_from_slice(mut raw) return}\n'
+        source = 'fn oom()->Error!void {fail Error.OutOfMemory}\n'
+        source += 'fn invalid()->Error!void {fail Error.InvalidArenaSize}\n'
+        source += 'fn attempt(a:mut Arena,n:usize)->Error!void {let b=try arena_reserve(mut a,u8,n) return}\n'
+        source += 'fn empty()->Error!void {mut raw=[0]u8{} mut a=try arena_from_slice(mut raw) return}\n'
         names = []
         for size, requested, used in [(1,0,0), (15,0,0), (16,0,16), (31,1,0), (32,1,32)]:
             name = f'case{size}'
             names.append(name)
             operation = f'try attempt(mut a,{requested})' if used else f'assert(attempt(mut a,{requested})==oom())'
-            source += f'''fn {name}()->!void {{mut raw={backing(size)}
+            source += f'''fn {name}()->Error!void {{mut raw={backing(size)}
                 mut a=try arena_from_slice(mut raw)
                 assert_eq(arena_remaining(mut a),{size})
                 {operation}
@@ -112,7 +112,7 @@ class FixedRegionTests(unittest.TestCase):
 
     def test_nested_default_owner_and_bytebuf_reset_scrub(self):
         source = '''type Box {bytes:Buffer(u8)}
-            fn detached()->!Buffer(u8) {
+            fn detached()->Error!Buffer(u8) {
                 mut raw=BACKING
                 mut a=try arena_from_slice(mut raw)
                 mut rows=try arena_reserve(mut a,Box,1)
@@ -167,7 +167,7 @@ class FixedRegionTests(unittest.TestCase):
             assert_eq(arena_remaining(mut a),1024)
             {canaries(1024,'used')}
             return 53
-        """,extra),53)
+        """,extra,errors=', include map.Error, include core_text.Error'),53)
 
     def test_loan_rejects_raw_access_escape_and_deferred_error_edges(self):
         raw=backing(128)
@@ -184,15 +184,15 @@ class FixedRegionTests(unittest.TestCase):
         for body in bodies:
             with self.subTest(body=body[-100:]): self.reject(probe(body+'\nreturn 0'))
         for source in [
-            'fn leak(raw:mut [64]u8)->!void {mut a=try arena_from_slice(mut raw) return}',
-            'fn leak()->!Buffer(u8) {mut raw='+raw+' mut a=try arena_from_slice(mut raw) return arena_reserve(mut a,u8,1)}',
-            'fn bad()->!void {let raw='+raw+' mut a=try arena_from_slice(mut raw) return}',
-            'fn bad()->!void {mut raw='+raw+' let v=view(raw) mut a=try arena_from_slice(mut v) return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError }\nfn leak(raw:mut [64]u8)->Error!void {mut a=try arena_from_slice(mut raw) return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!Buffer(u8) {mut raw='+raw+' mut a=try arena_from_slice(mut raw) return try arena_reserve(mut a,u8,1)}',
+            'error Error { Failed }\nfn bad()->Error!void {let raw='+raw+' mut a=try arena_from_slice(mut raw) return}',
+            'error Error { Failed }\nfn bad()->Error!void {mut raw='+raw+' let v=view(raw) mut a=try arena_from_slice(mut v) return}',
         ]:
             with self.subTest(source=source[:60]): self.reject(source, ('E172','E110'))
 
     def test_prior_defer_is_safe_after_actual_drops_and_on_early_exits(self):
-        extra='fn later()->!void {fail "later"}\nfn discard(value:!Buffer(u8)) {}\n'
+        extra='import "base:mem"\nerror Error { include mem.ArenaError, Later = "later" }\nfn later()->Error!void {fail Error.Later}\nfn discard(value:mem.Error!Buffer(u8)) {}\n'
         body=f'''mut raw={backing(64)}
             defer assert_eq(raw[0],0 as u8)
             mut a=try arena_from_slice(mut raw)
@@ -202,7 +202,7 @@ class FixedRegionTests(unittest.TestCase):
             try later()
             return 0'''
         # The error is expected and all cleanup must precede the adapter's live0.
-        source=extra+'\nfn work()->!i32 {\n'+body+'''\n}
+        source=extra+'\nfn work()->Error!i32 {\n'+body+'''\n}
             export extern "C" fn probe()->i32 {let n=work() catch 31 assert_eq(live_allocations(),0) return n}
         '''
         self.compare(source,31)
@@ -294,7 +294,7 @@ class FixedRegionTests(unittest.TestCase):
                     {setup}
                     assert_eq(arena_remaining(mut a),96)
                     {canaries(128,32)}
-                    return 41''','fn oom()->!void {fail "allocation failed"}')
+                    return 41''','fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}')
                 ir=self.compile(source)
                 original=RegionData.__setitem__
                 failures=[]

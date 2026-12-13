@@ -20,12 +20,13 @@ class ScalarLocalTests(unittest.TestCase):
 
     def test_binding_identity_and_unwind(self):
         checker = self.checked("""
+            error Error { Expected = "expected" }
             context Log { digit: mut i32 }
             type Box { value: i32 }
             fn push(trace: mut i32, digit: i32) { trace = trace * 10 + digit }
             fn bump(x: mut i32) -> i32 { x = 89 return 2 }
-            fn fail_if(flag: bool) -> !i32 { if flag { fail "expected" } return 3 }
-            fn walk(trace: mut i32, flag: bool) -> !i32 using Log {
+            fn fail_if(flag: bool) -> Error!i32 { if flag { fail Error.Expected } return 3 }
+            fn walk(trace: mut i32, flag: bool) -> Error!i32 using Log {
                 mut x = context.digit
                 defer push(mut trace, x)
                 if x > 0 {

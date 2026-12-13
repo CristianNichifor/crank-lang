@@ -1,7 +1,8 @@
 // expect: E206
 import "core:set"
+import "core:map"
 
-fn main() -> !void {
+fn main() -> map.Error!void {
     mut s = try set.create(1)
     let inner = s.members
     return

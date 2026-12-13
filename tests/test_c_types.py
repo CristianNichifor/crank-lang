@@ -109,6 +109,8 @@ TEXT_C = ('struct Named named(void) { return (struct Named){ "crank", 5 }; }\n'
           'char *find(const char *name) { static char text[] = "\\377ok"; return name[0] == 1 ? text : 0; }\n')
 TEXT = '''import "base:c"
 
+error Error { include c.Error }
+
 extern "C" type Named { name: Ptr(c.Char), size: usize }
 extern "C" fn named() -> Named;
 extern "C" fn find(name: Ptr(c.Char)) -> NullableMutPtr(c.Char);
@@ -118,7 +120,7 @@ extern "C" fn strtoll(text: Ptr(c.Char), end: NullableMutPtr(MutPtr(c.Char)), ba
 extern "C" fn llabs(value: c.LongLong) -> c.LongLong;
 extern "C" fn strtoull(text: Ptr(c.Char), end: NullableMutPtr(MutPtr(c.Char)), base: i32) -> c.UnsignedLongLong;
 
-fn length(key: u8) -> !usize {
+fn length(key: u8) -> Error!usize {
     let name = [1]u8 { key }
     unsafe {
         let text = try c.non_null(find(c.cast(c.pointer_of(name), c.Char)))

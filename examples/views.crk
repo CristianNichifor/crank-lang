@@ -1,4 +1,7 @@
 module demo.views
+import "base:mem"
+
+error Error { include mem.Error }
 
 fn longer(a: []i32, b: []i32) -> []i32 {
     if a.len >= b.len { return a }
@@ -30,7 +33,7 @@ test "returned views preserve origins through calls and ranges" {
     assert(center[1] == 30)
 }
 
-fn last_use() -> !void {
+fn last_use() -> Error!void {
     let data = try buffer(i32, 4)
     let borrowed = view(data)
     assert(live_allocations() == 1)

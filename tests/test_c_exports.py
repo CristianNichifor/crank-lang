@@ -299,7 +299,7 @@ class SignatureTests(CExportTestCase):
         for parameters, result, message in (
                 ('flags: []bool', '', 'C export parameter flags'), ('s: str', '', 'C export parameter s'),
                 ('b: Buffer(u8)', '', 'C export parameter b'), ('n: mut i32', '', 'C export parameter n: mut i32'),
-                ('n: i32', '-> !i32', 'C export result'), ('d: []u8', '-> []u8', 'C export result'),
+                ('d: []u8', '-> []u8', 'C export result'),
                 ('comptime T: Type', '', 'no comptime parameters')):
             with self.subTest(parameters=parameters, result=result):
                 self.rejected(f'export extern "C" fn f({parameters}) {result} {{ while true {{}} }}\n', 'E325', message)
@@ -324,7 +324,7 @@ class SignatureTests(CExportTestCase):
 
 class VisibilityTests(CExportTestCase):
     def test_export_fn_gives_c_and_wasm_nothing(self):
-        source = 'export fn visible(n: i32) -> i32 { return n }\npub fn raw(s: []u8) -> !str { return "" }\n'
+        source = 'pub error Error { Failed }\n\nexport fn visible(n: i32) -> i32 { return n }\npub fn raw(s: []u8) -> Error!str { return "" }\n'
         builds = [('--target', 'wasm', '--wasm-backend', 'direct')] + ([('--target', 'native'), ('--target', 'wasm')] if CLANG else [])
         for options in builds:
             with self.subTest(options=options):

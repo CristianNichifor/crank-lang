@@ -42,7 +42,9 @@ class ProviderProfileIntegrationTests(unittest.TestCase):
                 'module storage\nexport extern "C" allocator custom_storage;\n')
             source = directory / 'main.crk'
             source.write_text('''import storage.{custom_storage}
-            fn work()->!i32 {unsafe {
+            import "base:mem"
+            error Error { include mem.Error }
+            fn work()->Error!i32 {unsafe {
                 mut p=try native_allocator(custom_storage)
                 mut bytes=try allocator_reserve(mut p,u8,0)
                 try buffer_grow(mut bytes,1)

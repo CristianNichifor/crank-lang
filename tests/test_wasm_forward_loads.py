@@ -14,7 +14,8 @@ from crank_lang.backends.direct_wasm.wasm_code import forward_loads
 
 LOAD, STORE = memory_op("i64.load", offset=8), memory_op("i64.store", offset=8)
 VOID = b"\x40"
-SOURCE = """
+SOURCE = """pub error Error { Deep = "deep" }
+
 fn bump(pos: mut usize, by: usize) { pos += by }
 
 fn twice(pos: mut usize) {
@@ -22,8 +23,8 @@ fn twice(pos: mut usize) {
     bump(mut pos, 2)
 }
 
-fn down(pos: mut usize, depth: i64) -> !i64 {
-    if depth > 20 { fail "deep" }
+fn down(pos: mut usize, depth: i64) -> Error!i64 {
+    if depth > 20 { fail Error.Deep }
     if depth <= 0 { return pos as i64 }
     pos += 3
     twice(mut pos)

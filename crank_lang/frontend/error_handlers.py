@@ -13,6 +13,7 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 has to be the first thing its statement evaluates.
 """
 from dataclasses import replace
+import re
 from crank_lang.frontend.frontend import BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy
 
 HELD = "@catch_"
@@ -188,7 +189,7 @@ def check_access(checker, node):
     if ty.name != "error": checker.fail("E151", "catch requires an error union", node)
     if node.kind == "enum_is": return BOOL
     if tag == "value": return ty.elem
-    return ty.size or STRING
+    return ty.size
 
 
 def endless(node):
@@ -356,9 +357,7 @@ def mapped_code(runs, code):
 
 
 # The bundled enum that says how a builtin fails: its module, its name, and the
-# variant of each message. The builtin's own result is !T; a try of one in a
-# function that fails with that enum, or with one that includes it, returns the
-# variant's code. The first byte tells the messages of one builtin apart
+# variant of each message a runtime has for it. The first byte tells the messages of one builtin apart
 # (tests/test_builtin_failures.py holds each entry to the backends' sources).
 BUILTIN_FAILURES = {
     **dict.fromkeys(("buffer", "buffer_fill", "buffer_reserve", "buffer_grow", "buffer_append", "clone",
@@ -372,6 +371,12 @@ BUILTIN_FAILURES = {
     **dict.fromkeys(("arena", "arena_from_slice"),
                     ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory", "invalid arena size": "InvalidArenaSize"})),
     "arena_from_address": ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory"}),
+    "native_allocator": ("core.mem", "Error", {"allocation failed": "OutOfMemory"}),
+    **dict.fromkeys(("read_stdin", "allocator_read_stdin"),
+                    ("core.io", "Error", {"allocation failed": "InputTooLarge", "input read failed": "InputFailed"})),
+    **dict.fromkeys(("write_stdout", "write_stderr"), ("core.io", "Error", {"output write failed": "OutputFailed"})),
+    **dict.fromkeys(("int.checked_add", "int.checked_sub", "int.checked_mul"),
+                    ("core.number", "Error", {"integer overflow": "Overflow"})),
     # A Wasm host that answers -1 to either query gives the unset message.
     **dict.fromkeys(("os.args", "os.env"),
                     ("core.host", "Error", {"allocation failed": "OutOfMemory", "host query failed": "HostQueryFailed",
@@ -385,6 +390,35 @@ def _builtin_failure(node):
     return BUILTIN_FAILURES.get(node.children[0].value)
 
 
+# A call of a builtin in a source, which makes the loader read the module of its enum.
+_BUILTIN_CALL = re.compile(r"\b(" + "|".join(map(re.escape, BUILTIN_FAILURES)) + r")\s*\(")
+
+
+def failure_modules(source):
+    """The bundled modules that declare how the builtins called in a source fail."""
+    return sorted({BUILTIN_FAILURES[name][0] for name in _BUILTIN_CALL.findall(source)}
+                  | ({"core.mem"} if "closure_in" in source else set()))
+
+
+def failure_enum(checker, module, title):
+    """The type of a bundled error enum."""
+    if checker.failure_enums is None:
+        checker.failure_enums = {(_bundled_module(enum.token), name.rsplit("__", 1)[-1]): name
+                                 for name, enum in checker.records.items() if enum.attrs.get("error_enum")}
+    return Ty(checker.failure_enums[module, title])
+
+
+def builtin_result(checker, node, ty):
+    """The type of a call: that of a builtin names the enum it fails with."""
+    if ty.name != "error" or ty.size is not None: return ty
+    return Ty("error", ty.elem, failure_enum(checker, *_builtin_failure(node)[:2]))
+
+
+def failure_code(records, ty, message):
+    """The code of the variant that a builtin with result type ty fails with for a message."""
+    return next(code for code, v in enumerate(records[ty.size.name].children, 1) if v.attrs["message"] == message)
+
+
 def _bundled_module(token):
     """The bundled module a token was read from, or None."""
     from crank_lang.frontend.modules import builtin_module_name
@@ -392,78 +426,39 @@ def _bundled_module(token):
     return builtin_module_name(path) if path else None
 
 
-def _is_bundled_error(checker, name, module, title):
-    enum = checker.records.get(name)
-    return (enum is not None and enum.attrs.get("error_enum") and name.rsplit("__", 1)[-1] == title
-            and _bundled_module(enum.token) == module)
-
-
 def convert_try(checker, node, ty):
-    """Accept a try whose operand fails with another error type, or report E311.
+    """Accept a try whose operand fails with the enum of the function or one it includes, or report E311.
 
-    An including enum maps the code by its runs, error_runs. A builtin with one
-    message gives error_code, a constant; one with several gives error_codes, the
-    code of each message (BUILTIN_FAILURES). The migration bridge keeps
-    a call of the enum's message function as a second child; its argument stands
-    for the caught error. Either runs on the failure path only.
-    """
-    target = checker.ret
-    if len(node.children) > 1 and node.children[1].children[0].value.startswith(TEST_FAILED):
-        return  # the IR's recheck of a test body: report_try settled this one
-    if ty.size and target.size:
-        runs = checker.records[target.size.name].attrs.get("included", {}).get(ty.size.name)
-        if runs is not None:
-            node.attrs["error_runs"] = runs
-            return
-        handle = f"handle the error with catch |e| and fail with a value of {target.size}."
-        if target.size.name in checker.records[ty.size.name].attrs.get("included", {}):
-            hint = f"include is one way, from {target.size} to {ty.size}; " + handle
-        else: hint = f"Add include {ty.size} to error {target.size}, or " + handle
-    elif ty.size:
-        enum = checker.records[ty.size.name]
-        name = text_function("error_message", enum.value)
-        if name not in checker.functions:
-            function = text_declaration("error_message", enum)
-            checker.program.children.append(function)
-            checker.functions[name] = function
-        if len(node.children) > 1 and node.children[1].children[0].value == name:
-            return  # the IR's recheck: lowering has resolved this call already
-        caught = Node("literal", node.token, 0, attrs={"resolved": ty.size})
-        node.children[1:] = [Node("call", node.token, None, [Node("name", node.token, name), caught], {"resolved": STRING})]
-        # Who builds the program cannot move a bundled module to typed errors.
-        if not _bundled_module(node.token):
-            checker.warnings.append(Diagnostic("W311", f"try turns {ty.size} into its message; this bridge is for migration only", node.token,
-                                           f"Return {ty.size}!T, or write catch |e| {{ fail error_message(e) }}."))
+    An including enum maps the code by its runs, error_runs. A builtin that fails
+    in one way gives error_code, the code itself."""
+    if len(node.children) > 1: return  # the IR's recheck of a test body: report_try settled this one
+    target, caught = checker.ret.size, ty.size
+    enum = checker.records[target.name]
+    runs = ((1, 0),) if caught == target else enum.attrs.get("included", {}).get(caught.name)
+    failure = _builtin_failure(node.children[0])
+    if runs is not None:
+        if failure is not None and len(failure[2]) == 1:
+            node.attrs["error_code"] = mapped_code(runs, failure_code(checker.records, ty, *failure[2]))
+        elif caught != target: node.attrs["error_runs"] = runs
         return
-    elif (failure := _builtin_failure(node.children[0])) is not None:
+    if failure is not None:
         module, title, variants = failure
-        enum = checker.records[target.size.name]
-        if any(_is_bundled_error(checker, name, module, title) for name in (enum.value, *enum.attrs.get("included", {}))):
-            # No other variant of the enum has the name (E310).
-            codes = {v.value: code for code, v in enumerate(enum.children, 1)}
-            found = tuple((message, codes[variant]) for message, variant in variants.items())
-            if len(found) == 1: node.attrs["error_code"] = found[0][1]
-            else: node.attrs["error_codes"] = found
-            return
         short = module.rpartition(".")[2]
         hint = (f'This can only fail with {" or ".join(variants.values())}: import "{"base" if short == "mem" else "core"}:{short}" '
-                f"and add include {short}.{title} to error {target.size}, "
-                f"or handle the failure with catch |_e| and fail with a value of {target.size}.")
+                f"and add include {short}.{title} to error {target}, "
+                f"or handle the failure with catch |_e| and fail with a value of {target}.")
     else:
-        hint = (f"Only an error enum can be added with include; handle the string with catch |e| "
-                f"and fail with a value of {target.size}.")
-    checker.fail("E311", f"try would change the error type from {ty.size or 'a string'} to {target.size}", node, hint)
+        hint = f"handle the error with catch |e| and fail with a value of {target}."
+        declared = checker.records.get(caught.name)  # absent or no enum: E313 was reported
+        if declared is not None and target.name in declared.attrs.get("included", {}):
+            hint = f"include is one way, from {target} to {caught}; " + hint
+        else: hint = f"Add include {caught} to error {target}, or " + hint
+    checker.fail("E311", f"try would change the error type from {caught} to {target}", node, hint)
 
 
-def bridge_call(node, caught):
-    """The message call of a bridged try, over the node that holds the caught error."""
-    call = node.children[1]
-    return Node("call", call.token, call.value, [call.children[0], caught, *call.children[2:]], call.attrs)
-
-
-# What a test that uses try returns inside the compiler (SPEC "Tests"). Its
-# identity tells it from the !void a function declares.
-TEST_RESULT = Ty("error", VOID)
+# What a test that uses try returns inside the compiler (SPEC "Tests"). No source
+# can write the name of the enum, which has one code and no declaration.
+TEST_RESULT = Ty("error", VOID, Ty("__TestFailed"))
 TEST_FAILED = "__test_failed"
 # The words around the record a failed try of a test prints for run_tests.settle.
 TRY_FAILED, TRY_FAILED_END = "\x01try", "\x02"
@@ -484,34 +479,39 @@ def uses_try(test):
 
 
 def report_try(checker, node, ty):
-    """Give a try of a test a second child, like the W311 bridge: the call that
-    reports the caught error with the position of the try, on the failure path."""
+    """Give a try of a test a second child: the call that reports the caught error
+    with the position of the try, on the failure path."""
     token = node.token
     name = lambda text: Node("name", token, text)
-    reporter = f"{TEST_FAILED}_{ty.size.name}" if ty.size else TEST_FAILED
+    literal = lambda text: Node("literal", token, text)
+    reporter = f"{TEST_FAILED}_{ty.size.name}"
     if reporter not in checker.functions:
-        added, shown = [], name("e")
-        if ty.size:
-            named = text_function("error_name", ty.size.name)
-            if named not in checker.functions: added.append(text_declaration("error_name", checker.records[ty.size.name]))
-            shown = Node("call", token, None, [name(named), shown])
-        literal = lambda text: Node("literal", token, text)
+        added, named = [], text_function("error_name", ty.size.name)
+        if named not in checker.functions: added.append(text_declaration("error_name", checker.error_enum(ty, node)))
+        shown = Node("call", token, None, [name(named), name("e")])
         show = Node("call", token, None, [name("print"), literal(TRY_FAILED), name("at"), shown, literal(TRY_FAILED_END)])
         parameter = lambda text, of: Node("param", token, text, attrs={"type": of, "mutable": False, "comptime": False})
-        added.append(Node("fn", token, reporter, [Node("expr", token, None, [show]), Node("return", token, None, [name("at")])],
-                          {"params": [parameter("e", ty.size or STRING), parameter("at", STRING)],
-                           "return": STRING, "using": None, "constraints": []}))
+        added.append(Node("fn", token, reporter, [Node("expr", token, None, [show])],
+                          {"params": [parameter("e", ty.size), parameter("at", STRING)],
+                           "return": VOID, "using": None, "constraints": []}))
         for function in added:
             function.attrs["test_only"] = True
             checker.program.children.append(function)
             checker.functions[function.value] = function
-    caught = Node("literal", token, 0 if ty.size else "", attrs={"resolved": ty.size or STRING})
+    caught = Node("literal", token, 0, attrs={"resolved": ty.size})
     at = Node("literal", token, f"{token.line}:{token.col}", attrs={"resolved": STRING})
-    node.children[1:] = [Node("call", token, None, [name(reporter), caught, at], {"resolved": STRING})]
+    node.children[1:] = [Node("call", token, None, [name(reporter), caught, at], {"resolved": VOID})]
+    node.attrs["error_code"] = 1
+
+
+def report_call(node, caught):
+    """The report of a failed try of a test, over the node that holds the caught error."""
+    call = node.children[1]
+    return Node("call", call.token, call.value, [call.children[0], caught, *call.children[2:]], call.attrs)
 
 
 def split_test(test, body_name):
-    """A test that uses try as two IR functions: the body, which returns !void and so
+    """A test that uses try as two IR functions: the body, which returns TEST_RESULT and so
     cleans up like any function, and the void test, which traps when the body failed."""
     token = test.token
     call = Node("call", token, None, [Node("name", token, body_name)], {"resolved": TEST_RESULT})
@@ -522,7 +522,7 @@ def split_test(test, body_name):
     del test.attrs["test_try"]
     entry = Node("fn", token, test.value, [Node("expr", token, None, [caught])], {**test.attrs, **attrs})
     test.value = body_name
-    test.attrs["return"] = Ty("error", VOID)
+    test.attrs["return"] = replace(TEST_RESULT)
     return entry
 
 
@@ -538,8 +538,7 @@ def add_text_functions(program):
 
 def text_declaration(text, enum):
     """The function from a value of enum to its message or name."""
-    import re
-    shown = re.sub(r"\bm\d+__", "", enum.attrs.get("display_name", enum.value))
+    shown = shown_name(enum)
     token = replace(enum.token)  # the IR may take this function without a copy
     value = lambda v: v.attrs["message"] if text == "error_message" else f"{shown}.{v.value}"
     answer = lambda v: Node("return", token, None, [Node("literal", token, value(v))])
@@ -551,6 +550,11 @@ def text_declaration(text, enum):
         "return": STRING, "using": None, "constraints": [], "error_text": True})
 
 
+def shown_name(declaration):
+    """The name of a record or enum as its source writes it, without the module that the loader adds."""
+    return re.sub(r"\bm\d+__", "", declaration.attrs.get("display_name", declaration.value))
+
+
 def text_function(text, enum): return f"__{text}_{enum}"
 
 
@@ -559,8 +563,7 @@ def check_text_call(checker, node, name, args):
     ty = checker.expr(args[0])
     declaration = checker.records.get(ty.name)
     if declaration is None or not declaration.attrs.get("error_enum"):
-        checker.fail("E103", f"{name} expects an error enum value, found {ty}", args[0],
-                     "The error of an !T is already a str." if ty == STRING else "")
+        checker.fail("E103", f"{name} expects an error enum value, found {ty}", args[0])
     node.children = [Node("name", node.token, text_function(name, ty.name)), args[0]]
     return STRING
 

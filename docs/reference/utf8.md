@@ -1,10 +1,10 @@
 # UTF-8 validation
 
-`core.utf8.validate(bytes: []u8) -> !void` checks whether a read-only byte slice
+`core.utf8.validate(bytes: []u8) -> utf8.Error!void` checks whether a read-only byte slice
 is valid UTF-8. It performs no allocation or I/O and leaves the input unchanged.
 Empty input, ASCII NUL, the UTF-8 BOM, and Unicode noncharacters are accepted.
 Malformed sequences, including truncation, overlong encodings, surrogates, and
-values above U+10FFFF, produce `invalid UTF-8`.
+values above U+10FFFF, fail with `InvalidUtf8` (`invalid UTF-8`).
 
 [The echo example](../../examples/utf8-echo.crk) reads stdin into a single owned
 byte buffer. It validates the whole buffer before writing any input bytes. On

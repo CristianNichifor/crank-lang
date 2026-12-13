@@ -1,13 +1,18 @@
 import "core:host" as core_host
+import "core:io"
+import "base:mem"
+
+pub error Error { include io.Error, include mem.Error }
+
 type Entry { flag: bool, nums: [2]i32 }
 enum Item { Empty, Value(Entry) }
 
-fn read_len() -> !usize using IO {
+fn read_len() -> Error!usize using IO {
     let bytes = try read_stdin()
     return bytes.len
 }
-fn expected_input_error() -> !usize { fail "input read failed" }
-fn expected_limit_error() -> !usize { fail "allocation failed" }
+fn expected_input_error() -> Error!usize { fail Error.InputFailed }
+fn expected_limit_error() -> Error!usize { fail Error.InputTooLarge }
 export extern "C" fn length(host: core_host.Host) -> i64 {
     with IO = core_host.stdio(host) {
         let n = read_len()
@@ -19,18 +24,18 @@ export extern "C" fn length(host: core_host.Host) -> i64 {
 }
 export extern "C" fn probe() -> i32 { return 73 }
 export extern "C" fn text() { print("ready") }
-fn write_result() -> !void using IO { return write_stdout([1]u8 {42}) }
-fn expected_write_error() -> !void { fail "output write failed" }
+fn write_result() -> Error!void using IO { return try write_stdout([1]u8 {42}) }
+fn expected_write_error() -> Error!void { fail Error.OutputFailed }
 export extern "C" fn write_failed(host: core_host.Host) -> bool {
     with IO = core_host.stdio(host) { return write_result() == expected_write_error() }
 }
-fn echo() -> !void using IO {
+fn echo() -> Error!void using IO {
     let bytes = try read_stdin()
     print("before", bytes.len)
     try write_stdout(bytes)
     print("after")
 }
-fn formatted() -> !void {
+fn formatted() -> Error!void {
     mut b = try buffer(u8, 2)
     b[1] = 255
     let row = Entry {flag: true, nums: [2]i32 {-7, 42}}
@@ -44,7 +49,7 @@ fn formatted() -> !void {
     print()
 }
 export extern "C" fn format_values() { formatted() catch assert(false) assert_eq(live_allocations(), 0) }
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) { try echo() }
     assert_eq(live_allocations(), 0)
 }

@@ -1,11 +1,14 @@
 // expect: E151
-fn read(ok: bool) -> !i32 {
+
+error Error { No = "no", Second = "second" }
+
+fn read(ok: bool) -> Error!i32 {
     if ok { return 1 }
-    fail "no"
+    fail Error.No
 }
 fn main() {}
 test "a test has no caller to fail to" {
     let first = try read(true)
-    let second = read(false) catch fail "second"
+    let second = read(false) catch fail Error.Second
     print(first, second)
 }

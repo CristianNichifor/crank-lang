@@ -71,7 +71,7 @@ handles.
 
 `os.args(host, mut alloc)` and `os.env(host, mut alloc, name)` take the `Host`
 capability of `main` and an explicit allocator (`SystemAllocator`, `Arena` or a
-borrowed `Allocator`), and return `!Buffer(u8)` owned by that allocator. The
+borrowed `Allocator`), and return `host.Error!Buffer(u8)` owned by that allocator. The
 `Host` argument is checked and erased; it has no run-time representation.
 `read_stdin(mut alloc)` likewise reads into the caller's allocator, and the
 `read_host_file` intrinsic is gone: use `fs.read_file(files, mut alloc, path)`. The guest asks for the

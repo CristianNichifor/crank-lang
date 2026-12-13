@@ -1,6 +1,8 @@
 // A late failing try releases every earlier owner: 1008 + 1008 + 800 bytes
 // (16-byte rounding) are live when the final 2000-byte request is made.
-fn gather() -> !i32 {
+import "base:mem"
+
+fn gather() -> mem.Error!i32 {
     let first = try buffer_fill(1000, 1 as u8)
     let builder = try bytebuf_with_capacity(1000)
     let rows = try buffer_reserve(i64, 100)
@@ -8,7 +10,7 @@ fn gather() -> !i32 {
     return (first[999] + last[1999]) as i32 + bytebuf_capacity(builder) as i32 + rows.len as i32
 }
 
-fn allocation_failed() -> !i32 { fail "allocation failed" }
+fn allocation_failed() -> mem.Error!i32 { fail mem.Error.OutOfMemory }
 
 fn main() {
     let result = gather()

@@ -1,10 +1,14 @@
+import "base:mem"
+
+error Error { include mem.Error, Expected = "expected" }
+
 fn record(trace: mut i32, digit: i32) { trace = trace * 10 + digit }
 fn observe(trace: mut i32, data: []u8) {
     assert(live_allocations() == 1)
     record(mut trace, data[0] as i32)
 }
-fn stop() -> !i32 { fail "expected" }
-fn exits(mode: i32, trace: mut i32) -> !i32 {
+fn stop() -> Error!i32 { fail Error.Expected }
+fn exits(mode: i32, trace: mut i32) -> Error!i32 {
     defer record(mut trace, 9)
     mut iteration = 0
     while iteration < 2 {
@@ -38,15 +42,15 @@ test "nested defers preserve return values and read borrowed data before free" {
     assert(check_exits(4) == 1490007)
 }
 
-fn consume_clone(result: !Buffer(u8)) -> !i32 {
+fn consume_clone(result: mem.Error!Buffer(u8)) -> mem.Error!i32 {
     let bytes = try move result
     assert(live_allocations() == 2)
     return bytes[0] as i32
 }
-fn inspect_clone(result: !Buffer(u8), trace: mut i32) {
+fn inspect_clone(result: mem.Error!Buffer(u8), trace: mut i32) {
     trace = consume_clone(move result) catch 0
 }
-fn make_deferred_clone(trace: mut i32, fail_last: bool) -> !void {
+fn make_deferred_clone(trace: mut i32, fail_last: bool) -> Error!void {
     mut bytes = try buffer(u8, 1)
     bytes[0] = 3
     defer inspect_clone(clone(bytes), mut trace)

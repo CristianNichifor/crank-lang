@@ -1,0 +1,13 @@
+// expect: E311
+error Load { Missing = "missing" }
+fn load(n: i32) -> Load!i32 {
+    if n == 1 { fail Load.Missing }
+    return n
+}
+fn both() -> Load!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let _a = try spawn tasks, load(1)
+        let _b = try spawn tasks, load(2)
+    }
+}
+fn main() { both() catch |_e| {} }

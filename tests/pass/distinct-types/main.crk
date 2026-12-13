@@ -1,4 +1,5 @@
 import ids.{UserId, Ticket, Packet, ticket, redeem, packet}
+import "base:mem"
 
 distinct type Meters = f64
 distinct type Celsius = i32
@@ -18,7 +19,7 @@ fn total(ids: []UserId) -> u64 {
 }
 fn colder(t: Celsius) -> Celsius { return Celsius.wrap(Celsius.unwrap(t) - 5) }
 
-fn run() -> !u64 {
+fn run() -> mem.Error!u64 {
     mut ids = try buffer(UserId, 3)
     ids[0] = UserId.wrap(40)
     ids[1] = next(ids[0])
@@ -43,7 +44,7 @@ test "operations erase to the base value" {
     assert_eq(Celsius.unwrap(colder(Celsius.wrap(0))), -5)
 }
 
-fn first_of_new(fill: u8) -> !u8 {
+fn first_of_new(fill: u8) -> mem.Error!u8 {
     let p = try packet(2, fill)
     return first(ref p)
 }

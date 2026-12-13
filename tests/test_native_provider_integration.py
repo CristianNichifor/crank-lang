@@ -149,8 +149,11 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         # A provider has no free tail: the input is read into system storage,
         # copied once into an exact provider block, and the temporary released.
         source = DECL + CONTROL + '''
-        fn read(p:mut Allocator)->!Buffer(u8) using IO {return allocator_read_stdin(mut p)}
-        fn work()->!i32 using IO {unsafe {
+        import "base:mem"
+        import "core:io"
+        error Error { include mem.Error, include io.Error }
+        fn read(p:mut Allocator)->Error!Buffer(u8) using IO {return allocator_read_stdin(mut p) catch fail Error.InputFailed}
+        fn work()->Error!i32 using IO {unsafe {
             mut p=try native_allocator(custom_storage)
             let requests=fixture_requests()
             let bytes=try read(mut p)
@@ -171,14 +174,16 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_scoped_erased_authority_zero_adoption_and_growth(self):
         source = DECL + CONTROL + '''
-        fn empty(p:mut Allocator)->!Buffer(u8) {
+        import "base:mem"
+        error Error { include mem.ArenaError }
+        fn empty(p:mut Allocator)->Error!Buffer(u8) {
             let b=try allocator_bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
         }
-        fn change(other:mut Allocator,b:mut Buffer(u8))->!void {
+        fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
             let temporary=try allocator_reserve(mut other,u8,0)
             assert_eq(buffer_capacity(temporary),0) try buffer_grow(mut b,1) return
         }
-        fn work()->!i32 {unsafe {
+        fn work()->Error!i32 {unsafe {
             mut first=try native_allocator(custom_storage)
             mut second=try arena(256)
             mut b=try empty(mut first)
@@ -214,7 +219,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         source = source.replace('mut keys = try arena(2048)', 'mut keys = try native_allocator(other_storage)')
         source = source.replace('arena_reset(mut keys)', '').replace('arena_reset(mut slabs)', '')
         source = source.replace('assert_eq(arena_remaining(mut slabs), 8192)', '')
-        source = source.replace('fn work() -> !i32 {', 'fn work() -> !i32 {unsafe {')
+        source = source.replace('!i32 {', '!i32 {unsafe {')
         source = source.replace('return 42\n}', 'return 42\n}}')
         source = source.replace('fn main() { print(probe()) }', 'fn main() { assert_eq(probe(),42) }')
         source = DECL + 'extern "C" allocator other_storage;\n' + source
@@ -228,8 +233,10 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         # owner returned exactly once: no leak and no double release.
         source = DECL + CONTROL + '''
         type Holder { id: i32, bytes: Buffer(u8) }
-        fn regrow(h:mut Holder,p:mut Allocator,n:usize)->!void {h.bytes=try allocator_reserve(mut p,u8,n) return}
-        fn work()->!i32 {unsafe {
+        import "base:mem"
+        error Error { include mem.ArenaError }
+        fn regrow(h:mut Holder,p:mut Allocator,n:usize)->Error!void {h.bytes=try allocator_reserve(mut p,u8,n) return}
+        fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             mut h=Holder{id:1,bytes:try allocator_reserve(mut p,u8,4)}
             let live=fixture_live()
@@ -258,8 +265,10 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def test_growth_refusal_preserves_owner_then_retries_exact_minimum(self):
         source = DECL + CONTROL + '''
         import "core:owned_list"
-        fn oom()->!void {fail "allocation failed"}
-        fn work()->!i32 {unsafe {
+        import "base:mem"
+        error Error { include mem.Error, include mem.PopError }
+        fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
+        fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             mut list=try owned_list.with_capacity_in(u8,mut p,17)
             mut i:usize=0 while i<17 {try owned_list.push(u8,mut list,i as u8) i+=1}
@@ -289,11 +298,13 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def test_map_growth_failure_releases_offered_child_and_preserves_entries(self):
         source = DECL + CONTROL + '''
         import "core:map"
+        import "base:mem"
+        error Error { include map.Error, include mem.Error }
         fn oom()->map.Error!void {fail map.Error.OutOfMemory}
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
             return map.add(Buffer(u8),mut m,[1]u8{113},move value)
         }
-        fn work()->!i32 {unsafe {
+        fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             mut m=try map.new_in(Buffer(u8),mut p,4)
             // Four keys fill the entries and half the index.
@@ -320,7 +331,9 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_provider_only_all_callbacks_reject_public_adapter_reentry(self):
         source = DECL + '''
-        fn work()->!i32 {unsafe {
+        import "base:mem"
+        error Error { include mem.Error }
+        fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             let b=try allocator_reserve(mut p,u8,0)
             assert_eq(buffer_capacity(b),0) return 42
@@ -356,15 +369,17 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_error_and_loop_cleanup_under_native_sanitizers(self):
         source = DECL + CONTROL + '''
-        fn stop()->!Buffer(u8) {fail "stop"}
-        fn expected()->!void {fail "stop"}
+        import "base:mem"
+        error Error { include mem.Error, Stop = "stop" }
+        fn stop()->Error!Buffer(u8) {fail Error.Stop}
+        fn expected()->Error!void {fail Error.Stop}
         fn consume(a:Buffer(u8),b:Buffer(u8)) {}
-        fn early()->!void {unsafe {
+        fn early()->Error!void {unsafe {
             mut p=try native_allocator(custom_storage)
             consume(try allocator_reserve(mut p,u8,0),try stop())
             return
         }}
-        fn looping()->!void {
+        fn looping()->Error!void {
             mut i:i32=0
             while i<3 {unsafe {
                 mut p=try native_allocator(custom_storage)
@@ -399,7 +414,9 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def test_module_descriptor_identity_and_native_cache_receipts(self):
         (self.directory / 'storage.crk').write_text('module storage\nexport extern "C" allocator custom_storage;\n')
         source = 'import storage.{custom_storage}\n' + '''
-        fn work()->!i32 {unsafe {
+        import "base:mem"
+        error Error { include mem.ArenaError }
+        fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             let b=try allocator_reserve(mut p,u8,0)
             assert_eq(buffer_capacity(b),0) return 42

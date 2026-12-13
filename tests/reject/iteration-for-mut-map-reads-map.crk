@@ -2,7 +2,8 @@
 module main
 import "base:iter"
 import "core:map" as core_map
-fn main() -> !void {
+
+fn main() -> core_map.Error!void {
     let word = [2]u8 {104, 105}
     mut map = try core_map.new(i32, 2)
     try core_map.add(i32, mut map, view(word), 1)

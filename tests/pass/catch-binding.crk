@@ -1,3 +1,5 @@
+error Error { include ParseError, Zero = "zero", Negative = "negative" }
+
 error ParseError {
     Empty = "empty input",
     BadDigit,
@@ -15,9 +17,9 @@ fn digit(c: i32) -> ParseError!i32 {
     return c - 48
 }
 
-fn text(c: i32) -> !i32 {
-    if c == 0 { fail "zero" }
-    if c < 0 { fail "negative" }
+fn text(c: i32) -> Error!i32 {
+    if c == 0 { fail Error.Zero }
+    if c < 0 { fail Error.Negative }
     return c
 }
 
@@ -58,8 +60,8 @@ fn convert(c: i32) -> LoadError!i32 {
     return d + 1
 }
 
-fn reraise(c: i32) -> !i32 {
-    return digit(c) catch |e| { fail error_message(e) }
+fn reraise(c: i32) -> Error!i32 {
+    return try digit(c)
 }
 
 fn expect_digit(c: i32) -> i32 {
@@ -100,12 +102,12 @@ test "the fallback is lazy" {
 }
 
 test "a string error is bound" {
-    let n = text(0) catch |message| message.len as i32
+    let n = text(0) catch |message| error_message(message).len as i32
     assert_eq(n, 4)
-    assert_eq(text(-1) catch |e| e.len as i32, 8)
-    assert_eq(text(6) catch |e| e.len as i32, 6)
+    assert_eq(text(-1) catch |e| error_message(e).len as i32, 8)
+    assert_eq(text(6) catch |e| error_message(e).len as i32, 6)
     let m = text(-1) catch |e| {
-        assert_eq(e, "negative")
+        assert_eq(error_message(e), "negative")
         return
     }
     assert_eq(m, 0)
@@ -125,7 +127,7 @@ test "a block handler leaves the function" {
     assert_eq(forward(0), -1)
     assert_eq(reraise(52) catch -1, 4)
     let said = reraise(7) catch |e| {
-        assert_eq(e, "ParseError.BadDigit")
+        assert_eq(error_message(e), "ParseError.BadDigit")
         return
     }
     assert_eq(said, 0)

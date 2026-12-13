@@ -60,18 +60,21 @@ class CBufferInteropTests(unittest.TestCase):
         obj = self.root / 'bytes.o'
         subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', fixture, '-o', obj],
                        check=True, capture_output=True, timeout=30)
-        source = '''
+        source = '''import "base:mem"
+
+error Error { include mem.Error }
+
             extern "C" fn byte_sum(bytes:[]u8, seed:u32)->u32;
             extern "C" fn byte_set_first(bytes:mut []u8, value:u32)->void;
             extern "C" fn mark()->u32;
             extern "C" fn observed_events()->u32;
             extern "C" fn observed_calls()->u32;
-            fn use_owner()->!void {
+            fn use_owner()->Error!void {
                 let bytes=try buffer_fill(3,2 as u8)
                 unsafe { assert_eq(byte_sum(bytes,1),7) }
                 return
             }
-            fn main()->!i32 {
+            fn main()->Error!i32 {
                 mut bytes=[3]u8 {1,2,3}
                 unsafe {
                     print(byte_sum(bytes,mark()))

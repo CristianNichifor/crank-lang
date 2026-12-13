@@ -103,6 +103,7 @@ class OwnedLoweringTests(unittest.TestCase):
         '''
         main = '''
             import helpers.{increment,identity}
+            import "base:mem"
             type Pair { first:i32, second:i32 }
             fn main()->i32 {
                 let ready = identity(bool,true)
@@ -124,10 +125,11 @@ class OwnedLoweringTests(unittest.TestCase):
                 return a + b
             }
             fn borrowed(data:ref Buffer(u8))->usize { return data.len }
-            fn owner_path()->!usize {
+            fn owner_path()->Error!usize {
                 mut data = try buffer(u8,2)
                 return borrowed(ref data)
             }
+            error Error { include mem.Error }
         '''
 
         with tempfile.TemporaryDirectory() as directory:
@@ -235,12 +237,13 @@ class OwnedLoweringTests(unittest.TestCase):
         from crank_lang.interpreter.runtime import Interpreter
 
         source = '''
+            error Error { Negative = "negative" }
             fn main()->i32 { return checked(7) catch 99 }
-            fn checked(value:i32)->!i32 {
-                if value < 0 { fail "negative" }
+            fn checked(value:i32)->Error!i32 {
+                if value < 0 { fail Error.Negative }
                 return try recursive(value,2)
             }
-            fn recursive(value:i32, depth:usize)->!i32 {
+            fn recursive(value:i32, depth:usize)->Error!i32 {
                 if depth == 0 { return value }
                 return try recursive(value,depth-1)
             }
@@ -280,7 +283,8 @@ class OwnedLoweringTests(unittest.TestCase):
 
         checker = self.checked('''
             fn main()->i32 { return checked(1) catch 0 }
-            fn checked(value:i32)->!i32 { return value }
+            fn checked(value:i32)->Error!i32 { return value }
+            error Error { Failed }
         ''')
         lowerer = Lowerer(checker)
         lowerer._transfer_owned_functions = True

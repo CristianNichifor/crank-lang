@@ -1,0 +1,5 @@
+// expect: E313
+fn load() -> Missing!i32 { return 1 }
+
+test "load" { let value = try load() }
+fn main() {}

@@ -7,8 +7,10 @@ paths, accept its borrowed authority. This does not add guest raw pointers,
 callbacks or allocators authored in Uni.
 
 ```uni
+import "base:mem"
+
 extern "C" allocator custom_storage;
-fn main() -> !void {
+fn main() -> mem.Error!void {
     unsafe {
         mut storage = try native_allocator(custom_storage)
         mut bytes = try allocator_reserve(mut storage, u8, 8)

@@ -1,8 +1,10 @@
 // expect: E108
 // Nested owning rows are storable, but the zero constructor stays numeric-only.
+import "base:mem"
+
 type Item { bytes: Buffer(u8) }
 type Row { items: Buffer(Item) }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let rows = try buffer(Row, 1)
     return
 }

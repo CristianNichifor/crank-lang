@@ -1,4 +1,7 @@
 import "core:option"
+import "base:mem"
+
+error Error { include mem.Error, Empty = "empty" }
 
 // []T as a type argument: Option of a view or of a record with views, the
 // core:option functions over them, and generic code that only hands T on.
@@ -24,8 +27,8 @@ fn entry(text: []u8) -> option.Option(Entry) {
     }
 }
 
-fn checked(text: []u8) -> !option.Option([]u8) {
-    if text.len == 0 { fail "empty" }
+fn checked(text: []u8) -> Error!option.Option([]u8) {
+    if text.len == 0 { fail Error.Empty }
     return word(text)
 }
 
@@ -82,7 +85,7 @@ test "generic functions hand a view on" {
     assert_eq(length(Either([]u8, u64).Right(9)), 9)
 }
 
-fn owned() -> !usize {
+fn owned() -> Error!usize {
     mut data = try buffer_fill(3, ' ')
     data[0] = 'q'
     let size = option.unwrap_or([]u8, word(view(data)), "none").len

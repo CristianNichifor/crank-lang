@@ -1,11 +1,14 @@
 import "core:host" as core_host
 import "core:io"
+import "base:mem"
+
+error Error { include io.Error, include mem.ArenaError, Failed = "error" }
 
 // Reads all of stdin into an arena, then prints its length and end bytes.
 // The read dominates, so the count gate sees any copy of the input.
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> Error!void {
     mut space = try arena(16777216)
-    let bytes = io.read_stream(host.stdin, mut space) catch |e| { fail error_message(e) }
-    if bytes.len == 0 { fail "error" }
+    let bytes = try io.read_stream(host.stdin, mut space)
+    if bytes.len == 0 { fail Error.Failed }
     print(bytes.len, bytes[0], bytes[bytes.len - 1])
 }

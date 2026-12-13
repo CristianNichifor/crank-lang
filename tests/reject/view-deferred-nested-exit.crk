@@ -1,7 +1,9 @@
 // expect: E172
+import "base:mem"
+
 fn log(data: []u8) { print(data) }
 fn consume(data: Buffer(u8)) {}
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let data = try buffer(u8, 2)
     let borrowed = view(data)
     defer log(borrowed)

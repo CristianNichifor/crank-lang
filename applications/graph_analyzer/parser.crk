@@ -1,5 +1,8 @@
 module applications.graph_analyzer.parser
-import model.{Graph, empty, intern, add_edge}
+import model.{Graph, empty, intern, add_edge, ModelError}
+
+pub error ParserError { include ModelError, InvalidEdgeList = "invalid edge list" }
+
 fn alpha(byte: u8) -> bool { return (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or byte == 95 }
 fn digit(byte: u8) -> bool { return byte >= 48 and byte <= 57 }
 fn id_tail(byte: u8) -> bool { return alpha(byte) or digit(byte) }
@@ -38,24 +41,24 @@ export fn check(data: []u8) -> Syntax {
     return Syntax {valid: true, offset: 0}
 }
 
-export fn parse(data: []u8) -> !Graph {
+export fn parse(data: []u8) -> ParserError!Graph {
     let syntax = check(data)
-    if !syntax.valid { fail "invalid edge list" }
+    if !syntax.valid { fail ParserError.InvalidEdgeList }
     mut graph = try empty()
     mut pos: usize = 0
     while pos < data.len {
         while pos < data.len and horizontal(data[pos]) { pos += 1 }
         if pos < data.len and data[pos] != 10 and data[pos] != 13 {
-            if !alpha(data[pos]) { fail "invalid edge list" }
+            if !alpha(data[pos]) { fail ParserError.InvalidEdgeList }
             let start = pos
             pos += 1
             while pos < data.len and id_tail(data[pos]) { pos += 1 }
             let left = try intern(mut graph, data[start..pos])
             while pos < data.len and horizontal(data[pos]) { pos += 1 }
-            if pos + 1 >= data.len or data[pos] != 45 or data[pos + 1] != 62 { fail "invalid edge list" }
+            if pos + 1 >= data.len or data[pos] != 45 or data[pos + 1] != 62 { fail ParserError.InvalidEdgeList }
             pos += 2
             while pos < data.len and horizontal(data[pos]) { pos += 1 }
-            if pos == data.len or !alpha(data[pos]) { fail "invalid edge list" }
+            if pos == data.len or !alpha(data[pos]) { fail ParserError.InvalidEdgeList }
             let right_start = pos
             pos += 1
             while pos < data.len and id_tail(data[pos]) { pos += 1 }
@@ -63,7 +66,7 @@ export fn parse(data: []u8) -> !Graph {
             try add_edge(mut graph, left, right)
             while pos < data.len and horizontal(data[pos]) { pos += 1 }
             if pos < data.len and data[pos] == 13 { pos += 1 }
-            if pos < data.len and data[pos] != 10 { fail "invalid edge list" }
+            if pos < data.len and data[pos] != 10 { fail ParserError.InvalidEdgeList }
         }
         if pos < data.len and data[pos] == 13 { pos += 1 }
         if pos < data.len and data[pos] == 10 { pos += 1 }

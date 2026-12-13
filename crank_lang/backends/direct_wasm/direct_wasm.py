@@ -537,7 +537,6 @@ class DirectWasmBackend:
             self.internal_result_ids = frozenset(id(self.ir.functions[name]) for name in self.internal_results)
             if self.internal_results:
                 self.result_globals = {ty: self.module.declare_global(ty, 0) for ty in ("i32", "i64")}
-                self.failure_globals = (self.module.declare_global("i32", 0), self.module.declare_global("i64", 0))
             for data, offset in self.strings.items():
                 if data:
                     self.module.add_data(offset, data)
@@ -975,8 +974,6 @@ class FunctionEmitter:
         mul keeps the low 32 bits, so only rotates need code around the opcode."""
         if name == "float.sqrt": return self.eager(args) + OP[f"{ty.name}.sqrt"]
         if name in INT_WIDE_INTRINSICS: return self.wide_arithmetic(name, args, ty)
-        if name in INT_CHECKED_INTRINSICS:
-            self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
         carrier, bits = INTEGER_TYPES[ty.name].wasm_value, INTEGER_TYPES[ty.name].bits
         if name == "int.truncate":
             wide = INTEGER_TYPES[args[1].attrs["resolved"].name].wasm_value == "i64"

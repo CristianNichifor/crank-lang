@@ -1,6 +1,7 @@
 // expect: E715
 // The error path of try runs poke, then the Drop of guard.
 import "base:drop"
+import "base:mem"
 
 type Entry { name: []u8, count: u64 }
 
@@ -14,7 +15,7 @@ fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, cou
 
 fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut bytes = [2]u8 { 1, 2 }
     let guard = guard_of(bytes[0..])
     defer poke(mut bytes)
@@ -22,4 +23,4 @@ fn work() -> !void {
     print(guard.entry.count, copy.len)
 }
 
-fn main() -> !void { try work() }
+fn main() -> mem.Error!void { try work() }

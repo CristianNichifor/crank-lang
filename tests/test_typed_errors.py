@@ -13,6 +13,12 @@ from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.frontend.frontend import Ty
 
 FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
+            'task-errors.crk': b'19\nLoad.Cancelled task cancelled true\nLoad.Missing missing false\n-1\n3\n'
+                               b'requested -10\n-20\nexpired Error.DeadlineExceeded\n-10\nmissing\n',
+            'error-print-module-name.crk': b'Error.BufferFull Error.BufferFull\n'
+                                           b'[Error.OutOfMemory] Box(Error) {value: Error.BufferFull}\n',
+            'builtin-errors.crk': b'4\nError.OutOfMemory allocation failed\n3\nError.Overflow\n-1\n7\n'
+                                  b'Error.OutOfMemory\n-2\nok full PopError.BufferEmpty\n',
             'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
             'catch-binding.crk': b'4 -1 -2 -3\nParseError.TooLong too long\n',
             'catch-binding-owned.crk': b'6 6 125\n3\n50\n53\ndenied\n50\n50\n',
@@ -46,11 +52,8 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
             b'4 AppError.OutOfMemory allocation failed\n5 AppError.NoKey TableError.NoKey\n'
             b'6 AppError.BufferFull buffer full\n7 AppError.BufferFull buffer full\n'
             b'8 AppError.OutOfMemory allocation failed\n9 5\n2 1\nLate.BufferFull\n16\n'
-            b'AppError.OutOfMemory\n',
-            'error-bridge.crk': b'1 stream closed\n2 other\n3 stream closed\n4 ReadError.Short\n5\n5 stream closed\n'
-                                b'6 ReadError.Short\n7 plain string\n8 37\nstream closed\n'}
-TWINS = ROOT / 'benchmarks' / 'programs' / 'typed-errors'
-TWIN_CASES = {'9\n': 0, '20000\n': 0, '+5': 1}
+            b'AppError.OutOfMemory\n'}
+BENCHMARK_CASES = {'9\n': 0, '20000\n': 0, '+5': 1}
 TYPED_MAIN = '''
     error AppError {
         Missing = "zq-missing-config",
@@ -257,13 +260,12 @@ class TypedErrors(unittest.TestCase):
             self.agree(ROOT / 'tests' / 'pass' / name, expected)
             self.assertIn(b'tests passed', crank('test', ROOT / 'tests' / 'pass' / name).stdout)
 
-    def test_benchmark_twins_agree_on_four_backends(self):
-        for data, status in TWIN_CASES.items():
+    def test_the_benchmark_agrees_on_four_backends(self):
+        for data, status in BENCHMARK_CASES.items():
             expected = b'error\n' if status else benchmark_programs.typed_errors_output(int(data))
-            self.agree(TWINS / 'main.crk', expected, data.encode(), status)
-            self.agree(TWINS / 'string.crk', expected, data.encode(), status)
+            self.agree(ROOT / 'benchmarks/programs/typed-errors/main.crk', expected, data.encode(), status)
 
-    def test_twin_sizes_differ(self):
+    def test_benchmark_sizes_differ(self):
         cases = {case.name: case for case in benchmark_programs.GENERATORS['typed-errors']()}
         self.assertEqual(len({cases[size].stdout for size in benchmark_programs.SIZES}), 3)
         self.assertEqual(len({cases[size].data for size in benchmark_programs.SIZES}), 3)
@@ -389,15 +391,16 @@ class TypedErrors(unittest.TestCase):
         self.assertEqual(later_c.count(known), 1)
         self.assertEqual(later_c.replace('.failed + 1u', '.failed').replace(known, ''), first_c)
 
-    def test_the_bridge_warns_once_per_try(self):
-        ran = crank('check', ROOT / 'tests' / 'pass' / 'error-bridge.crk')
-        # One of the nine is in a generic function with two instances.
-        self.assertEqual((ran.stdout + ran.stderr).count(b'warning[W311]'), 9)
-        ran = crank('check', ROOT / 'tests' / 'pass' / 'error-include.crk')
-        self.assertNotIn(b'W311', ran.stdout + ran.stderr)
+    def test_a_string_error_names_the_fix(self):
+        for name in ('error-without-enum', 'typed-error-fail-string'):
+            ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
+            with self.subTest(name=name):
+                self.assertIn(b'error[E316]', ran.stdout + ran.stderr)
+                self.assertIn(b'help: Declare the errors with error Error { ... }', ran.stdout + ran.stderr)
+                self.assertIn(b'mem.Error', ran.stdout + ran.stderr)
 
     def test_the_hint_of_a_mismatched_try_names_include_and_catch(self):
-        for name in ('typed-error-try-mismatch', 'typed-error-try-string', 'error-include-one-way'):
+        for name in ('typed-error-try-mismatch', 'error-include-one-way', 'builtin-error-not-included'):
             ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
             with self.subTest(name=name):
                 self.assertIn(b'error[E311]', ran.stdout + ran.stderr)

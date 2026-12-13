@@ -12,7 +12,7 @@ keypolicy TextKey(text.Text){hash:hash_key,equal:same_key}
 
 
 def probe(body, extra=''):
-    return POLICY+extra+'\nfn work()->!i32 {\n'+body+'''\n}
+    return POLICY+extra+'\nfn work()->ProgramError!i32 {\n'+body+'''\n}
 export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
 '''
 
@@ -40,6 +40,8 @@ class OwningKeyPolicies(unittest.TestCase):
             return 17
         ''','''
 import "core:key_map" as keyed
+import "base:mem"
+pub error ProgramError { include keyed.Error, include text.Error, include mem.ArenaError }
 fn allocation_error()->keyed.Error!void {fail keyed.Error.OutOfMemory}
 '''),17)
 
@@ -59,12 +61,16 @@ fn allocation_error()->keyed.Error!void {fail keyed.Error.OutOfMemory}
             return 23
         '''.replace('BACKING',raw),'''import "core:key_map"
 import "core:arena_text"
+import "base:mem"
+error ProgramError { include key_map.Error, include text.Error, include mem.ArenaError }
 '''),23)
 
     def test_local_key_arena_cannot_escape_through_returned_map(self):
         self.reject(POLICY+'''import "core:key_map"
 import "core:arena_text"
-fn bad()->!key_map.Map(text.Text,i32,TextKey) {
+import "base:mem"
+error Error { include key_map.Error, include text.Error, include mem.ArenaError }
+fn bad()->Error!key_map.Map(text.Text,i32,TextKey) {
     mut a=try arena(128)
     mut table=try key_map.new(text.Text,i32,TextKey,1)
     let key=try arena_text.from_slice(mut a,view([1]u8{65}))

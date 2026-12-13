@@ -1,6 +1,7 @@
 // expect: E715
 // A value lent to a closure is destroyed after the branch like any other.
 import "base:drop"
+import "base:mem"
 
 type Entry { name: []u8, count: u64 }
 
@@ -16,7 +17,7 @@ fn eat(bytes: Buffer(u8)) { print(bytes.len) }
 
 fn each(body: ref fn(u64)) { body(1) }
 
-fn work(early: bool) -> !void {
+fn work(early: bool) -> mem.Error!void {
     let bytes = try clone(view("abc"))
     let guard = guard_of(view(bytes))
     each(fn [ref guard](x) { print(guard.entry.count + x) })
@@ -27,4 +28,4 @@ fn work(early: bool) -> !void {
     print(guard.entry.count)
 }
 
-fn main() -> !void { try work(true) }
+fn main() -> mem.Error!void { try work(true) }

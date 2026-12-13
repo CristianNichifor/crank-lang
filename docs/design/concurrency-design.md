@@ -13,7 +13,7 @@ tasks with cancellation on all four backends".
 
 It builds on these existing contracts and does not change them:
 
-- Errors are values: `!T`, `try`, `catch`, `fail` ([SPEC.md, Errors,
+- Errors are values: `E!T`, `try`, `catch`, `fail` ([SPEC.md, Errors,
   capabilities, and allocation](../../SPEC.md#errors-capabilities-and-allocation)).
 - Traps do not unwind and abandon the instance
   ([allocation domains](allocation-domains-design.md)).
@@ -52,7 +52,7 @@ Goals:
 1. A task never outlives the block that started it (structured).
 2. A task receives every Host capability and every allocator through its
    parameter list. Nothing is inherited, ambient or thread-local.
-3. Cancellation is cooperative and is observed as an ordinary `!T` error, so
+3. Cancellation is cooperative and is observed as an ordinary `E!T` error, so
    the existing cleanup model (defers, owner drops on propagation) applies
    unchanged. No task is ever killed asynchronously.
 4. Data races are rejected at compile time by the existing ownership rules
@@ -98,8 +98,8 @@ when collection roots land.
 
 ### 2.2 Scopes, spawn and join
 
-Proposed grammar additions, both expressions (`task_scope` has type `!void`,
-`spawn` has type `!Task(T)`):
+Proposed grammar additions, both expressions (`task_scope` has type `E!void`,
+`spawn` has type `E!Task(T)`):
 
 ```ebnf
 expression = ... | "task_scope" identifier "=" expression block
@@ -110,8 +110,10 @@ expression = ... | "task_scope" identifier "=" expression block
 import "base:task"
 import "core:fs"
 
+error LoadError { include fs.Error, include task.Error }
+
 fn checksum(files: fs.Files, path: []u8, mut scratch: Arena,
-            cancel: task.Cancel) -> !u64 {
+            cancel: task.Cancel) -> LoadError!u64 {
     let bytes = try fs.read(files, path, mut scratch)
     mut sum: u64 = 0
     for byte in bytes {
@@ -123,7 +125,7 @@ fn checksum(files: fs.Files, path: []u8, mut scratch: Arena,
 
 fn checksum_pair(executor: task.Executor, files: fs.Files,
                  left: []u8, right: []u8,
-                 mut left_scratch: Arena, mut right_scratch: Arena) -> !u64 {
+                 mut left_scratch: Arena, mut right_scratch: Arena) -> LoadError!u64 {
     mut total: u64 = 0
     try task_scope tasks = task.scope(executor, task.Policy.fail_fast) {
         let cancel = task.cancel_token(tasks)
@@ -149,7 +151,7 @@ Rules:
   function; the rule is checked on the specialised body, so a library helper
   such as a parallel map may spawn its function argument (P5). A callee
   still unknown after specialisation is E301.
-- `spawn` yields `!Task(T)` where the function returns `T` or `!T`, and is
+- `spawn` yields `E!Task(T)` where the function returns `T` or `E!T`, and is
   written `try spawn` (one failure rule): an executor that cannot enqueue the
   task (a full pool arena) fails at the `spawn` line with `allocation failed`
   and the task does not run. A run queue at its `max_queued` limit is not a
@@ -161,8 +163,8 @@ Rules:
   an owning value whose origin is the scope; it cannot leave the block (the
   existing origin analysis applies). It may be held in a local or in a
   `Buffer(Task(T))` declared inside the block, which is how a loop fans out.
-- `task.join(move handle) -> !T` consumes the handle. It flattens: a function
-  returning `!T` joins as `!T`, never `!!T`.
+- `task.join(move handle) -> E!T` consumes the handle. It flattens: a function
+  returning `E!T` joins as `E!T`, never `E!E!T`.
 - At the closing brace every task not yet joined is joined, **in spawn
   order** (P3): results are collected, and values of unjoined successful
   tasks are dropped, lowest spawn index first, whatever order the tasks
@@ -174,7 +176,7 @@ Rules:
   also leave the block. Assign to an outer `mut` binding and leave after the
   scope instead. (D4 allowed `return` out of a scope after an implicit join;
   rejected here for the same reason.)
-- The `task_scope` expression is error-valued (`!void`). The existing rule
+- The `task_scope` expression is error-valued (`E!void`). The existing rule
   "ignoring an error-valued expression is rejected" applies, so it is written
   with `try` or `catch`; a scope cannot fail silently.
 
@@ -327,7 +329,7 @@ Consequences for tasks:
 - **The executor is a capability.** `base:task` provides
   `task.sequential()`, which needs no host right. `core:thread` builds a
   `task.Executor` from a Host thread capability:
-  `thread.pool(host_threads, worker_count, max_queued, mut pool_arena) -> !thread.Pool`. A
+  `thread.pool(host_threads, worker_count, max_queued, mut pool_arena) -> mem.Error!thread.Pool`. A
   library that takes `executor: task.Executor` cannot create threads unless
   its caller handed it one that can.
 - **Allocators.** There is no per-task default arena and no task-local
@@ -386,7 +388,7 @@ Consequences for tasks:
   cancellation to propagate inward: `task.scope_under(executor, policy, cancel)`.
   Propagation is downward only; a child scope cannot cancel its parent
   except by returning an error.
-- **Cancellation points are explicit calls.** `task.check(cancel) -> !void`
+- **Cancellation points are explicit calls.** `task.check(cancel) -> task.Error!void`
   fails with the scope's cancellation error: `task cancelled`, or
   `deadline exceeded` when a deadline set the flag. Blocking or suspending library
   operations take the token through a derived capability,
@@ -462,7 +464,7 @@ under all three, and the differential suite runs A on all four backends.
 
 `spawn scope, f(args)` lowers to: load the scope flag; if set, store
 `task cancelled` in the handle; otherwise call `f` directly and store its
-`!T` in the handle. `Task(T)` has the layout of `!T`. `task.join` is a move of
+`E!T` in the handle. `Task(T)` has the layout of `E!T`. `task.join` is a move of
 that value. Under strategy A the scope record is one plain flag byte (holding
 the cause), one policy byte and the selected-error slot in the enclosing
 frame. That size holds for strategy A only (P14): under strategy B the flag
@@ -576,7 +578,7 @@ Rules that follow from frames being records in an arena:
   executor.
 - **Calls to suspending functions are fallible** (P10): acquiring the frame
   can fail, so a function with the `suspends` effect must be error-valued
-  (`!T`), and the failure is `allocation failed` at the `try` of the call
+  (`E!T`), and the failure is `allocation failed` at the `try` of the call
   (one failure rule). A function with the effect that returns plain `T` is
   rejected with a diagnostic assigned in C7. Nothing is stored in the task
   and reported at a later resume.
@@ -642,7 +644,7 @@ exists only where the source calls `task.check` or a cancellable capability.
 | Task lifetime | bound to a lexical scope; always joined | unstructured `go`; `errgroup`/`WaitGroup` by convention | unstructured `spawn` in executors; `std::thread::scope` is structured for threads | `std.Io` groups and explicit await/cancel of each future | unstructured `core:thread`; manual join |
 | Capabilities | explicit arguments; nothing inherited | ambient (any goroutine can open files) | ambient | I/O through an explicit `Io` value passed like an allocator | ambient, plus an implicit `context` |
 | Allocator | explicit `mut Arena` lent to one task | GC, shared heap | global allocator; `Send` bounds on what moves | explicit `Allocator` argument | implicit `context.allocator`, set up per thread |
-| Cancellation | cooperative flag; explicit token; surfaces as `!T` at `try` | `context.Context` by convention; goroutines cannot be stopped | dropping a future at any `.await`; "cancel safety" is a per-function property | cancel request surfaces as an error at I/O calls | none in the library; manual flags |
+| Cancellation | cooperative flag; explicit token; surfaces as `E!T` at `try` | `context.Context` by convention; goroutines cannot be stopped | dropping a future at any `.await`; "cancel safety" is a per-function property | cancel request surfaces as an error at I/O calls | none in the library; manual flags |
 | Data races | rejected statically by ownership plus spawn argument classes | possible; race detector at run time | rejected statically (`Send`/`Sync`) | possible | possible |
 | Function colouring | none in syntax; inferred `suspends` effect, visible through capability parameters | none | `async fn` / `.await` | none in syntax; chosen by the `Io` implementation | none |
 | Suspension mechanism | sequential first; state machines for suspending functions later | runtime-managed growable stacks, preemptive | compiler state machines, poll-based | implementation of `Io`: threads or evented with stack switching | OS threads only |
@@ -698,7 +700,7 @@ unchanged semantics.
 ## 9. Open questions, with a recommendation each
 
 1. **Is `spawn` error-valued?** Decided by the one failure rule: yes,
-   `!Task(T)`, written `try spawn` (section 2.2). Storing an enqueue failure
+   `E!Task(T)`, written `try spawn` (section 2.2). Storing an enqueue failure
    in the handle would be deferred failure.
 2. **Token through derived capabilities or an extra parameter on every
    blocking function?** Recommended: derived capabilities

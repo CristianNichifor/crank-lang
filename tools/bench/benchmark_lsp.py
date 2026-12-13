@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKLOAD = ROOT / "examples" / "compiler-workload"
-CLEAN = "fn evaluated(nodes: []Node) -> !u64 { return (try evaluate(nodes)) + 4 }"
-BROKEN = "fn evaluated(nodes: []Node) -> !u64 { return (try evaluate(nodes)) + true }"
+CLEAN = "fn evaluated(nodes: []Node) -> Error!u64 { return (try evaluate(nodes)) + 4 }"
+BROKEN = "fn evaluated(nodes: []Node) -> Error!u64 { return (try evaluate(nodes)) + true }"
 
 
 class Client:

@@ -1,5 +1,8 @@
 // expect: E314
-fn f() -> !i32 { fail "no" }
+
+error Error { No = "no" }
+
+fn f() -> Error!i32 { fail Error.No }
 fn main() {
     let x = f() catch { print("failed") }
     print(x)

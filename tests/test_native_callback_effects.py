@@ -32,24 +32,28 @@ class NativeCallbackEffectsTests(unittest.TestCase):
             self.assertFalse(summaries[name]['may_callback'],name)
 
     def test_owned_temporaries_discard_and_later_try_arguments_are_effectful(self):
-        summaries=self.effects('''fn make()->!Buffer(u8) {return buffer(u8,1)}
-        fn failer()->!i32 {fail "no"}
+        summaries=self.effects('''import "base:mem"
+error Error { include mem.Error, No = "no" }
+fn make()->Error!Buffer(u8) {return try buffer(u8,1)}
+        fn failer()->Error!i32 {fail Error.No}
         fn consume(b:Buffer(u8), n:i32) {}
-        fn run()->!void {consume(try make(),try failer()) return}
-        fn ignored()->!void {try make() return}
+        fn run()->Error!void {consume(try make(),try failer()) return}
+        fn ignored()->Error!void {try make() return}
         ''')
         for name in ('make','consume','run','ignored'):
             self.assertTrue(summaries[name]['may_callback'],name)
         self.assertFalse(summaries['failer']['may_callback'])
 
     def test_nested_record_fields_deferred_calls_and_recursive_propagation(self):
-        summaries=self.effects('''type Box {bytes:Buffer(u8)}
+        summaries=self.effects('''import "base:mem"
+error Error { include mem.Error }
+type Box {bytes:Buffer(u8)}
         fn consume(b:Buffer(u8)) {}
-        fn nested()->!Box {return Box{bytes:try buffer(u8,1)}}
-        fn recur(n:i32)->!void {if n>0 {try other(n-1)} return}
-        fn other(n:i32)->!void {if n>0 {try recur(n-1)} let b=try buffer(u8,1) consume(move b) return}
+        fn nested()->Error!Box {return Box{bytes:try buffer(u8,1)}}
+        fn recur(n:i32)->Error!void {if n>0 {try other(n-1)} return}
+        fn other(n:i32)->Error!void {if n>0 {try recur(n-1)} let b=try buffer(u8,1) consume(move b) return}
         fn borrowed(b:mut Buffer(u8)) {}
-        fn defer_owned()->!void {mut b=try buffer(u8,1) defer borrowed(mut b) return}
+        fn defer_owned()->Error!void {mut b=try buffer(u8,1) defer borrowed(mut b) return}
         ''')
         for name in ('consume','nested','recur','other','defer_owned'):
             self.assertTrue(summaries[name]['may_callback'],name)

@@ -9,6 +9,7 @@ reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
 from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages
+from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.semantics.liveness import expression_children
 from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, array_index_proven, exact_step,
@@ -311,39 +312,6 @@ def without_frame(code, saved_sp, frame, stack_global):
         out += raw
         index += 1
     return bytes(out)
-
-
-class HeldResult:
-    """An !T binding kept in locals: the failed flag, the value, the message."""
-    def __init__(self, failed, value, pointer, length):
-        self.failed, self.value, self.pointer, self.length = failed, value, pointer, length
-
-
-def try_only_bindings(fn):
-    """Bindings of fn read only as try name or try move name."""
-    seen, other = set(), set()
-    def walk(node, under_try):
-        if not hasattr(node, "kind"):
-            return
-        if node.kind == "name" and "binding" in node.attrs:
-            (seen if under_try else other).add(node.attrs["binding"])
-        is_try = node.kind == "prefix" and node.value == "try"
-        moved = node.kind == "prefix" and node.value == "move" and under_try
-        # handle catch literal reads only the failed flag and the value.
-        probed = node.kind == "binary" and node.value == "catch" and node.children[1].kind == "literal"
-        for index, child in enumerate(node.children):
-            walk(child, ((is_try or moved) and child.kind in {"name", "prefix"}) or (probed and index == 0 and child.kind == "name"))
-        for key, value in node.attrs.items():
-            items = value if isinstance(value, list) else value.values() if isinstance(value, dict) else [value]
-            for item in items:
-                if hasattr(item, "kind"):
-                    walk(item, False)
-                elif isinstance(item, list):
-                    for inner in item: walk(inner, False)
-    for statement in fn.children:
-        walk(statement, False)
-    return seen - other
-
 
 
 def _all_nodes(root):
@@ -721,17 +689,10 @@ class MemoryEmitter(FunctionEmitter):
             return const(node.attrs["tag"], "i32")
         return self.expr(node) + load(Ty("u32"))
 
-    def included_code(self, node, code, message=None):
+    def included_code(self, node, code):
         """The propagated code: the operand's, plus the offset of its run in an including enum,
-        or the code a builtin fails with: the only one, or the one of its message."""
+        or the one code a builtin fails with."""
         if "error_code" in node.attrs: return const(node.attrs["error_code"], "i32")
-        if "error_codes" in node.attrs:
-            (_, first), *others = node.attrs["error_codes"]
-            part, start = self.capture(message + load(Ty("u32"), self.layout(Ty("str")).offset("data")) + load(Ty("u8")), Ty("u32"))
-            chosen = const(first, "i32")
-            for text, other in others:
-                chosen = const(other, "i32") + chosen + local_get(start) + const(ord(text[0]), "i32") + OP["i32.eq"] + OP["select"]
-            return part + chosen
         runs = node.attrs.get("error_runs", ((1, 0),))
         offset = const(runs[0][1], "i32")
         if len(runs) == 1: return code + offset + OP["i32.add"] if runs[0][1] else code
@@ -740,66 +701,32 @@ class MemoryEmitter(FunctionEmitter):
             offset = const(added, "i32") + offset + local_get(tag) + const(first, "i32") + OP["i32.ge_u"] + OP["select"]
         return part + local_get(tag) + offset + OP["i32.add"]
 
-    def propagate_message(self, node, code):
-        """Return from a !T function with the message of a typed error's code (W311),
-        or after the report of any error, then given as a str, in a test."""
-        from crank_lang.frontend.error_handlers import Node, bridge_call, text_function
-        called, caught = node.children[1].children[:2]
-        enum = self.backend.ir.records.get(caught.attrs["resolved"].name)
-        if enum is not None and len(enum.children) == 1 and called.value == text_function("error_message", enum.value):
-            # One variant has one message: no slot for the code, so no frame either.
-            text, target = enum.children[0].attrs["message"], self.fn.attrs["return"]
-            if self.ires: return self.ires_finish(self.ires_static(text, node), const(1, "i32"))
-            return (self.clear_returned_result(target) + self.write_static_failure(local_get(0), target, text, node)
-                    + self.emit_unwind(0) + self.epilogue() + OP["return"])
+    def report_failure(self, node, code):
+        """The report of a failed try of a test, given the code of its error."""
+        from crank_lang.frontend.error_handlers import Node, report_call
+        caught = node.children[1].children[1]
         slot = self.slot(caught.attrs["resolved"])
-        if caught.attrs["resolved"].name == "str":
-            part = self.write(slot, code, Ty("str"))
-        else:
-            part, tag = self.capture(code, Ty("u32"))
-            part += slot + local_get(tag) + store(Ty("u32"))
         self.env["@failure"] = slot
-        message = self.expr(bridge_call(node, Node("name", node.token, "@failure", attrs=caught.attrs)))
+        return (slot + code + store(Ty("u32"))
+                + self.expr(report_call(node, Node("name", node.token, "@failure", attrs=caught.attrs))))
+
+    def return_code(self, code):
+        """Leave the function with a failure of this code.
+
+        While a binding is handed over (see hand_over_binding) the value field of
+        the caller's result is that binding, which the unwind still destroys, so
+        only the code before it is written; a failed result's value is never read."""
+        target = self.fn.attrs["return"]
         if self.ires:
-            text, publish = self.ires_message(message)
-            return part + text + self.ires_finish(publish, const(1, "i32"))
-        return (part + self.write_returned_error(self.fn.attrs["return"], message)
-                + self.emit_unwind(0) + self.epilogue() + OP["return"])
+            part, tag = self.capture(code, Ty("u32"))
+            return part + self.ires_finish(b"", local_get(tag))
+        if getattr(self, "handed_over", None) is None: part = self.write(local_get(0), self.code_value(target, code), target)
+        else: part = local_get(0) + code + store(Ty("u32"), self.layout(target).offset("failed"))
+        return part + self.emit_unwind(0) + self.epilogue() + OP["return"]
 
     def code_value(self, ty, code):
         result = self.slot(ty)
         return self.write_code(result, ty, code) + result
-
-    def write_failure(self, result, ty, message):
-        # The message is evaluated before the result is touched and waits on
-        # the Wasm stack above the address it is copied to.
-        code = add_offset(result, self.layout(ty).offset("error")) + message
-        code += self.zero(result, ty)
-        code += result + const(1, "i32") + store(Ty("i32"), self.layout(ty).offset("failed"))
-        return code + self.store_value(Ty("str"))
-
-    def error_value(self, ty, message):
-        result = self.slot(ty)
-        return self.write_failure(result, ty, message) + result
-
-    def write_returned_error(self, target, message):
-        """Write a failure into the caller's result slot before returning it.
-
-        While a binding is handed over (see hand_over_binding) its value field
-        is that binding, which the unwind after this write still destroys, so
-        only the failed flag and the error before it are written; a failed
-        result's value is never read."""
-        if getattr(self, "handed_over", None) is None:
-            return self.write(local_get(0), self.error_value(target, message), target)
-        prefix = self.layout(target).offset("value")
-        return local_get(0) + self.error_value(target, message) + const(prefix, "i32") + memory_copy()
-
-    def clear_returned_result(self, target):
-        """Clear the caller's result slot before a failure is written into it,
-        leaving a handed-over binding in its value field."""
-        if getattr(self, "handed_over", None) is None:
-            return self.zero(local_get(0), target)
-        return zero_stores(local_get(0), self.layout(target).offset("value"), limit=self.layout(target).size)
 
     def hand_over_binding(self, n, ty):
         """Whether bind `n` can live in the value field of the caller's result.
@@ -808,10 +735,10 @@ class MemoryEmitter(FunctionEmitter):
         builds its result in the caller's slot, and the function's one return
         is its last statement, `return move` of that binding: the success is
         then already in place and the return copies nothing. Every failure
-        path in between writes only the failed flag and error, which lie
-        before the value field."""
+        path in between writes only the error code, which lies before the
+        value field."""
         target = self.fn.attrs["return"]
-        if (self.ires or target.name != "error" or target.size is not None or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
+        if (self.ires or target.name != "error" or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
                 or getattr(self, "handed_over", None) is not None or n.attrs.get("arena_backing_storage")
                 or not any(statement is n for statement in self.fn.children)):
             return False
@@ -821,8 +748,7 @@ class MemoryEmitter(FunctionEmitter):
                 and self.backend.ir.call_parts(init.children[0])[0] in {"allocator_reserve", "arena_reserve"}):
             return False
         layout = self.layout(target)
-        if (layout.offset("value") + self.layout(ty).size != layout.size
-                or layout.offset("value") < layout.offset("error") + self.layout(Ty("str")).size):
+        if layout.offset("value") + self.layout(ty).size != layout.size:
             return False
         returns, pending = [], list(self.fn.children)
         while pending:
@@ -978,20 +904,6 @@ class MemoryEmitter(FunctionEmitter):
         # use them for its own results.
         return self.emit_unwind(0) + self.epilogue() + publish + failed + OP["return"]
 
-    def ires_message(self, message):
-        string = self.layout(Ty("str"))
-        code, address = self.capture(message, Ty("u32"))
-        part, pointer = self.capture(local_get(address) + load(Ty("u32"), string.offset("data")), Ty("u32"))
-        code += part
-        part, length = self.capture(local_get(address) + load(Ty("usize"), string.offset("len")), Ty("usize"))
-        data, size = self.backend.failure_globals
-        return code + part, local_get(pointer) + global_set(data) + local_get(length) + global_set(size)
-
-    def ires_static(self, text, node):
-        pointer, length = self.backend.intern_string(text, node)
-        data, size = self.backend.failure_globals
-        return const(pointer, "i32") + global_set(data) + const(length, "i64") + global_set(size)
-
     def ires_return(self, n):
         ty = self.fn.attrs["return"]
         if not n.children:
@@ -1007,13 +919,8 @@ class MemoryEmitter(FunctionEmitter):
         if node.kind == "call":
             name, args = self.backend.ir.call_parts(node)
             if name == "fail":
-                if args[0].kind == "literal":
-                    return self.ires_finish(self.ires_static(args[0].value, args[0]), const(1, "i32"))
-                if ty.size is not None:
-                    code, tag = self.capture(self.error_code(args[0]), Ty("u32"))
-                    return code + self.ires_finish(b"", local_get(tag))
-                code, publish = self.ires_message(self.expr(args[0]))
-                return code + self.ires_finish(publish, const(1, "i32"))
+                code, tag = self.capture(self.error_code(args[0]), Ty("u32"))
+                return code + self.ires_finish(b"", local_get(tag))
         layout = self.layout(ty)
         code, result = self.capture(self.expression_as(node, ty), Ty("u32"))
         part, failed = self.capture(local_get(result) + load(Ty("i32"), layout.offset("failed")), Ty("i32"))
@@ -1023,27 +930,17 @@ class MemoryEmitter(FunctionEmitter):
             part, value = self.capture(self.read(add_offset(local_get(result), layout.offset("value")), ty.elem), ty.elem)
             code += part
             publish = local_get(value) + global_set(self.backend.result_globals[value_type(ty.elem)])
-        if ty.size is not None:
-            return code + self.ires_finish(publish, local_get(failed))
-        part, message = self.ires_message(add_offset(local_get(result), layout.offset("error")))
-        return code + part + self.ires_finish(publish + message, local_get(failed))
+        return code + self.ires_finish(publish, local_get(failed))
 
     def internal_result(self, n, code, ty):
         """Finish a call to an internal-result function: code left the flag."""
         if self.raw_call is n:
             self.raw_call = None
             return code
-        result, layout, string = self.slot(ty), self.layout(ty), self.layout(Ty("str"))
-        data, size = self.backend.failure_globals
+        result, layout = self.slot(ty), self.layout(ty)
         code, failed = self.capture(code, Ty("i32"))
         code += self.zero(result, ty, stores=True) + local_get(failed) + OP["if"] + BLOCK_VOID
-        if ty.size is not None:
-            code += result + local_get(failed) + store(Ty("i32"), layout.offset("failed"))
-        else:
-            error = add_offset(result, layout.offset("error"))
-            code += result + const(1, "i32") + store(Ty("i32"), layout.offset("failed"))
-            code += error + global_get(data) + store(Ty("u32"), string.offset("data"))
-            code += error + global_get(size) + store(Ty("usize"), string.offset("len"))
+        code += result + local_get(failed) + store(Ty("i32"), layout.offset("failed"))
         if ty.elem != VOID:
             code += OP["else"] + self.write(add_offset(result, layout.offset("value")),
                                             global_get(self.backend.result_globals[value_type(ty.elem)]), ty.elem)
@@ -1164,51 +1061,6 @@ class MemoryEmitter(FunctionEmitter):
 
     def owns(self, ty):
         return self.backend.destruction.plan(ty).owns
-
-    def held_in_locals(self, n, ty):
-        """Whether a let of an internal-result call keeps its result in locals.
-
-        Every read of the binding must be try name or try move name, so no
-        reader needs the result's memory layout."""
-        source = n.children[0]
-        if (ty.name != "error" or ty.size is not None or is_aggregate(ty.elem) or self.owns(ty) or n.attrs.get("mutable")
-                or source.kind != "call" or self.backend.ir.call_parts(source)[0] not in self.backend.internal_results):
-            return False
-        if "try_only" not in self.__dict__:
-            self.try_only = try_only_bindings(self.fn)
-        return n.attrs.get("binding") in self.try_only
-
-    def hold_result(self, n, ty):
-        source = n.children[0]
-        self.raw_call = source
-        code = self.invoke(source)
-        if self.raw_call is not None:
-            self.backend.fail(source, "internal result call was not lowered")
-        code, failed = self.capture(code, Ty("i32"))
-        value = None
-        if ty.elem != VOID:
-            part, value = self.capture(global_get(self.backend.result_globals[value_type(ty.elem)]), ty.elem)
-            code += part
-        data, size = self.backend.failure_globals
-        pointer, length = self.local(Ty("u32")), self.local(Ty("usize"))
-        code += local_get(failed) + OP["if"] + BLOCK_VOID
-        code += global_get(data) + local_set(pointer) + global_get(size) + local_set(length) + OP["end"]
-        self.env[n.value] = HeldResult(failed, value, pointer, length)
-        return code
-
-    def held_probe(self, n):
-        """The held result h of (h catch A) != (h catch B) with distinct integer or bool literals A and B, or None."""
-        sides = n.children
-        if not all(s.kind == "binary" and s.value == "catch" and s.children[0].kind == "name"
-                   and s.children[1].kind == "literal" for s in sides):
-            return None
-        names = {s.children[0].value for s in sides}
-        held = self.env.get(sides[0].children[0].value)
-        values = [s.children[1].value for s in sides]
-        if (len(names) != 1 or not isinstance(held, HeldResult) or values[0] == values[1]
-                or not all(type(v) in {int, bool} for v in values) or sides[0].attrs["resolved"].name in {"f32", "f64"}):
-            return None
-        return held
 
     def clear(self, address, ty, source=None):
         """Zero a moved-from owner; source is the IR node whose value moved."""
@@ -1755,13 +1607,7 @@ class MemoryEmitter(FunctionEmitter):
             if node.kind == "call":
                 name, args = self.backend.ir.call_parts(node)
                 if name == "fail":
-                    if args[0].kind == "literal":
-                        # The interned text needs no frame slot of its own.
-                        return (self.zero(destination, ty, stores=True)
-                                + self.write_static_failure(destination, ty, args[0].value, args[0]))
-                    if ty.size is not None:
-                        return self.write_code(destination, ty, self.error_code(args[0]))
-                    return self.write_failure(destination, ty, self.expr(args[0]))
+                    return self.write_code(destination, ty, self.error_code(args[0]))
         if ty.name == "error" and is_aggregate(ty.elem) and node.attrs["resolved"] == ty.elem:
             # Success with an aggregate value: write the value field of the
             # caller's slot directly instead of building a whole result to copy.
@@ -1798,106 +1644,43 @@ class MemoryEmitter(FunctionEmitter):
         if k == "prefix" and n.value == "try":
             source = n.children[0]
             source_type = source.attrs["resolved"]
-            # A try in a test reports its string error first, so it takes the general path.
-            reported = len(n.children) > 1 and source_type.size is None
-            if (source.kind == "call" and self.fn.attrs["return"].name == "error" and not reported
-                    and source_type == Ty("error", ty) and not is_aggregate(ty)):
+            target = self.fn.attrs["return"]
+            # A try of a test reports its error first, so it takes the general path.
+            reported = len(n.children) > 1
+            if source.kind == "call" and target.name == "error" and not reported and not is_aggregate(ty):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "slab_push" and self.scalar_record_fields(args[1]) is not None:
                     # The full slab propagates straight from the push, so no
                     # result is built for the id to be read back from.
-                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True, full="slab full",
-                                            error_code=n.attrs.get("error_code"))
-            if (source.kind == "call" and self.fn.attrs["return"].name == "error"
+                    return self.push_buffer(source, args[0].children[0], args[1], full="slab full", error_code=n.attrs["error_code"])
+            if (source.kind == "call" and target.name == "error" and not reported
                     and self.backend.ir.call_parts(source)[0] in INT_CHECKED_INTRINSICS):
                 # The overflow flag branches straight to the propagated failure; no result is built.
                 name, args = self.backend.ir.call_parts(source)
                 code, value, overflow = self.checked_arithmetic(name, args, ty)
                 code += overflow + OP["if"] + BLOCK_VOID
-                target = self.fn.attrs["return"]
-                if reported:
-                    from crank_lang.frontend.frontend import Node
-                    code += self.propagate_message(n, self.expr(Node("literal", n.token, "integer overflow", attrs={"resolved": Ty("str")})))
-                elif self.ires:
-                    code += self.ires_finish(self.ires_static("integer overflow", source), const(1, "i32"))
-                else:
-                    code += self.zero(local_get(0), target)
-                    code += self.write_static_failure(local_get(0), target, "integer overflow", source)
-                    code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+                code += self.return_code(const(n.attrs["error_code"], "i32"))
                 return code + OP["end"] + local_get(value)
-            if (self.backend.fuse_try_push and not reported and ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
-                    and self.fn.attrs["return"].name == "error"):
+            if self.backend.fuse_try_push and not reported and ty == VOID and source.kind == "call" and target.name == "error":
                 name, args = self.backend.ir.call_parts(source)
                 if name == "buffer_push":
-                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True,
-                                            error_code=n.attrs.get("error_code"))
-
-            held = source.children[0] if source.kind == "prefix" and source.value == "move" else source
-            held = self.env.get(held.value) if held.kind == "name" else None
-            internal = source.kind == "call" and self.backend.ir.call_parts(source)[0] in self.backend.internal_results
-            if internal or isinstance(held, HeldResult):
-                data, size = self.backend.failure_globals
-                target = self.fn.attrs["return"]
-                if internal:
-                    # An argument may hold another try, which takes its own raw call.
-                    outer, self.raw_call = self.raw_call, source
-                    code = self.invoke(source)
-                    if self.raw_call is source:
-                        self.backend.fail(source, "internal result call was not lowered")
-                    self.raw_call = outer
-                if target.size is not None:
-                    # Typed: the flag is the error code and no message travels.
-                    # Typed results are never held (held_in_locals), so this is a call.
-                    code, flag = self.capture(code, Ty("i32"))
-                    code += local_get(flag) + OP["if"] + BLOCK_VOID
-                    if self.ires:
-                        code += self.emit_unwind(0) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
-                    else:
-                        code += self.write(local_get(0), self.code_value(target, self.included_code(n, local_get(flag))), target)
-                        code += self.emit_unwind(0) + self.epilogue() + OP["return"]
-                    code += OP["end"]
-                    return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
-                if len(n.children) > 1 and not reported:
-                    code, flag = self.capture(code, Ty("u32"))
-                    code += local_get(flag) + OP["if"] + BLOCK_VOID + self.propagate_message(n, local_get(flag)) + OP["end"]
-                    return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
-                if internal:
-                    code += OP["if"] + BLOCK_VOID
-                else:
-                    # The held message goes back to the failure globals, where
-                    # the propagation below expects a just-returned call's.
-                    code = local_get(held.failed) + OP["if"] + BLOCK_VOID
-                    code += local_get(held.pointer) + global_set(data) + local_get(held.length) + global_set(size)
-                if reported:
-                    string = self.layout(Ty("str"))
-                    message = self.slot(Ty("str"))
-                    code += message + global_get(data) + store(Ty("u32"), string.offset("data"))
-                    code += message + global_get(size) + store(Ty("usize"), string.offset("len"))
-                    code += self.propagate_message(n, message)
-                elif self.ires:
-                    unwind = self.emit_unwind(0)
-                    if unwind:
-                        pointer, length = self.local(Ty("u32")), self.local(Ty("usize"))
-                        code += global_get(data) + local_set(pointer) + global_get(size) + local_set(length)
-                        code += unwind + self.epilogue()
-                        code += local_get(pointer) + global_set(data) + local_get(length) + global_set(size)
-                    else:
-                        code += self.epilogue()
-                    code += const(1, "i32") + OP["return"]
-                else:
-                    target = self.fn.attrs["return"]
-                    string = self.layout(Ty("str"))
-                    message = self.slot(Ty("str"))
-                    code += self.zero(message, Ty("str"), stores=True)
-                    code += message + global_get(data) + store(Ty("u32"), string.offset("data"))
-                    code += message + global_get(size) + store(Ty("usize"), string.offset("len"))
-                    code += self.write_returned_error(target, message)
-                    code += self.emit_unwind(0) + self.epilogue() + OP["return"]
-                code += OP["end"]
-                if ty == VOID:
-                    return code
-                return code + (global_get(self.backend.result_globals[value_type(ty)]) if internal else local_get(held.value))
-            if (ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
+                    return self.push_buffer(source, args[0].children[0], args[1], error_code=n.attrs["error_code"])
+            if source.kind == "call" and self.backend.ir.call_parts(source)[0] in self.backend.internal_results:
+                # An argument may hold another try, which takes its own raw call.
+                outer, self.raw_call = self.raw_call, source
+                code = self.invoke(source)
+                if self.raw_call is source:
+                    self.backend.fail(source, "internal result call was not lowered")
+                self.raw_call = outer
+                # The flag is the error code.
+                code, flag = self.capture(code, Ty("i32"))
+                code += local_get(flag) + OP["if"] + BLOCK_VOID
+                if reported: code += self.report_failure(n, local_get(flag))
+                if self.ires:
+                    code += self.emit_unwind(0) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
+                else: code += self.return_code(self.included_code(n, local_get(flag)))
+                return code + OP["end"] + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
+            if (ty == VOID and source.kind == "call"
                     and self.backend.ir.call_parts(source)[0] == "buffer_push"):
                 # This try reads the status, and the error only after a
                 # failure, so the push may leave the rest of a success unset.
@@ -1919,39 +1702,14 @@ class MemoryEmitter(FunctionEmitter):
                        and scope.owners[mark].temporary and scope.owners[mark].ty == source_type)
             code += load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
-            target = self.fn.attrs["return"]
-            if target.size is not None:
-                error = self.included_code(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed")),
-                                           add_offset(local_get(original), self.layout(source_type).offset("error")) if source_type.size is None else None)
-                if self.ires:
-                    part, tag = self.capture(error, Ty("u32"))
-                    code += part + self.ires_finish(b"", local_get(tag)) + OP["end"]
-                else:
-                    code += self.write(local_get(0), self.code_value(target, error), target)
-                    code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
-            elif len(n.children) > 1 and not reported:
-                code += self.propagate_message(n, local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))) + OP["end"]
-            else:
-                message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
-                if reported: code += self.propagate_message(n, message) + OP["end"]
-                elif self.ires:
-                    part, publish = self.ires_message(message)
-                    code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
-                else:
-                    code += self.write_returned_error(target, message)
-                    code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
+            failed = local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))
+            if reported: code += self.report_failure(n, failed)
+            code += self.return_code(self.included_code(n, failed)) + OP["end"]
             payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
             if adopted and scope is self.cleanup.current and len(scope.owners) == mark + 1:
                 del scope.owners[mark]
                 return code + payload
             return code + self.read(payload, ty) + self.clear(local_get(original), source_type, source)
-        if k == "binary" and n.value == "!=" and self.held_probe(n) is not None:
-            # (h catch A) != (h catch B) with A != B is true exactly when h holds a failure.
-            return local_get(self.held_probe(n).failed)
-        if k == "binary" and n.value == "catch" and n.children[0].kind == "name" and isinstance(self.env.get(n.children[0].value), HeldResult):
-            held = self.env[n.children[0].value]
-            return (local_get(held.failed) + OP["if"] + VALTYPE[value_type(ty)] + self.expr(n.children[1])
-                    + OP["else"] + local_get(held.value) + OP["end"])
         if k == "binary" and n.value == "catch":
             left, right = n.children
             source_type = left.attrs["resolved"]
@@ -2185,13 +1943,9 @@ class MemoryEmitter(FunctionEmitter):
                                              (value + buffer.offset("capacity"), self.layout(Ty("usize")).size)])
 
     def write_static_failure(self, result, ty, text, n):
-        message, length_bytes = self.backend.intern_string(text, n)
-        error = add_offset(result, self.layout(ty).offset("error"))
-        string = self.layout(Ty("str"))
-        code = result + const(1, "i32") + store(Ty("u32"), self.layout(ty).offset("failed"))
-        code += error + const(message, "i32") + store(Ty("u32"), string.offset("data"))
-        code += error + const(length_bytes, "i64") + store(Ty("usize"), string.offset("len"))
-        return code
+        """Store the code that a builtin with result type ty fails with for a message."""
+        code = failure_code(self.backend.ir.records, ty, text)
+        return result + const(code, "i32") + store(Ty("u32"), self.layout(ty).offset("failed"))
 
     def store_tag(self, destination, ty, tag):
         niche = niche_tag(self.backend.ir.records[ty.name])
@@ -2200,7 +1954,7 @@ class MemoryEmitter(FunctionEmitter):
         # The payload store that follows writes the id of the other variant.
         return b"" if tag == niche else destination + const(-1, "i32") + store(Ty("u32"))
 
-    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full", error_code=None):
+    def push_buffer(self, n, destination, item, *, full="buffer full", error_code=None):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
@@ -2235,26 +1989,13 @@ class MemoryEmitter(FunctionEmitter):
         length = local_get(index)
         layout = self.layout(buffer_ty)
         capacity = buffer + load(Ty("usize"), layout.offset("capacity"))
-        result = None if propagate else self.slot(ty)
+        result = None if error_code is not None else self.slot(ty)
         if result is not None and not status_only:
             code += self.zero(result, ty)
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
         if value is not None:
             code += self.destroy(value, element) + self.clear(value, element, item)
-        if propagate:
-            target = self.fn.attrs["return"]
-            if error_code is not None:
-                if self.ires:
-                    code += self.ires_finish(b"", const(error_code, "i32"))
-                else:
-                    code += self.write(local_get(0), self.code_value(target, const(error_code, "i32")), target)
-                    code += self.emit_unwind(0) + self.epilogue() + OP["return"]
-            elif self.ires:
-                code += self.ires_finish(self.ires_static(full, n), const(1, "i32"))
-            else:
-                code += self.clear_returned_result(target)
-                code += self.write_static_failure(local_get(0), target, full, n)
-                code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+        if error_code is not None: code += self.return_code(const(error_code, "i32"))
         else:
             if status_only:
                 code += self.zero(result, ty)
@@ -2626,10 +2367,15 @@ class MemoryEmitter(FunctionEmitter):
             return emit_io(self, n)
         if name == "view":
             return self.borrow(args[0])
-        if name == "fail" and ty.size is not None:
-            return self.code_value(ty, self.error_code(args[0]))
+        if name in INT_CHECKED_INTRINSICS:
+            code, value, overflow = self.checked_arithmetic(name, args, ty.elem)
+            result = self.slot(ty)
+            code += self.zero(result, ty) + overflow + OP["if"] + BLOCK_VOID
+            code += self.write_static_failure(result, ty, "integer overflow", n) + OP["else"]
+            code += result + local_get(value) + store(ty.elem, self.layout(ty).offset("value"))
+            return code + OP["end"] + result
         if name == "fail":
-            return self.error_value(ty, self.expr(args[0]))
+            return self.code_value(ty, self.error_code(args[0]))
         if name == "arena":
             code, budget = self.capture(self.expr(args[0]), Ty("usize"))
             result = self.slot(ty)
@@ -3116,11 +2862,6 @@ class MemoryEmitter(FunctionEmitter):
                 # An immutable `let b = (x & K) as usize` stays at most K, so
                 # it indexes a fixed array of more than K elements unchecked.
                 self.masked_bindings = {**self.masked_bindings, n.attrs["binding"]: mask}
-            if (not n.attrs.get("mutable") and source.kind == "binary" and source.value == "!="
-                    and self.held_probe(source) is not None):
-                # The held failed flag is written once per binding of the handle, so this name reads it.
-                self.env[n.value] = self.held_probe(source).failed
-                return b""
             if n.attrs.get("binding") in self.erased_hosts:
                 # Read only by erased stdio(host) calls: nothing observes it.
                 self.env[n.value] = const(0, "i32")
@@ -3142,8 +2883,6 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[n.value] = local_get(pointer)
                 self.frozen.add(n.attrs["binding"])
                 return code
-            if self.held_in_locals(n, ty):
-                return self.hold_result(n, ty)
             hand_over = self.hand_over_binding(n, ty)
             if hand_over:
                 self.reserve_destination = n.children[0].children[0]
@@ -3377,9 +3116,6 @@ def equality_helper(backend, left, right, node):
         code += local_get(0) + load(Ty("i32"), failed) + local_get(1) + load(Ty("i32"), failed) + OP["i32.eq"] + local_set(result)
         code += local_get(result) + OP["if"] + BLOCK_VOID
         code += local_get(0) + load(Ty("i32"), failed) + OP["if"] + BLOCK_VOID
-        if left.size is None:
-            offset = layout(left).offset("error")
-            code += compare(Ty("str"), Ty("str"), add_offset(local_get(0), offset), add_offset(local_get(1), offset)) + local_set(result)
         if left.elem != VOID:
             code += OP["else"]
             offset = layout(left).offset("value")
@@ -3433,18 +3169,11 @@ def error_main_wrapper(backend, main, *, report_errors=True):
         return (), code + OP["end"]
     # Local 0: failed, 1: message pointer, 2: message byte length, 3: exit code.
     code += const(address, "i32") + load(Ty("i32"), layout.offset("failed")) + local_set(0)
-    messages = error_messages(backend.ir.records, ty)
-    if messages is not None:
-        # Typed: the code selects one static message; nothing is stored in the result.
-        for number, message in enumerate(messages, 1):
-            data, length = backend.intern_string(message, main)
-            code += local_get(0) + const(number, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
-            code += const(data, "i32") + local_set(1) + const(length, "i32") + local_set(2) + OP["end"]
-    else:
-        error_offset = layout.offset("error")
-        string_layout = backend.layouts.layout(Ty("str"), "wasm32")
-        code += const(address, "i32") + memory_op("i32.load", offset=error_offset + string_layout.offset("data")) + local_set(1)
-        code += const(address, "i32") + load(Ty("usize"), error_offset + string_layout.offset("len")) + OP["i32.wrap_i64"] + local_set(2)
+    # The code selects one static message; nothing is stored in the result.
+    for number, message in enumerate(error_messages(backend.ir.records, ty), 1):
+        data, length = backend.intern_string(message, main)
+        code += local_get(0) + const(number, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
+        code += const(data, "i32") + local_set(1) + const(length, "i32") + local_set(2) + OP["end"]
     if ty.elem != VOID:
         code += const(address, "i32") + load(Ty("i32"), layout.offset("value")) + local_set(3)
     code += const(STACK_TOP, "i32") + global_set(backend.stack_global)
