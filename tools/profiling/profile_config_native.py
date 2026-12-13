@@ -139,15 +139,13 @@ def call_lines(source, symbol, count, region):
 
 
 def count_edits(source, runtime, loop, key):
-    # The program names io.Error, and core:io brings the arena runtime with its block headers.
     allocate = literal(
-        source, "    if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;\n"
-        "    bytes=(bytes+15)&~15ULL;\n    uni_domain_block *block;\n#ifdef __wasm__\n    uni_u32 reused",
-        "native allocation request", runtime)
-    allocated = literal(source, "    block=malloc((size_t)(16+bytes));\n    if (!block) return 0;",
-                        "native allocation success", runtime)
-    release = literal(source, "    block->state=1; UNI_COUNT_DOWN(uni_live_allocations);",
-                      "native release of a block outside arenas", runtime)
+        source, "    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;\n"
+        "    void *p=malloc((size_t)bytes);\n    if (p) UNI_COUNT_UP(uni_live_allocations);",
+        "native allocation request and success", runtime,
+    )
+    release = literal(source, "    if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }",
+                      "native non-null release", runtime)
     input_copy = literal(source, "    for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];",
                          "input growth byte copy", runtime)
     growth = literal(source, "#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)\n"
@@ -155,16 +153,16 @@ def count_edits(source, runtime, loop, key):
     copies = matches(source, r"\bmemcpy(?=\()", 8, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
-    guard, rounding = allocate[0].split("\n", 1)
+    guard, malloc_source = allocate[0].split("\n", 1)
     return [
         add_before(source, allocate, "++config_profile_allocation_requests;"),
         (allocate.start(), allocate.end(),
          "    config_profile_allocation_requested_bytes += bytes;\n"
-         + guard + "\n    uni_u64 config_profile_bytes=bytes;\n" + rounding),
-        add_before(source, allocated, "++config_profile_malloc_calls;"),
-        (allocated.end(), allocated.end(), "\n    ++config_profile_allocation_successes;"
-         " config_profile_allocation_successful_bytes += config_profile_bytes;"),
-        add_before(source, release, "++config_profile_frees;"),
+         + guard + "\n    ++config_profile_malloc_calls;\n" + malloc_source +
+         "\n    if (p) { ++config_profile_allocation_successes;"
+         " config_profile_allocation_successful_bytes += bytes; }"),
+        (release.start(), release.end(),
+         "    if (ptr) { ++config_profile_frees; free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }"),
         # Like a -DUNI_ALLOC_PROFILE build: a growth is one allocation and one release, not a realloc.
         (growth.start(), growth.end(), "#if 1\n    uni_u8 *fresh=uni_allocate(next);"),
         add_before(source, input_copy, "config_profile_input_growth_copied_bytes += used;"),
@@ -208,7 +206,7 @@ def phase_edits(source, emitter, parse, duplicate_loop, duplicate_end, duplicate
     if growth_end > push[1]:
         raise ValueError("Growth branch extends outside push")
     region = (growth.end(), growth_end)
-    matches(source, r"\buni_allocate_like\(", 3, "List growth allocation sites", region)
+    matches(source, r"\buni_allocate\(", 3, "List growth allocation sites", region)
     matches(source, r"\bmemcpy\(", 3, "List growth relocation sites", region)
     early = matches(source, RETURN, 2, "failed List growth returns", region)
     growth_start = line_after(source, growth.end())
@@ -261,9 +259,12 @@ def diagnostic_header(mode):
 
 
 def derive_sources(emitter, source):
-    # c_arena_read_runtime.h ends the runtime of a program with arenas.
-    last = (ROOT / "runtime/c/c_arena_read_runtime.h").read_text()
-    runtime = (0, literal(source, last, "embedded C runtime").end())
+    # The backend splices the float formatter into the runtime only for programs that print floats.
+    from crank_lang.backends.c.backend import include_float_formatter
+    header = (ROOT / "runtime/c/c_runtime.h").read_text()
+    text = next((candidate for candidate in (include_float_formatter(header, False), include_float_formatter(header, True))
+                 if candidate in source), header)
+    runtime = literal(source, text, "embedded C runtime").span()
     entry = literal(source, ENTRY, "native main wrapper", (runtime[1], len(source)))
     parse = function_region(source, function_symbol(emitter, "core/config.crk", "parse"))
     loop, end, key, returns = duplicate_region(source, parse)
