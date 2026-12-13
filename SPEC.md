@@ -2056,9 +2056,9 @@ The private allocator uses 16-byte-aligned blocks above the static data, reuse o
 released blocks by size, and checked `memory.grow`. It retains whole blocks without
 splitting or coalescing them; memory is not returned to the host. Released blocks
 wait in lists by capacity, one per multiple of 16 bytes below 256 and one per power
-of two from there. A request takes the first block that fits in its own list, then
-one from the next larger list that has any, and memory grows only when no released
-block fits. Clang Wasm uses the same lists. The 64 MiB limit applies to each
+of two from there. A request takes the block released last if that has its exact
+size, else the first block that fits in its own list, else one from the next larger
+list that has any, and memory grows only when no released block fits. Clang Wasm uses the same lists. The 64 MiB limit applies to each
 allocation request, not the whole heap. Size overflow, oversized requests, and
 failed growth produce the ordinary allocation error. Empty buffers own no allocation.
 

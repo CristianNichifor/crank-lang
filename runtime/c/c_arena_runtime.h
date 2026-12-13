@@ -49,14 +49,53 @@ static __attribute__((unused)) uni_arena_slot *uni_arena_lookup(uni_u64 token) {
 #ifndef UNI_REGION_ONLY
 #ifdef __wasm__
 extern unsigned char __heap_base;
-/* Released blocks only, so a search never walks live blocks. They wait in
-   lists by size: one per multiple of 16 below 256, then one per power of two,
-   [256, 512) up to the limit. Bit i is set while list i may hold a block; a
-   search clears it when it finds the list empty. */
+/* Released blocks only, so a search never walks live blocks. A release pushes
+   on the recent list. The next allocation takes the last one released that has
+   its size and sorts those it passes into lists by size: one per multiple of 16
+   below 256, then one per power of two, [256, 512) up to the limit. Bit i is set
+   while list i may hold a block; a search clears it when it finds the list
+   empty. No sorted block is larger than the bound, so memory that only grows
+   skips the search. */
+#define UNI_DOMAIN_BLOCK(address) ((uni_domain_block *)(unsigned long)(address))
+UNI_RUNTIME_STORAGE uni_u32 uni_domain_recent UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE uni_u32 uni_domain_free[35] UNI_RUNTIME_INIT(= {0});
 UNI_RUNTIME_STORAGE uni_u64 uni_domain_filled UNI_RUNTIME_INIT(= 0);
+UNI_RUNTIME_STORAGE uni_u64 uni_domain_bound UNI_RUNTIME_INIT(= 0);
 static __attribute__((unused)) uni_u32 uni_domain_list(uni_u32 size) {
     return size<256 ? size>>4 : 39-(uni_u32)__builtin_clz(size);
+}
+static __attribute__((noinline, unused)) uni_u32 uni_domain_take(uni_u32 size) {
+    /* One released block and no other: a loop that frees a large block and
+       allocates a smaller one. */
+    uni_u32 only=uni_domain_recent;
+    if (only && !UNI_DOMAIN_BLOCK(only)->next && !uni_domain_filled && UNI_DOMAIN_BLOCK(only)->size>=size) {
+        uni_domain_recent=0;
+        return only;
+    }
+    for (uni_u32 address; (address=uni_domain_recent);) {
+        uni_domain_block *block=UNI_DOMAIN_BLOCK(address);
+        uni_domain_recent=block->next;
+        if (block->size==size) return address;
+        uni_u32 list=uni_domain_list((uni_u32)block->size);
+        uni_domain_filled|=1ULL<<list;
+        uni_domain_bound=UNI_ALLOCATION_LIMIT;
+        block->next=uni_domain_free[list]; uni_domain_free[list]=address;
+    }
+    uni_u32 list=uni_domain_list(size);
+    for (uni_u32 *link=&uni_domain_free[list]; *link; link=&UNI_DOMAIN_BLOCK(*link)->next) {
+        uni_u32 address=*link;
+        if (UNI_DOMAIN_BLOCK(address)->size>=size) { *link=UNI_DOMAIN_BLOCK(address)->next; return address; }
+    }
+    /* Every block of a later list is large enough. */
+    for (uni_u64 later; (later=uni_domain_filled&(~1ULL<<list));) {
+        list=(uni_u32)__builtin_ctzll(later);
+        uni_u32 address=uni_domain_free[list];
+        if (address) uni_domain_free[list]=UNI_DOMAIN_BLOCK(address)->next;
+        if (!uni_domain_free[list]) uni_domain_filled&=~(1ULL<<list);
+        if (address) return address;
+    }
+    uni_domain_bound=size-16;
+    return 0;
 }
 UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 #endif
@@ -65,23 +104,12 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     bytes=(bytes+15)&~15ULL;
     uni_domain_block *block;
 #ifdef __wasm__
-    uni_u32 list=uni_domain_list((uni_u32)bytes);
-    for (uni_u32 *link=&uni_domain_free[list];;) {
-        if (!*link) {
-            /* Every block of a later list is large enough. */
-            uni_u64 later=uni_domain_filled&(~1ULL<<list);
-            if (!later) break;
-            list=(uni_u32)__builtin_ctzll(later);
-            link=&uni_domain_free[list];
-            if (!*link) uni_domain_filled&=~(1ULL<<list);
-            continue;
-        }
-        block=(uni_domain_block *)(unsigned long)*link;
-        if (block->size>=bytes) {
-            *link=block->next; block->next=0;
-            block->state=0; ++uni_live_allocations; return block+1;
-        }
-        link=&block->next;
+    uni_u32 reused=uni_domain_recent;
+    if (reused && UNI_DOMAIN_BLOCK(reused)->size==bytes) uni_domain_recent=UNI_DOMAIN_BLOCK(reused)->next;
+    else if (reused || bytes<=uni_domain_bound) reused=uni_domain_take((uni_u32)bytes);
+    if (reused) {
+        block=UNI_DOMAIN_BLOCK(reused); block->next=0;
+        block->state=0; ++uni_live_allocations; return block+1;
     }
     uni_u64 start=uni_heap_end;
     if (!start) start=((uni_u64)(unsigned long)&__heap_base+15)&~15ULL;
@@ -119,9 +147,7 @@ static __attribute__((unused)) void uni_release(void *pointer) {
     block->state=1; UNI_COUNT_DOWN(uni_live_allocations);
     UNI_ALLOC_PROFILE_RELEASE(0,block->size);
 #ifdef __wasm__
-    uni_u32 list=uni_domain_list((uni_u32)block->size);
-    if (!uni_domain_free[list]) uni_domain_filled|=1ULL<<list;
-    block->next=uni_domain_free[list]; uni_domain_free[list]=(uni_u32)(unsigned long)block;
+    block->next=uni_domain_recent; uni_domain_recent=(uni_u32)(unsigned long)block;
 #else
     free(block);
 #endif
