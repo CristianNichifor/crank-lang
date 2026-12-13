@@ -23,7 +23,8 @@ int main(void) {
     const uint8_t bytes[2] = {1, 2};
     bytes_on_trap(take);
     BEFORE
-    fputs("before ", stdout);
+    fputs("before ", stdout); fflush(stdout);
+    fputs("buffered ", stdout);
     return pick(bytes, 2, 7);
 }
 """
@@ -143,10 +144,29 @@ int main(void) {
                 self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
                 self.assertRegex(run.stderr, expected)
 
-    def test_what_the_hook_prints_comes_out(self):
+    def test_a_full_pipe_does_not_keep_the_process(self):
         self.library("--emit", "c", "--release")
-        run = self.run_host(HOST.replace("BEFORE", "").replace("fprintf(stderr, ", "printf("))
-        self.assertEqual(run.stdout, "before host took <bytes.crk:2:72: error[R004]: Index 7 is outside 0..1>\n")
+        run = self.run_host("""#include "module.h"
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    int ends[2];
+    static char block[4096];
+    if (pipe(ends) || dup2(ends[1], 1) != 1) return 1;
+    setvbuf(stdout, 0, _IOFBF, sizeof block);
+    for (int i = 0; i < 16; i++) if (write(1, block, sizeof block) != sizeof block) return 2;
+    fputs("no room", stdout);
+    return both(200, 100);
+}
+""")
+        self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+        self.assertIn("error[R002]", run.stderr)
+
+    def test_the_hook_may_flush(self):
+        self.library("--emit", "c", "--release")
+        run = self.run_host(HOST.replace("BEFORE", "").replace("fprintf(stderr, ", "printf(").replace(
+            'report); }', 'report); fflush(stdout); }'))
+        self.assertEqual(run.stdout, "before buffered host took <bytes.crk:2:72: error[R004]: Index 7 is outside 0..1>\n")
 
     def test_collection_files_keep_their_collection(self):
         for name in ("one", "two"):

@@ -31,7 +31,8 @@ where the tool is installed.
   and `module.h`, and others build the project without Crank.
 - A trap (overflow, index out of range) ends the process, after a line
   `file:line:col: error[CODE]: message` on stderr. A program that has its own log takes
-  that line with `checksum_on_trap`, named after the library. The process still ends:
+  that line with `checksum_on_trap`, named after the library. The process still ends, and
+  text still buffered in `stdout` may be lost: flush it in the hook if you need it.
 
   ```text
   static void log_trap(const char *report) { syslog(LOG_CRIT, "%s", report); }

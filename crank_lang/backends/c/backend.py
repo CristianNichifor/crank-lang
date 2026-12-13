@@ -3009,7 +3009,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if native_artifact == "exe" and not (foreign_objects or foreign_bitcode or link_libraries):
         # No C code that could start a thread and call an export is in this program.
         emitter.concurrent = False
-    if (emitter.c_exports and profile == "hosted" and target != "wasm"
+    # crank test is its own host and shows what a test printed before a trap.
+    if (emitter.c_exports and profile == "hosted" and target != "wasm" and not getattr(checker, "testing", False)
             and (native_artifact in {"shared", "static"} or native_artifact is None and "main" not in emitter.ir.functions)):
         emitter.trap_hook = True
         emitter.release_reports = optimize and not no_trap and trap_reports is None
