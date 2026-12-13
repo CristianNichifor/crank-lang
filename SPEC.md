@@ -2200,8 +2200,8 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
 
 - Parameters: every integer type, `f32`, `f64`, `bool`, an `extern "C" type` by
   value, and `[]T` or `mut []T` of integers, floats or such records. Results: the
-  same types without slices, or `void`. Anything else is **E325**: errors, owners,
-  `str`, pointers, `[]bool`, comptime parameters, `using` and `where`. In the
+  same types without slices, `void`, or `E!T` of one of these with an error enum
+  `E`. Anything else is **E325**: `!T`, owners, `str`, pointers, `[]bool`, comptime parameters, `using` and `where`. In the
   entry module a leading `host: Host` is allowed and is not part of the C signature.
 - A slice is a pointer and a `size_t` count named `NAME_len`; `usize` is
   `size_t` and `bool` is C `bool`. The memory is borrowed for the call. C must
@@ -2209,6 +2209,22 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
 - A null pointer with a count other than 0 traps (**R012**); with 0 it is an
   empty slice. A `--no-trap` build has no such check: there a non-null pointer is
   the caller's obligation, like its validity, and `module.h` says so.
+- `E!T` returns an `int32_t` code and takes a last parameter `T *out`, which
+  must not be null (**R012**) and is written only on success. `E!void` has no
+  `out`. Code 0 is success; the others count the variants of `E` from 1, included
+  ones in place, so inserting a variant renumbers those after it. `module.h` names
+  them, and `E_message` returns the NUL-terminated message of a code, never null:
+
+```text
+error ParseError { Empty, BadDigit = "not a decimal digit" }
+export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
+// enum ParseError { ParseError_success = 0, ParseError_Empty = 1, ParseError_BadDigit = 2 };
+// const char *ParseError_message(int32_t code);
+// int32_t parse(const uint8_t *text, size_t text_len, uint32_t *out);
+```
+
+  Two error enums of one name, or a variant named `success` or `message`, are
+  **E325** there.
 - A call while this thread is inside a foreign call that Crank made traps. Only
   an `extern "C" fn` with a body and no `export`, a callback, may be called there.
 - `module.h` declares the exports and their records for C and C++, also beside

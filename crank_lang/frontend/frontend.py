@@ -2908,6 +2908,15 @@ class Checker(ViewTypes):
             if first is not fn:
                 self.diagnostics.append(Diagnostic("E210", f"C symbol {symbol} is declared twice", fn.token,
                                                    f"First declaration is at {first.token.file}:{first.token.line}."))
+        if c_exports:
+            from crank_lang.frontend.c_interop import c_error_enums
+            try:
+                for name, enum in c_error_enums(c_exports.values(), self.records).items():
+                    taken = c_exports.get(f"{name}_message")
+                    if taken is not None:
+                        raise Fault("E210", f"C symbol {name}_message is declared twice", taken.token,
+                                    f"It returns the messages of the error enum {name} ({enum.token.file}:{enum.token.line}).")
+            except Fault as error: self.diagnostics.append(error.diagnostic)
         for ty, node in data_arguments:
             try: self.valid_type(ty, node, allow_slice=True)
             except Fault as error: self.diagnostics.append(error.diagnostic)

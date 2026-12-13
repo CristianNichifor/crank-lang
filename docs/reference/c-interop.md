@@ -133,6 +133,21 @@ C function, pass its old header with `--foreign-header`: the build fails when th
 new definition differs. `tests/test_c_exports.py` calls this library from C, C++,
 Rust, Zig, Go and Python. The rules are in SPEC.md, "C exports".
 
+A function that can fail returns an error enum. C gets a code and a message:
+
+```uni
+error ParseError { Empty, BadDigit = "not a decimal digit" }
+
+export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
+```
+
+```c
+uint32_t value;
+int32_t code = parse(data, length, &value);
+if (code == ParseError_Empty) return 0;
+if (code) fprintf(stderr, "%s\n", ParseError_message(code));
+```
+
 A symbol that the C library also has, such as `write` or `index`, is refused
 (E325): the runtime and the host program would call the Crank function instead.
 `crank fix c-exports` leaves such a function as it is and says why.

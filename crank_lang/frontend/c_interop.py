@@ -223,9 +223,64 @@ def validate_c_export(fn, c_records):
             reject(f"C export parameter {param.value}: {'mut ' if param.attrs.get('mutable') else ''}{ty} has no C form", param,
                    'Take numbers, bool, an extern "C" type by value, or a []T or mut []T of numbers or such records.')
     ret = fn.attrs["return"]
+    if ret.name == "error" and ret.size is None:
+        reject(f"C export result {ret} has no C form: its errors have no codes", fn,
+               "Declare an error enum E and return E!T; C then gets a code, 0 for success.")
+    if ret.name == "error": ret = ret.elem
     if ret != VOID and not by_value(ret):
-        reject(f"C export result {ret} has no C form", fn, "Return void, a number, bool or an extern \"C\" type; "
-               "handle an error with catch and write larger results into a mut []T.")
+        reject(f"C export result {ret} has no C form", fn, "Return void, a number, bool or an extern \"C\" type, alone or as "
+               "E!T with an error enum; write larger results into a mut []T.")
+
+
+def c_error_enums(functions, records):
+    """C name -> error enum, for each error enum that some C export returns.
+
+    The codes are the positions of the variants, from 1, which is also what the
+    backends store; 0 is success.
+    """
+    import re
+    found = {}
+    for fn in functions:
+        ret = fn.attrs["return"]
+        if ret.name != "error" or ret.size is None or ret.size.name not in records: continue
+        enum = records[ret.size.name]
+        name = re.sub(r"^m\d+__", "", enum.value)
+        if found.setdefault(name, enum) is not enum:
+            raise Fault("E325", f"C exports return two error enums named {name}", fn.token,
+                        "C has one name for both: declare an error enum of another name that includes one of them.")
+        taken = next((v for v in enum.children if v.value in ("success", "message")), None)
+        if taken is not None:
+            raise Fault("E325", f"{name}.{taken.value} has the C name {name}_{taken.value}, which every error enum of a C export defines itself", taken.token)
+    return found
+
+
+def c_error_declarations(enums):
+    """The codes of each error enum as a C enum, and the function that returns the message of a code."""
+    lines = []
+    for name, enum in enums.items():
+        codes = ", ".join(f"{name}_{variant} = {code}" for code, variant in enumerate(("success", *(v.value for v in enum.children))))
+        lines += [f"enum {name} {{ {codes} }};", f"const char *{name}_message(int32_t code);"]
+    return lines
+
+
+def c_error_messages(enum):
+    """The messages by code, and the one for a number that is no code."""
+    return ["success", *(variant.attrs["message"] for variant in enum.children)], "unknown error"
+
+
+def c_error_function(name, enum, c_string):
+    """The C definition of NAME_message, native and Wasm."""
+    messages, unknown = c_error_messages(enum)
+    return "\n".join([
+        "#ifdef __wasm__", f'__attribute__((export_name("{name}_message")))', "#endif",
+        f"const char *{name}_message(int32_t code) {{", f"    static const char *const messages[] = {{{', '.join(map(c_string, messages))}}};",
+        f"    return code >= 0 && code < {len(messages)} ? messages[code] : {c_string(unknown)};", "}"])
+
+
+def export_value_type(fn):
+    """What an export gives back on success."""
+    ret = fn.attrs["return"]
+    return ret.elem if ret.name == "error" else ret
 
 
 def implicit_c_symbols(program):
@@ -292,9 +347,13 @@ def foreign_prototype(fn, name, argument_names=()):
             element = c_type_name(ty.elem, None)
             parameters += [f"{element} *" if parameter.attrs["mutable"] else f"const {element} *", "size_t"]
         else: parameters.append(c_type_name(ty, None))
+    result = fn.attrs["return"]
+    if result.name == "error":  # exports only: a code, and the value through a last pointer
+        if result.elem != VOID: parameters.append(f"{c_type_name(result.elem, None)} *")
+        result = Ty("i32")
     if argument_names:
         parameters = [f"{ty}{'' if ty.endswith('*') else ' '}{argument}" for ty, argument in zip(parameters, argument_names, strict=True)]
-    return f"{c_type_name(fn.attrs['return'], None)} {name}({', '.join(parameters) or 'void'})"
+    return f"{c_type_name(result, None)} {name}({', '.join(parameters) or 'void'})"
 
 
 def import_name(fn):
@@ -357,15 +416,16 @@ def _c_and_cxx(declaration):
 
 def c_export_prototype(fn):
     """The declaration of an export in module.h; the count of a slice is named after it."""
-    names = []
-    for param in fn.attrs["params"]:
-        for name in [param.value, param.value + "_len"][:2 if param.attrs["type"].name == "slice" else 1]:
-            while name in names or name in _C_KEYWORDS or name in _CXX_WORDS: name += "_"
-            names.append(name)
+    names, wanted = [], []
+    for param in fn.attrs["params"]: wanted += [param.value, param.value + "_len"][:2 if param.attrs["type"].name == "slice" else 1]
+    if fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID: wanted.append("out")
+    for name in wanted:
+        while name in names or name in _C_KEYWORDS or name in _CXX_WORDS: name += "_"
+        names.append(name)
     return _c_and_cxx(foreign_prototype(fn, fn.attrs["c_export"], names)) + ";"
 
 
-def c_export_header(functions, c_records, imports, *, checked=True):
+def c_export_header(functions, c_records, imports, enums, *, checked=True):
     """The lines module.h adds for C exports. With imports, module.imports.h already defines the records."""
     lines = ["#include <stdbool.h>", "#include <stddef.h>"]
     records = []
@@ -373,14 +433,14 @@ def c_export_header(functions, c_records, imports, *, checked=True):
     else: records = c_header_records(c_records)
     if not checked and any(p.attrs["type"].name == "slice" for fn in functions for p in fn.attrs["params"]):
         records.append("/* Built with --no-trap: a null pointer with a length other than 0 is undefined behavior here. */")
-    return lines, records + [c_export_prototype(fn) for fn in functions]
+    return lines, records + c_error_declarations(enums) + [c_export_prototype(fn) for fn in functions]
 
 
-def c_export_wrapper(fn, inner_symbol, slice_type, guard, trap):
+def c_export_wrapper(fn, call, slice_type, guard, trap):
     """C definition of an export: checks what a C caller can get wrong, then calls the Crank function.
 
-    slice_type gives the emitted slice struct of a type and trap the statement for
-    a message; without trap the addresses are not checked.
+    call gives the C call for an argument list, slice_type the emitted struct of a
+    type and trap the statement for a message; without trap the addresses are not checked.
     """
     names, arguments, checks = [], [], []
     for i, param in enumerate(fn.attrs["params"]):
@@ -391,9 +451,20 @@ def c_export_wrapper(fn, inner_symbol, slice_type, guard, trap):
         names.append(f"n{i}")
         if trap: checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
         arguments.append(f"({slice_type(param.attrs['type'])}){{(void *)a{i}, n{i}}}")
-    result = "" if fn.attrs["return"] == VOID else "return "
+    if fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID:
+        names.append("out")
+        if trap: checks.append(f"    if (!out) {trap(null_record('the result'))};")
     return "\n".join([foreign_prototype(fn, fn.attrs["c_export"], names) + " {",
-                      *([f"    {guard}"] if guard else []), *checks, f"    {result}{inner_symbol}({', '.join(arguments)});", "}"])
+                      *([f"    {guard}"] if guard else []), *checks,
+                      *_export_call(fn, call(", ".join(arguments)), slice_type), "}"])
+
+
+def _export_call(fn, call, spelling):
+    """Call the Crank function and hand its result to C; an error leaves *out alone."""
+    ret = fn.attrs["return"]
+    if ret.name != "error": return [f"    {'' if ret == VOID else 'return '}{call};"]
+    return [f"    {spelling(ret)} result = {call};", "    if (result.failed) return (int32_t)result.failed;",
+            *(["    *out = result.value;"] if ret.elem != VOID else []), "    return 0;"]
 
 
 def add_c_exports(manifest, ir):
@@ -413,10 +484,11 @@ def null_record(name): return f"the pointer for {name} is null"
 
 def wasm_export_uses_memory(fn):
     """Whether the Wasm signature of an export has an address, so that its host must place bytes in memory."""
-    return any(ty != VOID and ty.name not in C_SCALAR_TYPES for ty in (fn.attrs["return"], *(p.attrs["type"] for p in fn.attrs["params"])))
+    if fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID: return True
+    return any(ty != VOID and ty.name not in C_SCALAR_TYPES for ty in (export_value_type(fn), *(p.attrs["type"] for p in fn.attrs["params"])))
 
 
-def wasm_export_wrapper(fn, inner_symbol, slice_type, trap):
+def wasm_export_wrapper(fn, call, slice_type, trap):
     """The same entry point for a Wasm host (HOST-ABI.md, "C exports").
 
     A record crosses as an address, a record result through a leading one, and
@@ -437,15 +509,19 @@ def wasm_export_wrapper(fn, inner_symbol, slice_type, trap):
             parameters.append(f"const {spelling(ty)} *a{i}")
             if trap: checks.append(f"    if (!a{i}) {trap(null_record(param.value))};")
             arguments.append(f"*a{i}")
-    result, call = fn.attrs["return"], f"{inner_symbol}({', '.join(arguments)})"
-    if result != VOID and result.name not in C_SCALAR_TYPES:
+    result, body = fn.attrs["return"], _export_call(fn, call(", ".join(arguments)), slice_type)
+    if result.name == "error":
+        if result.elem != VOID:
+            parameters.append(f"{spelling(result.elem)} *out")
+            if trap: checks.append(f"    if (!out) {trap(null_record('the result'))};")
+        result = Ty("i32")
+    elif result != VOID and result.name not in C_SCALAR_TYPES:
         parameters.insert(0, f"{spelling(result)} *r")
         if trap: checks.insert(0, f"    if (!r) {trap(null_record('the result'))};")
-        result, call = VOID, f"*r = {call}"
+        result, body = VOID, [f"    *r = {call(', '.join(arguments))};"]
     symbol = fn.attrs["c_export"]
     return "\n".join([f'__attribute__((export_name("{symbol}")))',
-                      f"{spelling(result)} uni_export_{symbol}({', '.join(parameters) or 'void'}) {{", *checks,
-                      f"    {'' if result == VOID else 'return '}{call};", "}"])
+                      f"{spelling(result)} uni_export_{symbol}({', '.join(parameters) or 'void'}) {{", *checks, *body, "}"])
 
 
 # The host's way to place arguments: the guest allocator owns the memory, so a

@@ -2451,8 +2451,8 @@ class CBackend(NativeBoundsFacts):
 
     def c_export_wrappers(self):
         """The entry points of export extern "C" fn: C symbols natively, exports of the same name in a Wasm module."""
-        from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_export_wrapper, wasm_export_uses_memory,
-                                                   wasm_export_wrapper)
+        from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_error_enums, c_error_function, c_export_wrapper,
+                                                   wasm_export_uses_memory, wasm_export_wrapper)
         guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
                  "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
         functions = [self.ir.functions[name] for name in self.c_exports]
@@ -2461,13 +2461,15 @@ class CBackend(NativeBoundsFacts):
             self.trap_site = fn
             # A --no-trap build has no checks of addresses: they become the caller's precondition (SPEC.md, "C exports").
             trap = None if self.no_trap else lambda message: self.trap("R012", message)
-            native.append(c_export_wrapper(fn, self.function_symbols[fn.value], self.ctype, guard, trap))
+            def call(arguments, name=fn.value): return self.internal_call(name, f"{self.function_symbols[name]}({arguments})")
+            native.append(c_export_wrapper(fn, call, self.ctype, guard, trap))
             # Pointers, and so C imports, are native-only.
-            if not self.foreign_functions: wasm.append(wasm_export_wrapper(fn, self.function_symbols[fn.value], self.ctype, trap))
+            if not self.foreign_functions: wasm.append(wasm_export_wrapper(fn, call, self.ctype, trap))
             self.trap_site = None
         if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
         includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
-        return "\n".join([*includes, "#ifndef __wasm__", *native, "#else", *wasm, "#endif"])
+        return "\n".join([*includes, "#ifndef __wasm__", *native, "#else", *wasm, "#endif",
+                          *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records).items())])
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -3273,9 +3275,10 @@ def module_header(emitter, manifest, imports_header=""):
         declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
     includes = []
     if emitter.c_exports:
-        from crank_lang.frontend.c_interop import c_export_header
-        includes, exported = c_export_header([emitter.ir.functions[name] for name in emitter.c_exports],
-                                             emitter.c_records, bool(imports_header), checked=not emitter.no_trap)
+        from crank_lang.frontend.c_interop import c_error_enums, c_export_header
+        functions = [emitter.ir.functions[name] for name in emitter.c_exports]
+        includes, exported = c_export_header(functions, emitter.c_records, bool(imports_header),
+                                             c_error_enums(functions, emitter.ir.records), checked=not emitter.no_trap)
         declarations += exported
     return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
                       "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),

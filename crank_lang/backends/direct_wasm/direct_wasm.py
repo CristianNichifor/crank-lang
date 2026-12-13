@@ -460,6 +460,9 @@ class DirectWasmBackend:
         if self.ir.c_exports and self.profile != "freestanding":
             from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
             self.needs_allocator |= needs_memory(self.ir)  # for crank_alloc
+        if self.ir.c_exports:
+            from crank_lang.backends.direct_wasm.wasm_c_exports import error_texts
+            list(error_texts(self))
         if self.needs_allocator:
             self.intern_string("allocation failed", next(iter(self.ir.functions.values())))
         if self.arena_enabled:

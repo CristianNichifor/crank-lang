@@ -7,8 +7,10 @@ address, and a record result goes through a leading one.
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, align, is_aggregate, value_type
 from crank_lang.backends.direct_wasm.wasm_binary import (BLOCK_VOID, OP, call, const, global_set, local_get, memory_copy,
                                                          memory_op)
-from crank_lang.frontend.c_interop import add_c_exports, null_record, null_slice, wasm_export_uses_memory
-from crank_lang.frontend.frontend import VOID
+from crank_lang.backends.direct_wasm.direct_wasm_memory import load, store
+from crank_lang.frontend.c_interop import (add_c_exports, c_error_enums, c_error_messages, null_record, null_slice,
+                                           wasm_export_uses_memory)
+from crank_lang.frontend.frontend import Ty, VOID
 
 
 def needs_memory(ir):
@@ -16,8 +18,20 @@ def needs_memory(ir):
     return any(wasm_export_uses_memory(ir.functions[name]) for name in ir.c_exports)
 
 
+def error_texts(backend):
+    """(enum name, addresses by code, address for another number); interned before the static data ends."""
+    functions = [backend.ir.functions[name] for name in backend.ir.c_exports]
+    for name, enum in c_error_enums(functions, backend.ir.records).items():
+        messages, unknown = c_error_messages(enum)
+        yield name, *([backend.intern_string(text + "\0", enum)[0] for text in texts] for texts in (messages, [unknown]))
+
+
 def define_c_exports(backend):
     module = backend.module
+    for name, addresses, (unknown,) in error_texts(backend):
+        code = b"".join(local_get(0) + const(number, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
+                        + const(address, "i32") + OP["return"] + OP["end"] for number, address in enumerate(addresses))
+        module.define_function(module.declare_function(("i32",), "i32", export=f"{name}_message"), (), code + const(unknown, "i32"))
     for name in backend.ir.c_exports:
         fn = backend.ir.functions[name]
         parameters, result, code = entry_point(backend, fn, backend.functions[name])
@@ -49,11 +63,14 @@ def entry_point(backend, fn, index):
         slots.append((align(sum(size for _, size in slots)), align(layout.size)))
         return layout, slots[-1][0]
 
-    if is_aggregate(result):
+    if result.name != "error" and is_aggregate(result):
         address = add("i32")
         checks += trap_if(local_get(address) + OP["i32.eqz"], null_record("the result"))
         arguments += local_get(address)
     pieces = []
+    if result.name == "error":
+        error, offset = slot(result)
+        pieces.append((offset, lambda at: b"", None))
     for param in fn.attrs["params"]:
         ty = param.attrs["type"]
         if not is_aggregate(ty):
@@ -73,6 +90,10 @@ def entry_point(backend, fn, index):
             checks += trap_if(local_get(address) + OP["i32.eqz"], null_record(param.value))
             pieces.append((offset, lambda at, address=address, size=layout.size: (
                 const(at, "i32") + local_get(address) + const(size, "i32") + memory_copy()), None))
+    out = None
+    if result.name == "error" and result.elem != VOID:
+        out = add("i32")
+        checks += trap_if(local_get(out) + OP["i32.eqz"], null_record("the result"))
     base = STACK_TOP - align(sum(size for _, size in slots))
     if base < STACK_BOTTOM: backend.fail(fn, "the records of a C export exceed the bounded stack")
     for offset, fill, argument in pieces:
@@ -81,4 +102,15 @@ def entry_point(backend, fn, index):
             argument = const(base + offset, "i32")
         arguments += argument
     if backend.memory: setup = const(base, "i32") + global_set(backend.stack_global) + setup
-    return tuple(parameters), None if is_aggregate(result) or result == VOID else value_type(result), checks + setup + arguments + call(index)
+    code = checks + setup + arguments + call(index)
+    if result.name == "error":
+        # Its slot is the first of the frame. An error leaves the caller's value alone.
+        failed = const(base, "i32") + load(Ty("i32"), error.offset("failed"))
+        code += failed + OP["if"] + BLOCK_VOID + failed + OP["return"] + OP["end"]
+        if out is not None:
+            value = error.offset("value")
+            code += local_get(out) + (
+                const(base + value, "i32") + const(backend.layouts.layout(result.elem, "wasm32").size, "i32") + memory_copy()
+                if is_aggregate(result.elem) else const(base, "i32") + load(result.elem, value) + store(result.elem))
+        return tuple(parameters), "i32", code + const(0, "i32")
+    return tuple(parameters), None if is_aggregate(result) or result == VOID else value_type(result), code
