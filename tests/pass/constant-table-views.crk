@@ -1,0 +1,92 @@
+// A view of a constant row taken by index points into static data and may be returned. A
+// loop variable is a copy: its text is static, a view of its arrays stays in the body.
+type Word { digits: [2]u8, text: []u8 }
+
+enum Token { Word(Word), Text([]u8), End }
+
+const GRID: [2][2]u8 = [2][2]u8 { [2]u8 { 1, 2 }, [2]u8 { 3, 4 } }
+
+type Row { number: i32, cells: [2]i32 }
+
+const ROWS: [2]Row = [2]Row { Row { number: 3, cells: [2]i32 { 5, 5 } }, Row { number: 4, cells: [2]i32 { 6, 7 } } }
+
+const SEVEN: Word = Word { digits: [2]u8 { 7, 8 }, text: "seven" }
+
+const WORDS: [2]Word = [2]Word { Word { digits: [2]u8 { 5, 6 }, text: "five" }, SEVEN }
+
+const TOKENS: [3]Token = [3]Token { Token.Text("text"), Token.Word(SEVEN), Token.End }
+
+const NAMES: [2][]u8 = [2][]u8 { "ab", "cd" }
+
+fn row(index: usize) -> []u8 { return GRID[index][0..2] }
+
+fn find(number: i32) -> []i32 {
+    for i in 0..ROWS.len { if ROWS[i].number == number { return ROWS[i].cells[0..2] } }
+    return ROWS[0].cells[0..2]
+}
+
+fn text_of(digit: u8) -> []u8 {
+    for word in WORDS { if word.digits[0] == digit { return word.text } }
+    return "none"
+}
+
+fn taken_apart() -> []u8 {
+    for word in WORDS {
+        let Word { digits, text } = word
+        if digits[1] == 8 { return text }
+    }
+    return "none"
+}
+
+fn word_of() -> ![]u8 {
+    for token in TOKENS {
+        match token {
+            Token.Word(word) { return word.text }
+            _ {}
+        }
+    }
+    fail "no word"
+}
+
+fn name(index: usize) -> []u8 {
+    mut at: usize = 0
+    for each in NAMES {
+        if at == index { return each[1..] }
+        at += 1
+    }
+    return "none"
+}
+
+fn tail(comptime T: Type, items: []T) -> []T { return items[1..] }
+
+// Writes over the stack that the calls before it used.
+fn fill(value: u64) -> u64 {
+    mut block = [64]u64 { repeat 0 }
+    for i in 0..64 { block[i] = value }
+    return block[9]
+}
+
+fn sum(cells: []i32) -> i32 {
+    mut total: i32 = 0
+    for cell in cells { total += cell }
+    return total
+}
+
+fn main() -> !void {
+    let second = row(1)
+    let cells = find(4)
+    let text = text_of(7)
+    let apart = taken_apart()
+    let word = try word_of()
+    let part = name(1)
+    let rest = tail(Row, ROWS[0..])
+    print(fill(99))
+    print(second[0], second[1], cells[0], cells[1])
+    print(text.len, text[0], apart[0], word[1], part[0])
+    print(rest.len, rest[0].cells[1])
+    for each in GRID {
+        let bytes = each[0..]
+        print(bytes[0], bytes[1])
+    }
+    for each in ROWS { print(sum(each.cells[0..2])) }
+}

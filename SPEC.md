@@ -634,7 +634,9 @@ expression in a function (E102, E103); each leaf is an integer, `bool` or string
 literal, constant arithmetic or another constant, else E705. It is read-only static
 data as above: `FIELDS[i].low` is a load, and no code builds a row. `FIELDS[i]`, a
 `for` element and a whole constant copied into a local are ordinary values. The bytes
-of a `[]u8` in it are static, so a view of them may be returned; an array whose
+of a `[]u8` in it are static, so a view of them may be returned. So may
+`FIELDS[i].cells[0..2]`, which points into the table, but not a view of an array in a
+`for` element or another copy (E171); an array whose
 elements hold views is read only through `FIELDS[i]`, `FIELDS.len` or a `for` loop
 (E713). No `mut` access reaches a constant (E110, E122, E245). A type that owns
 storage, implements `Drop`, or is a context or capability is E708 at any depth:

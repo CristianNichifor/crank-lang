@@ -1,0 +1,10 @@
+// expect: E171
+// The loop variable is a copy of the row, so the view would outlive it.
+const GRID: [2][2]u8 = [2][2]u8 { [2]u8 { 1, 2 }, [2]u8 { 3, 4 } }
+
+fn first() -> []u8 {
+    for row in GRID { return row[0..] }
+    return "x"
+}
+
+fn main() { print(first()[0]) }
