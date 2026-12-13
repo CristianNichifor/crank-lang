@@ -4,6 +4,7 @@ from hashlib import sha256
 import collections
 import ctypes
 import json
+import os
 import platform
 import re
 import shutil
@@ -13,7 +14,7 @@ from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import diverges
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
-from crank_lang.integer_types import C_CALL_INTEGERS, INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
+from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
 from crank_lang.ir.call_count_sums import call_count_additions
@@ -85,9 +86,6 @@ NATIVE_HEADER_INLINE_LINES = 200
 # C spelling of the types an export may use, in module.h.
 PUBLIC_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in LANGUAGE_INTEGERS} | {
     "bool": "uint8_t", "f32": "float", "f64": "double", "void": "void"}
-# C spelling of the scalars an extern "C" function may use.
-FOREIGN_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in C_CALL_INTEGERS} | {
-    "f32": "float", "f64": "double", "void": "void"}
 PYCTYPES = {name: getattr(ctypes, "c_" + INTEGER_TYPES[name].public_c_name.removesuffix("_t")) for name in LANGUAGE_INTEGERS} | {
     "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 # Integers narrower than 32 bits other than u8, which every program has: a program
@@ -1750,7 +1748,8 @@ class CBackend(NativeBoundsFacts):
                     else:
                         arguments.append(value)
                 self.line("uni_foreign_depth++;")
-                result = self.temporary(ty, f"{fn.attrs['c_symbol']}({', '.join(arguments)})")
+                from crank_lang.frontend.c_interop import import_name
+                result = self.temporary(ty, f"{import_name(fn)}({', '.join(arguments)})")
                 self.line("uni_foreign_depth--;")
                 return result
             cap = fn.attrs.get("using")
@@ -2476,39 +2475,20 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""
-        declarations = []
-        has_slices = False
-        for fn in self.foreign_functions.values():
-            parameters = []
-            for p in fn.attrs["params"]:
-                expanded, is_slice = self.foreign_parameter_types(p, FOREIGN_CTYPES)
-                parameters.extend(expanded)
-                has_slices |= is_slice
-            parameter_text = ", ".join(parameters) or "void"
-            from crank_lang.frontend.c_interop import foreign_c_type
-            declarations.append(f"{foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});")
+        from crank_lang.frontend.c_interop import foreign_prototype
+        declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in self.foreign_functions.values()]
+        has_sizes = any("size_t" in line for line in declarations)
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
                               for n in self.native_providers.values())]
-        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices or self.c_records else "")
+        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_sizes or self.c_records else "")
         if self.c_records:
             # Trusted C sources include this header, so the asserts pin both views.
             from crank_lang.frontend.c_interop import c_struct_definitions
             declarations = [*c_struct_definitions(self.c_records), *declarations]
         return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
-
-    @staticmethod
-    def foreign_parameter_types(parameter, scalar_types):
-        ty = parameter.attrs["type"]
-        if ty.name == "slice":
-            from crank_lang.frontend.c_interop import c_type_name
-            element = c_type_name(ty.elem, None)
-            return ((f"{element} *" if parameter.attrs["mutable"] else f"const {element} *",
-                     "size_t"), True)
-        from crank_lang.frontend.c_interop import foreign_c_type
-        return ((foreign_c_type(ty, scalar_types),), False)
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -2696,18 +2676,9 @@ class CBackend(NativeBoundsFacts):
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
-            if any(p.attrs["type"].name == "slice"
-                   for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
-                header += "#include <stddef.h>\n"
-            prototypes = {}
-            for fn in self.foreign_functions.values():
-                parameters = []
-                for p in fn.attrs["params"]:
-                    expanded, _ = self.foreign_parameter_types(p, FOREIGN_CTYPES)
-                    parameters.extend(expanded)
-                parameter_text = ", ".join(parameters) or "void"
-                from crank_lang.frontend.c_interop import foreign_c_type
-                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], FOREIGN_CTYPES)} {fn.attrs['c_symbol']}({parameter_text});"
+            from crank_lang.frontend.c_interop import import_declaration, import_name
+            prototypes = {import_name(fn): import_declaration(fn) for fn in self.foreign_functions.values()}
+            if any("size_t" in line for line in prototypes.values()): header += "#include <stddef.h>\n"
             header += structs + "\n".join(prototypes.values()) + "\n"
         elif structs:
             header += "\n#include <stdint.h>\n" + structs
@@ -2860,7 +2831,23 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
-          trap_reports=None):
+          trap_reports=None, link_libraries=(), emit=None):
+    """Compile a checked program into output; returns the files written and the export manifest.
+
+    emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
+    compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
+    """
+    if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")
+    outside = emit == "c" or native_artifact == "static"  # somebody else links the result
+    if outside:
+        what = "--emit c" if emit else "--native-artifact static"
+        if target != "native" or profile != "hosted": raise ValueError(f"{what} requires --target native and the hosted profile")
+        if foreign_objects or foreign_bitcode or link_libraries:
+            raise ValueError(f"{what} links nothing: give objects and libraries to the build that links the program")
+        if native_lto not in {"auto", "none"}: raise ValueError(f"{what} requires --native-lto none")
+        native_lto = "none"
+    if emit and (native_artifact or foreign_headers or target_cpu):
+        raise ValueError("--emit c runs no C compiler: drop --native-artifact, --foreign-header and --target-cpu")
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     validate_profile(profile, target)
@@ -2873,8 +2860,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     validate_wasm_memory_pages(wasm_memory_pages, target)
     validate_memory_limit(memory_limit)
     wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, target)
-    if native_artifact not in {None, "exe", "shared", "both"}:
-        raise ValueError("native_artifact must be exe, shared, or both")
+    if native_artifact not in {None, "exe", "shared", "both", "static"}:
+        raise ValueError("native_artifact must be exe, shared, both, or static")
     if native_artifact is not None and target == "wasm":
         raise ValueError("--native-artifact requires --target native or both")
     from crank_lang.backends.c.native_build import resolve_native_lto
@@ -2906,10 +2893,18 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     foreign_bitcode = tuple(foreign_bitcode)
     if foreign_bitcode and target != "native":
         raise ValueError("E320: --foreign-bitcode requires --target native")
-    if (foreign or foreign_objects) and target != "native":
-        raise ValueError("C imports and foreign objects require --target native")
-    if declarations and not foreign_objects and not foreign_bitcode:
-        raise ValueError("C imports require explicit --foreign-object native opt-in")
+    link_libraries = tuple(link_libraries)
+    if (foreign or foreign_objects or link_libraries) and target != "native":
+        raise ValueError("C imports, foreign objects and link libraries require --target native")
+    if link_libraries and profile == "freestanding":
+        raise ValueError("--link-library needs a hosted build: a freestanding object is not linked")
+    if declarations and not foreign_objects and not foreign_bitcode and not link_libraries and not outside:
+        raise ValueError("C imports require an explicit native opt-in: --foreign-object, or --link-library (c for libc)")
+    for option, names in (("--foreign-object", foreign_objects), ("--foreign-bitcode", foreign_bitcode),
+                          ("--link-library", link_libraries)):
+        if names:
+            from crank_lang.frontend.permissions import require_extern
+            require_extern(getattr(checker, "permissions", None), option, names[0])
     foreign_inputs = foreign_object_inputs(foreign_objects)
     source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
     snapshots = {}
@@ -2921,7 +2916,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                              for path in token_paths if Path(path).is_file())
     lto_link_options(native_lto)
     compiler=shutil.which("clang")
-    if not compiler: raise ValueError("clang is required for compilation")
+    if not compiler and not emit: raise ValueError("clang is required for compilation")
+    from crank_lang.backends.c.native_build import link_library_inputs
+    libraries = link_library_inputs(link_libraries, compiler)
     bitcode_inputs, bitcode_pin = (), None
     if foreign_bitcode:
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
@@ -2952,11 +2949,26 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.native_header = define + emitter.native_header
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
+    if native_artifact == "static" and "__run" in manifest:
+        raise ValueError("--native-artifact static is for a library: remove main, or build an executable")
+    if outside:
+        dependencies = dependency_file(output, ["module.c", "module.h"] if emit else [STATIC_LIBRARY],
+                                       source_inputs or token_paths)
     output = Path(output).resolve()
+    if emit:
+        output.mkdir(parents=True, exist_ok=True)
+        artifacts = []
+        # Clang may fuse a * b + c inside one expression even under -std=c11, where GCC
+        # does not; the other products of a build get -ffp-contract=off instead.
+        source = "#ifdef __clang__\n#pragma STDC FP_CONTRACT OFF\n#endif\n" + source
+        for name, text in (("module.h", public_header(manifest)), ("module.c", source), ("module.d", dependencies)):
+            (output / name).write_text(text)
+            artifacts.append(output / name)
+        return artifacts, manifest
     if profile == "freestanding" and target == "native":
         return build_freestanding_native(emitter, source, manifest, compiler, output, optimize,
                                          no_trap=no_trap), manifest
-    if foreign or foreign_inputs or bitcode_inputs:
+    if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries:
         staging_parent = output.parent
         while not staging_parent.is_dir():
             staging_parent = staging_parent.parent
@@ -2967,8 +2979,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                                       native_lto=native_lto, foreign_objects=staged_inputs,
                                       foreign_inputs=foreign_inputs, target_cpu=target_cpu,
                                       foreign_headers=foreign_headers,
-                                      foreign_bitcode=bitcode_inputs, bitcode_pin=bitcode_pin)
-            verify_foreign_inputs([*foreign_inputs, *bitcode_inputs])
+                                      foreign_bitcode=bitcode_inputs, bitcode_pin=bitcode_pin, libraries=libraries)
+            verify_foreign_inputs([*foreign_inputs, *bitcode_inputs, *libraries])
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
                     raise ValueError(f"Source changed during build: {path}")
@@ -3005,6 +3017,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target in {"wasm", "both"}:
         if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
+    if outside:
+        (output / "module.d").write_text(dependencies)
+        artifacts.append(output / "module.d")
     return artifacts, manifest
 
 
@@ -3073,7 +3088,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
-                  foreign_bitcode, bitcode_pin):
+                  foreign_bitcode, bitcode_pin, libraries=()):
     """Compile, cache and link the native objects; returns the native artifacts."""
     artifacts = []
     cfile = output/"module.c"
@@ -3097,11 +3112,21 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # inlines only within a unit, and small library calls in hot loops
         # (core.map increment, core.text hashing and comparison) otherwise
         # cost a frame each. Debug and LTO builds keep per-module objects.
-        whole = optimize and native_lto == "none"
+        # A static library is always one unit: only its exports are global then, so
+        # two of them link into one program.
+        whole = native_artifact == "static" or (optimize and native_lto == "none")
         objects = build_objects(emitter, debug_dir or output, native_common,
                                 whole_program=source if whole else None,
                                 cache_output=output if debug_dir is not None else None,
                                 link_options=link_options)
+    if native_artifact == "static":
+        archive = output / STATIC_LIBRARY
+        archive.unlink(missing_ok=True)
+        archiver = shutil.which("llvm-ar") or shutil.which("ar")
+        if not archiver: raise ValueError("ar or llvm-ar is required for --native-artifact static")
+        with phase("link"):
+            subprocess.run([archiver, "rcsD", str(archive), *map(str, objects)], check=True, capture_output=True, text=True, timeout=60)
+        return [archive]
     links = []
     objects = [*objects, *foreign_objects]
     # ThinLTO keeps per-module objects and still inlines across modules at
@@ -3120,19 +3145,21 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
     cached_before = thinlto_cache_entries(output) if cache_options else set()
     link_options = [*link_options, *cache_options]
+    # After the objects that need them, in command-line order.
+    library_options = [f"-l{item['name']}" for item in libraries]
     if native_artifact != "exe":
         dest=output/"module.so"
-        links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode else []),"-lm","-o",str(dest)])
+        links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),"-lm","-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/"program"
-        links.append([*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)])
+        links.append([*native_common,*link_options,*map(str,objects),*library_options,"-lm","-o",str(dest)])
         artifacts.append(dest)
     # The shared and executable links read the same objects and write
     # distinct files, so they run concurrently; errors surface in order.
     with phase("link"):
         def link(command):
-            return _link_reusing(command, output, reusable=not foreign_objects)
+            return _link_reusing(command, output, reusable=not foreign_objects and not libraries)
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
@@ -3145,7 +3172,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if cache_options:
         added = len(thinlto_cache_entries(output) - cached_before)
         if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
-    if foreign_inputs or foreign_bitcode:
+    if foreign_inputs or foreign_bitcode or libraries:
         from crank_lang.backends.c.native_build import tool_identity, link_tool_identity, content_key, digest_file
         receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
                    "tool": tool_identity(compiler), "link_options": link_options,
@@ -3157,6 +3184,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             receipt["foreign_bitcode"] = list(foreign_bitcode)
             receipt["bitcode_pin"] = bitcode_pin
             receipt["native_lto"] = native_lto
+        if libraries: receipt["link_libraries"] = list(libraries)
         if emitter.provider_enabled:
             receipt["native_providers"] = {"abi_version": 1,
                 "descriptor_symbols": [n.attrs['c_symbol'] for n in emitter.native_providers.values()],
@@ -3293,20 +3321,44 @@ class _WasmBuild:
         self.thread.join()
 
 
-def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
-                     native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
-                     foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False):
-    cfile=output/"module.c"; cfile.write_text(source)
-    (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
-    (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
-    (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
+# Named so that -lmodule finds it.
+STATIC_LIBRARY = "libmodule.a"
+
+
+def public_header(manifest):
+    """module.h: the C prototypes of the exports."""
     declarations=[]
     for name,spec in manifest.items():
         if name.startswith("__"): continue
         parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
         declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
-    (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
+    return "#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+
+
+def dependency_file(output, targets, sources):
+    """A make rule, as cc -MMD -MP writes it: targets in output, spelled as the caller spelled output,
+    depend on every source file read and on the crank.toml that governs them."""
+    from crank_lang.frontend.modules import nearest_config
+    def spelled(path): return re.sub(r"([ #])", r"\\\1", os.fspath(path).replace("$", "$$"))
+    files = dict.fromkeys(str(Path(path).resolve()) for path in sources if Path(path).is_file())
+    for path in list(files):
+        config = nearest_config(path)
+        if config is not None: files[str(config)] = None
+    rule = " ".join(spelled(os.path.join(output, name)) for name in targets) + ":"
+    return (" \\\n  ".join([rule, *map(spelled, files)]) + "\n"
+            # An empty rule each, so that make does not stop at a deleted module.
+            + "".join(f"\n{spelled(path)}:\n" for path in files))
+
+
+def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
+                     native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
+                     foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False, libraries=()):
+    cfile=output/"module.c"; cfile.write_text(source)
+    (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
+    (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
+    (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
+    (output/"module.h").write_text(public_header(manifest))
     if emitter.foreign_functions or emitter.provider_enabled:
         (output / "module.imports.h").write_text(emitter.foreign_header())
     if foreign_headers:
@@ -3360,7 +3412,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if target in {"native","both"}:
             artifacts.extend(_build_native(emitter, source, manifest, compiler, output, target, optimize,
                                            common, native_artifact, debug_dir, native_lto, foreign_objects,
-                                           foreign_inputs, target_cpu, foreign_bitcode, bitcode_pin))
+                                           foreign_inputs, target_cpu, foreign_bitcode, bitcode_pin, libraries))
     except BaseException:
         if wasm_build is not None:
             wasm_build.cancel()

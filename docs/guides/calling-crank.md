@@ -1,0 +1,311 @@
+# Calling Crank from C, Rust, Zig, Go and Python
+
+A Crank library becomes one C file, one header and no runtime to install. The
+build system you have compiles it. Every recipe below is a test: `tests/test_recipes.py`
+takes the files and commands from this page, builds them and runs the program,
+where the tool is installed.
+
+## What the compiler writes
+
+| Command | Files | Needs |
+| --- | --- | --- |
+| `crank build lib.crk --emit c --release -o out` | `module.c`, `module.h`, `module.d` | no C compiler |
+| `crank build lib.crk --native-artifact static --release -o out` | `libmodule.a`, `module.h`, `module.d` and the reports of a build | Clang |
+
+- **`module.c` is C11 for GCC 13 or newer and for Clang**, with the GNU extensions that
+  both accept under `-std=c11`. It needs no other file and no Crank library. Other
+  compilers, MSVC among them, are not supported.
+- **Compile it with `-std=c11`, never with `-ffast-math`.** In its default GNU mode GCC
+  may fuse `a * b + c` into one instruction, and floats then differ from the other
+  backends. If you need `-std=gnu11`, add `-ffp-contract=off`.
+- **The exports in `module.h` are the interface.** `export fn adler` is `uni_adler`. Every
+  other name, the layout of the text and the runtime inside it may change with each
+  compiler version: do not call them and do not patch the file.
+- Only the exports are global symbols, so two modules link into one program when
+  their exports have different names.
+- `module.d` is a make dependency file, as `cc -MMD -MP` writes it. It names every
+  `.crk` file read, those of `core:` included, and the `crank.toml`. Its targets are
+  spelled as `-o` spelled the directory.
+- With `--release` the text holds no path of your machine, so you can commit `module.c`
+  and `module.h`, and others build the project without Crank.
+- A trap (overflow, index out of range) ends the process.
+- A program that imports C functions leaves them undefined. The build that links the
+  program names the objects and libraries.
+
+## The library
+
+All recipes use this file. It folds one byte into an Adler-32 checksum.
+
+**`checksum.crk`**
+
+```crk
+export fn adler(state: u32, byte: u8) -> u32 {
+    let low = ((state & 65535) + (byte as u32)) % 65521
+    let high = ((state >> 16) + low) % 65521
+    return high * 65536 + low
+}
+```
+
+Every program below prints `11e60398`, the checksum of `Wikipedia`.
+
+## make
+
+**`main.c`**
+
+```c
+#include "module.h"
+#include <stdio.h>
+
+int main(void) {
+    uint32_t state = 1;
+    for (const char *text = "Wikipedia"; *text; text++) state = uni_adler(state, (uint8_t)*text);
+    printf("%08x\n", (unsigned)state);
+}
+```
+
+**`Makefile`**
+
+```make
+CFLAGS = -std=c11 -O2 -Iout
+
+app: main.o out/module.o
+	$(CC) $^ -lm -o $@
+
+main.o: out/module.h
+out/module.h: out/module.c
+out/module.c: checksum.crk
+	crank build checksum.crk --emit c --release -o out
+
+-include out/module.d
+```
+
+```sh
+make
+./app
+```
+
+## CMake
+
+`main.c` is the file above. `DEPFILE` needs CMake 3.20 for Makefiles and any version
+for Ninja.
+
+**`CMakeLists.txt`**
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(app C)
+set(out ${CMAKE_CURRENT_BINARY_DIR}/checksum)
+add_custom_command(
+  OUTPUT ${out}/module.c ${out}/module.h
+  COMMAND crank build ${CMAKE_CURRENT_SOURCE_DIR}/checksum.crk --emit c --release -o ${out}
+  DEPENDS checksum.crk
+  DEPFILE ${out}/module.d)
+add_executable(app main.c ${out}/module.c ${out}/module.h)
+target_include_directories(app PRIVATE ${out})
+target_compile_options(app PRIVATE -std=c11)
+target_link_libraries(app PRIVATE m)
+```
+
+```sh
+cmake -S . -B build
+cmake --build build
+./build/app
+```
+
+## Cargo
+
+The static library needs no crate. With the `cc` crate you can compile `module.c`
+from `--emit c` instead, and then Clang is not needed.
+
+**`Cargo.toml`**
+
+```toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+```
+
+**`build.rs`**
+
+```rust
+use std::{env, process::Command};
+
+fn main() {
+    let out = env::var("OUT_DIR").unwrap();
+    let built = Command::new("crank")
+        .args(["build", "checksum.crk", "--native-artifact", "static", "--release", "-o", &out])
+        .status()
+        .expect("crank is not on PATH");
+    assert!(built.success());
+    println!("cargo:rustc-link-search=native={out}");
+    println!("cargo:rustc-link-lib=static=module");
+    println!("cargo:rustc-link-lib=m");
+    println!("cargo:rerun-if-changed=checksum.crk");
+}
+```
+
+**`src/main.rs`**
+
+```rust
+extern "C" {
+    fn uni_adler(state: u32, byte: u8) -> u32;
+}
+
+fn main() {
+    // Sound: the prototype is the one in module.h.
+    let state = b"Wikipedia".iter().fold(1, |state, &byte| unsafe { uni_adler(state, byte) });
+    println!("{state:08x}");
+}
+```
+
+```sh
+cargo run --quiet --offline
+```
+
+## zig build
+
+Checked with Zig 0.17; the build API changes between versions.
+
+**`build.zig`**
+
+```zig
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const crank = b.addSystemCommand(&.{ "crank", "build" });
+    crank.addFileArg(b.path("checksum.crk"));
+    crank.addArgs(&.{ "--emit", "c", "--release", "-o" });
+    const out = crank.addOutputDirectoryArg("checksum");
+
+    const module = b.createModule(.{
+        .root_source_file = b.path("main.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    });
+    module.addCSourceFile(.{ .file = out.path(b, "module.c"), .flags = &.{"-std=c11"} });
+    b.installArtifact(b.addExecutable(.{ .name = "app", .root_module = module }));
+}
+```
+
+**`main.zig`**
+
+```zig
+const std = @import("std");
+
+extern fn uni_adler(state: u32, byte: u8) u32;
+extern fn printf(format: [*:0]const u8, ...) c_int;
+
+pub fn main() void {
+    var state: u32 = 1;
+    for ("Wikipedia") |byte| state = uni_adler(state, byte);
+    _ = printf("%08x\n", state);
+}
+```
+
+```sh
+zig build
+./zig-out/bin/app
+```
+
+A change in a file that `checksum.crk` imports is seen only when it is listed too:
+`crank.addFileInput(b.path("other.crk"))`.
+
+## Go with cgo
+
+cgo compiles every C file of the package, so `module.c` lives beside the Go code.
+
+**`go.mod`**
+
+```text
+module app
+
+go 1.21
+```
+
+**`main.go`**
+
+```go
+package main
+
+//go:generate crank build checksum.crk --emit c --release -o .
+
+// #cgo CFLAGS: -std=c11
+// #cgo LDFLAGS: -lm
+// #include "module.h"
+import "C"
+import "fmt"
+
+func main() {
+	state := C.uint32_t(1)
+	for _, letter := range []byte("Wikipedia") {
+		state = C.uni_adler(state, C.uint8_t(letter))
+	}
+	fmt.Printf("%08x\n", uint32(state))
+}
+```
+
+```sh
+go generate
+go build -o app
+./app
+```
+
+Commit `module.c` and `module.h` when the package is meant for `go get`: it runs no
+generator.
+
+## Python wheel
+
+A wheel is a zip file with the package and three metadata files. The library does
+not use the Python C API, so one wheel serves every Python 3 of a platform.
+
+**`checksum/__init__.py`**
+
+```python
+import ctypes
+from pathlib import Path
+
+_library = ctypes.CDLL(str(Path(__file__).with_name("module.so")))
+_library.uni_adler.argtypes = [ctypes.c_uint32, ctypes.c_uint8]
+_library.uni_adler.restype = ctypes.c_uint32
+
+
+def adler(data: bytes) -> int:
+    state = 1
+    for byte in data: state = _library.uni_adler(state, byte)
+    return state
+```
+
+**`make_wheel.py`**
+
+```python
+import base64
+import hashlib
+import sysconfig
+import zipfile
+
+platform = sysconfig.get_platform().replace("-", "_").replace(".", "_")
+tag, info = f"py3-none-{platform}", "checksum-0.1.0.dist-info"
+files = {name: open(name, "rb").read() for name in ("checksum/__init__.py", "checksum/module.so")}
+files[f"{info}/METADATA"] = b"Metadata-Version: 2.1\nName: checksum\nVersion: 0.1.0\n"
+files[f"{info}/WHEEL"] = f"Wheel-Version: 1.0\nGenerator: make_wheel\nRoot-Is-Purelib: false\nTag: {tag}\n".encode()
+record = ""
+for name, data in files.items():
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+    record += f"{name},sha256={digest},{len(data)}\n"
+files[f"{info}/RECORD"] = (record + f"{info}/RECORD,,\n").encode()
+with zipfile.ZipFile(f"checksum-0.1.0-{tag}.whl", "w", zipfile.ZIP_DEFLATED) as wheel:
+    for name, data in files.items(): wheel.writestr(name, data)
+```
+
+```sh
+crank build checksum.crk --emit c --release -o out
+cc -std=c11 -O2 -fPIC -shared out/module.c -lm -o checksum/module.so
+python3 make_wheel.py
+python3 -m pip install --quiet --no-index --no-deps --target site checksum-0.1.0-*.whl
+cd site && python3 -c 'import checksum; print("%08x" % checksum.adler(b"Wikipedia"))'
+```
+
+`linux_x86_64` is a tag for your own machines. PyPI takes `manylinux` tags: build in
+such an image and run `auditwheel repair`.

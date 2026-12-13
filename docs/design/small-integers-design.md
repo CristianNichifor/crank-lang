@@ -1,6 +1,6 @@
 # Small integers: `i8`, `i16`, `u16` (design)
 
-Status: accepted 2026-12-12 with the decisions of section 8; slices 0 to 3 are built.
+Status: accepted 2026-12-12 with the decisions of section 8; all slices are built.
 Line numbers refer to 99758001. This refines
 slices N2 and N4 of docs/design/numerics-design.md (rules W1 to W5, C3) and checklist item
 F11 of docs/status/completeness.md; where the two differ, section 8 decides.

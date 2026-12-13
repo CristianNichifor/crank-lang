@@ -32,7 +32,7 @@ def source_file(stem, observe=None):
 
 _BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
-from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
+from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
 from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, OS_INTRINSIC_MEMBERS
 
@@ -159,7 +159,7 @@ def bundled_root(collection, module_path):
 # Modules the compiler provides without a source file. Each member maps to an
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
 COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
-                    "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS}}
+                    "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS} | C_MODULE_TYPES}
 # vendor: is reserved and ships no binding yet, so it stays an unknown collection.
 RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
 # project: is implicit: the directory of the nearest crank.toml at or above the

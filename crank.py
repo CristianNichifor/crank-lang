@@ -336,10 +336,16 @@ def main():
                    help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
                    help="Deprecated, use --memory-limit. Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
-    s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
-                   help="Select native link products (default: shared library plus executable when main exists)")
+    s.add_argument("--native-artifact", choices=["exe", "shared", "both", "static"],
+                   help="Select native link products (default: shared library plus executable when main exists); "
+                        "static writes libmodule.a and module.d, and requires a program without main")
+    s.add_argument("--emit", choices=["c"],
+                   help="Write only module.c, module.h and the make dependency file module.d, for another build "
+                        "system to compile; runs no C compiler")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--link-library", action="append", default=[], metavar="NAME",
+                   help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, native only)")
     s.add_argument("--foreign-header", action="append", default=[], metavar="PATH",
                    help="Check the generated C declarations against this C header (repeatable, native only)")
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
@@ -481,10 +487,16 @@ def main():
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
+            if args.emit:
+                if args.target == "wasm" or args.threads: raise ValueError("--emit c writes C for a native build: drop --target wasm and --threads")
+                args.target = "native"
+            if args.native_artifact == "static": args.target = "native"
             if args.foreign_header and args.target != "native":
                 raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
+            if args.link_library and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("--link-library requires --target native with the Clang backend")
             if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
@@ -524,7 +536,7 @@ def main():
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
-                                     foreign_bitcode=args.foreign_bitcode,
+                                     foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0

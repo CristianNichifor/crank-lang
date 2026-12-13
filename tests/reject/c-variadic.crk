@@ -1,0 +1,4 @@
+// expect: E210
+extern "C" fn printf(format: i32, ...) -> i32;
+
+fn main() {}
