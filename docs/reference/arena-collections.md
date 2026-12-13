@@ -60,8 +60,8 @@ Header tags route live blocks during release and growth. They do not prove that
 stale pointers are detected after address reuse. Native sanitizer checks do not
 provide redzones between individual bump allocations.
 
-The current lowering retains nongeneric imported functions. Adding `create_in`
-and `insert_in` therefore selects the arena-capable hosted runtime for every
+The current lowering retains nongeneric imported functions. `create_in`
+therefore selects the arena-capable hosted runtime for every
 `core.set` import, including callers that use only default methods. Default Set
 allocation policy remains unchanged; generated artifacts and native allocation
 headers do not remain identical to programs without Arena support. Unused
