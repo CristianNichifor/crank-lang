@@ -17,7 +17,7 @@ OWNER = {'OWN': 'own fn([]u8) -> usize', 'RET': 'usize', 'ARG': '"ab"',
          'LITERAL': 'fn [copy k](x: []u8) -> usize { return x.len * k }'}
 
 PRELUDE = '''import "base:mem"
-error Error { include mem.ArenaError, Large = "large" }
+error Error { include mem.ArenaError, include task.Error, Large = "large" }
 type Holder { f: OWN }
 enum Work { Idle, Run(OWN) }
 fn peek(f: ref OWN) -> RET { return f(ARG) }
