@@ -596,6 +596,28 @@ fn main() -> !void {
         lines, live = self.run_main(program, 'get_or_add.crk', limit=20000000)
         self.assertEqual((lines, live), (['2070713', '0'], 0))
 
+    def test_a_few_removed_bytes_do_not_walk_a_large_index(self):
+        # One key added and removed per round. Counted in interpreter steps: with
+        # 8,192 index slots a round must cost about what it does with 16.
+        def rounds(keys):
+            def steps(count):
+                ir = self.source('import "core:map"\n' + f"""fn go() -> map.Error!usize {{
+    mut m = try map.new(u8, {keys})
+    for _round in 0..{count} {{
+        try map.add(mut m, "an 8byte", 1)
+        assert(map.remove(mut m, "an 8byte"))
+    }}
+    return map.len(mut m)
+}}
+fn main() {{ assert_eq(go() catch 9, 0) }}
+""", 'few.crk')
+                vm = Interpreter(ir, limit=5000000)
+                vm.run('main')
+                return vm.steps
+            return steps(200) - steps(0)
+        small, large = rounds(8), rounds(4096)
+        self.assertLess(large, 2 * small, (small, large))
+
     def test_long_churn_on_compiled_backends(self):
         # The churn of map-dense.crk, long enough to move entries through many
         # index growths and key compactions.
