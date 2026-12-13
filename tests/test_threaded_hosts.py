@@ -173,6 +173,25 @@ int main(void) {
 }
 '''
 
+CLOSING_HOST = r'''
+#include <dlfcn.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(int count, char **arguments) {
+    (void)count;
+    for (int i = 0; i < 3; i++) {
+        void *library = dlopen(arguments[1], RTLD_NOW | RTLD_LOCAL);
+        if (!library) return 1;
+        long long (*tasks)(void) = (long long (*)(void))dlsym(library, "tasks");
+        printf("%lld\n", tasks());
+        if (dlclose(library)) return 1;
+        usleep(20000); /* the workers of the pool run on */
+        if (!dlopen(arguments[1], RTLD_NOW | RTLD_NOLOAD)) return 2; /* their code must stay */
+    }
+    return 0;
+}
+'''
+
 PROVIDED = '''extern "C" allocator storage;
 fn fill(n: i32) -> !i64 {
     mut space = try arena(256)
@@ -454,6 +473,10 @@ class ThreadedHosts(unittest.TestCase):
         for sanitizer in SANITIZERS:
             program = self.host(output, HOST, "clang", sanitizer, objects=[self.worn(output)])
             self.assertEqual(run(program, 8, 1000), "bad 0 live 0\n", sanitizer)
+
+    def test_a_library_with_a_task_pool_can_be_closed(self):
+        output = self.build("closed", TASKS, "--release", "--threads", "4")
+        self.assertEqual(run(self.host(output, CLOSING_HOST, "clang", "plain", objects=["-ldl"]), output / "module.so"), "4285000\n" * 3)
 
     def test_freestanding_object(self):
         output = self.build("freestanding", FREESTANDING, "--release", "--profile", "freestanding")

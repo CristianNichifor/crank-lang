@@ -2765,7 +2765,8 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   destroy a value whose `Drop` body prints, or has another effect a second task
   can see, runs on the caller, so its output keeps the sequential order. With
   `--memory-limit` every task runs on the caller, since which allocation meets
-  the bound depends on their order.
+  the bound depends on their order. The `module.so` of such a build stays loaded
+  after `dlclose`, because its workers never end.
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.

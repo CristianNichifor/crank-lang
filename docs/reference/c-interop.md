@@ -158,7 +158,9 @@ that compiles `module.c`: the runtime claims arena slots atomically, counts with
 atomics and keeps the error of a call per thread. Memory that one call can write must
 not be passed to another call that runs at the same time. An executable built alone
 (`--native-artifact exe`) with no C code linked in keeps the plain runtime, so do not
-take its `module.c` for a library.
+take its `module.c` for a library. With `--threads`, `module.so` stays loaded after
+`dlclose`, because its worker threads never end; link a shared library of your own
+from that `module.c` with `-Wl,-z,nodelete`.
 
 A symbol that the C library also has, such as `write` or `index`, is refused
 (E325): the runtime and the host program would call the Crank function instead.
