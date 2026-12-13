@@ -581,8 +581,7 @@ def add_text_functions(program):
 
 def text_declaration(text, enum):
     """The function from a value of enum to its message or name."""
-    import re
-    shown = re.sub(r"\bm\d+__", "", enum.attrs.get("display_name", enum.value))
+    shown = shown_name(enum)
     token = replace(enum.token)  # the IR may take this function without a copy
     value = lambda v: v.attrs["message"] if text == "error_message" else f"{shown}.{v.value}"
     answer = lambda v: Node("return", token, None, [Node("literal", token, value(v))])
@@ -592,6 +591,11 @@ def text_declaration(text, enum):
     return Node("fn", token, text_function(text, enum.value), [*body, answer(last)], {
         "params": [Node("param", token, "e", attrs={"type": Ty(enum.value), "mutable": False, "comptime": False})],
         "return": STRING, "using": None, "constraints": [], "error_text": True})
+
+
+def shown_name(declaration):
+    """The name of a record or enum as its source writes it, without the module that the loader adds."""
+    return re.sub(r"\bm\d+__", "", declaration.attrs.get("display_name", declaration.value))
 
 
 def text_function(text, enum): return f"__{text}_{enum}"

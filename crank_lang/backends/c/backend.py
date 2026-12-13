@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import threading
 from tempfile import TemporaryDirectory
-from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code
+from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
@@ -1365,7 +1365,7 @@ class CBackend(NativeBoundsFacts):
             self.indent -= 1; self.line("}"); self.line(f"uni_write({self.text(']')});")
         elif ty.name in self.ir.records:
             record = self.ir.records[ty.name]
-            name = record.attrs.get("display_name", ty.name)
+            name = shown_name(record)
             if record.kind == "enum":
                 for i,v in enumerate(record.children,1):
                     self.line(f"if ({self.tag_is(value, ty, i)}) {{"); self.indent += 1

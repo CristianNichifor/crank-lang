@@ -7,7 +7,7 @@ import math
 import struct
 import sys
 import threading
-from crank_lang.frontend.error_handlers import failure_code
+from crank_lang.frontend.error_handlers import failure_code, shown_name
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -1657,10 +1657,10 @@ class Interpreter:
             declaration = self.checker.records[ty.name]
             variant = declaration.children[value.tag-1]
             payload = "" if variant.attrs["type"] == VOID else "(" + self.format(value.value,variant.attrs["type"]) + ")"
-            return declaration.attrs.get("display_name", ty.name) + "." + variant.value + payload
+            return shown_name(declaration) + "." + variant.value + payload
         if ty.name in self.checker.records:
             declaration = self.checker.records[ty.name]
-            return declaration.attrs.get("display_name", ty.name)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"
+            return shown_name(declaration)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"
         return str(value)
     def call_count_sums(self, fn):
         if fn.kind != "fn": return frozenset()
