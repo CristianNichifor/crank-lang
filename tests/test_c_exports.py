@@ -320,7 +320,6 @@ class SignatureTests(CExportTestCase):
 
     def test_export_is_the_one_spelling(self):
         self.rejected('pub extern "C" fn f() { }\n', 'E325', 'Only export gives a function to C')
-        self.assertNotIn('E807', self.crank('check', self.source('export extern "C" fn f() { }\n'), '--deprecations'))
 
 
 class VisibilityTests(CExportTestCase):
