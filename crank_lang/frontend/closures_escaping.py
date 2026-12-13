@@ -261,6 +261,11 @@ def check_creation(checker, n):
             checker.fail("E232", f"An escaping closure cannot capture with {mode}", capture,
                          "Escaping closures own their environment: capture with copy or move.")
         ty = checker.lookup(capture.value, capture).ty
+        held = ty
+        while held.name == "array": held = held.elem
+        if held.name == "error":
+            checker.fail("E232", f"An escaping closure cannot capture {capture.value}, a result that may have failed", capture,
+                         "Handle it with try or catch before the closure, and capture the value.")
         # An own fn is an owner even while the probe types it as plain data.
         owner = checker.owns_value(ty) or _mentions_own(ty)
         if mode == "copy" and owner:
