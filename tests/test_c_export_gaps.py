@@ -39,8 +39,29 @@ int main(int argc, char **argv) { int64_t x[1] = {argc}; return (int)go(x); }
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.run_tool('./host').returncode, 2)
 
+    def test_c_stores_are_seen_after_link_time_optimization(self):
+        types = {'i64': 'int64_t', 'u64': 'uint64_t', 'usize': 'size_t', 'i32': 'int32_t', 'u32': 'uint32_t'}
+        (self.folder / 'set.c').write_text('#include <stddef.h>\n#include <stdint.h>\n' + ''.join(
+            f'void set_{ty}({c} *v, size_t n) {{ for (size_t i = 0; i < n; i++) v[i] = 7; }}\n' for ty, c in types.items()))
+        done = self.run_tool('clang', '-std=c11', '-O2', '-fPIC', '-emit-llvm', '-c', 'set.c', '-o', 'set.bc')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        source = ''.join(f'extern "C" fn set_{ty}(v: mut []{ty}) -> void;\n'
+                         f'fn go_{ty}(v: mut []{ty}) -> {ty} {{ v[0] = 1 unsafe {{ set_{ty}(mut v) }} return v[0] }}\n' for ty in types)
+        source += ('fn run() -> !void {\n' + ''.join(f'    mut {ty}_row = try buffer({ty}, 2)\n    print(go_{ty}(mut {ty}_row))\n' for ty in types)
+                   + '}\nfn main() { run() catch |_e| { return } }\n')
+        self.built('lto', source, '--release', '--native-lto', 'full', '--foreign-bitcode', 'set.bc')
+        self.assertEqual(self.run_tool('lto/program').stdout.split(), ['7'] * len(types))
+        self.assertTrue(self.run_tool('clang', '-std=c11', '-O2', '-flto', '-fuse-ld=lld', '-w', 'lto/module.c', 'set.c', '-o', 'whole').returncode == 0)
+        self.assertEqual(self.run_tool('./whole').stdout.split(), ['7'] * len(types))
+
     def test_a_field_of_i64_can_be_written(self):
         self.built('out', 'extern "C" type P { a: i64 }\nexport extern "C" fn next(p: P) -> P { mut q = p q.a = 5 return q }\n')
+        self.built('program', 'extern "C" type P { a: i64, b: u64, c: usize }\nfn main() {\n    mut q = P { a: 1, b: 2, c: 3 }\n'
+                              '    q.a = 9\n    q.b = 8\n    q.c = 7\n    print(q.a, q.b, q.c)\n}\n')
+        self.assertEqual(self.run_tool('program/program').stdout, '9 8 7\n')
+        for backend in ('clang', 'direct'):
+            done = self.run_tool(sys.executable, ROOT / 'crank', 'build', 'program.crk', '--target', 'wasm', '--wasm-backend', backend, '-o', backend)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_record_may_have_an_array_field(self):
         self.built('out', 'extern "C" type P { a: [3]u16 }\nexport extern "C" fn last(p: P) -> u16 { return p.a[2] }\n')
