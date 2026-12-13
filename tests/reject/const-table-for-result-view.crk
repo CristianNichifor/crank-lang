@@ -1,0 +1,13 @@
+// expect: E171
+// Nor may the view leave through an error union.
+const GRID: [2][2]u8 = [2][2]u8 { [2]u8 { 1, 2 }, [2]u8 { 3, 4 } }
+
+fn first() -> ![]u8 {
+    for row in GRID { return row[0..] }
+    fail "empty"
+}
+
+fn main() -> !void {
+    let found = try first()
+    print(found[0])
+}

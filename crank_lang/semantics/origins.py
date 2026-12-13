@@ -806,9 +806,13 @@ class Origins:
                     self.iteration_paths[identity] = place[1:]
                 parent = self.place_identity(source)
                 self.parents[identity] = parent if parent in outer_iterations else None
-            elif source.kind == "static_table" and roots == {STATIC}:
+            elif source.kind == "static_table" and roots == {STATIC} and (
+                    (item := source.attrs["resolved"].elem).name == "slice" or self.view_value(item)):
+                # The views in an element are of static bytes. The element itself is a copy, like any
+                # loop variable: its arrays and fields live in this binding, not in the table.
                 self.views[identity] = roots
                 self.info[identity]["origins"] = set(roots)
+                if item.name != "slice": self.view_records.add(identity)
             elif source.attrs["resolved"].name in {"slice", "buffer"}:
                 if field_place and roots == {place[1]}:
                     self.loan_paths = {**self.loan_paths, place[1]: self.loan_paths.get(place[1], ()) + (place[2],)}
