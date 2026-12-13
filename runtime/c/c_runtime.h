@@ -381,6 +381,7 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
 static __attribute__((unused)) void uni_release(void *ptr) {
     if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }
 }
+static __attribute__((unused)) void *uni_resize(void *ptr, uni_u64 bytes) { return realloc(ptr,(size_t)bytes); }
 #endif
 #endif
 
@@ -461,6 +462,22 @@ static inline uni_i64 uni_monotonic_ns(void) {
 #else
 #define UNI_INPUT_FIRST_SLAB (1024ULL * 1024ULL)
 #endif
+/* A full slab moves to one of next bytes; on failure it stays as it was. The C
+   library can remap a large slab, where a copy faults in every page of both.
+   Only an allocation and a release keep the counts of a profiled build and the
+   peak of a --memory-limit build, which every backend charges alike. */
+static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
+#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)
+    uni_u8 *fresh=uni_allocate(next);
+    if (!fresh) return 0;
+    for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
+    uni_release(data);
+    return fresh;
+#else
+    (void)used;
+    return data ? uni_resize(data,next) : uni_allocate(next);
+#endif
+}
 /* One read-all loop for every input source. A macro rather than a function
    pointer so the stdin path compiles to the same code at every optimization
    level; READ(pointer, capacity) returns a count, 0 at EOF, negative on error. */
@@ -477,10 +494,9 @@ static inline uni_i64 uni_monotonic_ns(void) {
                 uni_release(data); \
                 return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17}; \
             } \
-            uni_u8 *fresh=uni_allocate(next); \
+            uni_u8 *fresh=uni_grow_input(data,used,next); \
             if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; } \
-            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i]; \
-            uni_release(data); data=fresh; capacity=next; \
+            data=fresh; capacity=next; \
         } \
         int count=READ(data+used,(uni_u32)(capacity-used)); \
         if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; } \
@@ -491,6 +507,10 @@ static inline uni_i64 uni_monotonic_ns(void) {
     if (!used) { uni_release(data); data=0; } \
     *out=data; *length=used; \
     return (uni_str){0};
+/* Out of line natively, where the calls would cost its one caller registers. */
+#ifndef __wasm__
+__attribute__((noinline))
+#endif
 static __attribute__((unused)) uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
     UNI_READ_ALL_BODY(uni_input)
 }
