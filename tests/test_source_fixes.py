@@ -86,31 +86,6 @@ fn show(n: i32) {
 """
         self.keeps("catch-exit", text, "a comment would be lost")
 
-    def test_unit_variants(self):
-        self.rewrites("unit-variants", """enum Level {
-    Info
-    Custom(i32)
-}
-
-fn level(n: i32) -> Level {
-    if n == 0 { return Level.Info() }
-    return Level.Custom(n)
-}
-
-fn main() { print(level(0) == Level.Info()) }
-""", """enum Level {
-    Info
-    Custom(i32)
-}
-
-fn level(n: i32) -> Level {
-    if n == 0 { return Level.Info }
-    return Level.Custom(n)
-}
-
-fn main() { print(level(0) == Level.Info) }
-""")
-
     def test_field_shorthand(self):
         self.rewrites("field-shorthand", """type Point {
     x: i32

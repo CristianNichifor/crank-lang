@@ -515,10 +515,18 @@ def enum_path(node):
 
 
 def construct_unit(node, is_enum):
-    """Turn Enum.Variant, a member of a name that is_enum accepts, into the constructor call Enum.Variant()."""
-    head = node.children[0]
+    """Turn Enum.Variant, a member of a name that is_enum accepts, into a constructor call without arguments.
+
+    Such a call in the source is refused: the parentheses say nothing.
+    """
+    member = node.children[0] if node.kind == "call" else node
+    if member.kind != "member": return
+    head = member.children[0]
     if head.kind == "call": head = head.children[0]
     if head.kind != "name" or not is_enum(head.value): return
+    if member is not node:
+        raise Fault("E190", f"The parentheses after {member.value} are empty", node.token,
+                    f"Write {member.value} alone, or {member.value}(value) when the variant has a payload.")
     node.children = [Node("member", node.token, node.value, node.children)]
     node.kind, node.value, node.attrs = "call", None, {}
 
@@ -529,7 +537,8 @@ def construct_units(program):
     pending = [(program, False)] if enums else []
     while pending:
         node, callee = pending.pop()
-        if node.kind == "member" and not callee: construct_unit(node, enums.__contains__)
+        if node.kind == "member" and not callee or node.kind == "call" and len(node.children) == 1:
+            construct_unit(node, enums.__contains__)
         pending.extend((child, node.kind == "call" and i == 0) for i, child in enumerate(node.children))
         for value in node.attrs.values():
             if isinstance(value, dict): value = list(value.values())
@@ -1747,7 +1756,7 @@ class Parser:
         bare = self.t.kind == "eof" or self.t.text in ends or self.t.line > t.line
         if t.text == "fail":
             if bare:
-                raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant() or fail \"message\".")
+                raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant or fail \"message\".")
             # A failing return of the call fail(X); no later pass sees the statement form.
             return Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), self.expr(record=record)])])
         if t.text == "return" and self.t.text == "fail" and not bare: raise Fault("E002", "fail leaves the function without return", t, "Write fail X.")

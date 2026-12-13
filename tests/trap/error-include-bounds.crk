@@ -3,7 +3,7 @@ error A { X, Y }
 error B { First, include A }
 
 fn f(n: i32) -> A!i32 {
-    if n == 0 { fail A.Y() }
+    if n == 0 { fail A.Y }
     return n
 }
 

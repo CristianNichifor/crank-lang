@@ -175,12 +175,12 @@ export fn probe() -> i32 { return leaf() }
                 type Row { b: Buffer(u8) }
                 enum Delivery { Empty, Value([2]Row) }
                 fn consume(d: Delivery) {}
-                fn main() { consume(Delivery.Empty()) }
+                fn main() { consume(Delivery.Empty) }
             """,
             'match arm': """
                 enum E { A, B }
                 fn get(e: E) { match e { E.A {} E.B { print(2) } } }
-                fn main() { get(E.A()) }
+                fn main() { get(E.A) }
             """,
         }
         for label, source in cases.items():

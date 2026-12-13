@@ -201,7 +201,7 @@ class BorrowedAccessTests(unittest.TestCase):
         self.rejected(ROWS + FORWARD + 'fn bad(rows:Buffer(Row),fallback:[]u8)->[]u8 { '
                       'for row in rows { return forward(row.bytes) } return fallback }', 'E171')
         source = (FIXTURES / 'borrowed-access-origins.crk').read_text()
-        for change in ('words[0]=Word.Skip()', 'fallback[0]=0'):
+        for change in ('words[0]=Word.Skip', 'fallback[0]=0'):
             with self.subTest(change=change):
                 self.rejected(source + '''
                     fn conflict(words:mut [2]Word, fallback:mut [1]u8) {

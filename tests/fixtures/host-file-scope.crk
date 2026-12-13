@@ -16,7 +16,7 @@ error Failure {
 }
 
 fn refuse(stop: bool) -> Failure!void {
-    if stop { fail Failure.Stopped() }
+    if stop { fail Failure.Stopped }
     return
 }
 
@@ -69,7 +69,7 @@ fn drop_session(session: Session) {
 }
 
 fn slotted(files: ref core_host.Files, at: []u8, full: bool) -> Failure!i32 {
-    if !full { return empty(Slot.Empty()) }
+    if !full { return empty(Slot.Empty) }
     let slot = Slot.Full(try opened(files, at))
     return empty(move slot)
 }

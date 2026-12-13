@@ -1,0 +1,4 @@
+// expect: E190
+enum Level { Debug, Text(str) }
+
+fn main() { print(Level.Debug() == Level.Debug) }

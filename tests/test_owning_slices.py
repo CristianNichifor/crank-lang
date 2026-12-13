@@ -191,7 +191,7 @@ class OwningSliceTests(unittest.TestCase):
             }
             fn work()->!i32 {
                 let bytes=try buffer_fill(1,7 as u8)
-                let array=[2]E{E.Empty(),E.Bytes(move bytes)}
+                let array=[2]E{E.Empty,E.Bytes(move bytes)}
                 let view=view(array)
                 for item in array {
                     match borrow item {E.Empty{} E.Bytes(data){assert_eq(data[0],7 as u8)}}

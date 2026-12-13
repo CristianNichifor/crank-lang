@@ -126,8 +126,8 @@ class OrderingCheckTest(unittest.TestCase):
         return diagnostic_code(PRELUDE + "fn main() -> i32 {\n" + body + "\n}\n")
 
     def test_safe_orderings_pass(self):
-        self.assertIsNone(self.check("mut c = atomic.cell(u32, 1)\natomic.store(u32, mut c, 2, atomic.Order.relaxed())\n"
-                                     "return atomic.load(u32, c, atomic.Order.seq_cst()) as i32"))
+        self.assertIsNone(self.check("mut c = atomic.cell(u32, 1)\natomic.store(u32, mut c, 2, atomic.Order.relaxed)\n"
+                                     "return atomic.load(u32, c, atomic.Order.seq_cst) as i32"))
 
     def test_cell_of_float_is_e760(self):
         self.assertEqual(self.check("let c = atomic.cell(f32, 1.0)\nreturn 0"), "E760")
@@ -160,23 +160,23 @@ class OrderingCheckTest(unittest.TestCase):
                                           "fn read(c: ref atomic.Cell(i64)) -> i32 { return 0 }\nfn main() -> i32 { return 0 }\n"))
 
     def test_ordering_from_a_binding_is_e762(self):
-        self.assertEqual(self.check("let o = atomic.Order.seq_cst()\nlet c = atomic.cell(u32, 1)\n"
+        self.assertEqual(self.check("let o = atomic.Order.seq_cst\nlet c = atomic.cell(u32, 1)\n"
                                     "return atomic.load(u32, c, o) as i32"), "E762")
 
     def test_acquire_outside_unsafe_is_e763(self):
-        self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nreturn atomic.load(u32, c, atomic.Order.acquire()) as i32"), "E763")
+        self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nreturn atomic.load(u32, c, atomic.Order.acquire) as i32"), "E763")
 
     def test_acquire_load_inside_unsafe_passes(self):
         self.assertIsNone(self.check("let c = atomic.cell(u32, 1)\nunsafe {\n"
-                                     "return atomic.load(u32, c, atomic.Order.acquire()) as i32\n}"))
+                                     "return atomic.load(u32, c, atomic.Order.acquire) as i32\n}"))
 
     def test_store_acquire_is_e763(self):
         self.assertEqual(self.check("mut c = atomic.cell(u32, 1)\nunsafe {\n"
-                                    "atomic.store(u32, mut c, 2, atomic.Order.acquire())\n}\nreturn 0"), "E763")
+                                    "atomic.store(u32, mut c, 2, atomic.Order.acquire)\n}\nreturn 0"), "E763")
 
     def test_compare_exchange_release_failure_is_e763(self):
         self.assertEqual(self.check("mut c = atomic.cell(u32, 1)\nunsafe {\n"
-                                    "let r = atomic.compare_exchange(u32, mut c, 1, 2, atomic.Order.seq_cst(), atomic.Order.release())\n}\n"
+                                    "let r = atomic.compare_exchange(u32, mut c, 1, 2, atomic.Order.seq_cst, atomic.Order.release)\n}\n"
                                     "return 0"), "E763")
 
 

@@ -69,9 +69,9 @@ export fn total(code: i32) -> i32 {
 }
 """
 
-    @unittest.skipUnless(shutil.which("clang"), "needs clang")
-    def test_unit_constructor_emits_the_call_form(self):
-        self.assert_same_code(self.UNIT.replace("CALL", ""), self.UNIT.replace("CALL", "()"))
+    def test_unit_constructor_has_no_call_form(self):
+        self.assertEqual(self.diagnostics(self.UNIT.replace("CALL", "")), [])
+        self.assertEqual([code for code, _, _ in self.diagnostics(self.UNIT.replace("CALL", "()"))], ["E190"])
         self.assert_formatted(self.UNIT.replace("CALL", ""))
 
     def test_unit_constructor_diagnostics_name_what_is_missing(self):

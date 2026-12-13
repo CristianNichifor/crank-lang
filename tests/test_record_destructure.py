@@ -174,7 +174,7 @@ export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: 
                           'fn main() {\n'
                           '    let data = [3]u8 {49, 10, 65}\n'
                           '    let bytes.Statistics {bytes: n, lines: l, digits: d, checksum: c} = bytes.inspect(data)\n'
-                          '    let diag = config.Diagnostic {kind: config.DiagnosticKind.Syntax(), start: 1, end: 4}\n'
+                          '    let diag = config.Diagnostic {kind: config.DiagnosticKind.Syntax, start: 1, end: 4}\n'
                           '    let config.Diagnostic {kind: k, start: a, end: b} = diag\n'
                           '    print(n + d)\n'
                           '    print(kind(k))\n'

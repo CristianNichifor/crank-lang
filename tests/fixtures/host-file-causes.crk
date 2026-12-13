@@ -23,8 +23,8 @@ fn opened(files: ref core_host.Files, at: []u8) -> Failure!void {
 
 // A name of 300 bytes, more than any host takes.
 fn opened_long(files: ref core_host.Files) -> Failure!void {
-    mut name = buffer(u8, 300) catch |_e| { fail Failure.BadPath() }
-    while name.len < 300 { buffer_push(mut name, 97) catch |_e| { fail Failure.BadPath() } }
+    mut name = buffer(u8, 300) catch |_e| { fail Failure.BadPath }
+    while name.len < 300 { buffer_push(mut name, 97) catch |_e| { fail Failure.BadPath } }
     return opened(files, name)
 }
 
@@ -42,7 +42,7 @@ fn created_new(files: ref core_host.Files, at: []u8) -> Failure!void {
 
 fn opened_beneath(root: ref core_host.DirCap, name: []u8) -> Failure!void {
     mut space = system_allocator()
-    let at = path.parse(mut space, name) catch |_e| { fail Failure.BadPath() }
+    let at = path.parse(mut space, name) catch |_e| { fail Failure.BadPath }
     let file = try dir.open_read(root, at)
     try fs.close(move file)
     return
@@ -50,7 +50,7 @@ fn opened_beneath(root: ref core_host.DirCap, name: []u8) -> Failure!void {
 
 fn opened_dir(root: ref core_host.DirCap, name: []u8) -> Failure!void {
     mut space = system_allocator()
-    let at = path.parse(mut space, name) catch |_e| { fail Failure.BadPath() }
+    let at = path.parse(mut space, name) catch |_e| { fail Failure.BadPath }
     let child = try dir.open_dir(root, at)
     try dir.close(move child)
     return

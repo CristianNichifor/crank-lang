@@ -439,7 +439,7 @@ interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
 as `import "base:atomic"` or selectively as `import base.atomic.{...}`.
 Differences from section 3 that the rest of S1 removes:
 mutating operations take `mut` cells (not read-only borrows), unit
-variants are written `Order.relaxed()`, and `load` takes `ref Cell(T)`
+variants are written `Order.relaxed`, and `load` takes `ref Cell(T)`
 (the existing read-only borrow). Native C lowers
 each operation to a compiler `__atomic_*` builtin on the cell's storage
 (originally C11 `stdatomic.h`; the builtins need no header, so native

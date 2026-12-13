@@ -154,8 +154,8 @@ const w: i32 = 9
 fn f(s: Shape) -> i32 { match s { Shape.Rect { w, h } { return w + h } Shape.Dot { return w } } }
 fn main() {
     print(f(Shape.Rect { w: 1, h: 2 }))
-    print(f(Shape.Dot()))
-    match Shape.Dot() { Shape.Dot { outer: while true { break outer } } _ {} }
+    print(f(Shape.Dot))
+    match Shape.Dot { Shape.Dot { outer: while true { break outer } } _ {} }
 }
 """), ["3", "9"])
 

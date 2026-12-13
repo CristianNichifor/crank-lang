@@ -185,7 +185,7 @@ class WasmAggregateTests(unittest.TestCase):
         export fn value() -> i32 {
             mut a = Choice.Data(Payload {byte: 255, value: 123.5})
             mut b = Choice.Values([2]i32 {99,88})
-            a = Choice.Empty() b = Choice.Empty()
+            a = Choice.Empty b = Choice.Empty
             assert(a == b)
             assert(Outer.Inner(a) == Outer.Inner(b))
             assert(a != Choice.Number(0))
@@ -202,7 +202,7 @@ class WasmAggregateTests(unittest.TestCase):
             mut state = Choice.Number(8)
             match state {
                 Choice.Empty { assert(false) }
-                Choice.Number(n) { state = Choice.Empty() assert_eq(n, 8) }
+                Choice.Number(n) { state = Choice.Empty assert_eq(n, 8) }
                 Choice.Data(_) { assert(false) }
                 Choice.Values(_) { assert(false) }
             }
@@ -259,8 +259,8 @@ class WasmAggregateTests(unittest.TestCase):
         }
         export fn cleared(number: f64) -> bool {
             mut value = Value.Number(number)
-            value = Value.Empty()
-            return value == Value.Empty()
+            value = Value.Empty
+            return value == Value.Empty
         }
         """
         cases = [('same', ['NaN']), ('different', ['NaN']), ('cleared', ['NaN']),

@@ -24,10 +24,10 @@ fn open_dir(root: ref core_host.DirCap, name: []u8) -> Failure!void {
     return
 }
 
-fn escapes() -> Failure!void { fail Failure.PathEscapes() }
-fn invalid() -> Failure!void { fail Failure.InvalidSegment() }
+fn escapes() -> Failure!void { fail Failure.PathEscapes }
+fn invalid() -> Failure!void { fail Failure.InvalidSegment }
 fn failed(e: Failure) -> Failure!void { fail e }
-fn link() -> Failure!void { return failed(Failure.SymbolicLink()) }
+fn link() -> Failure!void { return failed(Failure.SymbolicLink) }
 
 fn kind_name(kind: dir.Kind) -> str {
     match kind {
@@ -80,13 +80,13 @@ fn main(host: core_host.Host) -> Failure!void {
     assert(open_file(root, view("secret")) == link())
     assert(open_file(root, view("sub/up/secret")) == link())
 
-    assert(open_file(root, view("missing")) == failed(Failure.NotFound()))
-    assert(open_file(root, view("sub")) == failed(Failure.IsDirectory()))
+    assert(open_file(root, view("missing")) == failed(Failure.NotFound))
+    assert(open_file(root, view("sub")) == failed(Failure.IsDirectory))
     // Only a regular file opens; a FIFO without a writer must not block.
-    assert(open_file(root, view("zpipe")) == failed(Failure.NotRegularFile()))
-    assert(open_dir(root, view("zpipe")) == failed(Failure.NotDirectory()))
-    assert(open_dir(root, view("plain.txt")) == failed(Failure.NotDirectory()))
-    assert(open_file(root, view("plain.txt/x")) == failed(Failure.NotDirectory()))
+    assert(open_file(root, view("zpipe")) == failed(Failure.NotRegularFile))
+    assert(open_dir(root, view("zpipe")) == failed(Failure.NotDirectory))
+    assert(open_dir(root, view("plain.txt")) == failed(Failure.NotDirectory))
+    assert(open_file(root, view("plain.txt/x")) == failed(Failure.NotDirectory))
     print("done")
     return
 }

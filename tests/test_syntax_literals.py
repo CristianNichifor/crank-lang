@@ -168,7 +168,7 @@ class StringBytesTests(SameCode):
              "fn quiet(word: []u8) -> bool { return word == \"DEBUG\" or \"TRACE\" == word or word != \"\" }\n"
              "fn main() {\n"
              "    print(count(\"three\"))\n"
-             "    print(quiet(name(Level.Warn())), first().text.len)\n"
+             "    print(quiet(name(Level.Warn)), first().text.len)\n"
              "    let line: []u8 = \"bound\"\n"
              "    assert_eq(line, \"bound\")\n}\n")
 

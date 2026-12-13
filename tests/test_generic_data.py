@@ -48,7 +48,7 @@ class GenericDataTests(unittest.TestCase):
             ('examples/generic-data.crk', ['Choice(Box(i32)).Value(Box(i32) {value: 7})',
                                            'borrowed sum 15', 'consumed bytes 3']),
             ('tests/pass/generic-data-values.crk', ['Pair(str, Plain) {first: ok, last: Plain {first: 3}}',
-                                                    'Message(i32).Idle()', 'Plain {first: 5}']),
+                                                    'Message(i32).Idle', 'Plain {first: 5}']),
         ]:
             with self.subTest(path=relative):
                 _, checker, ds, _ = compile_path(ROOT / relative)
@@ -291,7 +291,7 @@ class GenericDataTests(unittest.TestCase):
             ('pub type Wrapped(comptime A:Type){x:A}\n'
              'fn bad(){let b=Wrapped(Secret){x:Secret{y:4}}}', 'type Secret{y:i32}'),
             ('pub enum Wrapped(comptime A:Type){Empty,Data(A)}\n'
-             'fn bad(){let x=Wrapped(Secret).Empty()}', 'type Secret{y:i32}'),
+             'fn bad(){let x=Wrapped(Secret).Empty}', 'type Secret{y:i32}'),
             ('pub enum Wrapped(comptime A:Type){Empty}\n'
              'fn bad(e:Wrapped(Secret)){match e { Wrapped(Secret).Empty {} }}', 'type Secret{y:i32}'),
             ('pub type Wrapped(comptime A:Type){x:A}\n'

@@ -84,7 +84,7 @@ pub error Error {
 
 - `error Name { ... }` declares a nominal **error enum**: an enum whose
   variants are all payload-free. It follows the enum rules already in
-  SPEC.md: constructors are `Name.Variant()`, patterns are
+  SPEC.md: constructors are `Name.Variant`, patterns are
   `Name.Variant`, `match` is exhaustive with no wildcard arm, values copy
   and compare with `==`.
 - A variant may carry a **static message**, a string literal. Without one
@@ -106,7 +106,7 @@ fn open(path: []u8, host: fs.Host) -> fs.Error!File
   as `throws` is to `throws(E)` in Swift. Section 10 restricts where it
   may appear.
 - In a function returning `E!T`, `fail` takes a value of E:
-  `fail fs.Error.NotFound()`. A string there, or an enum value in
+  `fail fs.Error.NotFound`. A string there, or an enum value in
   a `!T` function, is E312.
 - Implicit success conversion, nested unions and storage follow the
   existing rules for `!T`.
@@ -126,8 +126,8 @@ error converts to.
 let file = fs.open(path, host) catch |e| {
     match e {
         fs.Error.NotFound         { return default_config() }
-        fs.Error.PermissionDenied { fail config.Error.Unreadable() }
-        fs.Error.IsDirectory      { fail config.Error.Unreadable() }
+        fs.Error.PermissionDenied { fail config.Error.Unreadable }
+        fs.Error.IsDirectory      { fail config.Error.Unreadable }
     }
 }
 let size = parse_size(text) catch |e| size_fallback(e)

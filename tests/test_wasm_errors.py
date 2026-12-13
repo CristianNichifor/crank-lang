@@ -195,7 +195,7 @@ class WasmErrorTests(unittest.TestCase):
             assert((message(false) catch "fallback") == "fallback")
             assert(truth() catch false)
             assert_eq((number() catch 0), 255)
-            let selected = choice() catch Choice.Empty()
+            let selected = choice() catch Choice.Empty
             match selected {
                 Choice.Empty { return 0 }
                 Choice.Values(v) { return v[0] + v[1] }

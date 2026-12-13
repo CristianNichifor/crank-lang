@@ -18,8 +18,8 @@ import test_direct_wasm as scalar
 ROOT = Path(__file__).resolve().parents[1]
 SET = 'import "core:set"\n'
 ERRORS = """import "core:map" as maps
-fn invalid() -> maps.Error!bool { fail maps.Error.InvalidUtf8() }
-fn oom_b() -> maps.Error!bool { fail maps.Error.OutOfMemory() }
+fn invalid() -> maps.Error!bool { fail maps.Error.InvalidUtf8 }
+fn oom_b() -> maps.Error!bool { fail maps.Error.OutOfMemory }
 fn too_large() -> !void { fail "map too large" }
 fn oom() -> !void { fail "allocation failed" }
 fn ok() -> !void { return }

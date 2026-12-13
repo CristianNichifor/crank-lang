@@ -4,9 +4,9 @@ error ReadError {
 }
 
 fn read(n: i32) -> ReadError!i32 {
-    if n < 0 { fail ReadError.Closed() }
+    if n < 0 { fail ReadError.Closed }
     if n == 0 {
-        fail ReadError.Short()
+        fail ReadError.Short
     }
     return n * 2
 }
@@ -22,7 +22,7 @@ fn named(n: i32) -> ReadError!i32 {
 }
 
 fn hidden(n: i32) -> ReadError!i32 {
-    let value = read(n) catch fail ReadError.Short()
+    let value = read(n) catch fail ReadError.Short
     return value + 1
 }
 
@@ -37,7 +37,7 @@ fn rank(n: i32) -> i32 {
 }
 
 fn if_closed(e: ReadError) -> i32 {
-    if e == ReadError.Closed() { return -1 }
+    if e == ReadError.Closed { return -1 }
     return -2
 }
 
@@ -75,7 +75,7 @@ fn nested(n: i32) -> ReadError!i32 {
 
 fn pick(n: i32) -> !ReadError {
     if n == 0 { fail "none" }
-    return ReadError.Closed()
+    return ReadError.Closed
 }
 
 fn condition(n: i32) -> i32 {

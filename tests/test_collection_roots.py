@@ -41,7 +41,7 @@ fn side(shape: shapes.Shape) -> i32 {
 fn main() -> !void {
     print(shapes.area(shapes.Shape.Circle(2)))
     print(side(shapes.Shape.Square(5)))
-    print(side(shapes.Shape.Empty()))
+    print(side(shapes.Shape.Empty))
     let point = shapes.Point { x: 3, y: 4 }
     print(point.x + point.y)
     let pair = shapes.Pair(i32) { first: 5, second: 6 }

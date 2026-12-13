@@ -484,7 +484,6 @@ Additions to the design above:
 | Rule | Rewrites |
 | --- | --- |
 | `catch-exit` | `A catch \|e\| { fail X }` to `A catch fail X` when `e` is unused; also `return`, `break`, `continue` |
-| `unit-variants` | `Level.Info()` to `Level.Info` |
 | `field-shorthand` | `Entry { level: level }` to `Entry { level }` |
 | `final-return` | the bare `return` that ends a `!void` function goes |
 | `byte-strings` | `view("INFO")` to `"INFO"` where `[]u8` is expected |

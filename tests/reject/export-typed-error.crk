@@ -1,7 +1,7 @@
 // expect: E317
 pub error Bad { Empty }
 pub(package) fn length(line: []u8) -> Bad!usize {
-    if line.len == 0 { fail Bad.Empty() }
+    if line.len == 0 { fail Bad.Empty }
     return line.len
 }
 fn main() {}

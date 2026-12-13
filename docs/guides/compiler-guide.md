@@ -329,7 +329,7 @@ fn describe(message: Message) -> i32 {
 }
 ```
 
-Construct values with `Message.Empty()`, `Message.Count(42)`, or
+Construct values with `Message.Empty`, `Message.Count(42)`, or
 `Message.Bytes(move buffer_value)`. Every variant needs exactly one match arm.
 Unit patterns omit parentheses; payload patterns bind an immutable local, or use
 `Message.Bytes(_)` to discard the payload with automatic cleanup.

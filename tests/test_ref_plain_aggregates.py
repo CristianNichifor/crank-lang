@@ -26,7 +26,7 @@ fn whole(ps: ref Buffer(P), i: usize)->usize {
 }
 fn run()->!usize {
     mut ps=try buffer_reserve(P,2)
-    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None()})
+    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None})
     try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
     let copied=whole(ps,1)
     let kept=(ps[1].a as usize)+(ps[1].inner.y as usize)
@@ -40,7 +40,7 @@ SLAB = '''
 enum Child { None, Some(Id(Node)) }
 type Node { left: Child, right: Child }
 fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
-    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
     if depth > 0 {
         let left = try build(mut nodes, depth - 1)
         let right = try build(mut nodes, depth - 1)
@@ -103,7 +103,7 @@ fn sum(ps: ref Buffer(P))->usize {
 }
 fn run()->!usize {
     mut ps=try buffer_reserve(P,2)
-    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None()})
+    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None})
     try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
     let b=Box.Full(ps[1])
     return sum(ps)+get(b)*1000+(ps[0].a as usize)*1000000

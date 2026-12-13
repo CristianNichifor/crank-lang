@@ -703,7 +703,7 @@ fn size(message: Message) -> usize {
 
 Constructors are `Message.Empty` and `Message.Bytes(value)`. A variant without a
 payload is written without parentheses in declarations and patterns and when it is
-built; `Message.Empty()` is the same constructor call. Naming a variant that has a
+built; `Message.Empty()` is E190. Naming a variant that has a
 payload or named fields without them is E190 and says what is missing.
 
 **Named fields.** `Rect { w: i32, h: i32 }` declares a variant with named
@@ -1660,7 +1660,7 @@ let size = parse_size(text) catch |e| size_for(e)
 let file = open(path) catch |e| {
     match e {
         OpenError.Missing { return default_config() }
-        OpenError.Denied { fail ConfigError.Unreadable() }
+        OpenError.Denied { fail ConfigError.Unreadable }
     }
 }
 ```

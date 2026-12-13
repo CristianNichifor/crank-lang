@@ -97,7 +97,7 @@ class ArenaByteBufTests(unittest.TestCase):
             import "core:arena_bytebuf"
             import "core:bytebuf"
             import "base:mem"
-            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory()}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->!i32 {
                 mut space=try arena(96)
                 mut builder=try arena_bytebuf.with_capacity(mut space,24)

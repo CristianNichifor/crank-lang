@@ -168,9 +168,9 @@ export fn sample()->i32 { if yes() {return read()} return 0 }''',
                 return flip(B,A,p)
             }
             export fn sample()->bool {
-                let p=Pair(str,Flag){first:"a",second:Flag.Yes()}
+                let p=Pair(str,Flag){first:"a",second:Flag.Yes}
                 let q=forward(str,Flag,p)
-                return q.first == Flag.Yes() and q.second == "a"
+                return q.first == Flag.Yes and q.second == "a"
             }
         '''
         ir = lower(self.checked(source))

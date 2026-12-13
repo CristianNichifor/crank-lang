@@ -74,7 +74,7 @@ fn wide(n: i32) -> LoadError!Pair {
 
 fn app(n: i32) -> AppError!i32 {
     if n == 10 { fail AppError.Usage }
-    if n == 11 { fail AppError.include() }
+    if n == 11 { fail AppError.include }
     let first = try load(n)
     // Straight from an enum two includes away.
     let size = try reserve(n - 11)

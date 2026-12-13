@@ -13,7 +13,7 @@ pub type Plain { value: i32 }
 fn secret() -> i32 { return 42 }
 type Hidden { x: i32 }
 export fn open(owner: i32) -> !Account {
-    return Account {owner: owner, balance: 1, history: try buffer(u8, 1), kind: Kind.Open()}
+    return Account {owner: owner, balance: 1, history: try buffer(u8, 1), kind: Kind.Open}
 }
 export fn reveal() -> i32 { return secret() }
 """
@@ -59,7 +59,7 @@ class PrivateFieldTests(unittest.TestCase):
 
     def test_constructor_literals_are_controlled(self):
         self.rejected(PREFIX + 'fn main() -> !void { let a = Account {owner: 1, balance: 2, '
-                      'history: try buffer(u8, 0), kind: Kind.Open()} return }\n')
+                      'history: try buffer(u8, 0), kind: Kind.Open} return }\n')
         # A record of only public fields keeps its literal.
         self.compile(PREFIX + 'fn main() { let p = Plain {value: 1} print(p.value) }\n')
 

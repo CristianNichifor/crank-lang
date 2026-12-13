@@ -4,8 +4,8 @@ error Fault { Broken = "it broke", Late }
 type Noisy { id: i32 }
 
 fn typed(id: i32) -> Fault!i32 {
-    if id > 1 { fail Fault.Late() }
-    if id == 1 { fail Fault.Broken() }
+    if id > 1 { fail Fault.Late }
+    if id == 1 { fail Fault.Broken }
     return id
 }
 

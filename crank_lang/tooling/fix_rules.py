@@ -6,7 +6,7 @@ proves the others by compiling the rewritten file.
 from dataclasses import dataclass
 
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.frontend.frontend import LEAVING, VOID, Node, Parser, Ty, enum_path
+from crank_lang.frontend.frontend import LEAVING, VOID, Node, Parser, Ty
 
 CLOSE = {"(": ")", "[": "]", "{": "}"}
 
@@ -153,18 +153,6 @@ def leaving_handlers(p):
         yield place
 
 
-def unit_variants(p):
-    """Enum.Variant() -> Enum.Variant"""
-    for node in p.calls:
-        callee = node.children[0]
-        if len(node.children) != 1 or callee.kind != "member" or not callee.value[:1].isupper() or not enum_path(callee.children[0]): continue
-        index = p.at.get(node.token.start)
-        if index is None or p.tokens[index].text != "(" or p.tokens[index + 1].text != ")": continue
-        place = Place("unit-variants", node.token.line, [(node.token.start, p.tokens[index + 1].end, "")])
-        if p.commented(node.token.start, p.tokens[index + 1].end): place.refused = "a comment would be lost"
-        yield place
-
-
 def field_shorthand(p):
     """Entry { level: level } -> Entry { level }"""
     for record in p.records:
@@ -306,9 +294,8 @@ def closure_types(p):
 
 
 # In the order they run: no rule makes a new place for one before it.
-SYNTAX_RULES = {"catch-exit": leaving_handlers, "unit-variants": unit_variants,
-                "field-shorthand": field_shorthand, "final-return": final_returns, "byte-strings": byte_strings,
-                "repeat": repeated_values, "range-loops": range_loops}
+SYNTAX_RULES = {"catch-exit": leaving_handlers, "field-shorthand": field_shorthand,
+                "final-return": final_returns, "byte-strings": byte_strings, "repeat": repeated_values, "range-loops": range_loops}
 RULES = {**SYNTAX_RULES, "type-arguments": type_arguments, "closure-types": closure_types}
 # Whether a place qualifies is the checker's answer, so one it rejects was never a place.
 TYPED_RULES = frozenset({"byte-strings", "type-arguments", "closure-types"})

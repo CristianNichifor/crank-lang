@@ -133,7 +133,7 @@ RUNS_ONCE = {
 FALLIBLE = ('error Bad { Low }\ntype Holder { h: Handle, n: i32 }\ntype Owner { data: Buffer(i32), id: i32 }\n'
             'impl drop.Drop for Owner { fn drop(self: mut Owner) { print(self.id) } }\ntype Box { o: Owner, n: i32 }\n'
             'fn made(v: i32) -> !Handle {\n    let h = Handle { fd: v }\n    if v < 0 { fail "negative" }\n    return move h\n}\n'
-            'fn typed(v: i32) -> Bad!Handle {\n    let h = Handle { fd: v }\n    if v < 0 { fail Bad.Low() }\n    return move h\n}\n'
+            'fn typed(v: i32) -> Bad!Handle {\n    let h = Handle { fd: v }\n    if v < 0 { fail Bad.Low }\n    return move h\n}\n'
             'fn owner(v: i32) -> !Owner {\n    let o = Owner { data: try buffer(i32, 1), id: v }\n    return move o\n}\n'
             'fn pass(h: Handle) -> !Handle { return move h }\n')
 

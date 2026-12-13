@@ -289,7 +289,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
     def test_map_growth_failure_releases_offered_child_and_preserves_entries(self):
         source = DECL + CONTROL + '''
         import "core:map"
-        fn oom()->map.Error!void {fail map.Error.OutOfMemory()}
+        fn oom()->map.Error!void {fail map.Error.OutOfMemory}
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
             return map.add_in(Buffer(u8),mut p,mut m,[1]u8{113},move value)
         }

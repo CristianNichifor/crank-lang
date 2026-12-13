@@ -823,7 +823,7 @@ class ModuleLoader:
         def is_enum(name): return mapping.get(name, name) in self.enums
         def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False, _callee=False):
             nonlocal certifying, has_calls, callables
-            if n.kind == "member" and not _callee: construct_unit(n, is_enum)
+            if n.kind == "member" and not _callee or n.kind == "call" and len(n.children) == 1: construct_unit(n, is_enum)
             if n.kind == "fn":
                 callables = {param.value for param in n.attrs["params"] if param.attrs["type"].name == "fn"}
             if n.attrs.get("type_params"):

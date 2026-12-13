@@ -3,5 +3,5 @@ import "base:atomic"
 fn main() -> i32 {
     let c = atomic.cell(u64, 1)
     let d = c
-    return atomic.load(u64, d, atomic.Order.relaxed()) as i32
+    return atomic.load(u64, d, atomic.Order.relaxed) as i32
 }

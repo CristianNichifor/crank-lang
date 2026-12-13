@@ -54,7 +54,7 @@ fn mk_bh(v: i32) -> !Buffer(H) {
     return move b
 }
 fn mk_bo(v: i32) -> !Buffer(O) { mut b = try reserve(O, 2) try buffer_push(mut b, try mk_o(v)) try buffer_push(mut b, try mk_o(v + 1)) return move b }
-fn mk_beh(v: i32) -> !Buffer(EH) { mut b = try reserve(EH, 2) try buffer_push(mut b, try mk_eh(v)) try buffer_push(mut b, EH.None()) return move b }
+fn mk_beh(v: i32) -> !Buffer(EH) { mut b = try reserve(EH, 2) try buffer_push(mut b, try mk_eh(v)) try buffer_push(mut b, EH.None) return move b }
 fn mk_bro(v: i32) -> !Buffer(RO) { mut b = try reserve(RO, 2) try buffer_push(mut b, try mk_ro(v)) try buffer_push(mut b, try mk_ro(v + 2)) return move b }
 fn mk_bbh(v: i32) -> !Buffer(Buffer(H)) { mut b = try reserve(Buffer(H), 2) try buffer_push(mut b, try mk_bh(v)) try buffer_push(mut b, try mk_bh(v + 2)) return move b }
 fn mk_rb(v: i32) -> !RB { return RB { xs: try mk_bh(v), n: v } }
