@@ -1428,7 +1428,7 @@ Reading into an allocator. `read_stream` and `read_all` are
 straight into storage owned by `space`, with no temporary buffer and no second
 copy. The last two arguments, reserved to `core.*` modules, are constructors of
 one error enum and name the two ways a read can fail; `read_stdin(mut alloc)`
-has neither and fails with a string. Growth follows the allocator:
+has neither and fails with `io.Error`. Growth follows the allocator:
 
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the

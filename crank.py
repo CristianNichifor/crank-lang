@@ -303,7 +303,7 @@ def main():
         collection_arguments(s)
         if command in {"run","test"}:
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
-                           help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
+                           help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails with OutOfMemory")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
         if command=="test":
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
@@ -317,7 +317,7 @@ def main():
     s.add_argument("--no-trap", action="store_true",
                    help="Reject every operation that could trap unless proven safe (E720)")
     s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
-                   help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
+                   help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails with OutOfMemory")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
                    help="Deprecated, use --memory-limit. Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both", "static"],
