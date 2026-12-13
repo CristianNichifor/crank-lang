@@ -43,16 +43,21 @@ int main(int argc, char **argv) { int64_t x[1] = {argc}; return (int)go(x); }
         types = {'i64': 'int64_t', 'u64': 'uint64_t', 'usize': 'size_t', 'i32': 'int32_t', 'u32': 'uint32_t'}
         (self.folder / 'set.c').write_text('#include <stddef.h>\n#include <stdint.h>\n' + ''.join(
             f'void set_{ty}({c} *v, size_t n) {{ for (size_t i = 0; i < n; i++) v[i] = 7; }}\n' for ty, c in types.items()))
-        done = self.run_tool('clang', '-std=c11', '-O2', '-fPIC', '-emit-llvm', '-c', 'set.c', '-o', 'set.bc')
-        self.assertEqual(done.returncode, 0, done.stderr)
+        for flags in (('-c', '-o', 'set.o'), ('-emit-llvm', '-c', '-o', 'set.bc')):
+            done = self.run_tool('clang', '-std=c11', '-O2', '-fPIC', 'set.c', *flags)
+            self.assertEqual(done.returncode, 0, done.stderr)
         source = ''.join(f'extern "C" fn set_{ty}(v: mut []{ty}) -> void;\n'
                          f'fn go_{ty}(v: mut []{ty}) -> {ty} {{ v[0] = 1 unsafe {{ set_{ty}(mut v) }} return v[0] }}\n' for ty in types)
         source += ('fn run() -> !void {\n' + ''.join(f'    mut {ty}_row = try buffer({ty}, 2)\n    print(go_{ty}(mut {ty}_row))\n' for ty in types)
                    + '}\nfn main() { run() catch |_e| { return } }\n')
-        self.built('lto', source, '--release', '--native-lto', 'full', '--foreign-bitcode', 'set.bc')
-        self.assertEqual(self.run_tool('lto/program').stdout.split(), ['7'] * len(types))
-        self.assertTrue(self.run_tool('clang', '-std=c11', '-O2', '-flto', '-fuse-ld=lld', '-w', 'lto/module.c', 'set.c', '-o', 'whole').returncode == 0)
+        # Clang's own LTO inlines the C stores, and needs no tool beyond lld.
+        self.built('lto', source, '--release', '--foreign-object', 'set.o')
+        done = self.run_tool('clang', '-std=c11', '-O2', '-flto', '-fuse-ld=lld', '-w', 'lto/module.c', 'set.c', '-o', 'whole', '-lm', '-lpthread')
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.run_tool('./whole').stdout.split(), ['7'] * len(types))
+        if shutil.which('llvm-bcanalyzer'):  # the compiler pin of --foreign-bitcode reads it
+            self.built('bitcode', source, '--release', '--native-lto', 'full', '--foreign-bitcode', 'set.bc')
+            self.assertEqual(self.run_tool('bitcode/program').stdout.split(), ['7'] * len(types))
 
     def test_a_field_of_i64_can_be_written(self):
         self.built('out', 'extern "C" type P { a: i64 }\nexport extern "C" fn next(p: P) -> P { mut q = p q.a = 5 return q }\n')
