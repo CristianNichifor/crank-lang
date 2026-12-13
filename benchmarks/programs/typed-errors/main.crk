@@ -1,4 +1,4 @@
-// Typed twin of string.uni: a parser failing on one input in eight.
+// A parser that fails on one input in eight.
 import "core:io"
 
 error Error { include io.Error, Failed = "error" }

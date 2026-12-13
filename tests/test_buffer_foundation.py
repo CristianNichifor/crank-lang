@@ -8,12 +8,14 @@ from unittest.mock import patch
 from crank_lang.backends.c.backend import build, native_call
 from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.ir.ir import lower
-from crank_lang.interpreter.runtime import Cell, Interpreter, Result
+from crank_lang.interpreter.runtime import Cell, EnumValue, Interpreter, Result
 from crank_lang.backends.direct_wasm.wasm_binary import Module
 import test_direct_wasm as scalar
 
 
 FIXTURES = Path(__file__).parent / 'pass'
+
+OUT_OF_MEMORY = Result(error=EnumValue(1))  # the first variant of mem.Error
 
 
 class BufferFoundationTests(unittest.TestCase):
@@ -42,10 +44,10 @@ class BufferFoundationTests(unittest.TestCase):
 
     def test_unsupported_element_types_in_signatures(self):
         for declarations, params in [
-            ('', 'a: Buffer(!str)'),
-            ('', 'a: Buffer(!bool)'),
+            ('error Error { Failed }', 'a: Buffer(Error!str)'),
+            ('error Error { Failed }', 'a: Buffer(Error!bool)'),
             ('', 'a: Buffer([]u8)'),
-            ('', 'comptime T: Type, a: Buffer(!T)'),
+            ('error Error { Failed }', 'comptime T: Type, a: Buffer(Error!T)'),
             ('', 'comptime N: usize, a: Buffer([N]u8)'),
         ]:
             with self.subTest(params=params):
@@ -168,7 +170,7 @@ class BufferFoundationTests(unittest.TestCase):
                     return deepcopy(value)
 
                 with patch('crank_lang.interpreter.runtime.copy.deepcopy', fail_copy):
-                    self.assertEqual(run(n), Result(error='allocation failed'))
+                    self.assertEqual(run(n), OUT_OF_MEMORY)
                 self.assertEqual((trace.get(), copies, vm.live), (12, at, 0))
                 self.assertEqual(seeds, [{'mark': 41}])
                 self.assertEqual(run(1), Result(41))

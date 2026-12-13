@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 PRELUDE = '''import "base:drop"
 import "base:mem"
 
-error Error { include mem.Error, include mem.PopError, Bad = "bad" }
+error Error { include mem.Error, include mem.PopError, Bad = "bad", F = "f" }
 
 type H { id: i32 }
 impl drop.Drop for H { fn drop(self: mut H) { print("-", self.id) } }

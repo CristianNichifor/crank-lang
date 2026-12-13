@@ -4,24 +4,29 @@ import test_arena_domains as helpers
 
 PRELUDE = '''
 import "base:mem"
-import "core:key_map"
-pub error Error { include mem.Error, include mem.ArenaError, include core_map.Error, include key_map.Error, KeyNotFound = "key not found", Expected = "expected" }
+error Error { include mem.ArenaError, include mem.PopError, Missing = "key not found", Expected = "expected" }
 fn reserve(comptime T:Type,capacity:usize)->Error!Buffer(T){return try buffer_reserve(T,capacity)}
 fn at(comptime T:Type,items:ref Buffer(T),index:usize)->Error!ref T {
-    if index>=items.len {fail Error.KeyNotFound}
+    if index>=items.len {fail Error.Missing}
     return ref items[index]
 }
 '''
+
+
+def program(source):
+    """The source behind the prelude, whose Error has the errors of each map it uses."""
+    maps=''.join(f'include {name}.Error, ' for name in ('core_map','key_map') if f'as {name}' in source or f'core:{name}"' in source)
+    return PRELUDE.replace('error Error { ','error Error { '+maps)+source
 
 
 class BorrowedResultTests(unittest.TestCase):
     compile=helpers.ArenaDomainTests.compile
     execute=helpers.ArenaDomainTests.execute
     def compare(self,source,expected):
-        return helpers.ArenaDomainTests.compare(self,PRELUDE+source,expected)
+        return helpers.ArenaDomainTests.compare(self,program(source),expected)
     def reject(self,source,codes=('E103','E110','E120','E122','E160','E171','E172')):
         from crank_lang.frontend.frontend import Fault
-        with self.assertRaises(Fault) as caught:self.compile(PRELUDE+source)
+        with self.assertRaises(Fault) as caught:self.compile(program(source))
         self.assertIn(caught.exception.diagnostic.code,codes)
         self.assertFalse(caught.exception.diagnostic.code.startswith('I'))
 
@@ -255,8 +260,6 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_live_map_result_blocks_rehash_set_remove_and_transfer(self):
         prefix='''import "core:map" as core_map
-            import "base:mem"
-            error Error { include core_map.Error, include mem.Error }
             fn consume(map:core_map.Map(i32)){}
             fn work()->Error!void {
                 mut map=try core_map.new(i32,1) try core_map.add(i32,mut map,[1]u8{97},7)
@@ -273,6 +276,7 @@ class BorrowedResultTests(unittest.TestCase):
     def test_key_set_query_can_drop_while_stored_key_remains_borrowed(self):
         self.compare('''
             import "core:key_set"
+            import "core:key_map"
             fn hash(key:ref Buffer(u8))->u64{return 0}
             fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return view(a)==view(b)}
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
@@ -307,9 +311,7 @@ class BorrowedResultTests(unittest.TestCase):
     def test_fixed_region_borrowed_result_cleanup_and_backing_scrub(self):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
-            import "base:mem"
-      error Error { include mem.ArenaError, include mem.PopError }
-      fn number(value:ref i32)->i32{return value}
+            fn number(value:ref i32)->i32{return value}
             fn work()->Error!i32 {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
                 mut items=try arena_reserve(mut space,i32,1)
@@ -345,7 +347,7 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_failure_only_wrapper_is_valid_and_missing_lookup_still_pins_owner(self):
         self.compare('''
-            fn absent()->Error!ref i32{fail Error.KeyNotFound}
+            fn absent()->Error!ref i32{fail Error.Missing}
             fn number(value:ref i32)->i32{return value}
             fn work()->Error!i32 {
                 mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
@@ -355,7 +357,7 @@ class BorrowedResultTests(unittest.TestCase):
             }
             export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',91)
-        self.reject('''fn absent()->Error!ref i32{fail Error.KeyNotFound}
+        self.reject('''fn absent()->Error!ref i32{fail Error.Missing}
             fn work()->Error!void {let missing=absent() let value=try missing return}
         ''',('E171',))
         self.reject('''fn work()->Error!void {
@@ -376,9 +378,7 @@ class BorrowedResultTests(unittest.TestCase):
     def test_ref_producing_raw_array_call_is_evaluated_once_after_region_drop(self):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
-            import "base:mem"
-      error Error { include mem.ArenaError, include mem.PopError }
-      fn raw(data:ref [64]u8,calls:mut i32)->ref [64]u8 {
+            fn raw(data:ref [64]u8,calls:mut i32)->ref [64]u8 {
                 calls+=1 return ref data
             }
             fn work()->Error!i32 {
@@ -421,7 +421,7 @@ class BorrowedResultTests(unittest.TestCase):
             payload=next(field.layout for field in error.fields if field.name=='value')
             self.assertEqual((payload.size,payload.alignment),(width,width))
         ir=self.compile('''error Error { Failed }
-fn lend(value:ref Buffer(u8))->ref Buffer(u8){return ref value}
+            fn lend(value:ref Buffer(u8))->ref Buffer(u8){return ref value}
             fn maybe(value:ref Buffer(u8))->Error!ref Buffer(u8){return ref value}''')
         self.assertEqual(signature(ir.functions['lend']),(('i32',),'i32'))
         self.assertEqual(signature(ir.functions['maybe']),(('i32','i32'),None))

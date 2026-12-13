@@ -51,21 +51,6 @@ COUNT_READ = """#ifdef __wasm__
 #endif
 """
 
-# A freestanding object has no thread-local storage, so there an internal error
-# result carries its message itself, as a public one does.
-RESULT_BY_VALUE = """#if defined(UNI_FREESTANDING) && !defined(__wasm__)
-#define UNI_IRES(T) T
-#define UNI_IPACK(T, x) (x)
-#define UNI_IUNPACK(T, V, x) (x)
-#define UNI_ERES(T) T
-#define UNI_EPACK(T, x) (x)
-#define UNI_EUNPACK(T, V, x) (x)
-#define UNI_CRES(T) T
-#define UNI_CPACK(T, x) (x)
-#define UNI_CUNPACK(T, V, x) (x)
-#elif !defined(__wasm__)
-"""
-
 LIMIT_PLAIN = """#define UNI_MEMORY_FITS(n) ((n)<=UNI_MEMORY_LIMIT-uni_live_bytes)
 #define UNI_MEMORY_CHARGE(n) (uni_live_bytes+=(n))
 #define UNI_MEMORY_REFUND(n) (uni_live_bytes-=(n))
@@ -90,14 +75,8 @@ static __attribute__((unused)) int uni_memory_reserve(uni_u64 bytes) {{
 def concurrent_runtime(text, memory_limit):
     """c_runtime.h, with the memory limit already applied when memory_limit is set."""
     name = "c_runtime.h"
-    text = replace_once(name, text, "#if UNI_THREADS\n#define UNI_THREAD_LOCAL _Thread_local\n",
-                        COUNT_READ + "#ifndef __wasm__\n#ifdef UNI_FREESTANDING\n#define UNI_THREAD_LOCAL\n"
-                        "#else\n#define UNI_THREAD_LOCAL _Thread_local\n#endif\n")
-    # A weak symbol would be one copy for all Crank libraries of a program, and
-    # they may be built with different options, so each library has its own.
-    error = '__attribute__((weak, visibility("hidden"))) UNI_THREAD_LOCAL uni_str uni_ires_error;\n'
-    text = replace_once(name, text, error, f"#ifdef __wasm__\n{error}#elif !defined(UNI_FREESTANDING)\n"
-                        "UNI_RUNTIME_STORAGE UNI_THREAD_LOCAL uni_str uni_ires_error UNI_RUNTIME_INIT(= {0});\n#endif\n")
+    text = replace_once(name, text, "#if UNI_THREADS\n/* Process-wide",
+                        COUNT_READ + "#ifndef __wasm__\n/* Process-wide")
     start = "struct uni_pool_state uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};\n"
     text = replace_once(name, text, '__attribute__((weak, visibility("hidden"))) ' + start,
                         "UNI_RUNTIME_STORAGE " + start.replace("= {", "UNI_RUNTIME_INIT(= {").replace("};", "});"))
@@ -105,8 +84,6 @@ def concurrent_runtime(text, memory_limit):
                                     "   anywhere starts the workers.",
                         "   one definition of the runtime unit, and only the first submit anywhere\n"
                         "   starts the workers.")
-    text = replace_once(name, text, "#ifndef __wasm__\ntypedef struct { uni_u64 value; uni_u64 failed; } uni_ires;\n",
-                        RESULT_BY_VALUE + "typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;\n")
     text = replace_once(name, text, "#if UNI_THREADS\nstatic volatile char uni_alloc_profile_busy;\n",
                         "#ifndef __wasm__\nstatic volatile char uni_alloc_profile_busy;\n")
     writer = "static __attribute__((unused)) void uni_write(uni_str s) { fwrite("

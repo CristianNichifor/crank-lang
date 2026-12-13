@@ -234,30 +234,25 @@ class _Rewriter:
         self.wrappers = {}
         self.count = 0
         self.helpers = {}
-        # task.Error, where the module loader read it; typed is off in a !T function.
+        # task.Error, where the module loader read it.
         self.enum = next((n.value for n in program.children if n.kind == "enum" and _bundled_module(n.token) == "compiler.task"), None)
-        self.typed = False
         self.live_deadlines = _sets_deadline(program)  # task.check reads the clock only when some scope can arm a deadline
 
     def run(self):
         for declaration in list(self.program.children):
             if declaration.kind in {"fn", "test"} and declaration.children:
-                returned = declaration.attrs.get("return")
-                self.typed = self.enum is not None and not (
-                    returned is not None and returned.name == "error" and returned.size is None)
                 self.statements(declaration.children, None, True)
         self.program.children.extend(self.wrappers.values())
         self.program.children.extend(self.helpers.values())
 
     def task_error(self, returned, name, site, cancellable):
-        """The enum of the handle of a task that returns this type, or None for a string.
+        """The enum of the handle of a task that returns this type.
 
         A task that cannot fail takes task.Error. One with an enum of its own keeps
         it; when the scope can end the task early, that enum includes task.Error."""
-        if returned.name != "error": return Ty(self.enum) if self.typed else None
+        if returned.name != "error": return Ty(self.enum)
         error = returned.size
-        if error is None or not cancellable or self.includes(error.name, {error.name}): return error
-        if not self.typed: return None
+        if not cancellable or self.includes(error.name, {error.name}): return error
         raise Fault("E311", f"The task can end before it runs, and error {error.name.rsplit('__', 1)[-1]} of {name.rsplit('__', 1)[-1]} "
                     "does not include task.Error", site,
                     f"Add include task.Error to error {error.name.rsplit('__', 1)[-1]}.")
@@ -272,15 +267,9 @@ class _Rewriter:
         return False
 
     def failure(self, token, error, message):
-        """return fail(E.Cancelled), or of the message where the task has no enum."""
-        value = Node("literal", token, message)
-        if error is not None:
-            value = Node("call", token, children=[Node("member", token, _VARIANTS[message], [Node("name", token, error.name)])])
+        """return fail(E.Cancelled), for the message of that variant."""
+        value = Node("call", token, children=[Node("member", token, _VARIANTS[message], [Node("name", token, error.name)])])
         return Node("return", token, children=[Node("call", token, children=[Node("name", token, "fail"), value])])
-
-    def wrapper_name(self, name):
-        """Two wrappers of one task differ when a !T function spawns it too."""
-        return name + "_text" if any(w.value == name for w in self.wrappers.values()) else name
 
     def statements(self, body, scope, top, shadow=frozenset()):
         after, before = {}, {}
@@ -450,14 +439,14 @@ class _Rewriter:
         return Node("call", token, children=[Node("name", token, name), Node("name", token, scope.flag)])
 
     def check(self, node):
-        """task.check(cancel) -> !void: an explicit cancellation point (section 4).
+        """task.check(cancel) -> task.Error!void: an explicit cancellation point (section 4).
 
         When the program arms a deadline somewhere, a token can hold one that is
         still running, and the check reads that token's clock against it, so a
         long task notices the deadline passing. Tokens without a deadline (0)
         return before any clock read; programs without time.cancel_after keep
         the plain state test."""
-        error = Ty(self.enum) if self.typed else None
+        error = Ty(self.enum)
         def body(t):
             raw = lambda: Node("cast", t, None, [Node("name", t, "cancel")], {"type": Ty("i64"), "task_internal": True})
             name = lambda text: Node("name", t, text)
@@ -480,7 +469,7 @@ class _Rewriter:
                     Node("return", t)]),
                 when(binary("<=", name("deadline"), literal(0)), [fail(DEADLINE)]),  # the test clock always reads 0
                 Node("return", t)]
-        helper = ("__task_check_live" if self.live_deadlines else "__task_check") + ("_text" if error is None and self.enum else "")
+        helper = "__task_check_live" if self.live_deadlines else "__task_check"
         name = self.helper(helper, [("cancel", TASK_CANCEL)], Ty("error", Ty("void"), error), body)
         return Node("call", node.token, children=[Node("name", node.token, name), node.children[1]])
 
@@ -677,7 +666,7 @@ class _Rewriter:
             else:
                 body += [Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}), Node("return", token, children=[name(_VALUE)])]
             params.insert(0, Node("param", token, "__task_expired", attrs={"type": BOOL, "mutable": False, "comptime": False}))
-            self.wrappers[key] = Node("fn", token, self.wrapper_name(f"__task_spawn_deadline_{inner.value}"), body,
+            self.wrappers[key] = Node("fn", token, f"__task_spawn_deadline_{inner.value}", body,
                                       {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})
         return Node("call", token, children=[Node("name", token, self.wrappers[key].value), Node("name", token, scope.deadline[2]), *target.children[1:]])
 
@@ -917,7 +906,7 @@ class _Rewriter:
             done = Node("return", token, children=[name(_VALUE)])
         if tracked and fallible: body.append(Node("assign", token, "=", [name(_FLAG), literal(False)]))
         body.append(done)
-        return Node("fn", token, self.wrapper_name(f"__task_spawn_{mode}_{callee.value}"), body,
+        return Node("fn", token, f"__task_spawn_{mode}_{callee.value}", body,
                     {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})
 
 

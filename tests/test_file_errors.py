@@ -116,12 +116,10 @@ fn main(host: core_host.Host) -> fs.Error!void {
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
                 self.assertEqual((run.returncode, run.stdout), (1, b'files are not available\n'), run.stderr.decode())
 
-    def test_callers_in_the_tree_do_not_use_the_bridge(self):
+    def test_callers_in_the_tree_check(self):
         for path in CLEAN:
             with self.subTest(path=path.name):
-                _, checker, diagnostics, _ = compile_path(path)
-                self.assertEqual(diagnostics, [])
-                self.assertNotIn('W311', [w.code for w in checker.warnings])
+                self.assertEqual(compile_path(path)[2], [])
 
 
 if __name__ == '__main__':

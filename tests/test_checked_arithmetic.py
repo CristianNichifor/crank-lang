@@ -12,10 +12,10 @@ import test_direct_wasm as scalar
 from test_numeric_intrinsics import BITS, INTEGERS, CTYPE, bounds
 
 OPS = ('checked_add', 'checked_sub', 'checked_mul')
-SOURCE = ''
+SOURCE = 'import "core:number"\nerror Error { include number.Error }\n'
 for ty in INTEGERS:
     for op in OPS:
-        SOURCE += (f'import "core:number"\npub error Error {{ include number.Error }}\nfn {op}_{ty}_result(a: {ty}, b: {ty}) -> Error!{ty} {{ let r = try int.{op}(a, b) return r }}\n'
+        SOURCE += (f'fn {op}_{ty}_result(a: {ty}, b: {ty}) -> Error!{ty} {{ let r = try int.{op}(a, b) return r }}\n'
                    f'export extern "C" fn {op}_{ty}(a: {ty}, b: {ty}) -> {ty} {{ return {op}_{ty}_result(a, b) catch 0 }}\n'
                    f'fn {op}_{ty}_status(a: {ty}, b: {ty}) -> Error!i32 {{ let r = try int.{op}(a, b) return 0 }}\n'
                    f'export extern "C" fn {op}_{ty}_failed(a: {ty}, b: {ty}) -> i32 {{ return {op}_{ty}_status(a, b) catch 1 }}\n')

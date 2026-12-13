@@ -30,10 +30,9 @@ class ErrorResultTests(unittest.TestCase):
             ('f32', '-0.0', '80000000', '1.0', '3f800000'),
             ('f64', '-0.0', '8000000000000000', '1.0', '3ff0000000000000'),
         ]
-        source, cases, expected = [], [], []
+        source, cases, expected = ['error Error { Bad = "bad" }'], [], []
         for ty, value, bits, fallback, fallback_bits in vectors:
             source.append(f'''
-                error Error {{ Bad = "bad" }}
                 fn get_{ty}(reject: bool) -> Error!{ty} {{
                     if reject {{ fail Error.Bad }}
                     return {value}
@@ -127,7 +126,8 @@ class ErrorResultTests(unittest.TestCase):
         '''.replace('MESSAGE', message.replace('\0', r'\u0000')))
         vm = Interpreter(lower(checker))
         self.assertEqual(vm.run('check'), 156)
-        self.assertEqual(vm.run().error, message)
+        code = vm.run().error.tag
+        self.assertEqual(checker.records['Error'].children[code - 1].attrs['message'], message)
         cases = [('__run', []), ('check', [])] * 6
         expected = [{'value': '1', 'output': [message, '\n']}, {'value': '156', 'output': []}]
         self.assertEqual(self.differential(checker, cases), expected * 6)

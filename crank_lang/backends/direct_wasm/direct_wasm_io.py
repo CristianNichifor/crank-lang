@@ -1,5 +1,5 @@
 """Private direct-Wasm helpers for synchronous host IO."""
-from crank_lang.frontend.error_handlers import failure_code
+from crank_lang.frontend.error_handlers import failure_code, shown_name
 from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, Ty, VOID
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS
 from crank_lang.backends.shared.backend_layouts import niche_tag
@@ -226,7 +226,7 @@ def printer(backend, ty, node):
         code += at(address, ty.elem) + index + const(1, "i64") + OP["i64.add"] + local_set(1)
         return ("i64",), code + OP["br"] + uleb(0) + OP["end"] + OP["end"] + text("]")
     record = backend.ir.records[ty.name]
-    name = record.attrs.get("display_name", ty.name)
+    name = shown_name(record)
     if record.kind == "enum":
         code = b""
         niche = niche_tag(record)
@@ -250,15 +250,8 @@ def printer(backend, ty, node):
 
 
 def set_error(backend, out, ty, message):
-    layout = backend.layouts.layout(ty, "wasm32")
-    if ty.size is not None:
-        return out + const(failure_code(backend.ir.records, ty, message), "i32") + memory_op("i32.store", offset=layout.offset("failed"))
-    string = backend.layouts.layout(Ty("str"), "wasm32")
-    data = message.encode("utf-8")
-    offset = layout.offset("error")
-    code = out + const(1, "i32") + memory_op("i32.store", offset=layout.offset("failed"))
-    code += out + const(backend.strings[data], "i32") + memory_op("i32.store", offset=offset + string.offset("data"))
-    return code + out + const(len(data), "i64") + memory_op("i64.store", offset=offset + string.offset("len"))
+    code = failure_code(backend.ir.records, ty, message)
+    return out + const(code, "i32") + memory_op("i32.store", offset=backend.layouts.layout(ty, "wasm32").offset("failed"))
 
 
 def install_os_helpers(backend):

@@ -1245,7 +1245,7 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
 ## Errors, capabilities, and allocation
 
 `E!T` is either a T or a value of the error enum `E` ("Typed errors"). The enum
-is always written: there is no `!T` and no error that is a string. A program
+is always written: `!T` and `fail` with a string are E316. A program
 declares its own in one line:
 
 ```text
@@ -1574,7 +1574,7 @@ variants, each with an optional static message (default `Name.Variant`); 1 to
 65535 variants, no duplicate variant or message (E310). `E!T` is "a T or an E"
 and E must be an error enum (E313). In a function returning `E!T`,
 `fail` takes a value of E, a variant constructor or any other expression of
-that type; anything else, a string included, is E312. `try` requires the
+that type; a string is E316 and anything else is E312. `try` requires the
 operand's error type to be the enclosing function's error type or one that its
 enum includes. Anything else is E311. `error` is a reserved word.
 

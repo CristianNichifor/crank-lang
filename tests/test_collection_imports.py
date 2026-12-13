@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from tools.checks.conformance import checked
-from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.frontend import modules
 from crank_lang.incremental import resolver_freshness as freshness
 
@@ -95,6 +95,13 @@ class CollectionImportTests(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout.splitlines()[:7]),
                              (0, ['1', '3', '2', '2', '1', '7', '7']), (backend, run.stderr))
 
+    def test_a_text_imports_only_bundled_modules(self):
+        body = 'fn main() -> mem.Error!void { fail mem.Error.OutOfMemory }'
+        self.assertEqual(compile_source('import "base:mem"\n' + body)[3], [])
+        for spelled in ('model.{x}', 'examples.model.{x}', '"project:examples/model"'):
+            with self.subTest(spelled=spelled):
+                self.assertEqual([d.code for d in compile_source(f'import {spelled}\nfn main() {{}}')[3]], ['E203'])
+
     def test_a_bundled_module_has_no_selective_import(self):
         for old, new in (('base.atomic.{cell}', 'import "base:atomic"'), ('core.text.{Text,len}', 'import "core:text"')):
             with self.assertRaises(Fault) as caught:
@@ -127,7 +134,7 @@ class CollectionImportTests(unittest.TestCase):
         record = freshness.capture_resolution(entry)
         self.assertEqual([(i.module, i.symbols, i.probes) for i in record.imports],
                          [('core:bytebuf', (), ()), ('base:mem', (), ()), ('base:views', (), ()),
-                          ('base:iter', (), ())])
+                          ('base:iter', (), ()), ('base:mem', (), ())])
         self.assertEqual(Path(record.imports[0].resolved_path),
                          (modules.BUNDLED_CORE / 'bytebuf.crk').resolve())
         record.revalidate()

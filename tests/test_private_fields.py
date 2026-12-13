@@ -20,7 +20,7 @@ export fn open(owner: i32) -> Error!Account {
 export fn reveal() -> i32 { return secret() }
 """
 
-PREFIX = "import lib.{Account,Kind,Plain,open,reveal}\nerror Error { Failed }\nfn bump(v: mut i32) {}\nfn peek(v: u8) {}\nfn look(v: []u8) {}\n"
+PREFIX = "import lib.{Account,Kind,Plain,open,reveal,Error}\nfn bump(v: mut i32) {}\nfn peek(v: u8) {}\nfn look(v: []u8) {}\n"
 
 
 class PrivateFieldTests(unittest.TestCase):

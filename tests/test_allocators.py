@@ -157,7 +157,7 @@ class AllocatorTests(unittest.TestCase):
             let c=try hosted_list(mut fixed) assert_eq(c[0],7 as u8)
             let d=try hosted_map(mut fixed) assert_eq(d[0],7 as u8)
             assert_eq(arena_remaining(mut fixed),64)
-            {canaries(128,64)} return 61''',extra).replace('error Error { ','error Error { include owned_list.Error, include map.Error, '),61)
+            {canaries(128,64)} return 61''',extra,errors=', include map.Error'),61)
 
     def test_fixed_oom_preserves_stored_child_and_releases_offered_owner(self):
         extra='''import "core:map"
@@ -182,7 +182,7 @@ class AllocatorTests(unittest.TestCase):
             assert_eq(map.len(Buffer(u8),mut m),3) assert_eq(existing[0],7 as u8)
             assert_eq(live_allocations(),0)
             assert_eq(arena_remaining(mut fixed),16)
-            {canaries(512,496)} return 67''',extra),67)
+            {canaries(512,496)} return 67''',extra,errors=', include map.Error'),67)
 
     # Four 4-byte keys fill the 16-byte key slab, and nothing is left to grow it.
     FULL_KEYS='''import "core:map"
@@ -234,7 +234,7 @@ class AllocatorTests(unittest.TestCase):
                     let filler=try allocator_reserve(mut a,u8,rest)
                     assert_eq(arena_remaining(mut a),0)
                     try refused(mut m)
-                    return 71''',self.FULL_KEYS),71)
+                    return 71''',self.FULL_KEYS,errors=', include map.Error'),71)
 
     def test_refused_key_growth_reuses_removed_bytes_at_the_memory_limit(self):
         ir=self.compile(probe('''
@@ -249,7 +249,7 @@ class AllocatorTests(unittest.TestCase):
             }
             try refused(mut m)
             assert(hogs.len<4096) // Read last: the blocks stay allocated until here.
-            return 72''',self.FULL_KEYS+'\ntype Hog {bytes:Buffer(u8)}'))
+            return 72''',self.FULL_KEYS+'\ntype Hog {bytes:Buffer(u8)}',errors=', include map.Error'))
         with tempfile.TemporaryDirectory() as temporary:
             out=Path(temporary)
             build_direct(ir,out/'direct',wasm_memory_pages=3)

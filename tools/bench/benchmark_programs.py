@@ -39,17 +39,10 @@ LIBRARY = {'identifier-intern': 'identifier-intern'}
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed'}
-
-
-# Error-result twins: the same parser with typed (E!T) and string (!T) errors.
-# The input is the number of rounds.
-TWINS = {'typed-errors': 'main.crk', 'typed-errors-string': 'string.crk'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors'}
 
 
 def source_path(workload: str) -> Path:
-    if workload in TWINS:
-        return ROOT / 'benchmarks' / 'programs' / 'typed-errors' / TWINS[workload]
     if workload in APPLICATIONS:
         return ROOT / 'applications' / APPLICATIONS[workload] / 'main.crk'
     if workload in PORT_SOURCES:
@@ -277,6 +270,7 @@ def typed_errors_output(rounds):
 
 
 def typed_errors():
+    """A parser that fails on one input in eight; the input is the number of rounds."""
     cases = [Case(name, f'{rounds}\n'.encode(), typed_errors_output(rounds))
              for name, rounds in [*zip(SIZES, (2000, 20000, 200000)), ('tiny', 9)]]
     cases.append(Case('no-newline', b'0000016', typed_errors_output(16)))
@@ -694,7 +688,7 @@ GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
               'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
               'log-summary': log_summary, 'config-check': config_check,
-              'typed-errors': typed_errors, 'typed-errors-string': typed_errors}
+              'typed-errors': typed_errors}
 
 
 # Two Crank frames per JSON level exhaust the tree-walking interpreter's

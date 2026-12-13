@@ -54,17 +54,15 @@ fn expired() -> task.Error!void {
     }
 }
 
-// In a !T function the failure is still the string.
-fn text() -> !void {
+// The task that did not run fails with task.Error, whatever the error of the first.
+fn cut_short() -> Load!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, load(1)
         let b = try spawn tasks, twice(2)
-        print(task.join(move b) catch |e| length(e))
+        print(task.join(move b) catch |e| stopped(e))
         try task.join(move a)
     }
 }
-
-fn length(message: str) -> i32 { return message.len as i32 }
 
 fn stopped(e: task.Error) -> i32 {
     match e {
@@ -83,7 +81,7 @@ fn main() {
     print(second(1) catch |e| code(e))
     requested()
     expired() catch |e| print("expired", error_name(e))
-    text() catch |e| print(e)
+    cut_short() catch |e| print(error_message(e))
 }
 
 test "a later task of a failed scope is cancelled" {
