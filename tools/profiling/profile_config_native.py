@@ -151,7 +151,7 @@ def count_edits(source, runtime, loop, key):
     input_copy = literal(source, "    for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];",
                          "input growth byte copy", runtime)
     growth = literal(source, "#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)\n"
-                     "    uni_u8 *fresh=uni_allocate(next);", "input growth by a copy", runtime)
+                     "static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input(", "input growth by a copy", runtime)
     copies = matches(source, r"\bmemcpy(?=\()", 8, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
@@ -166,7 +166,8 @@ def count_edits(source, runtime, loop, key):
          " config_profile_allocation_successful_bytes += config_profile_bytes;"),
         add_before(source, release, "++config_profile_frees;"),
         # Like a -DUNI_ALLOC_PROFILE build: a growth is one allocation and one release, not a realloc.
-        (growth.start(), growth.end(), "#if 1\n    uni_u8 *fresh=uni_allocate(next);"),
+        (growth.start(), growth.end(), "#if 1\n"
+         "static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input("),
         add_before(source, input_copy, "config_profile_input_growth_copied_bytes += used;"),
         (visit_at, visit_at, loop["indent"] + "    ++config_profile_prior_entry_visits;\n"),
         add_before(source, key, "++config_profile_key_comparisons;"),
