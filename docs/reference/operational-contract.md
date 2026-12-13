@@ -352,7 +352,7 @@ The library contracts are `docs/reference/map.md` and `docs/reference/text.md`, 
 - **Hash.** `hash_unstable(Text)` and `hash_bytes_unstable(slice)` equal an independent Python port of the seeded multiply-mix on every `test_utf8` vector of four bytes or fewer.
   - Valid texts hash exactly like their bytes, and the probe leaks nothing.
   - Checked on the interpreter and native, and on a sample on both Wasm guests.
-- **Forced collisions.** 240 ASCII keys share a hash residue mod 1024, so they share one bucket at every size the map reaches (active 128). `add`, `get`, `set` overwrite in place (no allocation), `duplicate key`, and absent congruent keys are checked on the interpreter and through `crank run` with a raised step budget. The workload is not reduced.
+- **Forced collisions.** 240 ASCII keys share a hash residue mod 1024, so they share one probe run at every size the map reaches. `add`, `get`, `set` overwrite in place (no allocation), `duplicate key`, and absent congruent keys are checked on the interpreter and through `crank run` with a raised step budget. The workload is not reduced.
 - **Semantics.**
   - Insertion/replacement mutators (`add`, `set`, `update`) validate first: an invalid key gives `invalid UTF-8`, and the consumed value is dropped once with an exact live count.
   - Duplicates give `duplicate key` with an exact live count.
@@ -360,22 +360,22 @@ The library contracts are `docs/reference/map.md` and `docs/reference/text.md`, 
   - Empty keys work.
   - `set` inserts or overwrites; `get` of a missing key gives `key not found`.
 - **Limits.**
-  - `new(V, 0)` gives one bucket, and `new(V, 3)` rounds up.
+  - `new(V, 0)` and `new(V, 3)` give an index of eight slots.
   - `new(V, 1048577)` and `new(V, usize max)` give `map too large`.
   - `new(V, 1048576)` is accepted on native only; there is no huge Wasm instance.
 - **Out of memory on three-page guests (Clang and direct).**
   - Inserting into an exhausted instance fails only with `allocation failed`, and every acknowledged key stays readable.
-  - Releasing 1 KiB filler blocks does not let rehash preparation succeed. Both Wasm allocators reuse freed blocks first-fit without splitting or coalescing, which is an existing allocator property and not a Map defect.
-  - Inserting still continues, because a failed rehash is non-fatal, for at least 20 further keys. It ends with a genuine allocation failure, all keys are still readable, and nothing leaks.
+  - Releasing 1 KiB filler blocks does not let the index grow. Both Wasm allocators reuse freed blocks first-fit without splitting or coalescing, which is an existing allocator property and not a Map defect.
+  - Inserting still continues, because a failed index growth is not an error while a slot stays empty, for at least 20 further keys. It ends with a genuine allocation failure, all keys are still readable, and nothing leaks.
   - Repeated calls on one instance stay consistent and leak-free.
-  - Exact live counts after a failed rehash are deliberately not asserted.
-- **Capacity.** `buffer_pop` never shrinks capacity, for owning and copyable elements, on the interpreter and both guests; the rehash proof relies on this.
+  - Exact live counts after a failed growth are deliberately not asserted.
+- **Capacity.** `buffer_pop` never shrinks capacity, for owning and copyable elements, on the interpreter and both guests.
 - **Admission and privacy.**
   - `set` and `get` with owning V are rejected (E122).
   - Copyable records and nested `Map(Map(i32))` work.
   - `Map` literal, field, `==`, print and destructuring give E206.
-  - `Entry`, `Bucket` and `rehash` are not importable (E204).
-- **Code audit of `core/map.crk`.** `catch assert(true)` wraps only `rehash`. That function can return only pass-1 or pass-2 allocation errors, before any entry moves. Every move-phase pop is preceded by an `assert` on its length, and every push uses `catch assert(false)`, so a broken invariant traps and is never swallowed. Pass 1 is idempotent over leftovers of a failed rehash. Bucket growth is geometric with an exact retry, and is atomic.
+  - `Entry`, `probe` and `compact` are not importable (E204).
+- **Code audit of `core/map.crk`.** An insert makes room in the index, the entries and the keys before it writes any of them, so every push after that uses `catch assert(false)`: a broken invariant traps.
 
 `tests/pass/map.crk` (24, 2, 0) and `examples/map-words.crk` are in the direct-Wasm required list.
 

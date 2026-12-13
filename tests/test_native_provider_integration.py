@@ -291,16 +291,16 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         import "core:map"
         fn oom()->map.Error!void {fail map.Error.OutOfMemory}
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
-            return map.add_in(Buffer(u8),mut p,mut m,[1]u8{113},move value)
+            return map.add(Buffer(u8),mut m,[1]u8{113},move value)
         }
         fn work()->!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             mut m=try map.new_in(Buffer(u8),mut p,4)
-            // These four keys and 113 share a bucket under the seeded text hash.
-            try map.add_in(Buffer(u8),mut p,mut m,[1]u8{97},try buffer_fill(1,7 as u8))
-            try map.add_in(Buffer(u8),mut p,mut m,[1]u8{99},try buffer_fill(1,8 as u8))
-            try map.add_in(Buffer(u8),mut p,mut m,[1]u8{103},try buffer_fill(1,9 as u8))
-            try map.add_in(Buffer(u8),mut p,mut m,[1]u8{109},try buffer_fill(1,10 as u8))
+            // Four keys fill the entries and half the index.
+            try map.add(Buffer(u8),mut m,[1]u8{97},try buffer_fill(1,7 as u8))
+            try map.add(Buffer(u8),mut m,[1]u8{99},try buffer_fill(1,8 as u8))
+            try map.add(Buffer(u8),mut m,[1]u8{103},try buffer_fill(1,9 as u8))
+            try map.add(Buffer(u8),mut m,[1]u8{109},try buffer_fill(1,10 as u8))
             fixture_set_limit(208)
             let before=live_allocations()
             let requests=fixture_requests()

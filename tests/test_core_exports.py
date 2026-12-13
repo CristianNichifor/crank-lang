@@ -28,17 +28,15 @@ class CoreExportTests(unittest.TestCase):
         self.assertIn(fragment, caught.exception.diagnostic.message)
 
     def test_user_modules_cannot_import_unvalidated_text_copies(self):
-        for name in ('copy_valid', 'copy_valid_in'):
-            with self.subTest(name=name):
-                path = self.write(f'{name}.crk', f'import "core:text"\nfn main() {{ let copied = text.{name}([1]u8 {{65}}) }}\n')
-                self.rejected(path, 'E204', 'only to core.* modules')
+        path = self.write('copy.crk', 'import "core:text"\nfn main() { let copied = text.copy_valid_in([1]u8 {65}) }\n')
+        self.rejected(path, 'E204', 'only to core.* modules')
 
     def test_local_core_directory_is_not_the_bundled_library(self):
         # A user module under a local core/ folder still resolves core.text to
         # the bundled module, and is not itself a bundled core module.
         self.write('core/forge.crk', """module core.forge
 import "core:text"
-export fn forge(source: []u8) -> !text.Text { return text.copy_valid(source) }
+export fn forge(source: []u8) -> !text.Text { return text.copy_valid_in(source) }
 """)
         path = self.write('main.crk', 'import core.forge.{forge}\nfn main() {}\n')
         self.rejected(path, 'E204', 'only to core.* modules')

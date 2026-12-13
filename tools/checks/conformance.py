@@ -32,7 +32,7 @@ DIRECT_REQUIRED = {
     "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/error-bridge.crk",
     "tests/pass/error-void-calls.crk", "tests/trap/error-include-bounds.crk", "tests/pass/error-include-diamond.crk",
     "tests/pass/error-memory.crk", "tests/trap/error-memory-bounds.crk",
-    "tests/pass/owned-list-errors.crk", "tests/pass/text-errors.crk", "tests/pass/map-errors.crk",
+    "tests/pass/owned-list-errors.crk", "tests/pass/text-errors.crk", "tests/pass/map-errors.crk", "tests/pass/map-dense.crk",
     "tests/pass/bytebuf-errors.crk", "tests/pass/format-errors.crk",
     "tests/pass/open-constructors.crk",
     "tests/pass/catch-block.crk", "tests/trap/catch-block-overflow.crk",

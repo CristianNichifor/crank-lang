@@ -149,7 +149,7 @@ class FixedRegionTests(unittest.TestCase):
             mut raw={backing(1024)} mut a=try arena_from_slice(mut raw)
             mut table=try map.new_in(i32,mut a,1)
             mut key:u8=0 while key<3 {{
-                try map.add_in(i32,mut a,mut table,view([1]u8{{97+key}}),key as i32)
+                try map.add(i32,mut table,view([1]u8{{97+key}}),key as i32)
                 key+=1
             }}
             assert_eq(map.len(i32,mut table),3)
@@ -158,7 +158,7 @@ class FixedRegionTests(unittest.TestCase):
             try owned_list.push(Buffer(u8),mut list,try buffer_fill(1,11 as u8))
             let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
             mut words=try set.create_in(mut a,1)
-            assert(try set.insert_in(mut a,mut words,view([1]u8{{120}})))
+            assert(try set.insert(mut words,view([1]u8{{120}})))
             assert(set.has(mut words,view([1]u8{{120}}))) assert_eq(set.size(mut words),1)
             let text=try arena_text.from_slice(mut a,view([2]u8{{65,66}}))
             let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)

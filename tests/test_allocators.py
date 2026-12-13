@@ -139,7 +139,7 @@ class AllocatorTests(unittest.TestCase):
                 get='return try owned_list.pop(Buffer(u8),mut c)'
             else:
                 create='mut c=try map.new_in(Buffer(u8),mut local,1)'
-                put='try map.add_in(Buffer(u8),mut local,mut c,[1]u8{97},try child(mut source))'
+                put='try map.add(Buffer(u8),mut c,[1]u8{97},try child(mut source))'
                 get='return try map.take(Buffer(u8),mut c,[1]u8{97})'
             extra+=f'''fn fixed_{container}(source:mut Allocator)->!Buffer(u8) {{
                 mut raw={backing(512)} mut local=try arena_from_slice(mut raw)
@@ -163,22 +163,23 @@ class AllocatorTests(unittest.TestCase):
         extra='''import "core:map"
         fn oom()->map.Error!void {fail map.Error.OutOfMemory}
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
-            return map.add_in(Buffer(u8),mut p,mut m,[1]u8{98},move value)
+            return map.add(Buffer(u8),mut m,[1]u8{98},move value)
         }'''
         self.compare(probe(f'''
             mut raw={backing(512)} mut fixed=try arena_from_slice(mut raw)
             mut m=try map.new_in(Buffer(u8),mut fixed,1)
-            try map.add_in(Buffer(u8),mut fixed,mut m,[1]u8{{97}},try buffer_fill(1,7 as u8))
-            let filler=try allocator_reserve(mut fixed,u8,144)
-            assert_eq(buffer_capacity(filler),144)
+            mut full=[4]u8{{97,99,100,101}}
+            for i in 0..4 {{try map.add(Buffer(u8),mut m,full[i..i+1],try buffer_fill(1,7 as u8))}}
+            let filler=try allocator_reserve(mut fixed,u8,160)
+            assert_eq(buffer_capacity(filler),160)
             assert_eq(arena_remaining(mut fixed),16)
             let before=live_allocations()
             let offered=try buffer_fill(1,9 as u8)
             assert(insert(mut fixed,mut m,move offered)==oom())
             assert_eq(live_allocations(),before)
-            assert_eq(map.len(Buffer(u8),mut m),1)
+            assert_eq(map.len(Buffer(u8),mut m),4)
             let existing=try map.take(Buffer(u8),mut m,[1]u8{{97}})
-            assert_eq(map.len(Buffer(u8),mut m),0) assert_eq(existing[0],7 as u8)
+            assert_eq(map.len(Buffer(u8),mut m),3) assert_eq(existing[0],7 as u8)
             assert_eq(live_allocations(),0)
             assert_eq(arena_remaining(mut fixed),16)
             {canaries(512,496)} return 67''',extra),67)
