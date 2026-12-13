@@ -69,7 +69,7 @@ A named owner moves only with `move name`. A fresh owning expression transfers d
 
 ### Storage admission (decision C)
 
-Admitted for reserve, push, pop, grow and capacity: numeric scalars, bool, `str`, copyable fixed arrays, copyable ordinary records, copyable enums, and the existing eligible owning records. `buffer(T, n)` stays numeric-only. Fill and clone admit copyable enums. Owning enums, buffers or fixed arrays of owners as direct elements, nested owning-element containers, ByteBuf, `str`, views, contexts, error unions and recursive forms are rejected in slice 1. [next] Raw fixed arrays remain excluded as generic `Type` arguments; array fields in admitted records remain supported.
+Admitted for reserve, push, pop, grow and capacity: numeric scalars, bool, `str`, copyable fixed arrays, copyable ordinary records, copyable enums, and the existing eligible owning records. `buffer(T, n)` stays numeric-only. Fill and clone admit copyable enums. Owning enums, buffers or fixed arrays of owners as direct elements, nested owning-element containers, ByteBuf, views, contexts, error unions and recursive forms are rejected in slice 1. [next] Raw fixed arrays remain excluded as generic `Type` arguments; array fields in admitted records remain supported.
 
 ## 3. Cleanup timing
 
