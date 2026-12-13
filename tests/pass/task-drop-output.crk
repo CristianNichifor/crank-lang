@@ -1,4 +1,7 @@
 import "base:drop"
+import "base:mem"
+
+error Error { include task.Error, include mem.ArenaError }
 
 // A pooled task may destroy a value, so its Drop body must have no effect another task can see.
 type Noisy { id: i64 }
@@ -51,14 +54,14 @@ fn slotted(id: i64, work: i64) -> i64 {
     }
 }
 
-fn listed(id: i64, work: i64) -> !i64 {
+fn listed(id: i64, work: i64) -> Error!i64 {
     mut list = try buffer_reserve(Noisy, 2)
     try buffer_push(mut list, Noisy { id: id })
     try buffer_push(mut list, Noisy { id: id + 1 })
     return spin(work)
 }
 
-fn carved(id: i64, work: i64) -> !i64 {
+fn carved(id: i64, work: i64) -> Error!i64 {
     mut space = try arena(256)
     mut list = try arena_reserve(mut space, Noisy, 1)
     try buffer_push(mut list, Noisy { id: id })
@@ -70,7 +73,7 @@ fn quiet(id: i64, work: i64) -> i64 {
     return spin(work) + value.id - id
 }
 
-fn locals() -> !i64 {
+fn locals() -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, local(1, 4000)
@@ -81,7 +84,7 @@ fn locals() -> !i64 {
     return total
 }
 
-fn nested() -> !i64 {
+fn nested() -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, boxed(4, 4000)
@@ -94,7 +97,7 @@ fn nested() -> !i64 {
 }
 
 // Only the loud task leaves the pool: the batch around it stays together.
-fn mixed() -> !i64 {
+fn mixed() -> Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, quiet(1, 3000)

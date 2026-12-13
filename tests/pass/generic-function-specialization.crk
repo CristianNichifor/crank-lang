@@ -1,4 +1,7 @@
 import "core:fixed_buffers"
+import "base:mem"
+
+pub error Error { include fixed_buffers.Error, include mem.Error, Declined = "declined" }
 
 type Box(comptime T: Type) { value: T }
 enum Reply(comptime T: Type) { Empty, Value(T) }
@@ -35,11 +38,11 @@ fn inspect_owned(comptime T: Type, reply: Reply(T), result: i32) -> i32 {
         Reply(T).Value(_) { return result }
     }
 }
-fn status(bad: bool) -> !i32 {
-    if bad { fail "declined" }
+fn status(bad: bool) -> Error!i32 {
+    if bad { fail Error.Declined }
     return 17
 }
-fn owned(bad: bool) -> !i32 {
+fn owned(bad: bool) -> Error!i32 {
     let data = try buffer(u8, 3)
     return inspect_owned(Buffer(u8), hold(Buffer(u8), move data), try status(bad))
 }
@@ -69,7 +72,7 @@ test "owning specialization cleans pending arguments on failure and consumes onc
     assert_eq(probe(false), 17)
 }
 
-fn independent_slots() -> !i32 {
+fn independent_slots() -> Error!i32 {
     mut seed = Box(u8) {value: 9}
     mut slots = try fixed_buffers.filled(Box(u8), 2, seed)
     seed.value = 19

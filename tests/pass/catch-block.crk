@@ -1,3 +1,7 @@
+import "base:mem"
+
+error Error { include mem.Error, Zero = "zero" }
+
 error Fault { Bad, Worse }
 
 fn read(n: i32) -> Fault!i32 {
@@ -5,8 +9,8 @@ fn read(n: i32) -> Fault!i32 {
     return n * 2
 }
 
-fn check(n: i32) -> !void {
-    if n == 0 { fail "zero" }
+fn check(n: i32) -> Error!void {
+    if n == 0 { fail Error.Zero }
 }
 
 fn first(n: i32) -> i32 {
@@ -35,7 +39,7 @@ fn tested(n: i32) -> bool {
     return false
 }
 
-fn bytes(n: usize) -> !Buffer(u8) {
+fn bytes(n: usize) -> Error!Buffer(u8) {
     mut data = try buffer_reserve(u8, n)
     buffer_push(mut data, 9) catch { return move data }
     return move data

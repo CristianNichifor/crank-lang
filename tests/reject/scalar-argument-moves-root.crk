@@ -1,7 +1,9 @@
 // expect: E112
+import "base:mem"
+
 fn cell(a: mut i32, b: i32) { a += b }
 fn eat(xs: Buffer(i32)) -> i32 { return xs[0] }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut xs = try buffer_fill(3, 1)
     cell(mut xs[2], eat(move xs))
     return

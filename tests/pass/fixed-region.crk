@@ -1,4 +1,6 @@
-fn work() -> !i32 {
+import "base:mem"
+
+fn work() -> mem.ArenaError!i32 {
     mut raw = [64]u8 { repeat 85 }
     mut a = try arena_from_slice(mut raw)
     mut b = try arena_reserve(mut a, u8, 1)

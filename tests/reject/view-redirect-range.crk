@@ -1,5 +1,7 @@
 // expect: E172
 // A range of a read-only view field is read-only too.
+import "base:mem"
+
 type Entry { text: []u8, n: i32 }
 fn set(out: mut []u8, text: []u8) {
     mut entry = Entry { text: text, n: 1 }
@@ -8,7 +10,7 @@ fn set(out: mut []u8, text: []u8) {
     out[0] = 9
 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     let fixed = [2]u8 { 1, 2 }
     set(mut xs[0..], fixed[0..])

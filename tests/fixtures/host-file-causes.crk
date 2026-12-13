@@ -4,6 +4,9 @@ import "core:fs"
 import "core:io"
 import "core:parse"
 import "core:path"
+import "base:mem" as memory
+
+error ProgramError { include fs.Error, include memory.ArenaError }
 
 // Each cause a core:fs, core:dir or core:io call can name, printed by name;
 // tests/test_file_errors.py builds the tree and compares four backends. One
@@ -117,7 +120,7 @@ fn show_count(what: str, outcome: Failure!usize) {
 }
 
 // A string main, because try arena(...) fails with a string.
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> ProgramError!void {
     mut small = try arena(64)
     let files = ref host.files
     show("open plain", opened(files, view("plain.txt")))
@@ -141,7 +144,7 @@ fn main(host: core_host.Host) -> !void {
     show("write failure", fill(files))
     show_count("load too large", loaded_small(files, mut small, view("large")))
 
-    let root = dir.open_working(files) catch |e| { fail error_message(e) }
+    let root = try dir.open_working(files)
     defer dir.discard(move root)
     show("beneath missing", opened_beneath(root, view("missing")))
     show("beneath denied", opened_beneath(root, view("denied")))

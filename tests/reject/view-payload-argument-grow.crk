@@ -1,4 +1,6 @@
 // expect: E172
+import "base:mem"
+
 enum Next { Line([]u8), End }
 fn grow(xs: mut Buffer(u8)) -> u8 {
     buffer_grow(mut xs, 100000) catch assert(false)
@@ -10,7 +12,7 @@ fn of(next: Next, n: u8) -> u8 {
         Next.End { return n }
     }
 }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut xs = try buffer_fill(3, 97 as u8)
     print(of(Next.Line(xs[0..]), grow(mut xs)))
 }

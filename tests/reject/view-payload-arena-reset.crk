@@ -1,4 +1,6 @@
 // expect: E172
+import "base:mem"
+
 type Entry { service: []u8, n: u64 }
 
 enum Next {
@@ -15,7 +17,7 @@ fn next(text: []u8) -> Next {
     return Next.Line(text)
 }
 
-fn work() -> !void {
+fn work() -> mem.ArenaError!void {
     mut space = try arena(128)
     mut data = try arena_reserve(mut space, u8, 1)
     try buffer_push(mut data, 7 as u8)

@@ -1,5 +1,7 @@
 // Iteration through an element alias or a mut parameter blocks only the
 // walked field path: a sibling field of the alias, or of the root, stays usable.
+import "base:mem"
+
 type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 type Holder { items: Buffer(Pair), tag: i32 }
 
@@ -22,14 +24,14 @@ fn walk(h: mut Holder) {
     }
 }
 
-fn make_pair(seed: i32) -> !Pair {
+fn make_pair(seed: i32) -> mem.Error!Pair {
     mut left = try buffer_reserve(i32, 4)
     try buffer_push(mut left, seed)
     try buffer_push(mut left, seed + 1)
     return Pair { left: move left, right: try buffer_fill(1, 0), count: seed }
 }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut items = try buffer_reserve(Pair, 2)
     try buffer_push(mut items, try make_pair(1))
     try buffer_push(mut items, try make_pair(10))

@@ -1,6 +1,8 @@
 // expect: E108
+import "base:mem"
+
 type Malformed { line: u32 }
-fn f() -> !void {
+fn f() -> mem.Error!void {
     let x = try buffer(Malformed, 2)
     return
 }

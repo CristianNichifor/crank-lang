@@ -1,9 +1,11 @@
 // expect: E172
 // The alias of a loop lends the row whose cell is assigned.
+import "base:mem"
+
 type Row { cells: Buffer(u8), n: i32 }
 fn row(r: mut Row) -> u8 { buffer_grow(mut r.cells, 1000) catch print("full") return 9 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     mut rows = try buffer_reserve(Row, 2)
     try buffer_push(mut rows, Row { cells: try buffer_fill(2, 1 as u8), n: 1 })

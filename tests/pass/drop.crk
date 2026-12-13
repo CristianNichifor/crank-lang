@@ -1,5 +1,7 @@
 import "base:drop"
 
+error Error { Negative = "negative" }
+
 type Handle { fd: i32 }
 impl drop.Drop for Handle {
     fn drop(self: mut Self) { print(self.fd) }
@@ -10,11 +12,11 @@ fn make(v: i32) -> Handle {
     let h = Handle { fd: v }
     return move h
 }
-fn checked(v: i32) -> !i32 {
-    if v < 0 { fail "negative" }
+fn checked(v: i32) -> Error!i32 {
+    if v < 0 { fail Error.Negative }
     return v
 }
-fn work(v: i32) -> !i32 {
+fn work(v: i32) -> Error!i32 {
     let h = Handle { fd: 7 }
     let x = try checked(v)
     print(h.fd)

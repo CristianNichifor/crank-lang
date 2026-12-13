@@ -1,13 +1,16 @@
 // Runtime identities are unique, nonzero and captured left-to-right.
+
+error Error { Expected = "expected" }
+
 fn ordered(first: u64, second: u64) -> u64 {
     assert(first > 0)
     assert_eq(second, first + 1)
     return second
 }
-fn failed() -> !void {
+fn failed() -> Error!void {
     let consumed = identity_token()
     assert(consumed > 0)
-    fail "expected"
+    fail Error.Expected
 }
 fn main() {
     let first = identity_token()

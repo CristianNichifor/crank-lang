@@ -1,7 +1,9 @@
 // expect: E721 (build --target native --profile freestanding --no-trap)
+import "base:mem"
+
 extern "C" allocator pool;
 
-fn reserve_eight() -> !usize {
+fn reserve_eight() -> mem.Error!usize {
     unsafe {
         mut storage = try native_allocator(pool)
         let bytes = try allocator_reserve(mut storage, u8, 8)

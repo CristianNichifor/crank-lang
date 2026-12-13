@@ -1,21 +1,23 @@
-type Box { value: !i32 }
-enum Choice { Value(!i32) }
-fn unwrap(value: !i32) -> i32 { return value catch -1 }
-fn inner_failure() -> !i32 { fail "inner" }
-fn nested_success() -> !!i32 { return 7 }
-fn nested_failure() -> !!i32 { return inner_failure() }
-fn outer_failure() -> !!i32 { fail "outer" }
-fn consume(value: !!i32) -> i32 { return (value catch 2) catch 9 }
-fn array_wrap(values: [2]!i32) -> [2]!!i32 { return values }
+error Error { Inner = "inner", Outer = "outer" }
+
+type Box { value: Error!i32 }
+enum Choice { Value(Error!i32) }
+fn unwrap(value: Error!i32) -> i32 { return value catch -1 }
+fn inner_failure() -> Error!i32 { fail Error.Inner }
+fn nested_success() -> Error!Error!i32 { return 7 }
+fn nested_failure() -> Error!Error!i32 { return inner_failure() }
+fn outer_failure() -> Error!Error!i32 { fail Error.Outer }
+fn consume(value: Error!Error!i32) -> i32 { return (value catch 2) catch 9 }
+fn array_wrap(values: [2]Error!i32) -> [2]Error!Error!i32 { return values }
 fn main() {
     assert_eq(unwrap(7), 7)
     let box = Box {value: 8}
     assert_eq(box.value catch -1, 8)
-    let array = [2]!i32 {9, 10}
+    let array = [2]Error!i32 {9, 10}
     assert_eq(array[1] catch -1, 10)
     let choice = Choice.Value(11)
     match choice { Choice.Value(value) { assert_eq(value catch -1, 11) } }
-    mut value: !i32 = 12
+    mut value: Error!i32 = 12
     value = 13
     assert(value == 13)
     assert_eq(value, 13)

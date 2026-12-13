@@ -1,11 +1,14 @@
 // Owned validated Text: constructors validate, the consumed buffer is dropped
 // exactly once on failure, accessors never expose the private bytes.
 import "core:text"
+import "base:mem"
+
+error ProgramError { include text.Error, include mem.PopError }
 
 fn invalid() -> text.Error!void { fail text.Error.InvalidUtf8 }
 fn status(r: text.Error!text.Text) -> text.Error!void { let t = try move r }
 fn adopt(source: Buffer(u8)) -> text.Error!text.Text { return try text.from_bytes(move source) }
-fn owned(a: u8, b: u8, c: u8) -> !Buffer(u8) {
+fn owned(a: u8, b: u8, c: u8) -> ProgramError!Buffer(u8) {
     mut out = try buffer_reserve(u8, 3)
     try buffer_push(mut out, a)
     try buffer_push(mut out, b)
@@ -14,7 +17,7 @@ fn owned(a: u8, b: u8, c: u8) -> !Buffer(u8) {
 }
 type Named { label: text.Text, id: i32 }
 
-fn main() -> !void {
+fn main() -> ProgramError!void {
     // BOM, NUL and noncharacters are valid scalar values.
     let special = [9]u8 {239, 187, 191, 0, 239, 183, 144, 239, 191}
     mut bom = try text.from_slice(special[0..4])
@@ -58,5 +61,5 @@ fn main() -> !void {
     print(n + (rows.len as i32) + (raw[0] as i32) + (text.len(mut bom) as i32) + (text.len(mut empty) as i32))
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> ProgramError!void { }
 test "owned validated text" { assert(main() == succeeded()) }

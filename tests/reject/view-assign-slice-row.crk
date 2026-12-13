@@ -1,10 +1,12 @@
 // expect: E172
 // The cells may be lent as a slice, but not the row that owns them.
+import "base:mem"
+
 type Row { cells: Buffer(u8), n: i32 }
 fn put(s: mut []u8) -> u8 { s[1] = 3 return 9 }
 fn row(r: mut Row) -> u8 { buffer_grow(mut r.cells, 1000) catch print("full") return 9 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut rows = try buffer_reserve(Row, 2)
     try buffer_push(mut rows, Row { cells: try buffer_fill(2, 1 as u8), n: 1 })
     for mut r in rows { r.cells[0] = put(mut r.cells[0..]) + row(mut r) }

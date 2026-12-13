@@ -1,6 +1,8 @@
 import "base:atomic"
 import "base:ptr"
 
+error Error { ReservedPort = "reserved port" }
+
 type Mixed { a: i8, b: i16, c: u8, d: u16, e: i32 }
 
 enum Sample { Quiet, Level(i16), Port(u16) }
@@ -23,8 +25,8 @@ fn sign(value: i8) -> i32 {
     }
 }
 
-fn checked(port: u16) -> !u16 {
-    if port < 1024 { fail "reserved port" }
+fn checked(port: u16) -> Error!u16 {
+    if port < 1024 { fail Error.ReservedPort }
     return port
 }
 

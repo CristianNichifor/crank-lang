@@ -1,5 +1,7 @@
 import "core:host" as core_host
-fn main(host: core_host.Host) -> !void {
+import "core:io"
+
+fn main(host: core_host.Host) -> io.Error!void {
     with IO = core_host.stdio(host) {
         print("before")
         try write_stdout([4]u8 { 114, 97, 119, 10 })

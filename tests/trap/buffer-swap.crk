@@ -1,5 +1,7 @@
 // expect: R004
-fn main() -> !void {
+import "base:mem"
+
+fn main() -> mem.Error!void {
     mut items = try buffer(i64, 3)
     buffer_swap(mut items, 3, 0)
 }

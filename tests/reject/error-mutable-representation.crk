@@ -1,3 +1,6 @@
 // expect: E103
-fn change(value: mut !i32) { value = 7 }
+
+error Error { Failed }
+
+fn change(value: mut Error!i32) { value = 7 }
 fn main() { mut value = 3 change(mut value) }

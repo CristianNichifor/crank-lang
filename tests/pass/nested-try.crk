@@ -1,4 +1,8 @@
 // A try in an argument of another try, at every position, depth and result kind.
+import "base:mem"
+
+error Error { include mem.Error, Low = "low", High = "high", Same = "same" }
+
 error Fault {
     Low,
     High,
@@ -7,116 +11,116 @@ error Fault {
 
 type Pair { a: i32, b: i64 }
 
-fn g(x: i32) -> !i32 {
-    if x < 0 { fail "low" }
+fn g(x: i32) -> Error!i32 {
+    if x < 0 { fail Error.Low }
     return x + 1
 }
 
-fn f(x: i32) -> !i32 {
-    if x > 100 { fail "high" }
+fn f(x: i32) -> Error!i32 {
+    if x > 100 { fail Error.High }
     return x * 2
 }
 
-fn three(a: i32, b: i32, c: i32) -> !i32 {
-    if a == b { fail "same" }
+fn three(a: i32, b: i32, c: i32) -> Error!i32 {
+    if a == b { fail Error.Same }
     return a * 10000 + b * 100 + c
 }
 
-fn wide(x: i32) -> !i64 {
-    if x == 60 { fail "high" }
+fn wide(x: i32) -> Error!i64 {
+    if x == 60 { fail Error.High }
     return x as i64 * 3000000000
 }
 
-fn low(x: i64) -> !u8 {
-    if x == 0 { fail "same" }
+fn low(x: i64) -> Error!u8 {
+    if x == 0 { fail Error.Same }
     return (x / 3000000000) as u8
 }
 
-fn check(x: i32, y: i32) -> !void {
-    if x == y { fail "same" }
+fn check(x: i32, y: i32) -> Error!void {
+    if x == y { fail Error.Same }
 }
 
-fn pair(x: i32, y: i32) -> !Pair {
-    if x == y { fail "high" }
+fn pair(x: i32, y: i32) -> Error!Pair {
+    if x == y { fail Error.High }
     return Pair { a: x, b: y as i64 }
 }
 
-fn sum(p: Pair, x: i32) -> !i32 {
-    if x == 9 { fail "low" }
+fn sum(p: Pair, x: i32) -> Error!i32 {
+    if x == 9 { fail Error.Low }
     return p.a + p.b as i32 + x
 }
 
-fn bytes(x: i32) -> !Buffer(u8) {
-    if x == 8 { fail "same" }
+fn bytes(x: i32) -> Error!Buffer(u8) {
+    if x == 8 { fail Error.Same }
     return try buffer(u8, x as usize)
 }
 
-fn both(x: i32) -> !i32 { return try f(try g(x)) }
+fn both(x: i32) -> Error!i32 { return try f(try g(x)) }
 
-fn first(x: i32) -> !i32 { return try three(try g(x), 2, 3) }
+fn first(x: i32) -> Error!i32 { return try three(try g(x), 2, 3) }
 
-fn middle(x: i32) -> !i32 { return try three(1, try g(x), 3) }
+fn middle(x: i32) -> Error!i32 { return try three(1, try g(x), 3) }
 
-fn last(x: i32) -> !i32 { return try three(1, 2, try g(x)) }
+fn last(x: i32) -> Error!i32 { return try three(1, 2, try g(x)) }
 
-fn every(x: i32) -> !i32 { return try three(try g(x), try f(x), try both(x)) }
+fn every(x: i32) -> Error!i32 { return try three(try g(x), try f(x), try both(x)) }
 
-fn deep(x: i32) -> !i32 { return try f(try f(try g(x)) + 1) }
+fn deep(x: i32) -> Error!i32 { return try f(try f(try g(x)) + 1) }
 
-fn let_bound(x: i32) -> !i32 {
+fn let_bound(x: i32) -> Error!i32 {
     let held = f(try g(x))
     let y = try held
     return y + 1
 }
 
-fn mixed(x: i32) -> !u8 { return try low(try wide(try g(x))) }
+fn mixed(x: i32) -> Error!u8 { return try low(try wide(try g(x))) }
 
-fn nothing(x: i32) -> !i32 {
+fn nothing(x: i32) -> Error!i32 {
     try check(try g(x), try f(x))
     return x
 }
 
-fn void_in_void(x: i32) -> !void {
+fn void_in_void(x: i32) -> Error!void {
     try check(3, try g(x))
 }
 
-fn aggregate(x: i32) -> !i32 {
+fn aggregate(x: i32) -> Error!i32 {
     let p = try pair(try g(x), 4)
     return try sum(try pair(p.a, try f(x)), try g(x))
 }
 
-fn returned(x: i32) -> !Pair { return try pair(try both(x), try g(x)) }
+fn returned(x: i32) -> Error!Pair { return try pair(try both(x), try g(x)) }
 
-fn owned(x: i32) -> !i32 {
+fn owned(x: i32) -> Error!i32 {
     let held = try bytes(try g(x))
     return try f(try g(held.len as i32))
 }
 
-fn caught(x: i32) -> !i32 {
+fn caught(x: i32) -> Error!i32 {
     return try f((f(try g(x)) catch 7) + try g(g(x - 5) catch 20))
 }
 
 fn note(x: i32) { print(f(g(x) catch 50) catch -9) }
 
-fn deferred(x: i32) -> !i32 {
+fn deferred(x: i32) -> Error!i32 {
     defer note(x)
     return try f(try g(x))
 }
 
-fn bump(at: mut i32, by: i32) -> !i32 {
-    if by > 100 { fail "high" }
+fn bump(at: mut i32, by: i32) -> Error!i32 {
+    if by > 100 { fail Error.High }
     at += by
     return at
 }
 
-fn through(at: mut i32, x: i32) -> !i32 {
+fn through(at: mut i32, x: i32) -> Error!i32 {
     at += 1
     let y = try bump(mut at, try f(try g(x)))
     at += 1
     return y
 }
 
-fn loops(x: i32) -> !i32 {
+fn loops(x: i32) -> Error!i32 {
     let steps = [2]i32 {0, 1}
     mut total = 0
     mut i = 0

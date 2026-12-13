@@ -1,6 +1,9 @@
 // expect: E172
 // An argument waits through a call nested in a later argument.
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, No = "no" }
 
 type Guard { name: []u8, n: u64 }
 
@@ -12,17 +15,17 @@ fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
 
 fn take(guard: Guard, count: u64) -> u64 { return guard.n + count }
 
-fn number(good: bool) -> !u64 {
+fn number(good: bool) -> Error!u64 {
     if good { return 2 }
-    fail "no"
+    fail Error.No
 }
 
 fn grow(bytes: mut Buffer(u8)) { buffer_grow(mut bytes, 4096) catch |_e| {} }
 
-fn work() -> !void {
+fn work() -> Error!void {
     mut bytes = try clone(view("abc"))
     defer grow(mut bytes)
     print(take(guard_of(view(bytes)), 1 + take(guard_of("z"), try number(false))))
 }
 
-fn main() -> !void { work() catch |e| { print(e) } }
+fn main() -> Error!void { work() catch |e| { print(e) } }

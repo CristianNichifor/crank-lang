@@ -1,9 +1,9 @@
 module tests.pass.selfhost_lexer
 
-import selfhost.lexer.{Token, lex}
+import selfhost.lexer.{LexerError, Token, lex}
 import "core:owned_list"
 
-fn valid_tokens() -> !void {
+fn valid_tokens() -> LexerError!void {
     let source = [7]u8 { 120, 13, 10, 47, 47, 99, 10 }
     mut tokens = try lex(source)
     assert_eq(owned_list.len(mut tokens), 6)
@@ -27,25 +27,25 @@ fn valid_tokens() -> !void {
     assert_eq(items[5].line, 3)
 }
 
-fn marker() -> !owned_list.List(Token) {
+fn marker() -> LexerError!owned_list.List(Token) {
     mut tokens = try owned_list.with_capacity(Token, 1)
     try owned_list.push(mut tokens, Token { kind: 255, start: 0, end: 0, line: 1, col: 1 })
     return move tokens
 }
 
-fn rejects_non_ascii() -> !void {
+fn rejects_non_ascii() -> LexerError!void {
     let source = [4]u8 { 47, 47, 32, 233 }
     mut tokens = lex(source) catch try marker()
     assert_eq(owned_list.len(mut tokens), 1)
     assert_eq(owned_list.as_slice(tokens)[0].kind, 255)
 }
 
-fn main() -> !void {
+fn main() -> LexerError!void {
     try valid_tokens()
     assert_eq(live_allocations(), 0)
     try rejects_non_ascii()
     assert_eq(live_allocations(), 0)
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> LexerError!void { }
 test "selfhost lexer main succeeds" { assert(main() == succeeded()) }

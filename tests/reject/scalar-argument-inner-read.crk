@@ -1,8 +1,10 @@
 // expect: E172
 // The inner call admits the read of n only; points is lent by the outer call.
+import "base:mem"
+
 type Point { x: usize }
 fn add(n: mut usize, by: usize) -> usize { n += by return n }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut points = try buffer_reserve(Point, 1)
     mut n: usize = 1
     try buffer_push(mut points, Point { x: add(mut n, n + points.len) })

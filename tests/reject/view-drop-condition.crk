@@ -1,6 +1,7 @@
 // expect: E715
 // The condition is the last use of guard, but its Drop runs after the if.
 import "base:drop"
+import "base:mem"
 
 type Entry { name: []u8, count: u64 }
 
@@ -14,10 +15,10 @@ fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, cou
 
 fn eat(bytes: Buffer(u8)) { print(bytes.len) }
 
-fn work(early: bool) -> !void {
+fn work(early: bool) -> mem.Error!void {
     let bytes = try clone(view("abc"))
     let guard = guard_of(view(bytes))
     if guard.entry.count > 0 { eat(move bytes) }
 }
 
-fn main() -> !void { try work(true) }
+fn main() -> mem.Error!void { try work(true) }

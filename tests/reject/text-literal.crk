@@ -1,3 +1,5 @@
 // expect: E206
 import "core:text"
-fn main() -> !void { let t = text.Text {bytes: try buffer(u8, 1)} return }
+import "base:mem"
+
+fn main() -> mem.Error!void { let t = text.Text {bytes: try buffer(u8, 1)} return }

@@ -1,9 +1,11 @@
 import "core:host" as core_host
-fn main(host: core_host.Host) -> !void {
+import "core:io"
+
+fn main(host: core_host.Host) -> io.Error!void {
     with IO = core_host.stdio(host) {
         try write_stdout([3]u8 { 0, 255, 10 })
     }
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> io.Error!void { }
 test "raw bytes main succeeds" { assert(main() == succeeded()) }

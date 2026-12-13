@@ -1,5 +1,8 @@
 // expect: E309
-fn main() -> !void {
+
+error Error { Failed }
+
+fn main() -> Error!void {
     let clock = time.monotonic()
     print(time.now(clock) >= 0)
     return

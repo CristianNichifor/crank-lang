@@ -1,6 +1,8 @@
 // expect: E160
+import "base:mem"
+
 fn consume(view: []u8, owner: Buffer(u8)) { print(view) }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let data = try buffer(u8, 2)
     consume(data, move data)
     return

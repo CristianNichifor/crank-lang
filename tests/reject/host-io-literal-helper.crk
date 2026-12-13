@@ -1,6 +1,8 @@
 // expect: E141
 // A helper is not an entry point, so it cannot mint IO either.
-fn helper() -> !void {
+import "core:io"
+
+fn helper() -> io.Error!void {
     with IO = IO {} { try write_stdout([1]u8 {42}) }
     return
 }

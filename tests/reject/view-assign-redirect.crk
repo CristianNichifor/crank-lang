@@ -1,10 +1,12 @@
 // expect: E172
 // out was redirected into the buffer the value moves.
+import "base:mem"
+
 fn byte(xs: mut Buffer(u8)) -> u8 { buffer_grow(mut xs, 1000) catch print("full") return 9 }
 fn lent(out: mut []u8, xs: mut Buffer(u8)) { out = xs[0..]
     out[0] = byte(mut xs) }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     mut local = [2]u8 { 1, 2 }
     lent(mut local[0..], mut xs)

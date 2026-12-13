@@ -1,5 +1,6 @@
 // A handler may move the storage in an arm of a match on the error: the failed call made no value.
 import "base:drop"
+import "base:mem"
 
 error Reason { Closed, Busy }
 
@@ -16,7 +17,7 @@ fn open(text: []u8, good: bool) -> Reason!Guard {
 
 fn eat(bytes: Buffer(u8)) { print("eat", bytes.len) }
 
-fn work(good: bool) -> !void {
+fn work(good: bool) -> mem.Error!void {
     let bytes = try clone(view("abc"))
     let guard = open(view(bytes), good) catch |e| {
         match e {
@@ -48,7 +49,7 @@ fn looped() {
     }
 }
 
-fn main() -> !void {
+fn main() -> mem.Error!void {
     looped()
     try work(true)
     try work(false)

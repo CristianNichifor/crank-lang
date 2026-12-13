@@ -2,6 +2,8 @@
 // continue in a handler destroys guard after the deferred call.
 import "base:drop"
 
+error Error { No = "no" }
+
 type Guard { name: []u8, n: u64 }
 
 impl drop.Drop for Guard {
@@ -12,9 +14,9 @@ fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }
 
 fn take(guard: Guard, count: u64) -> u64 { return guard.n + count }
 
-fn number(good: bool) -> !u64 {
+fn number(good: bool) -> Error!u64 {
     if good { return 2 }
-    fail "no"
+    fail Error.No
 }
 
 fn poke(bytes: mut [2]u8) { bytes[0] = 9 }

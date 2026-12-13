@@ -1,4 +1,7 @@
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, Zero = "zero" }
 
 // A handler that does not read the error consumes what must be consumed.
 type Ticket { id: i32, stubs: Buffer(i32) }
@@ -9,8 +12,8 @@ fn close(ticket: Ticket) {
     print("close", id, stubs.len)
 }
 
-fn filled(n: i32) -> !Buffer(i32) {
-    if n == 0 { fail "zero" }
+fn filled(n: i32) -> Error!Buffer(i32) {
+    if n == 0 { fail Error.Zero }
     mut items = try buffer_reserve(i32, 1)
     try buffer_push(mut items, n)
     return move items

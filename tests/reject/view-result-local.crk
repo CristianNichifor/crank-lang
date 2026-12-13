@@ -1,20 +1,23 @@
 // expect: E171
+
+error Error { Empty = "empty" }
+
 type Entry {
     service: []u8,
     number: u64,
 }
 
-fn entry(line: []u8) -> !Entry {
-    if line.len == 0 { fail "empty" }
+fn entry(line: []u8) -> Error!Entry {
+    if line.len == 0 { fail Error.Empty }
     return Entry { service: line[0..1], number: 1 }
 }
 
-fn word(line: []u8) -> ![]u8 {
-    if line.len == 0 { fail "empty" }
+fn word(line: []u8) -> Error![]u8 {
+    if line.len == 0 { fail Error.Empty }
     return line[0..1]
 }
 
-fn bad() -> ![]u8 {
+fn bad() -> Error![]u8 {
     let a = [2]u8 { 1, 2 }
     return try word(a[0..])
 }

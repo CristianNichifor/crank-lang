@@ -1,8 +1,10 @@
 // expect: E172
 // A value that can fail is computed after the place too.
-fn bytes(xs: mut Buffer(u8)) -> !u8 { try buffer_grow(mut xs, 1000) return 9 }
+import "base:mem"
 
-fn work() -> !void {
+fn bytes(xs: mut Buffer(u8)) -> mem.Error!u8 { try buffer_grow(mut xs, 1000) return 9 }
+
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     xs[0] = try bytes(mut xs)
     print(xs[0])

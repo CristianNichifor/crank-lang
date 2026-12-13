@@ -1,7 +1,11 @@
 // expect: E230
+import "base:mem"
+
+error Error { include task.Error, include mem.ArenaError }
+
 fn peek(f: ref own fn(i32) -> i32) -> i32 { return f(2) }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let k: i32 = 3
     mut space = try arena(64)
     let f = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k })

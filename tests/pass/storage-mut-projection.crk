@@ -1,18 +1,22 @@
 // Slice 1: call-scoped mut projection into initialized storage elements.
+import "base:mem"
+
+error Error { include mem.Error, LateArgument = "late argument" }
+
 type Item { n: i32, bytes: Buffer(u8) }
 type Plain { n: i32, pair: [2]u8 }
 
 fn bump(value: mut i32) { value += 1 }
 fn poke(bytes: mut Buffer(u8)) { bytes[0] = bytes[0] + 5 }
 fn index(calls: mut i32, at: usize) -> usize { calls += 1 return at }
-fn bad() -> !i32 { fail "late argument" }
+fn bad() -> Error!i32 { fail Error.LateArgument }
 fn add(value: mut i32, extra: i32) { value += extra }
-fn late(items: mut Buffer(Item), calls: mut i32) -> !void {
+fn late(items: mut Buffer(Item), calls: mut i32) -> Error!void {
     add(mut items[index(mut calls, 0)].n, try bad())
 }
-fn item(n: i32) -> !Item { return Item {n, bytes: try buffer(u8, 1)} }
+fn item(n: i32) -> Error!Item { return Item {n, bytes: try buffer(u8, 1)} }
 
-fn owning() -> !i32 {
+fn owning() -> Error!i32 {
     mut items = try buffer_reserve(Item, 3)
     try buffer_push(mut items, try item(1))
     try buffer_push(mut items, try item(2))
@@ -32,9 +36,9 @@ fn owning() -> !i32 {
     assert_eq(items.len, 2)
     return items[0].n + items[1].n
 }
-fn bad_void() -> !void { fail "late argument" }
+fn bad_void() -> Error!void { fail Error.LateArgument }
 
-fn copyable() -> !i32 {
+fn copyable() -> Error!i32 {
     mut rows = try buffer_reserve(Plain, 2)
     try buffer_push(mut rows, Plain {n: 4, pair: [2]u8 {0, 0}})
     mut i: usize = 0
@@ -44,11 +48,11 @@ fn copyable() -> !i32 {
     return rows[0].n
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let total = (try owning()) + (try copyable())
     assert_eq(live_allocations(), 0)
     print(total)
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> Error!void { }
 test "storage mut projection main succeeds" { assert(main() == succeeded()) }

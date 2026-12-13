@@ -1,4 +1,6 @@
 // expect: E171
+import "base:mem"
+
 type Entry { service: []u8, n: u64 }
 
 enum Next {
@@ -15,7 +17,7 @@ fn next(text: []u8) -> Next {
     return Next.Line(text)
 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     match next(view(try buffer_fill(1, 7 as u8))) {
         Next.Line(line) { print(line[0]) }
         _ {}

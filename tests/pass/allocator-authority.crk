@@ -1,10 +1,14 @@
-fn storage(comptime T: Type, p: mut Allocator, n: usize) -> !Buffer(T) {return allocator_reserve(mut p, T, n)}
-fn use(p: mut Allocator) -> !i32 {
+import "base:mem"
+
+pub error Error { include mem.ArenaError, include mem.PopError }
+
+fn storage(comptime T: Type, p: mut Allocator, n: usize) -> mem.Error!Buffer(T) {return allocator_reserve(mut p, T, n)}
+fn use(p: mut Allocator) -> Error!i32 {
     mut b = try storage(u8, mut p, 0) assert_eq(buffer_capacity(b), 0)
     try buffer_grow(mut b, 1) try buffer_push(mut b, 43 as u8)
     return (try buffer_pop(mut b)) as i32
 }
-fn work() -> !i32 {
+fn work() -> Error!i32 {
 
     mut heap = system_allocator() assert_eq(live_allocations(), 0)
     assert_eq(try use(mut heap), 43) assert_eq(live_allocations(), 0)

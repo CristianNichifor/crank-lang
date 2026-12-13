@@ -1,7 +1,9 @@
 // Two live heap blocks: 4080 + 16 bytes, so exactly 4096 live bytes.
-fn allocation_failed() -> !i32 { fail "allocation failed" }
+import "base:mem"
 
-fn attempt() -> !i32 {
+fn allocation_failed() -> mem.Error!i32 { fail mem.Error.OutOfMemory }
+
+fn attempt() -> mem.Error!i32 {
     let first = try buffer_fill(4080, 7 as u8)
     let second = try buffer_fill(16, 1 as u8)
     return (first[4079] + second[15]) as i32

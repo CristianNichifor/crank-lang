@@ -1,4 +1,6 @@
 // expect: E715
+import "base:mem"
+
 enum Next { Line([]u8), End }
 fn size(n: ref Next) -> u8 {
     match n {
@@ -6,7 +8,7 @@ fn size(n: ref Next) -> u8 {
         Next.End { return 0 }
     }
 }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut xs = try buffer_reserve(u8, 4)
     let next = Next.Line(xs[0..])
     try buffer_push(mut xs, size(next))

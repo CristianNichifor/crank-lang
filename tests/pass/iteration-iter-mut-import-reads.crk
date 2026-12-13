@@ -1,8 +1,9 @@
 module main
 import "base:iter"
 import "core:map" as core_map
+
 // Importing IterMut alone keeps read-only for over an Iter type working.
-fn main() -> !void {
+fn main() -> core_map.Error!void {
     let word = [3]u8 {97, 98, 99}
     mut map = try core_map.new(i32, 2)
     for k in 0..3 {
