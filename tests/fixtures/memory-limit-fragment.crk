@@ -14,7 +14,7 @@ fn fragment() -> !i32 {
     return (a[999] + c[999] + d[1499]) as i32 + hole as i32
 }
 
-fn allocation_failed() -> !i32 { return fail("allocation failed") }
+fn allocation_failed() -> !i32 { fail "allocation failed" }
 
 fn main() {
     let result = fragment()

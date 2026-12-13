@@ -5,7 +5,7 @@ import "base:ptr"
 
 type Row { data: Buffer(u8) }
 
-fn refused() -> !void { return fail("refused") }
+fn refused() -> !void { fail "refused" }
 
 fn lose(size: usize) -> !void {
     mut backing = [64]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}

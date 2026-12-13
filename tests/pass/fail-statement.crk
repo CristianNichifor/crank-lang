@@ -26,12 +26,6 @@ fn hidden(n: i32) -> ReadError!i32 {
     return value + 1
 }
 
-// The old spelling stays legal beside the new one.
-fn old(n: i32) -> ReadError!i32 {
-    if n < 0 { return fail(ReadError.Closed()) }
-    return n
-}
-
 fn value_or(n: i32, other: i32) -> i32 {
     let value = read(n) catch return other
     return value
@@ -119,7 +113,6 @@ test "fail leaves the function" {
     assert_eq(named(0) catch |e| if_closed(e), -2)
     assert_eq(hidden(-1) catch |e| if_closed(e), -2)
     assert_eq(named(3) catch 0, 7)
-    assert_eq(old(-1) catch 5, 5)
     assert_eq(message(-4), "short input")
     assert_eq(message(4), "none")
 }

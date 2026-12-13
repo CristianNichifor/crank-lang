@@ -17,8 +17,8 @@ fn rank(level: Level) -> i32 {
 
 fn pick(code: i32) -> Broken!Level {
     if code == 0 { return Level.Debug }
-    if code == 1 { return fail(Broken.Empty) }
-    if code == 2 { return fail(Broken.Full()) }
+    if code == 1 { fail Broken.Empty }
+    if code == 2 { fail Broken.Full() }
     return Level.Info
 }
 

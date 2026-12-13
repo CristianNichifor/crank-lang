@@ -196,7 +196,7 @@ fn bump(p: mut Point, stop: bool) -> !void {
     let a = mut p.x
     defer inc(mut a)
     a += 1
-    if stop { return fail("stop") }
+    if stop { fail "stop" }
     a += 10
     return
 }
@@ -206,7 +206,7 @@ fn main() {
     print(bump(mut p, false) == ok())
     print(p.x)
 }
-fn fail_now() -> !void { return fail("stop") }
+fn fail_now() -> !void { fail "stop" }
 fn ok() -> !void { return }
 """)
         # LIFO: the alias defer writes first, then the earlier defer reads the root.

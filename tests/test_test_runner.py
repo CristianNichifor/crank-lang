@@ -211,7 +211,7 @@ LOST = '''
 type Lost { data: Buffer(u8) }
 type Kept { data: Buffer(u8) }
 fn lost() -> !Lost { return Lost { data: try buffer(u8, 40) } }
-fn refused() -> !void { return fail("refused") }
+fn refused() -> !void { fail "refused" }
 test "kept" { let a = Kept { data: try buffer(u8, 8) } }
 test "lost" { let a = try lost() print("heard") }
 test "lost in a container" {

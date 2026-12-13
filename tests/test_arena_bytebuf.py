@@ -70,7 +70,7 @@ class ArenaByteBufTests(unittest.TestCase):
         self.compare('''
             import "core:arena_bytebuf"
             import "core:bytebuf"
-            fn oom()->!void {return fail("allocation failed")}
+            fn oom()->!void {fail "allocation failed"}
             fn work()->!i32 {
                 mut space=try arena(32)
                 mut builder=try arena_bytebuf.with_capacity(mut space,8)
@@ -97,7 +97,7 @@ class ArenaByteBufTests(unittest.TestCase):
             import "core:arena_bytebuf"
             import "core:bytebuf"
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory()}
             fn work()->!i32 {
                 mut space=try arena(96)
                 mut builder=try arena_bytebuf.with_capacity(mut space,24)
@@ -123,7 +123,7 @@ class ArenaByteBufTests(unittest.TestCase):
 
     def test_header_only_constructor_can_fail_without_changing_budget(self):
         self.compare('''
-            fn oom()->!void {return fail("allocation failed")}
+            fn oom()->!void {fail "allocation failed"}
             fn attempt(space:mut Arena)->!void {
                 let builder=try bytebuf_with_capacity_in(mut space,0)
                 assert_eq(bytebuf_capacity(builder),0)

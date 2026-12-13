@@ -54,7 +54,7 @@ enum Level { Debug, Text(i32) }
 error Broken { Empty }
 fn pick(code: i32) -> Broken!Level {
     if code == 0 { return Level.DebugCALL }
-    if code == 1 { return fail(Broken.EmptyCALL) }
+    if code == 1 { fail Broken.EmptyCALL }
     return Level.Text(code)
 }
 fn rank(level: Level, extra: option.Option(i32)) -> i32 {
@@ -131,7 +131,7 @@ fn nothing() -> !void {
     RETURN
 }
 fn check(value: i32, seen: mut i32) -> Refused!void {
-    if value < 0 { return fail(Refused.Negative) }
+    if value < 0 { fail Refused.Negative }
     while seen < value { seen += 1 }
     RETURN
 }
@@ -151,7 +151,7 @@ fn all(value: i32, seen: mut i32) -> !void {
     mut items = try buffer_reserve(i32, 1)
     try keep(i32, mut items, value)
     try nothing()
-    check(value, mut seen) catch |_| { return fail("negative") }
+    check(value, mut seen) catch |_| { fail "negative" }
     try pick(items[0], mut seen)
     RETURN
 }
@@ -170,7 +170,7 @@ export fn total(value: i32) -> i32 {
     def test_only_a_result_without_a_value_is_implicit(self):
         for result, body, found in (
                 ("!void", "", []), ("E!void", "", []), ("void", "", []),
-                ("!void", "if x > 0 { return fail(\"x\") }", []),
+                ("!void", "if x > 0 { fail \"x\" }", []),
                 ("!void", "while x > 0 { }", []),
                 ("!i32", "", [("E105", "Function f may finish without returning !i32")]),
                 ("!!void", "", [("E105", "Function f may finish without returning !!void")]),

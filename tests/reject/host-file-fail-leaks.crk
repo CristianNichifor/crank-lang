@@ -2,7 +2,7 @@
 import "core:host" as core_host
 import "core:fs"
 fn check(file: core_host.File, n: i32) -> fs.Error!void {
-    if n == 0 { return fail(fs.Error.ReadFailed()) }
+    if n == 0 { fail fs.Error.ReadFailed() }
     return fs.close(move file)
 }
 fn main() {}

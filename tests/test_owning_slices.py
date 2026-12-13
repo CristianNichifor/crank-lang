@@ -6,7 +6,7 @@ PRELUDE='''
 fn reserve(comptime T:Type,capacity:usize)->!Buffer(T){return buffer_reserve(T,capacity)}
 fn reserve_in(comptime T:Type,source:mut Allocator,capacity:usize)->!Buffer(T){return allocator_reserve(mut source,T,capacity)}
 fn first(comptime T:Type,values:[]T)->!ref T {
-    if values.len==0 {return fail("empty")}
+    if values.len==0 {fail "empty"}
     return ref values[0]
 }
 '''
@@ -128,7 +128,7 @@ class OwningSliceTests(unittest.TestCase):
     def test_deferred_slice_and_try_exit_keep_original_owners_alive(self):
         self.compare('''
             fn inspect(values:[]Buffer(u8)){assert_eq(values[0][0],7 as u8)}
-            fn stop()->!void{return fail("expected")}
+            fn stop()->!void{fail "expected"}
             fn visit(values:[]Buffer(u8),calls:mut i32)->!void {
                 defer inspect(values) defer assert_eq(live_allocations(),2)
                 calls+=1 try stop() return

@@ -68,8 +68,8 @@ class IndexedTransferTests(unittest.TestCase):
     def test_fallible_offer_precedes_even_invalid_index(self):
         checker = self.checked('''
             type Item { bytes:Buffer(u8) }
-            fn offer() -> !Item { return fail("offer failed") }
-            fn expected() -> !void { return fail("offer failed") }
+            fn offer() -> !Item { fail "offer failed" }
+            fn expected() -> !void { fail "offer failed" }
             fn attempt(rows:mut Buffer(Item), index:usize) -> !void {
                 buffer_replace(mut rows, index, try offer())
                 return

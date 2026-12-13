@@ -70,7 +70,7 @@ class RefReturnViewTests(unittest.TestCase):
         self.compare('''
             import packets.{Packet,make,bytes}
             fn relay(packet:ref Packet)->[]u8 {return bytes(packet)}
-            fn fail_now()->!void {return fail("expected")}
+            fn fail_now()->!void {fail "expected"}
             fn visit(packet:ref Packet,trace:mut i32)->!void {
                 let view=relay(packet)
                 defer assert_eq(view[0],6 as u8)
@@ -249,7 +249,7 @@ class RefReturnViewTests(unittest.TestCase):
     def test_fallible_view_result_keeps_its_parameter_origin(self):
         self.compare('''
             fn lend(data:ref Buffer(u8),fails:bool)->![]u8 {
-                if fails {return fail("no view")}
+                if fails {fail "no view"}
                 return data.view()
             }
             fn work()->!i32 {

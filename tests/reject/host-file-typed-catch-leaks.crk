@@ -3,6 +3,6 @@ import "core:host" as core_host
 import "core:fs"
 fn main(host: core_host.Host) -> fs.Error!void {
     mut file = try fs.create(host.files, view("x"))
-    fs.write(mut file, view("data")) catch |cause| { return fail(cause) }
+    fs.write(mut file, view("data")) catch |cause| { fail cause }
     return fs.close(move file)
 }

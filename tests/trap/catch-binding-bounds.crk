@@ -4,7 +4,7 @@ error ReadError {
 }
 
 fn read(index: usize) -> ReadError!i32 {
-    if index > 2 { return fail(ReadError.Closed()) }
+    if index > 2 { fail ReadError.Closed() }
     return 7
 }
 

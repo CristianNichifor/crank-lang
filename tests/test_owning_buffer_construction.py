@@ -93,7 +93,7 @@ class OwningBufferTests(unittest.TestCase):
                 if len == 1 { assert(result == oom()) }
                 return len as i32
             }
-            fn oom() -> !void { return fail("allocation failed") }
+            fn oom() -> !void { fail "allocation failed" }
             export fn probe(cap: usize, n: usize) -> i32 {
                 let value = work(cap, n) catch -1
                 assert_eq(live_allocations(), 0)
@@ -115,7 +115,7 @@ class OwningBufferTests(unittest.TestCase):
 
         checker = self.checked("""
             type Item { bytes: Buffer(u8) }
-            fn oom() -> !void { return fail("allocation failed") }
+            fn oom() -> !void { fail "allocation failed" }
             fn work() -> !i32 {
                 // Both slabs fit separately in the heap of a two-page guest.
                 // With a 16-byte stride their combined size exceeds one page.

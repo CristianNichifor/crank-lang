@@ -25,7 +25,7 @@ fn sum(bytes: []u8) -> u64 {
 fn at(bytes: []u8, index: usize) -> u8 { return bytes[index] }
 fn pair(x: u8) -> [2]u8 { return [2]u8 {x, x + 1} }
 fn bump(row: mut Row) -> u64 { row.calls += 1  return row.value }
-fn checked(x: u64) -> !u64 { if x == 3 { return fail("three") }  return x }
+fn checked(x: u64) -> !u64 { if x == 3 { fail "three" }  return x }
 fn relay(x: u64) -> !u64 { return try checked(x) }
 fn down(n: u64) -> u64 { if n == 0 { return 0 }  return down(n - 1) + 1 }
 fn ping(n: u64) -> u64 { if n == 0 { return 0 }  return pong(n - 1) }

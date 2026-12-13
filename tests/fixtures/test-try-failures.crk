@@ -4,19 +4,19 @@ error Fault { Broken = "it broke", Late }
 type Noisy { id: i32 }
 
 fn typed(id: i32) -> Fault!i32 {
-    if id > 1 { return fail(Fault.Late()) }
-    if id == 1 { return fail(Fault.Broken()) }
+    if id > 1 { fail Fault.Late() }
+    if id == 1 { fail Fault.Broken() }
     return id
 }
 
 fn text(ok: bool) -> !i32 {
     if ok { return 7 }
-    return fail("no luck")
+    fail "no luck"
 }
 
 fn held(ok: bool) -> !Buffer(u8) {
     if ok { return buffer(u8, 2) }
-    return fail("two\nlines")
+    fail "two\nlines"
 }
 
 test "typed" {

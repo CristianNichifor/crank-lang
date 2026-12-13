@@ -91,8 +91,8 @@ class FixedRegionTests(unittest.TestCase):
         """,extra),43)
 
     def test_boundary_budgets_zero_headers_and_empty_constructor(self):
-        source = 'fn oom()->!void {return fail("allocation failed")}\n'
-        source += 'fn invalid()->!void {return fail("invalid arena size")}\n'
+        source = 'fn oom()->!void {fail "allocation failed"}\n'
+        source += 'fn invalid()->!void {fail "invalid arena size"}\n'
         source += 'fn attempt(a:mut Arena,n:usize)->!void {let b=try arena_reserve(mut a,u8,n) return}\n'
         source += 'fn empty()->!void {mut raw=[0]u8{} mut a=try arena_from_slice(mut raw) return}\n'
         names = []
@@ -192,7 +192,7 @@ class FixedRegionTests(unittest.TestCase):
             with self.subTest(source=source[:60]): self.reject(source, ('E172','E110'))
 
     def test_prior_defer_is_safe_after_actual_drops_and_on_early_exits(self):
-        extra='fn later()->!void {return fail("later")}\nfn discard(value:!Buffer(u8)) {}\n'
+        extra='fn later()->!void {fail "later"}\nfn discard(value:!Buffer(u8)) {}\n'
         body=f'''mut raw={backing(64)}
             defer assert_eq(raw[0],0 as u8)
             mut a=try arena_from_slice(mut raw)
@@ -294,7 +294,7 @@ class FixedRegionTests(unittest.TestCase):
                     {setup}
                     assert_eq(arena_remaining(mut a),96)
                     {canaries(128,32)}
-                    return 41''','fn oom()->!void {return fail("allocation failed")}')
+                    return 41''','fn oom()->!void {fail "allocation failed"}')
                 ir=self.compile(source)
                 original=RegionData.__setitem__
                 failures=[]

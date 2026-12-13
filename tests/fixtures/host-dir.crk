@@ -24,9 +24,9 @@ fn open_dir(root: ref core_host.DirCap, name: []u8) -> Failure!void {
     return
 }
 
-fn escapes() -> Failure!void { return fail(Failure.PathEscapes()) }
-fn invalid() -> Failure!void { return fail(Failure.InvalidSegment()) }
-fn failed(e: Failure) -> Failure!void { return fail(e) }
+fn escapes() -> Failure!void { fail Failure.PathEscapes() }
+fn invalid() -> Failure!void { fail Failure.InvalidSegment() }
+fn failed(e: Failure) -> Failure!void { fail e }
 fn link() -> Failure!void { return failed(Failure.SymbolicLink()) }
 
 fn kind_name(kind: dir.Kind) -> str {

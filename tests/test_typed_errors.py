@@ -58,9 +58,9 @@ TYPED_MAIN = '''
         Plain,
     }
     fn pick(n: i32) -> AppError!i32 {
-        if n == 1 { return fail(AppError.Missing()) }
-        if n == 2 { return fail(AppError.Denied()) }
-        if n == 3 { return fail(AppError.Plain()) }
+        if n == 1 { fail AppError.Missing() }
+        if n == 2 { fail AppError.Denied() }
+        if n == 3 { fail AppError.Plain() }
         return n
     }
     fn main() -> AppError!RESULT {
@@ -83,8 +83,8 @@ MODULES = {
         }
         error Spare { One }
         export fn digit(c: u32) -> Error!u32 {
-            if c == 0 { return fail(Error.Empty()) }
-            if c < 48 or c > 57 { return fail(Error.BadDigit()) }
+            if c == 0 { fail Error.Empty() }
+            if c < 48 or c > 57 { fail Error.BadDigit() }
             return c - 48
         }
         export fn kind(c: u32) -> Error {
@@ -97,7 +97,7 @@ MODULES = {
         fn pair(a: u32, b: u32) -> Error!u32 {
             let high = try digit(a)
             let low = try digit(b)
-            if high == 9 { return fail(kind(low)) }
+            if high == 9 { fail kind(low) }
             return high * 10 + low
         }
         fn code(a: u32, b: u32) -> u32 {
@@ -129,15 +129,15 @@ INCLUDING_MODULES = {
     'mem.crk': '''
         pub error Error { OutOfMemory = "allocation failed", BadSize }
         export fn take(n: i32) -> Error!i32 {
-            if n == 1 { return fail(Error.OutOfMemory()) }
-            if n == 2 { return fail(Error.BadSize()) }
+            if n == 1 { fail Error.OutOfMemory() }
+            if n == 2 { fail Error.BadSize() }
             return n
         }
     ''',
     'fs.crk': '''
         pub error Error { NotFound = "not found" }
         export fn open(n: i32) -> Error!i32 {
-            if n == 3 { return fail(Error.NotFound()) }
+            if n == 3 { fail Error.NotFound() }
             return n
         }
     ''',
@@ -150,7 +150,7 @@ INCLUDING_MODULES = {
             Closed,
         }
         export fn read(n: i32) -> Error!i32 {
-            if n == 4 { return fail(Error.Closed()) }
+            if n == 4 { fail Error.Closed() }
             return try mem.take(n) + try fs.open(n)
         }
     ''',
@@ -159,7 +159,7 @@ INCLUDING_MODULES = {
         import "app:io"
         error Error { First, include io.Error }
         fn run(n: i32) -> Error!i32 {
-            if n == 5 { return fail(Error.First()) }
+            if n == 5 { fail Error.First() }
             return try io.read(n) + try mem.take(n - 5)
         }
         fn untyped(n: i32) -> !i32 { return try run(n) }
@@ -192,7 +192,7 @@ INCLUDING_OUTPUT = (b'2\nError.OutOfMemory allocation failed 17\n3\nError.BadSiz
 PROPAGATION = '''
     ENUMS
     fn leaf(n: i32) -> ERROR!i32 {
-        if n == 1 { return fail(ERROR.Y()) }
+        if n == 1 { fail ERROR.Y() }
         return n
     }
     fn pass(n: i32) -> Outer!i32 {
@@ -206,11 +206,11 @@ NAMED_MAIN = '''
     error Used { Gone = "zq-used-message", Plain }
     error Unused { Never = "zq-unused-message" }
     fn pick(n: i32) -> Used!i32 {
-        if n == 1 { return fail(Used.Gone()) }
+        if n == 1 { fail Used.Gone() }
         return n
     }
     fn other(n: i32) -> Unused!i32 {
-        if n == 1 { return fail(Unused.Never()) }
+        if n == 1 { fail Unused.Never() }
         return n
     }
     fn main() {
@@ -321,7 +321,7 @@ class TypedErrors(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             for visibility in ('export', 'pub', 'pub(package)'):
                 source = Path(root) / 'main.crk'
-                source.write_text(f'error A {{ X }}\n{visibility} fn f() -> A!i32 {{ return fail(A.X()) }}\nfn main() -> i32 {{ return 0 }}\n')
+                source.write_text(f'error A {{ X }}\n{visibility} fn f() -> A!i32 {{ fail A.X() }}\nfn main() -> i32 {{ return 0 }}\n')
                 for engine, flags in ENGINES.items():
                     ran = crank('build', source, *flags, '-o', Path(root) / engine, check=False)
                     with self.subTest(engine=engine, visibility=visibility):
@@ -335,7 +335,7 @@ class TypedErrors(unittest.TestCase):
                 error A { X }
                 type Point { x: i32 }
                 pub(package) fn parse(line: []u8) -> A!usize {
-                    if line.len == 0 { return fail(A.X()) }
+                    if line.len == 0 { fail A.X() }
                     return line.len
                 }
                 pub fn grow(point: mut Point) { point.x += 1 }

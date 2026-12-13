@@ -313,7 +313,7 @@ class NativeScalarCTests(ScalarCTestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unsafe_scope_cleanup_return_try_break_continue_and_defer(self):
-        source = '''fn fail_now()->!void {return fail("expected")}
+        source = '''fn fail_now()->!void {fail "expected"}
             fn returns()->!i32 {
                 let outer=try buffer(u8,2)
                 defer assert_eq(outer.len,2)
@@ -390,7 +390,7 @@ class NativeScalarCTests(ScalarCTestCase):
         self.native('''extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
             extern "C" fn invocations()->i32;
             fn step(n:mut i32)->i32 {n+=1 print(n) return n}
-            fn failing(n:mut i32)->!i32 {n+=1 print(n) return fail("expected")}
+            fn failing(n:mut i32)->!i32 {n+=1 print(n) fail "expected"}
             fn attempt(n:mut i32)->!i32 {unsafe {
                 return combine(step(mut n),try failing(mut n),step(mut n))
             }}

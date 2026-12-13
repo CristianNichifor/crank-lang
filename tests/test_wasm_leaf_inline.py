@@ -16,7 +16,7 @@ SOURCE = """
 fn space(byte: u8) -> bool { return byte == 32 or byte == 9 }
 
 fn narrow(value: i64) -> !i32 {
-    if value > 1000 { return fail("big") }
+    if value > 1000 { fail "big" }
     return value as i32
 }
 

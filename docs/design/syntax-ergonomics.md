@@ -54,7 +54,7 @@ problem (section 4).
 | --- | --- | --- |
 | Q1 | May a `!void` function end without `return`? Success becomes implicit; failure stays visible. | Yes. A function without an error already ends this way. |
 | Q2 | Is a range loop worth new syntax? [docs/status/parity-audit.md](../status/parity-audit.md) G7 chose `range.half_open(0, n)` with "no new syntax". | Yes, reverse G7: `a..b` already means this in slices. |
-| Q3 | Keep `return fail(X)` beside `fail X`? | Only during migration. Warn, rewrite with `crank fix`, then reject. |
+| Q3 | Keep `return fail(X)` beside `fail X`? | Only during migration. Now rejected (E002). |
 | Q4 | Do we want `if` and `match` as values? [docs/status/language-gaps.md](../status/language-gaps.md) 4.1 rule 5 says no. | Keep no. About 40 sites in the tree would change (section 4). |
 | Q5 | Should the first `format.write` have the `{:>8.2}` mini-language? | No. Ship `{}` first; keep `padded_*` calls for columns. |
 

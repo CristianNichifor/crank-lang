@@ -275,7 +275,7 @@ enum Ring { End, To(Id(Ring)) }
 type Item { value: u32, next: Link, prev: Back }
 type Pair { a: Link, b: Back }
 fn pass(l: Link)->Link { return l }
-fn wrap(l: Link, ok: bool)->!Link { if ok { return l } return fail("no") }
+fn wrap(l: Link, ok: bool)->!Link { if ok { return l } fail "no" }
 fn score(l: Link)->usize {
     match l { Link.None { return 7 } Link.Some(id) { return id_index(id)+10 } }
 }

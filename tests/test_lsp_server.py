@@ -273,7 +273,7 @@ class InProcessTests(unittest.TestCase):
             self.assertIn("a: ref Point", hover("a, b)"))
 
     def test_try_in_a_test_shows_nothing_generated(self):
-        source = ('fn read(word: []u8) -> !u8 { if word == "go" { return \'g\' } return fail("bad") }\n'
+        source = ('fn read(word: []u8) -> !u8 { if word == "go" { return \'g\' } fail "bad" }\n'
                   'test "reads" { let first = try read("go") assert_eq(first, \'g\') }\n')
         with tempfile.TemporaryDirectory() as directory:
             server, uri, _ = self.serve_text(directory, source)
@@ -475,7 +475,7 @@ class InProcessTests(unittest.TestCase):
             self.assertEqual(len(server.rename({**place, "newName": "w"})["changes"][uri]), 2)
 
     def test_a_caught_error_resolves_to_its_catch(self):
-        text = ("error E { A }\nfn f() -> E!i32 { return fail(E.A()) }\nfn g(e: E) -> i32 { return 1 }\n"
+        text = ("error E { A }\nfn f() -> E!i32 { fail E.A() }\nfn g(e: E) -> i32 { return 1 }\n"
                 "fn main() -> i32 {\n    let x = f() catch |bad| g(bad)\n"
                 "    let y = f() catch |bad| { return g(bad) }\n    return x + y\n}\n")
         with tempfile.TemporaryDirectory() as directory:

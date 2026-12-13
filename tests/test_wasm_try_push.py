@@ -22,7 +22,7 @@ class TryPushTests(unittest.TestCase):
 
     def test_success_and_stored_error_results_share_mutation_semantics(self):
         self.compare('''
-            fn full()->!void {return fail("buffer full")}
+            fn full()->!void {fail "buffer full"}
             fn push(b:mut Buffer(u8),n:u8)->!void {try buffer_push(mut b,n) return}
             fn work()->!i32 {
                 mut b=try buffer_reserve(u8,2)

@@ -1,5 +1,5 @@
 // expect: E314
-fn f() -> !i32 { return fail("no") }
+fn f() -> !i32 { fail "no" }
 fn main() {
     let x = f() catch |e| e.len as i32
     print(e, x)

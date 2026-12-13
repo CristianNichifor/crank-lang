@@ -120,7 +120,7 @@ class WasmErrorTests(unittest.TestCase):
         enum Choice { Empty, Value(!i32) }
         fn accept(value: !i32) -> i32 { return value catch 99 }
         fn returned() -> !i32 { return 7 }
-        fn rejected() -> !i32 { return fail("bad") }
+        fn rejected() -> !i32 { fail "bad" }
         export fn value() -> i32 {
             let bound: !i32 = 1
             mut assigned: !i32 = rejected()
@@ -158,14 +158,14 @@ class WasmErrorTests(unittest.TestCase):
     def test_propagation_across_differently_sized_payloads(self):
         source = '''
         type Wide { byte: u8, values: [8]i64, real: f64 }
-        fn small() -> !u8 { return fail("small") }
-        fn wide() -> !Wide { let ignored = try small() return fail("unreachable") }
+        fn small() -> !u8 { fail "small" }
+        fn wide() -> !Wide { let ignored = try small() fail "unreachable" }
         fn back() -> !i32 { let ignored = try wide() return 7 }
         fn voided() -> !void { let ignored = try back() return }
-        fn wide_fail() -> !Wide { return fail("large") }
+        fn wide_fail() -> !Wide { fail "large" }
         fn tiny() -> !u8 { let ignored = try wide_fail() return 1 }
-        fn expected_small() -> !i32 { return fail("small") }
-        fn expected_large() -> !u8 { return fail("large") }
+        fn expected_small() -> !i32 { fail "small" }
+        fn expected_large() -> !u8 { fail "large" }
         export fn value() -> i32 {
             let expected: !i32 = expected_small()
             assert(back() == expected)
@@ -184,7 +184,7 @@ class WasmErrorTests(unittest.TestCase):
     def test_supported_nonowning_payload_types(self):
         source = """
         enum Choice { Empty, Values([2]i32) }
-        fn message(ok: bool) -> !str { if ok { return "hé" } return fail("missing") }
+        fn message(ok: bool) -> !str { if ok { return "hé" } fail "missing" }
         fn choice() -> !Choice { return Choice.Values([2]i32 {4,5}) }
         fn truth() -> !bool { return true }
         fn wide() -> !u64 { return 18446744073709551615 }
@@ -218,8 +218,8 @@ class WasmErrorTests(unittest.TestCase):
         source = '''
         type Pair { first: i32, second: i32 }
         fn tick(count: mut i32) -> i32 { count += 1 return count }
-        fn stop() -> !i32 { return fail("stop") }
-        fn stop_bool() -> !bool { return fail("condition") }
+        fn stop() -> !i32 { fail "stop" }
+        fn stop_bool() -> !bool { fail "condition" }
         fn combine(a: i32, b: i32, c: i32) -> i32 { return a + b + c }
         fn args(count: mut i32) -> !i32 { return combine(tick(mut count), try stop(), tick(mut count)) }
         fn fields(count: mut i32) -> !Pair {
@@ -250,11 +250,11 @@ class WasmErrorTests(unittest.TestCase):
     def test_lazy_nested_and_void_catches(self):
         source = '''
         fn ok() -> !i32 { return 4 }
-        fn bad() -> !i32 { return fail("bad") }
+        fn bad() -> !i32 { fail "bad" }
         fn tick(count: mut i32) -> i32 { count += 1 return 8 }
         fn mark(count: mut i32) { count += 10 }
         fn fine() -> !void { return }
-        fn failed() -> !void { return fail("void") }
+        fn failed() -> !void { fail "void" }
         export fn value() -> i32 {
             mut count = 0
             assert_eq((ok() catch tick(mut count)), 4)
@@ -275,7 +275,7 @@ class WasmErrorTests(unittest.TestCase):
         type Pair { byte: u8, real: f64 }
         fn success(number: f64) -> !Pair { return Pair {byte: 7, real: number} }
         export fn same(number: f64) -> bool { return success(number) == success(number) }
-        fn failure(message: str) -> !Pair { return fail(message) }
+        fn failure(message: str) -> !Pair { fail message }
         export fn failed(number: f64) -> bool {
             mut left: !Pair = success(number)
             left = failure("hé")
@@ -310,12 +310,12 @@ class WasmErrorTests(unittest.TestCase):
         cases = [
             ('fn main() -> !void { return }', '0', []),
             ('fn main() -> !i32 { return 7 }', '7', []),
-            ('fn main() -> !void { return fail("hé\\u0000🙂") }', '1', ['hé\0🙂', '\n']),
-            ('fn main() -> !i32 { return fail("") }', '1', ['', '\n']),
+            ('fn main() -> !void { fail "hé\\u0000🙂" }', '1', ['hé\0🙂', '\n']),
+            ('fn main() -> !i32 { fail "" }', '1', ['', '\n']),
             # A literal failure is written in place; a computed one is copied.
-            ('fn parse(x: i32) -> !i32 { if x > 2 { return fail("too big") }  return x }\n'
+            ('fn parse(x: i32) -> !i32 { if x > 2 { fail "too big" }  return x }\n'
              'fn main() -> !i32 { let a = try parse(2)  return try parse(a + 1) }', '1', ['too big', '\n']),
-            ('fn boom(text: str) -> !i32 { return fail(text) }\n'
+            ('fn boom(text: str) -> !i32 { fail text }\n'
              'fn main() -> !i32 { return try boom("computed") }', '1', ['computed', '\n']),
         ]
         for source, status, output in cases:
@@ -346,7 +346,7 @@ class WasmErrorTests(unittest.TestCase):
         source = f'''
         fn descend(depth: i32) -> !i32 {{
             let local = [128]i32 {{{initializer}}}
-            if depth == 0 {{ return fail("bottom") }}
+            if depth == 0 {{ fail "bottom" }}
             let result = try descend(depth - 1)
             return result + local[0]
         }}
@@ -374,7 +374,7 @@ class WasmErrorTests(unittest.TestCase):
             assert(before == text())
             return before.len
         }}
-        fn main() -> !void {{ return fail(text()) }}
+        fn main() -> !void {{ fail text() }}
         '''
         checker = self.checked(source)
         self.assertEqual(Interpreter(lower(checker)).run('value'), len(message.encode('utf-8')))

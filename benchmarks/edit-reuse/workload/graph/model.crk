@@ -29,7 +29,7 @@ export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
 export fn edge_count(graph: ref Graph) -> usize { return graph.targets.len }
 export fn intern(graph: mut Graph, name: []u8) -> !usize {
     if map.contains(usize, mut graph.index, name) { return try map.get(usize, mut graph.index, name) }
-    if graph.names.len == 18446744073709551615 { return fail("allocation failed") }
+    if graph.names.len == 18446744073709551615 { fail "allocation failed" }
     let id = graph.names.len
     let text = try core_text.from_slice(name)
     try grow_names(mut graph.names)
@@ -48,7 +48,7 @@ export fn add_edge(graph: mut Graph, from: usize, to: usize) -> !void {
         if graph.targets[edge] == to { return }
         edge = graph.next_edge[edge]
     }
-    if graph.targets.len == 18446744073709551615 { return fail("allocation failed") }
+    if graph.targets.len == 18446744073709551615 { fail "allocation failed" }
     try grow_usizes(mut graph.targets)
     try grow_usizes(mut graph.next_edge)
     let id = graph.targets.len

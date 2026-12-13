@@ -80,7 +80,7 @@ fn main() {}
 import "core:set"
 import set_removal.{erase}
 type Hog { bytes: Buffer(u8) }
-fn oom() -> !void { return fail("allocation failed") }
+fn oom() -> !void { fail "allocation failed" }
 fn grab(hogs: mut Buffer(Hog), count: usize) -> !void {
     let chunk = try buffer(u8, count)
     try buffer_push(mut hogs, Hog {bytes: move chunk})
@@ -92,7 +92,7 @@ fn exhaust(hogs: mut Buffer(Hog)) -> !void {
         if result == oom() { return }
         try result
     }
-    return fail("filler full")
+    fail "filler full"
 }
 fn run() -> !i32 {
     mut hogs = try buffer_reserve(Hog, 1024)

@@ -133,23 +133,6 @@ class SpanParser(Parser):
         return start, end, ""
 
 
-def fail_statements(p):
-    """return fail(X) -> fail X"""
-    for i, t in enumerate(p.tokens[:-2]):
-        if t.text != "return" or p.tokens[i + 1].text != "fail" or p.tokens[i + 2].text != "(": continue
-        close = p.match[i + 2]
-        inside = p.tokens[i + 3]
-        place = Place("fail", t.line, [(t.start, inside.start, "fail "), (p.tokens[close].start, p.tokens[close].end, "")])
-        if inside.line != t.line or p.tokens[close - 1].line != p.tokens[close].line:
-            # fail takes its error from its own line.
-            place.edits = [(t.start, inside.start, "fail "), (p.tokens[close - 1].end, p.tokens[close].end, "")]
-        if p.tokens[close - 1].text == ",": place.refused = "the argument ends with a comma"
-        elif p.commented(t.start, inside.start) or p.commented(p.tokens[close - 1].end, p.tokens[close].end):
-            place.refused = "a comment would be lost"
-        elif not p.ends_statement(close): place.refused = "the next line could continue the expression"
-        yield place
-
-
 def leaving_handlers(p):
     """A catch |e| { fail X } -> A catch fail X, when e is unused"""
     for first, last, statements in p.blocks:
@@ -323,7 +306,7 @@ def closure_types(p):
 
 
 # In the order they run: no rule makes a new place for one before it.
-SYNTAX_RULES = {"fail": fail_statements, "catch-exit": leaving_handlers, "unit-variants": unit_variants,
+SYNTAX_RULES = {"catch-exit": leaving_handlers, "unit-variants": unit_variants,
                 "field-shorthand": field_shorthand, "final-return": final_returns, "byte-strings": byte_strings,
                 "repeat": repeated_values, "range-loops": range_loops}
 RULES = {**SYNTAX_RULES, "type-arguments": type_arguments, "closure-types": closure_types}

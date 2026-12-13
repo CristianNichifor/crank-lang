@@ -32,7 +32,7 @@ enum ERH { None, Some(RH) }
 type RA { xs: [2]H, n: i32 }
 type RB { xs: Buffer(H), n: i32 }
 fn reserve(comptime K: Type, n: usize) -> !Buffer(K) { return buffer_reserve(K, n) }
-fn bad(v: i32) -> !i32 { if v > 0 { return fail("bad") } return v }
+fn bad(v: i32) -> !i32 { if v > 0 { fail "bad" } return v }
 fn mk_h(v: i32) -> !H { print("+", v) return H { id: v } }
 fn mk_o(v: i32) -> !O { let d = try buffer(i32, 1) print("+", v) return O { id: v, data: move d } }
 fn mk_v(v: i32) -> !V { print("+", v) return V.Full(v) }
@@ -84,7 +84,7 @@ EVENTS = {
     'error_exit': 'let x = try mk_X(1) let n = try bad(1) touch_X(x) print(n) return',
     'error_exit_defer': 'let x = try mk_X(1) defer touch_X(x) let y = try mk_X(11) defer touch_X(y) let n = try bad(1) print(n) return',
     'early_return': 'let x = try mk_X(1) if c { return } touch_X(x) return',
-    'fail_return': 'let x = try mk_X(1) if c { return fail("f") } touch_X(x) return',
+    'fail_return': 'let x = try mk_X(1) if c { fail "f" } touch_X(x) return',
     'break': 'mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) if i == 2 { break } touch_X(x) } print("end") return',
     'continue': 'mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) defer touch_X(x) if i == 2 { continue } print(i) } print("end") return',
     'loop_return': 'let y = try mk_X(1) defer touch_X(y) mut i = 0 while i < 3 { i += 1 let x = try mk_X(i * 10 + 1) if i == 2 { return } touch_X(x) } return',

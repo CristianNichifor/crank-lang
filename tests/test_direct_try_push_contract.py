@@ -65,7 +65,7 @@ class DirectTryPushContractTests(unittest.TestCase):
     def test_fallible_offered_value_exits_before_push_and_runs_defers(self):
         self.compare('''
             fn digit(trace:mut i32,n:i32){trace=trace*10+n}
-            fn offered(trace:mut i32)->!Buffer(u8) {digit(mut trace,1) return fail("offered failed")}
+            fn offered(trace:mut i32)->!Buffer(u8) {digit(mut trace,1) fail "offered failed"}
             fn produce(trace:mut i32)->!Buffer(u8) {
                 mut sink=try reserve(Buffer(u8),1)
                 defer digit(mut trace,9)

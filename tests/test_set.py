@@ -18,10 +18,10 @@ import test_direct_wasm as scalar
 ROOT = Path(__file__).resolve().parents[1]
 SET = 'import "core:set"\n'
 ERRORS = """import "core:map" as maps
-fn invalid() -> maps.Error!bool { return fail(maps.Error.InvalidUtf8()) }
-fn oom_b() -> maps.Error!bool { return fail(maps.Error.OutOfMemory()) }
-fn too_large() -> !void { return fail("map too large") }
-fn oom() -> !void { return fail("allocation failed") }
+fn invalid() -> maps.Error!bool { fail maps.Error.InvalidUtf8() }
+fn oom_b() -> maps.Error!bool { fail maps.Error.OutOfMemory() }
+fn too_large() -> !void { fail "map too large" }
+fn oom() -> !void { fail "allocation failed" }
 fn ok() -> !void { return }
 """
 
@@ -228,8 +228,8 @@ fn main() -> !void {{
         ir = self.source(SET + ERRORS + """
 fn made(n: usize) -> !void {
     mut s = try set.create(n)
-    if set.size(mut s) != 0 { return fail("bad") }
-    if !(try set.insert(mut s, [1]u8 {120}.view())) { return fail("bad") }
+    if set.size(mut s) != 0 { fail "bad" }
+    if !(try set.insert(mut s, [1]u8 {120}.view())) { fail "bad" }
     return
 }
 export fn probe() -> i32 {
@@ -266,7 +266,7 @@ fn fill(s: mut set.Set, from: u32) -> !u32 {
     while i < 9999 {
         let added = set.insert(mut s, key(i).view())
         if added == oom_b() { return i }
-        if !(try added) { return fail("duplicate") }
+        if !(try added) { fail "duplicate" }
         i += 1
     }
     return i
@@ -274,15 +274,15 @@ fn fill(s: mut set.Set, from: u32) -> !u32 {
 fn check(s: mut set.Set, count: u32) -> !void {
     mut i: u32 = 0
     while i < count {
-        if !set.has(mut s, key(i).view()) { return fail("lost") }
+        if !set.has(mut s, key(i).view()) { fail "lost" }
         i += 1
     }
-    if set.has(mut s, key(count).view()) { return fail("phantom") }
-    if set.size(mut s) != count as usize { return fail("size") }
+    if set.has(mut s, key(count).view()) { fail "phantom" }
+    if set.size(mut s) != count as usize { fail "size" }
     // Duplicates still answer false without allocating, even when full.
     let live = live_allocations()
-    if count > 0 and (try set.insert(mut s, key(0).view())) { return fail("dup") }
-    if live_allocations() != live { return fail("dup alloc") }
+    if count > 0 and (try set.insert(mut s, key(0).view())) { fail "dup" }
+    if live_allocations() != live { fail "dup alloc" }
     return
 }
 fn run() -> !i64 {

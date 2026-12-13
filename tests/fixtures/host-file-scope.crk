@@ -16,7 +16,7 @@ error Failure {
 }
 
 fn refuse(stop: bool) -> Failure!void {
-    if stop { return fail(Failure.Stopped()) }
+    if stop { fail Failure.Stopped() }
     return
 }
 
@@ -36,7 +36,7 @@ fn written(files: ref core_host.Files, at: []u8, stop: bool) -> Failure!void {
     let wrote = fs.write(mut file, view("data"))
     refuse(stop) catch |cause| {
         fs.discard(move file)
-        return fail(cause)
+        fail cause
     }
     try fs.close(move file)
     try wrote

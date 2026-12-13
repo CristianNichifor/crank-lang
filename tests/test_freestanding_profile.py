@@ -48,7 +48,7 @@ PURE = """
         return pair.data[1] + context.n
     }
     fn answer(x: i32) -> !i32 {
-        if x < 0 { return fail("@@") }
+        if x < 0 { fail "@@" }
         with Offset = Offset {n: 2} {
             return adjusted(Pair {data: [2]i32 {3, x}})
         }

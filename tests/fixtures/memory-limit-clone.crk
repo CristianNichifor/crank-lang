@@ -6,7 +6,7 @@ fn duplicate() -> !i32 {
     return (original[0] + copy[2999]) as i32
 }
 
-fn allocation_failed() -> !i32 { return fail("allocation failed") }
+fn allocation_failed() -> !i32 { fail "allocation failed" }
 
 fn main() {
     let result = duplicate()

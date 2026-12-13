@@ -96,7 +96,7 @@ fn name(data: mut Buffer(u8), index: usize) -> !void {
     return
 }
 fn generated(count: usize) -> !u64 {
-    if count > 512 { return fail("too many declarations") }
+    if count > 512 { fail "too many declarations" }
     mut data = try buffer_reserve(u8, count * 40)
     mut i: usize = 0
     while i < count {

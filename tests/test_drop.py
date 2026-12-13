@@ -87,7 +87,7 @@ class UnusedDropWarningTests(unittest.TestCase):
 
 PRELUDE = ('import "base:drop"\n' "type Handle { fd: i32 }\n" + IMPL +
            "fn take(h: Handle) { print(100 + h.fd) }\n"
-           "fn checked(v: i32) -> !i32 {\n    if v < 0 { return fail(\"negative\") }\n    return v\n}\n")
+           "fn checked(v: i32) -> !i32 {\n    if v < 0 { fail \"negative\" }\n    return v\n}\n")
 
 # Each Drop body prints its fd, so every value must appear exactly once, at its
 # last use, where it is moved to, or at the exit that leaves its scope (after defers).
@@ -126,14 +126,14 @@ RUNS_ONCE = {
         ['7', '102', '2', '9', '51', '1']),
     'temporaries_into_record_fields': ('type Holder { h: Handle, n: i32 }\nfn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn main() {\n    let x = Holder { h: make(6), n: 1 }\n    print(x.n)\n    let y = Holder { h: make(7), n: make(2).fd }\n    print(y.n)\n}\n',
         ['1', '6', '2', '2', '7']),
-    'temporary_record_with_moved_fields_into_call': ('type Holder { h: Handle, n: i32 }\ntype Outer { inner: Holder, g: Handle }\nfn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn show(x: Holder) { print(x.n) }\nfn made(v: i32) -> !Handle {\n    if v < 0 { return fail("negative") }\n    return make(v)\n}\nfn build(v: i32) -> !i32 {\n    let o = Outer { inner: Holder { h: try made(v), n: v }, g: make(9) }\n    print(o.inner.n)\n    return 0\n}\nfn main() {\n    show(Holder { h: make(8), n: 5 })\n    print(build(3) catch 1)\n    print(build(-4) catch 2)\n}\n',
+    'temporary_record_with_moved_fields_into_call': ('type Holder { h: Handle, n: i32 }\ntype Outer { inner: Holder, g: Handle }\nfn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn show(x: Holder) { print(x.n) }\nfn made(v: i32) -> !Handle {\n    if v < 0 { fail "negative" }\n    return make(v)\n}\nfn build(v: i32) -> !i32 {\n    let o = Outer { inner: Holder { h: try made(v), n: v }, g: make(9) }\n    print(o.inner.n)\n    return 0\n}\nfn main() {\n    show(Holder { h: make(8), n: 5 })\n    print(build(3) catch 1)\n    print(build(-4) catch 2)\n}\n',
         ['5', '8', '3', '9', '3', '0', '2']),
 }
 
 FALLIBLE = ('error Bad { Low }\ntype Holder { h: Handle, n: i32 }\ntype Owner { data: Buffer(i32), id: i32 }\n'
             'impl drop.Drop for Owner { fn drop(self: mut Owner) { print(self.id) } }\ntype Box { o: Owner, n: i32 }\n'
-            'fn made(v: i32) -> !Handle {\n    let h = Handle { fd: v }\n    if v < 0 { return fail("negative") }\n    return move h\n}\n'
-            'fn typed(v: i32) -> Bad!Handle {\n    let h = Handle { fd: v }\n    if v < 0 { return fail(Bad.Low()) }\n    return move h\n}\n'
+            'fn made(v: i32) -> !Handle {\n    let h = Handle { fd: v }\n    if v < 0 { fail "negative" }\n    return move h\n}\n'
+            'fn typed(v: i32) -> Bad!Handle {\n    let h = Handle { fd: v }\n    if v < 0 { fail Bad.Low() }\n    return move h\n}\n'
             'fn owner(v: i32) -> !Owner {\n    let o = Owner { data: try buffer(i32, 1), id: v }\n    return move o\n}\n'
             'fn pass(h: Handle) -> !Handle { return move h }\n')
 
@@ -152,11 +152,11 @@ RUNS_ONCE_FALLIBLE = {
         ['11', '1', '20', '33', '3']),
     'both_branches': ('fn pick(c: bool) -> !Handle {\n    let a = Handle { fd: 1 }\n    let b = Handle { fd: 2 }\n    if c { take(move b) return move a } else { take(move a) return move b }\n}\nfn run() -> !void {\n    let x = try pick(true)\n    print(x.fd + 10)\n    let y = try pick(false)\n    print(y.fd + 10)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['102', '2', '11', '1', '101', '1', '12', '2']),
-    'return_from_loop': ('fn pick(v: i32) -> !Handle {\n    mut i = 0\n    while i < 3 {\n        i = i + 1\n        let k = Handle { fd: 20 + i }\n        if i > v {\n            let h = Handle { fd: 10 + i }\n            return move h\n        }\n        print(k.fd + 100)\n    }\n    return fail("none")\n}\nfn run(v: i32) -> !i32 {\n    let h = try pick(v)\n    return h.fd\n}\nfn main() { print(run(1) catch 50) print(run(5) catch 60) }\n',
+    'return_from_loop': ('fn pick(v: i32) -> !Handle {\n    mut i = 0\n    while i < 3 {\n        i = i + 1\n        let k = Handle { fd: 20 + i }\n        if i > v {\n            let h = Handle { fd: 10 + i }\n            return move h\n        }\n        print(k.fd + 100)\n    }\n    fail "none"\n}\nfn run(v: i32) -> !i32 {\n    let h = try pick(v)\n    return h.fd\n}\nfn main() { print(run(1) catch 50) print(run(5) catch 60) }\n',
         ['121', '21', '22', '12', '12', '121', '21', '122', '22', '123', '23', '60']),
     'record_holding_a_drop_field': ('fn hold(v: i32) -> !Holder {\n    let h = try made(v)\n    let x = Holder { h: move h, n: v + 10 }\n    return move x\n}\nfn run() -> !void {\n    let x = try hold(3)\n    print(x.n)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['13', '3']),
-    'enum_payload': ('enum Maybe { None, Some(Handle) }\nfn some(v: i32) -> !Maybe {\n    let m = Maybe.Some(try made(v))\n    return move m\n}\nfn get(v: i32) -> !Handle {\n    match try some(v) {\n        Maybe.Some(h) { return move h }\n        Maybe.None { return fail("none") }\n    }\n}\nfn run() -> !void {\n    let h = try get(4)\n    print(h.fd + 10)\n    return\n}\nfn main() { run() catch print(99) }\n',
+    'enum_payload': ('enum Maybe { None, Some(Handle) }\nfn some(v: i32) -> !Maybe {\n    let m = Maybe.Some(try made(v))\n    return move m\n}\nfn get(v: i32) -> !Handle {\n    match try some(v) {\n        Maybe.Some(h) { return move h }\n        Maybe.None { fail "none" }\n    }\n}\nfn run() -> !void {\n    let h = try get(4)\n    print(h.fd + 10)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['14', '4']),
     'error_after_a_move': ('fn step(v: i32) -> !Handle {\n    let a = Handle { fd: 1 }\n    take(move a)\n    let b = Handle { fd: 2 }\n    let n = try checked(v)\n    print(n)\n    return move b\n}\nfn run(v: i32) -> !i32 {\n    let h = try step(v)\n    return h.fd + 10\n}\nfn main() { print(run(3) catch 50) print(run(-3) catch 60) }\n',
         ['101', '1', '3', '2', '12', '101', '1', '2', '60']),

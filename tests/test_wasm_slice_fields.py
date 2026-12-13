@@ -23,7 +23,7 @@ fn checked(input:[]u8,trace:mut i32,bad:bool)->!i32 {
     defer note(mut trace,input.len as i32)
     mut i:usize=0 mut total:i32=0
     while i<input.len {
-        if bad and i==1 {return fail("expected")}
+        if bad and i==1 {fail "expected"}
         total+=input[i] as i32 i+=1
     }
     return total

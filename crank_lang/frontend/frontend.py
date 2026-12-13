@@ -1748,8 +1748,9 @@ class Parser:
         if t.text == "fail":
             if bare:
                 raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant() or fail \"message\".")
-            # fail X is return fail(X); no later pass sees the statement form.
+            # A failing return of the call fail(X); no later pass sees the statement form.
             return Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), self.expr(record=record)])])
+        if t.text == "return" and self.t.text == "fail" and not bare: raise Fault("E002", "fail leaves the function without return", t, "Write fail X.")
         if t.text == "return": return Node("return", t, children=[] if bare else [self.expr(record=record)])
         # A label names the loop to leave; it sits on the keyword's line.
         label = (self.ident().text if self.t.kind == "id" and self.t.line == t.line

@@ -33,7 +33,7 @@ class NativeCallbackEffectsTests(unittest.TestCase):
 
     def test_owned_temporaries_discard_and_later_try_arguments_are_effectful(self):
         summaries=self.effects('''fn make()->!Buffer(u8) {return buffer(u8,1)}
-        fn failer()->!i32 {return fail("no")}
+        fn failer()->!i32 {fail "no"}
         fn consume(b:Buffer(u8), n:i32) {}
         fn run()->!void {consume(try make(),try failer()) return}
         fn ignored()->!void {try make() return}

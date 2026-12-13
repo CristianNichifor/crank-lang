@@ -3,7 +3,7 @@ extern "C" fn event_state() -> i32;
 extern "C" fn fill_bytes(bytes: mut []u8) -> void;
 extern "C" fn sum_bytes(bytes: []u8) -> u64;
 
-fn fail_now() -> !void {return fail("expected")}
+fn fail_now() -> !void {fail "expected"}
 
 fn normal() -> !i32 {
     let outer = try buffer(u8, 2)

@@ -176,7 +176,7 @@ READONLY_INPUT = bytes(range(256)) * 3
 READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
 READONLY_INPUT_SOURCE = '''fn reserve(comptime T:Type,n:usize)->!Buffer(T){return buffer_reserve(T,n)}
 fn head(values:[]Buffer(u8))->!ref Buffer(u8){
-    if values.len==0 {return fail("empty")}
+    if values.len==0 {fail "empty"}
     return ref values[0]
 }
 fn forward(values:[]Buffer(u8))->!ref Buffer(u8){return head(values)}

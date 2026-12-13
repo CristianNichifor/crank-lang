@@ -161,7 +161,7 @@ class AllocatorTests(unittest.TestCase):
 
     def test_fixed_oom_preserves_stored_child_and_releases_offered_owner(self):
         extra='''import "core:map"
-        fn oom()->map.Error!void {return fail(map.Error.OutOfMemory())}
+        fn oom()->map.Error!void {fail map.Error.OutOfMemory()}
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
             return map.add_in(Buffer(u8),mut p,mut m,[1]u8{98},move value)
         }'''

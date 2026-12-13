@@ -483,7 +483,6 @@ Additions to the design above:
 
 | Rule | Rewrites |
 | --- | --- |
-| `fail` | `return fail(X)` to `fail X` |
 | `catch-exit` | `A catch \|e\| { fail X }` to `A catch fail X` when `e` is unused; also `return`, `break`, `continue` |
 | `unit-variants` | `Level.Info()` to `Level.Info` |
 | `field-shorthand` | `Entry { level: level }` to `Entry { level }` |
@@ -495,7 +494,8 @@ Additions to the design above:
 | `type-arguments` | `map.len(i32, mut m)` to `map.len(mut m)` where the arguments give the types |
 | `closure-types` | `fn [](a: i32) -> bool { ... }` to `fn (a) { ... }` where the callee's function type gives the types |
 
-These rules tie to no warning yet: the old spellings stay valid. Numbers are
+These rules tie to no warning: what they rewrite stays valid. A spelling that the
+language dropped has no rule, as the compiler names the new one. Numbers are
 never turned into byte literals, as the tool cannot know that 48 means `'0'`.
 
 **Proof.** The rewritten file is compiled in memory and compared with the

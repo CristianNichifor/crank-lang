@@ -1,0 +1,7 @@
+// expect: E002
+fn read(n: i32) -> !i32 {
+    if n < 0 { return fail("negative") }
+    return n
+}
+
+fn main() {}

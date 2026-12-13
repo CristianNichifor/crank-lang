@@ -5,7 +5,7 @@ import test_arena_domains as helpers
 PRELUDE = '''
 fn reserve(comptime T:Type,capacity:usize)->!Buffer(T){return buffer_reserve(T,capacity)}
 fn at(comptime T:Type,items:ref Buffer(T),index:usize)->!ref T {
-    if index>=items.len {return fail("key not found")}
+    if index>=items.len {fail "key not found"}
     return ref items[index]
 }
 '''
@@ -189,7 +189,7 @@ class BorrowedResultTests(unittest.TestCase):
     def test_deferred_borrow_and_early_try_exit_keep_owner_until_cleanup(self):
         self.compare('''
             fn inspect(value:ref Buffer(u8)){assert_eq(value[0],7 as u8)}
-            fn fail_now()->!void{return fail("expected")}
+            fn fail_now()->!void{fail "expected"}
             fn visit(items:ref Buffer(Buffer(u8)),trace:mut i32)->!void {
                 let found=try at(Buffer(u8),items,0)
                 defer inspect(found)
@@ -338,7 +338,7 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_failure_only_wrapper_is_valid_and_missing_lookup_still_pins_owner(self):
         self.compare('''
-            fn absent()->!ref i32{return fail("key not found")}
+            fn absent()->!ref i32{fail "key not found"}
             fn number(value:ref i32)->i32{return value}
             fn work()->!i32 {
                 mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
@@ -348,7 +348,7 @@ class BorrowedResultTests(unittest.TestCase):
             }
             export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',91)
-        self.reject('''fn absent()->!ref i32{return fail("key not found")}
+        self.reject('''fn absent()->!ref i32{fail "key not found"}
             fn work()->!void {let missing=absent() let value=try missing return}
         ''',('E171',))
         self.reject('''fn work()->!void {

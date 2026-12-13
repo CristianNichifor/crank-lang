@@ -20,11 +20,11 @@ import test_direct_wasm as scalar
 ROOT = Path(__file__).resolve().parents[1]
 MAP = 'import "core:map"\n'
 ERRORS = """
-fn dup() -> map.Error!void { return fail(map.Error.DuplicateKey()) }
-fn invalid() -> map.Error!void { return fail(map.Error.InvalidUtf8()) }
-fn missing() -> map.Error!i32 { return fail(map.Error.KeyNotFound()) }
-fn too_large() -> map.Error!void { return fail(map.Error.MapTooLarge()) }
-fn oom() -> map.Error!void { return fail(map.Error.OutOfMemory()) }
+fn dup() -> map.Error!void { fail map.Error.DuplicateKey() }
+fn invalid() -> map.Error!void { fail map.Error.InvalidUtf8() }
+fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound() }
+fn too_large() -> map.Error!void { fail map.Error.MapTooLarge() }
+fn oom() -> map.Error!void { fail map.Error.OutOfMemory() }
 fn ok() -> map.Error!void { return }
 """
 
@@ -80,10 +80,10 @@ import "core:arena_text"
 import "core:text" as texts
 
 
-fn invalid() -> map.Error!void { return fail(map.Error.InvalidUtf8()) }
-fn invalid_b() -> map.Error!bool { return fail(map.Error.InvalidUtf8()) }
-fn invalid_text() -> texts.Error!void { return fail(texts.Error.InvalidUtf8()) }
-fn dup() -> map.Error!void { return fail(map.Error.DuplicateKey()) }
+fn invalid() -> map.Error!void { fail map.Error.InvalidUtf8() }
+fn invalid_b() -> map.Error!bool { fail map.Error.InvalidUtf8() }
+fn invalid_text() -> texts.Error!void { fail texts.Error.InvalidUtf8() }
+fn dup() -> map.Error!void { fail map.Error.DuplicateKey() }
 fn status(r: texts.Error!texts.Text) -> texts.Error!void {
     let t = try move r
     return
@@ -552,7 +552,7 @@ fn main() -> !void {{
         again = ''.join(f'    let b{i} = k{i}()\n    if (try map.increment(u32, mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
                         for i in range(len(keys)))
         program = 'import "core:map"\n' + ERRORS + decls + f"""
-fn bad() -> map.Error!u32 {{ return fail(map.Error.InvalidUtf8()) }}
+fn bad() -> map.Error!u32 {{ fail map.Error.InvalidUtf8() }}
 fn run() -> !i32 {{
     mut m = try map.new(u32, 1)
 {first}    if map.len(u32, mut m) != {len(keys)} {{ return 1 }}

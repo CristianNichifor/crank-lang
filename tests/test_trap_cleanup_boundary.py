@@ -139,7 +139,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                 defer print("skipped")
                 defer assert(false)
                 defer print("first")
-                return fail("ordinary error")
+                fail "ordinary error"
             }
             export fn probe() {
                 defer print("entry")
@@ -154,7 +154,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                 defer assert_eq(data.len, 1)
                 defer print("inner first")
                 defer print("inner second")
-                return fail("ordinary error")
+                fail "ordinary error"
             }
             fn outer() -> !void {
                 let data = try buffer(u8, 1)

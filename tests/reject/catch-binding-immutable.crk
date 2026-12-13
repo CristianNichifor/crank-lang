@@ -1,5 +1,5 @@
 // expect: E110
-fn f() -> !i32 { return fail("no") }
+fn f() -> !i32 { fail "no" }
 fn main() -> i32 {
     let x = f() catch |e| {
         e = "other"

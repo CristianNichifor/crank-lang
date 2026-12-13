@@ -101,7 +101,7 @@ fn main() -> !void {
 fn work(mode: i32) -> !i32 {
     defer print("exit")
     let Row {cells: c, id: n, tags: t} = try row(mode)
-    if mode == 0 { return fail("stop") }
+    if mode == 0 { fail "stop" }
     if mode == 1 { return n }
     mut k = 0
     mut total = 0

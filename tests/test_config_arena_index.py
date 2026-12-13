@@ -105,7 +105,7 @@ def probe_source(wire):
     """Parses an embedded document in an arena of the given budget."""
     data = ', '.join(map(str, wire))
     return f'''import "core:config_arena"
-fn oom() -> !void {{ return fail("allocation failed") }}
+fn oom() -> !void {{ fail "allocation failed" }}
 fn ok() -> !void {{ return }}
 fn input() -> [{len(wire)}]u8 {{ return [{len(wire)}]u8 {{{data}}} }}
 type Outcome {{ value: i64 }}

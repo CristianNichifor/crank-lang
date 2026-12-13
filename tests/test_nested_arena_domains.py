@@ -86,7 +86,7 @@ class NestedArenaDomainTests(unittest.TestCase):
         helper='''type Box { bytes:Buffer(u8) }
             fn stash(dst:mut Buffer(Box),bytes:Buffer(u8))->!void {
                 try buffer_push(mut dst,Box{bytes:move bytes})
-                return fail("after store")
+                fail "after store"
             }
         '''
         self.reject(helper+'''

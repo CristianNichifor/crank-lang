@@ -93,7 +93,7 @@ class BorrowedAccessTests(unittest.TestCase):
                 let batch = try parse(input)
                 return consume(move batch) as i32
             }
-            fn problem(message:str) -> !i32 { return fail(message) }
+            fn problem(message:str) -> !i32 { fail message }
             test "visitor parser rolls back truncated rows and reports the failing field" {
                 assert_eq(count([0]u8 {}), 0)
                 assert_eq(count([3]u8 {1,1,7}), 1)

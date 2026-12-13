@@ -220,7 +220,7 @@ extern "C" fn write(fd: i32, bytes: []u8) -> i64;   // ssize_t write(int, const 
 export fn write_some(fd: Descriptor, bytes: []u8) -> !usize {
     unsafe {
         let written = write(fd.number, bytes)
-        if written < 0 { return fail(error_name(c.errno())) }
+        if written < 0 { fail error_name(c.errno()) }
         return written as usize
     }
 }
@@ -512,7 +512,7 @@ export fn inflater_in(arena: mut Arena) -> !Inflater {
 export fn inflate_into(inflater: mut Inflater, input: []u8, output: mut []u8) -> !usize {
     unsafe {
         let produced = raw.crank_inflate(inflater.state, input, output)
-        if produced < 0 { return fail(status_name(produced as i32)) }
+        if produced < 0 { fail status_name(produced as i32) }
         return produced as usize
     }
 }
@@ -752,7 +752,7 @@ extern "C" fn ctx_feed(c: MutPtr(Opaque), data: []u8) -> i32;
 fn checksum(data: []u8) -> !u32 {
     unsafe {
         let c = ctx_new()
-        if ptr_is_null(c) { return fail("ctx_new failed") }
+        if ptr_is_null(c) { fail "ctx_new failed" }
         defer ctx_free(c)
         let header = ptr_read(ptr_cast(c, Header))      // copy out, checked bool
         let view = slice_from_raw(ptr_cast(c, u8), 16)  // borrowed, lexical

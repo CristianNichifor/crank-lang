@@ -55,7 +55,7 @@ class OwnedListTests(unittest.TestCase):
             type Item {bytes:Buffer(u8)}
             fn blank()->!Item {return Item {bytes:try buffer(u8,0)}}
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory()}
             fn transfer(list:owned_list.List(Item))->owned_list.List(Item) {return move list}
             fn work()->!i32 {
                 mut original=try owned_list.with_capacity(Item,1000)
@@ -170,7 +170,7 @@ class OwnedListTests(unittest.TestCase):
                 return Large{pad:[0][16][1000000]u8{}, bytes:move bytes}
             }
             import "base:mem"
-            fn oom()->mem.Error!void {return fail(mem.Error.OutOfMemory())}
+            fn oom()->mem.Error!void {fail mem.Error.OutOfMemory()}
             fn probe()->!usize {
                 mut list=try owned_list.with_capacity(Large,3)
                 mut mark:u8=0

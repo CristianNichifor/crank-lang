@@ -987,7 +987,7 @@ the move analysis does not track it.
 
 A marked host token (`core.host.File`, `core.host.DirCap`), and any value that
 holds one, has no destruction plan that would release its handle, so the rule
-covers the error path too: a `try` that may propagate, or a `return fail(...)`,
+covers the error path too: a `try` that may propagate, or a `fail ...`,
 while one is live and unconsumed is E331. So is a `try` in a later operand of a
 call or constructor that already took one. The obligation moves with the value:
 into a record or enum payload, a callee, a task or the caller. A consuming
@@ -1238,8 +1238,8 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
 `!T` is either a T or an immutable UTF-8 string error. The statement `fail "reason"`
 leaves the enclosing error-returning function with that error, after the same
 cleanup as a `return`; in an `E!T` function it takes a value of `E`. The value
-starts on the line of `fail` (E002). `return fail(x)` is the older spelling of
-`fail x` and means the same. `fail` is a reserved word. `try` propagates; `catch`
+starts on the line of `fail` (E002), and `return fail(x)` is E002: the
+statement has one spelling. `fail` is a reserved word. `try` propagates; `catch`
 handles with a lazily evaluated fallback. Ignoring an error-valued expression is
 rejected. Error values may be stored explicitly.
 A function or closure that returns `!void` or `E!void` succeeds when its body ends,
@@ -1348,7 +1348,7 @@ same cause gives the same variant on all four backends:
 include all three. `core:dir` has no enum of its own.
 
 A function that still returns `!T` writes
-`catch |e| { return fail(error_message(e)) }`; a bare `try` there is W311.
+`catch |e| { fail error_message(e) }`; a bare `try` there is W311.
 Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`.
 
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
@@ -1647,7 +1647,7 @@ used by two enums, so one error enum may include all of them together with
 `fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
 Migration bridge: `try x` of an `E!U` in a `!T` function means
-`x catch |e| { return fail(error_message(e)) }`, in any position a `try` may
+`x catch |e| { fail error_message(e) }`, in any position a `try` may
 take, and is reported as warning W311. It is meant for code moving from string
 errors to error enums and will be removed. A bridge inside a bundled module is
 not reported, since the program that uses the module cannot change it. There is
@@ -1660,7 +1660,7 @@ let size = parse_size(text) catch |e| size_for(e)
 let file = open(path) catch |e| {
     match e {
         OpenError.Missing { return default_config() }
-        OpenError.Denied { return fail(ConfigError.Unreadable()) }
+        OpenError.Denied { fail ConfigError.Unreadable() }
     }
 }
 ```

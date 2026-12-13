@@ -1,6 +1,6 @@
 // expect: E108
 fn gate(n: i64) -> !i64 {
-    if n < 0 { return fail("negative gate") }
+    if n < 0 { fail "negative gate" }
     return n
 }
 fn twice(n: i64) -> !i64 { return n * 2 }
