@@ -195,7 +195,7 @@ class WasmHostIOTests(unittest.TestCase):
             const module = new WebAssembly.Module(bytes);
             let finalProbe = false, consumed = 0;
             const imports = {env: {
-                write() {}, integer() {}, number() {}, write_bytes() { return 0; },
+                write() {}, integer() {}, number() {}, write_bytes() { return 0; }, write_error() { return 0; },
                 read(ptr, capacity) {
                     if (!finalProbe || consumed === 64 * 1024 * 1024) return capacity + 1;
                     consumed += capacity;
