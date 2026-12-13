@@ -2653,8 +2653,7 @@ class CBackend(NativeBoundsFacts):
             main_call = self.internal_call("main", self.function_symbols["main"] + "()")
             if ret == VOID: entry=main_call + "; return 0;"
             elif ret.name=="error":
-                # A freestanding program has no output, and its records leave out an enum that nothing reads.
-                if self.profile == "freestanding": report = ""
+                if self.profile == "freestanding": report = ""  # it has no output
                 else:
                     # The only reader of the messages: the table exists for a fallible main alone.
                     table = ", ".join(self.text(message) for message in error_messages(self.ir.records, ret))

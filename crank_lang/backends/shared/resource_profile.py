@@ -255,6 +255,8 @@ def prepare_freestanding(ir):
                 reject(node, "IO context is unavailable")
             if current.elem is not None:
                 types.append(current.elem)
+            if current.name == "error":
+                types.append(current.size)  # a builtin takes its code from the enum
             if current.name in ir.records:
                 used_records.add(current.name)
                 types.extend(field.attrs["type"] for field in ir.records[current.name].children)
@@ -351,6 +353,7 @@ def _prepare_fixed_regions(ir):
                 used_records.add(item.name)
                 stack.extend(field.attrs['type'] for field in declaration.children)
             if item.elem is not None: stack.append(item.elem)
+            if item.name == "error": stack.append(item.size)
     def arena_source(argument, node):
         if argument.kind != "prefix" or argument.value != "mut" or argument.children[0].kind != "name":
             reject(node, "Arena authority must be a direct mutable local or parameter")
