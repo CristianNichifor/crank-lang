@@ -16,7 +16,7 @@ fn work() -> !i32 {
         if i < 48 {assert_eq(raw[i], 0 as u8)} else {assert_eq(raw[i], 85 as u8)}
     } return 43
 }
-export fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}
+export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}
 
 fn main() {print(probe())}
 test "explicit allocators preserve their provider" {assert_eq(probe(), 43)}

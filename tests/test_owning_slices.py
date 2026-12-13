@@ -52,7 +52,7 @@ class OwningSliceTests(unittest.TestCase):
                 assert_eq(found[1],9 as u8)
                 return 43
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',43)
 
     def test_owning_fixed_array_iteration_and_slice_iteration_borrow_each_element(self):
@@ -68,7 +68,7 @@ class OwningSliceTests(unittest.TestCase):
                 assert_eq(live_allocations(),2) assert_eq(view[1][0],9 as u8)
                 return total+15
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',47)
 
     def test_computed_returned_slice_traversal_evaluates_descriptor_source_once(self):
@@ -85,7 +85,7 @@ class OwningSliceTests(unittest.TestCase):
                 assert_eq(calls,2) assert_eq(found[0],7 as u8)
                 return total+46
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',53)
 
     def test_mixed_domains_survive_slice_helpers_and_element_references(self):
@@ -104,7 +104,7 @@ class OwningSliceTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut outer),256) assert_eq(arena_remaining(mut inner),64)
                 return 59
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',59)
 
     def test_fixed_region_parent_slab_with_hosted_child_then_scrub(self):
@@ -122,7 +122,7 @@ class OwningSliceTests(unittest.TestCase):
                 assert_eq(raw[0],0 as u8) assert_eq(raw[127],85 as u8)
                 return 61
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         '''.replace('BACKING',raw),61)
 
     def test_deferred_slice_and_try_exit_keep_original_owners_alive(self):
@@ -139,7 +139,7 @@ class OwningSliceTests(unittest.TestCase):
                 mut calls=0 visit(items.view(),mut calls) catch assert(true)
                 assert_eq(calls,1) return 67
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',67)
 
     def test_live_slice_and_derived_reference_block_parent_relocation_and_move(self):
@@ -199,7 +199,7 @@ class OwningSliceTests(unittest.TestCase):
                 assert_eq(live_allocations(),1)
                 return total(view)+total(array)+57
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',71)
 
     def test_returned_list_slice_keeps_private_text_owners_and_forwards_element_ref(self):
@@ -217,7 +217,7 @@ class OwningSliceTests(unittest.TestCase):
                 assert_eq(text.as_bytes(view[1]),[1]u8{98})
                 return 73
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',73)
 
     def test_descriptor_move_retains_roots_and_is_not_an_owner_transfer(self):
@@ -245,7 +245,7 @@ class OwningSliceTests(unittest.TestCase):
                 for mut item in items {item[0]=9 as u8}
                 assert_eq(items[0][0],9 as u8) return 79
             }
-            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',79)
 
     def test_child_arena_reset_is_blocked_by_returned_owning_slice_and_inner_view(self):

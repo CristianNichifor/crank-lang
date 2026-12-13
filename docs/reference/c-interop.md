@@ -52,7 +52,7 @@ part of the process.
 ```uni
 extern "C" fn example_add(a: i32, b: i32) -> i32;
 
-export fn add(a: i32, b: i32) -> i32 {
+export extern "C" fn add(a: i32, b: i32) -> i32 {
     unsafe {
         return example_add(a, b)
     }
@@ -106,20 +106,64 @@ break and continue retain normal cleanup behavior. A foreign call registered by
 Arguments evaluate once, from left to right, before entering C. An early try
 failure prevents later argument evaluation and the foreign invocation.
 
+## Calling Crank from C and other languages
+
+`export extern "C" fn` with a body is the opposite direction. No shim is needed:
+
+```uni
+export extern "C" fn checksum(data: []u8) -> u32 {
+    mut low: u32 = 1
+    mut high: u32 = 0
+    for byte in data {
+        low = (low + (byte as u32)) % 65521
+        high = (high + low) % 65521
+    }
+    return high * 65536 + low
+}
+```
+
+```sh
+./crank build checksum.crk --target native --release -o out
+cc main.c -Iout out/module.so -Wl,-rpath,"$PWD/out" -o main
+```
+
+`out/module.h` has `uint32_t checksum(const uint8_t *data, size_t data_len);`.
+`out/module.c` also compiles with Clang or GCC inside another build. To replace a
+C function, pass its old header with `--foreign-header`: the build fails when the
+new definition differs. `tests/test_c_exports.py` calls this library from C, C++,
+Rust, Zig, Go and Python. The rules are in SPEC.md, "C exports".
+
+A function that can fail returns an error enum. C gets a code and a message:
+
+```uni
+error ParseError { Empty, BadDigit = "not a decimal digit" }
+
+export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
+```
+
+```c
+uint32_t value;
+int32_t code = parse(data, length, &value);
+if (code == ParseError_Empty) return 0;
+if (code) fprintf(stderr, "%s\n", ParseError_message(code));
+```
+
+A symbol that the C library also has, such as `write` or `index`, is refused
+(E325): the runtime and the host program would call the Crank function instead.
+
 ## Names and module visibility
 
 The declaration spelling is the exact C linker symbol, preserved when Uni modules
 rename their internal function identities. Selective imports and normal module
 privacy apply. `export extern "C" fn ...;` makes the declaration visible to Uni
-importers; it does not create a callable guest export adapter. Export a guest
-wrapper when an adapter is needed.
+importers; without a body it creates no C symbol.
 
 Declarations of the same C symbol across modules may share an identical
 signature, including whether each byte-slice parameter is read-only or mutable;
 their native prototypes are coalesced. Conflicting signatures are rejected.
 Reserved C identifiers, `main`, and generated `uni_`, `UNI_`, and
 `u_function_` names are rejected. The generated `module.imports.h` records the C
-prototypes; `module.h` describes guest exports.
+prototypes; `module.h` declares the C exports.
 
 The unsafe author must ensure the linked definition actually matches its declared
 prototype, calling convention and behavioral preconditions. Object format and

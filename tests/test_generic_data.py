@@ -221,7 +221,7 @@ class GenericDataTests(unittest.TestCase):
             ''',
             'main': '''import left.{shared_left,left}
                 import right.{shared_right,right,accept}
-                export fn result()->i32 {
+                export extern "C" fn result()->i32 {
                     return shared_right(shared_left()) + left().field.value.id + accept(right())
                 }
                 fn main(){}
@@ -265,7 +265,7 @@ class GenericDataTests(unittest.TestCase):
                     self.assertEqual((Path(ds[0].token.file).name, ds[0].token.line), ('main.crk', 2))
             _, ds = self.load_modules(path, {'lib': library, 'main': '''import lib.{ok}
                 type m1__Hidden(comptime A:Type){y:A}
-                export fn read()->i32{return ok()}
+                export extern "C" fn answer()->i32{return ok()}
             '''})
             self.assertEqual([d.code for d in ds][:1], ['E207'])
             # A still-legal look-alike of the template spelling does not collide.
@@ -273,11 +273,11 @@ class GenericDataTests(unittest.TestCase):
                 type T { id:i32 }
                 type template_1_Hidden(comptime A:Type){y:A}
                 fn keep(x:template_1_Hidden(T)) -> i32 { return x.y.id }
-                export fn read()->i32{return ok()}
+                export extern "C" fn answer()->i32{return ok()}
             '''})
             self.assertEqual(ds, [])
             ir = lower(checker)
-            self.assertEqual(Interpreter(ir).invoke(ir.functions[ir.exports['read']]), 7)
+            self.assertEqual(Interpreter(ir).invoke(ir.functions[ir.exports['answer']]), 7)
             self.assertEqual({r.attrs['display_name'] for r in ir.records.values() if 'display_name' in r.attrs},
                              {'Hidden(i32)', 'template_1_Hidden(T)'})
 
@@ -344,7 +344,7 @@ class GenericDataTests(unittest.TestCase):
             fn payload(words:[]Choice(Block(u8))) -> []u8 {
                 match borrow words[0] { Choice(Block(u8)).Value(block) { return block.data } }
             }
-            export fn sample(x:u8)->u8 {
+            export extern "C" fn sample(x:u8)->u8 {
                 let b=Block(u8){data:[2]u8{3,x}}
                 let words=[1]Choice(Block(u8)){Choice(Block(u8)).Value(b)}
                 return payload(words)[1]

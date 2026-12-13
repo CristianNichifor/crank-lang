@@ -29,7 +29,7 @@ SOURCE = textwrap.dedent('''\
         let w = try wide(value)
         return (w / 1000000000) as i32
     }
-    export fn probe(value: i32) -> i32 {
+    export extern "C" fn probe(value: i32) -> i32 {
         return small(value) catch -7
     }
     fn main() -> !void {

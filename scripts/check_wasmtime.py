@@ -123,11 +123,11 @@ class Guest:
 
 TRAP_SOURCE = """module t.trap
 
-export fn at(i: usize) -> i32 {
+export extern "C" fn at(i: usize) -> i32 {
     let values = [3]i32 { 1, 2, 3 }
     return values[i]
 }
-export fn ok() -> i32 { return 7 }
+export extern "C" fn ok() -> i32 { return 7 }
 """
 
 SAMPLE = b'entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794\n'
@@ -191,7 +191,7 @@ fn work()->!Summary using IO {
     for byte in borrowed {sum=(sum+byte as u32)%65521}
     return Summary{length:borrowed.len,digest:sum}
 }
-export fn live()->usize{return live_allocations()}
+export extern "C" fn live()->usize{return live_allocations()}
 fn main(host:Host)->!void {
     with IO=stdio(host) {
         let result=try work()
@@ -229,8 +229,8 @@ fn work()->!i32 {
     let out=bytebuf_into_bytes(move bb) let answer=out[0] as i32
     arena_reset(mut a) return answer
 }
-export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
-export fn live()->usize {return live_allocations()}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export extern "C" fn live()->usize {return live_allocations()}
 '''.replace('BACKING', '[1024]u8{' + ','.join(['85'] * 1024) + '}')
 
 

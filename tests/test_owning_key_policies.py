@@ -13,7 +13,7 @@ keypolicy TextKey(Text){hash:hash_key,equal:same_key}
 
 def probe(body, extra=''):
     return POLICY+extra+'\nfn work()->!i32 {\n'+body+'''\n}
-export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
 '''
 
 

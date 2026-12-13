@@ -11,7 +11,7 @@ fn scoped() -> i32 using Counter {
     defer finish()
     return next()
 }
-export fn counters(start: i32) -> i32 {
+export extern "C" fn counters(start: i32) -> i32 {
     with Counter = Counter { count: start } {
         let captured = scoped()
         with Counter = Counter { count: 100 } {

@@ -20,11 +20,11 @@ fn run_through(step: fn(i32) -> i32, rounds: i64) -> i32 {
     return acc
 }
 
-export fn direct(rounds: i64) -> i32 {
+export extern "C" fn direct(rounds: i64) -> i32 {
     return run_direct(rounds)
 }
 
-export fn through_value(rounds: i64) -> i32 {
+export extern "C" fn through_value(rounds: i64) -> i32 {
     return run_through(mix, rounds)
 }
 

@@ -5,7 +5,7 @@ fn success() -> utf8.Error!void { }
 
 // Exercise the public scalar ABI while passing a bounded slice to the validator.
 // Invalid sentinels on either side expose accidental reads outside the slice.
-export fn probe(word: u32, length: usize) -> i32 {
+export extern "C" fn probe(word: u32, length: usize) -> i32 {
     if length > 4 { return -2 }
     let bytes = [6]u8 {
         255, (word & 255) as u8, ((word >> 8) & 255) as u8,

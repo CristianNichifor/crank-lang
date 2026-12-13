@@ -113,7 +113,7 @@ class InlineNumericTests(unittest.TestCase):
 
         def add(name, params, ret, body, args):
             signature = ", ".join(f"{p}: {t}" for p, t in params)
-            functions.append(f"export fn {name}({signature}) -> {ret} {{\n{body}\n}}")
+            functions.append(f"export extern \"C\" fn {name}({signature}) -> {ret} {{\n{body}\n}}")
             cases.extend((name, list(a)) for a in args)
 
         for i, ty in enumerate(TYPES):
@@ -151,8 +151,8 @@ class InlineNumericTests(unittest.TestCase):
         functions, cases = self.program()
         # The second module stores to memory, so every function is lowered by
         # MemoryEmitter instead of FunctionEmitter.
-        memory = 'export fn memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
-        memory_cases = [("memory", [a, b]) for a in values("i32") for b in values("i32")]
+        memory = 'export extern "C" fn in_memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
+        memory_cases = [("in_memory", [a, b]) for a in values("i32") for b in values("i32")]
         for label, source, run in (("scalar", functions, cases),
                                    ("memory", functions + [memory], cases + memory_cases)):
             checker = self.checked("\n".join(source))
@@ -175,7 +175,7 @@ class InlineNumericTests(unittest.TestCase):
             ops = ("+", "-", "*") if ty.startswith("f") else ("/", "%", "&", "|", "^")
             for j, op in enumerate(ops + COMPARISONS):
                 ret = "bool" if op in COMPARISONS else ty
-                parts.append(f"export fn f{i}_{j}(x: {ty}, y: {ty}) -> {ret} {{ return x {op} y }}")
+                parts.append(f"export extern \"C\" fn f{i}_{j}(x: {ty}, y: {ty}) -> {ret} {{ return x {op} y }}")
         checker = self.checked("\n".join(parts))
         inline = DirectWasmBackend(checker)
         inline.generate()
@@ -199,7 +199,7 @@ class InlineNumericTests(unittest.TestCase):
 
     def test_checked_operators_run_in_place(self):
         functions, _ = self.program()
-        memory = 'export fn memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
+        memory = 'export extern "C" fn in_memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
         for label, source in (("scalar", functions), ("memory", functions + [memory])):
             with self.subTest(emitter=label):
                 inline = DirectWasmBackend(self.checked("\n".join(source)))
@@ -213,17 +213,17 @@ class InlineNumericTests(unittest.TestCase):
     def test_nested_checked_operations_match_out_of_line(self):
         # Every inlined check of a function shares one set of scratch locals.
         source = [
-            "export fn nest32(a: i32, b: i32, c: i32) -> i32 { return (a + b) * (b - c) + (a * c - (b + a)) }",
-            "export fn nest64(a: i64, b: i64, c: i64) -> i64 { return -((a + b) * (b - c)) + (a * c - (b + a)) }",
-            "export fn nest8(a: u8, b: u8, c: u8) -> u8 { return (a + b) * (b - c) + (((a as i32) + 1) as u8) }",
-            "export fn step(a: i64, b: i64, c: i64) -> i64 {\nmut z = a * b\nz += (z - c) * (b + c)\n"
+            "export extern \"C\" fn nest32(a: i32, b: i32, c: i32) -> i32 { return (a + b) * (b - c) + (a * c - (b + a)) }",
+            "export extern \"C\" fn nest64(a: i64, b: i64, c: i64) -> i64 { return -((a + b) * (b - c)) + (a * c - (b + a)) }",
+            "export extern \"C\" fn nest8(a: u8, b: u8, c: u8) -> u8 { return (a + b) * (b - c) + (((a as i32) + 1) as u8) }",
+            "export extern \"C\" fn steps(a: i64, b: i64, c: i64) -> i64 {\nmut z = a * b\nz += (z - c) * (b + c)\n"
             "z -= ((a as i32) + 1) as i64\nreturn z\n}",
         ]
-        memory = 'export fn memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
+        memory = 'export extern "C" fn in_memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
         grids = {"i32": (-(1 << 31), -1, 0, 1, 46341, (1 << 31) - 1), "u8": (0, 1, 15, 16, 255),
                  "i64": (-(1 << 63), -1, 0, 1, 3037000500, (1 << 63) - 1)}
         cases = [(name, [str(a), str(b), str(c)])
-                 for name, ty in (("nest32", "i32"), ("nest64", "i64"), ("nest8", "u8"), ("step", "i64"))
+                 for name, ty in (("nest32", "i32"), ("nest64", "i64"), ("nest8", "u8"), ("steps", "i64"))
                  for a in grids[ty] for b in grids[ty] for c in grids[ty]]
         for label, functions in (("scalar", source), ("memory", source + [memory])):
             with self.subTest(emitter=label):

@@ -211,7 +211,7 @@ class NativeIncrementalTests(unittest.TestCase):
                 assert_eq(live_allocations(),3)
                 return keep(i32,11)+number()+(bytes.len as i32)+(local.len as i32)-2
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 let result=work() catch -1
                 assert_eq(live_allocations(),0)
                 return result

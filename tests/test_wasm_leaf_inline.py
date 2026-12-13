@@ -35,13 +35,13 @@ fn down(value: u64) -> u64 {
     return down(value - 1) + 1
 }
 
-export fn run(value: i64) -> i64 {
+export extern "C" fn run(value: i64) -> i64 {
     let small = narrow(value * 3) catch -1
     let spaces = count(40)
     return (small as i64) * 10 + (spaces as i64) + (down(4) as i64)
 }
 
-export fn trap(value: i64) -> i32 {
+export extern "C" fn trap(value: i64) -> i32 {
     let small = narrow(value / (value - 7)) catch -1
     return small
 }
@@ -188,7 +188,7 @@ class InlineLeavesModule(unittest.TestCase):
     def test_results_and_traps_match_calls(self):
         script = ("const m=new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));"
                   "const e=new WebAssembly.Instance(m,{}).exports;const out=[];"
-                  "for(const [f,v] of [['uni_run',5n],['uni_run',400n],['uni_run',-9n],['uni_trap',3n],['uni_trap',7n],['uni_trap',-8000n]])"
+                  "for(const [f,v] of [['run',5n],['run',400n],['run',-9n],['trap',3n],['trap',7n],['trap',-8000n]])"
                   "{try{out.push(String(e[f](v)))}catch(error){out.push('trap:'+error.message)}}"
                   "console.log(JSON.stringify(out))")
         seen = []

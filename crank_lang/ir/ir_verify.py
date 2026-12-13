@@ -91,8 +91,8 @@ def verify_ir(ir):
             validate_foreign_declaration(fn, c_records)
         except Fault:
             fail('invalid foreign declaration', fn)
-        if name != fn.value or (name in ir.functions and not fn.attrs.get('callback')) or name in ir.exports.values():
-            fail('foreign identity collides with guest function or export', fn)
+        if name != fn.value or (name in ir.functions and not fn.attrs.get('callback')):
+            fail('foreign identity collides with guest function', fn)
         signature = (tuple((p.attrs['type'], bool(p.attrs.get('mutable')),
                             bool(p.attrs.get('readonly')))
                            for p in fn.attrs['params']), fn.attrs['return'])
@@ -102,7 +102,7 @@ def verify_ir(ir):
         foreign_symbols[symbol] = signature
     for name, provider in ir.native_providers.items():
         validate_native_provider_declaration(provider)
-        if name != provider.value or name in ir.functions or name in ir.foreign_functions or name in ir.exports.values():
+        if name != provider.value or name in ir.functions or name in ir.foreign_functions:
             fail('native provider identity collision', provider)
         symbol = provider.attrs['c_symbol']
         if symbol in foreign_symbols: fail('provider symbol collides with foreign function', provider)
@@ -115,8 +115,8 @@ def verify_ir(ir):
         native_arguments, native_constructors = set(), set()
         if contains_native(fn.attrs.get('return')): fail('returned native authority', fn)
         for param in fn.attrs['params']:
-            if contains_native(param.attrs['type']) and (param.attrs['type'] != Ty('NativeAllocator') or not param.attrs.get('mutable') or fn.attrs.get('export')):
-                fail('native authority requires a private direct mutable parameter', param)
+            if contains_native(param.attrs['type']) and (param.attrs['type'] != Ty('NativeAllocator') or not param.attrs.get('mutable')):
+                fail('native authority requires a direct mutable parameter', param)
         def native_check(node, deferred):
             if node.kind == 'bind' and contains_native(node.attrs.get('resolved')):
                 init = node.children[0]
@@ -165,8 +165,6 @@ def verify_ir(ir):
                 for key in ('body', 'else'): collect(node.attrs.get(key, ()))
         def signature_and_declarations():
             concrete(fn.attrs.get('return'), fn)
-            if fn.attrs.get('export') and (borrowed_type(fn.attrs['return']) or any(borrowed_type(p.attrs['type']) for p in fn.attrs['params'])):
-                fail('borrowed result in public ABI', fn)
             for p in fn.attrs['params']:
                 if p.attrs.get('comptime'):
                     fail('compile-time parameter survived lowering', p)

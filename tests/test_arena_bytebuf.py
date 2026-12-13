@@ -63,7 +63,7 @@ class ArenaByteBufTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut space),128)
                 return answer
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',17)
 
     def test_clear_empty_transfer_does_not_allocate_or_release_exhausted_slab(self):
@@ -89,7 +89,7 @@ class ArenaByteBufTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut space),32)
                 return 1
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',1)
 
     def test_growth_uses_original_domain_and_exact_fallback(self):
@@ -118,7 +118,7 @@ class ArenaByteBufTests(unittest.TestCase):
                 arena_reset(mut space)
                 return answer
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',7)
 
     def test_header_only_constructor_can_fail_without_changing_budget(self):
@@ -136,7 +136,7 @@ class ArenaByteBufTests(unittest.TestCase):
                 arena_reset(mut space)
                 return 1
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',1)
 
     def test_local_escape_reset_and_deferred_uses_remain_rejected(self):

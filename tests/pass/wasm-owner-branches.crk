@@ -33,7 +33,7 @@ fn branch_lifetime(run: bool) -> !void {
     }
     require_live(1)
 }
-export fn branches(run: bool) -> i32 {
+export extern "C" fn branches(run: bool) -> i32 {
     branch_lifetime(run) catch assert(false)
     require_live(0)
     let result = exercise(run) catch 0

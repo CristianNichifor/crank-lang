@@ -28,14 +28,14 @@ fn early(trace: mut i32, mode: i32) -> !i32 using Counter {
     }
     return 7
 }
-export fn exits(mode: i32) -> i32 {
+export extern "C" fn exits(mode: i32) -> i32 {
     mut trace = 0
     with Counter = Counter {value: 4} {
         let v = early(mut trace, mode) catch 9
         return trace * 10 + v
     }
 }
-export fn snapshots() -> i32 {
+export extern "C" fn snapshots() -> i32 {
     mut original = Counter {value: 8}
     with Counter = original {
         original.value = 99

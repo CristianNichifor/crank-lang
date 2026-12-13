@@ -70,7 +70,7 @@ fn reuse() -> !i32 {
 
 // 7 in two fixed Wasm pages, 0 when all three requests succeed.
 // Negative results report unexpected errors, damaged data or leaked owners.
-export fn arena_probe() -> i32 {
+export extern "C" fn arena_probe() -> i32 {
     let result = pressure() catch -1
     if result < 0 or live_allocations() != 0 { return -1 }
     let reused = reuse() catch -2
@@ -78,7 +78,7 @@ export fn arena_probe() -> i32 {
     return result
 }
 
-export fn live() -> usize { return live_allocations() }
+export extern "C" fn live() -> usize { return live_allocations() }
 
 fn first_item() -> !i32 {
     let rows = try make_rows()

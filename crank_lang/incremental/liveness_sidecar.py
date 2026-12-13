@@ -48,7 +48,7 @@ _EXPRESSIONS = frozenset({'name', 'literal', 'binary'})
 _BIND_INPUTS = frozenset({'type', 'resolved', 'mutable'})
 _LIVE_FIELDS = ('live_after', 'deferred_live', 'live_before')
 _FUNCTION_FIELDS = frozenset({
-    'params', 'return', 'using', 'constraints', 'module_id', 'export', 'public_name',
+    'params', 'return', 'using', 'constraints', 'module_id', 'export',
     'source_declaration_id', 'function_instance_id', 'source_signature_sha256',
     'source_body_sha256', 'source_location_sha256', 'source_spelling_sha256',
 })
@@ -166,7 +166,7 @@ def _project(function, *, _ordinary_target=None, _call_parts=None):
         # inferring provenance from the generated spelling.
         metadata = _source_metadata(function, require_instance=True)
         _require(metadata is not None and not metadata[1][1])
-        for field, kind in (('module_id', int), ('export', bool), ('public_name', str)):
+        for field, kind in (('module_id', int), ('export', bool)):
             _require(field not in attrs or type(attrs[field]) is kind)
         _require('source_spelling_sha256' not in attrs or _is_digest(attrs['source_spelling_sha256']))
         params = attrs.get('params')

@@ -61,7 +61,7 @@ class CollectionRemovalTests(unittest.TestCase):
 fn work() -> !i32 {
     mut table = try new(i32, 1)
 ''' + body + '''}
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     let answer = work() catch -1
     assert_eq(live_allocations(), 0)
     return answer
@@ -141,7 +141,7 @@ fn run() -> !i32 {
     assert(!has(mut words, [1]u8 {97}.view()))
     return 42
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     let result = run() catch -1
     assert_eq(live_allocations(), 0)
     return result

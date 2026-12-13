@@ -152,7 +152,7 @@ export extern "C" fn checksum(data: []u8) -> u32 {
 
 | Question | Rule (proposed unless marked) |
 | --- | --- |
-| Symbol and spelling | exactly `checksum`. `export fn` then means only "visible to importers", and the `uni_` prefix goes away after a warning period |
+| Symbol and spelling | exactly `checksum`. `export fn` then means only "visible to importers", and the `uni_` prefix is gone (no warning period: nothing is kept before launch) |
 | Who may call it | any host code, on any thread. Calling it while this thread is inside a foreign call made by Crank still traps, as public exports do today. An `extern "C" fn` without `export` stays a callback |
 | Slices | `[]u8` becomes `const uint8_t *data, size_t data_len`, the rule imports already use. Borrowed for the call only. Any length with a null pointer except 0 traps |
 | Text | `[]u8` plus length, never NUL-terminated by accident. `c.terminated_in(mut scratch, text)` (designed) makes the one copy visible |
@@ -165,7 +165,7 @@ export extern "C" fn checksum(data: []u8) -> u32 {
 | Unwinding and `longjmp` | must not cross a Crank frame, as today |
 | Debugging | debug builds carry debug sections, but `module.c` has no `#line`, so a debugger shows generated C (probe). Emit `#line`; this is F12 |
 | ABI stability | the generated header is the ABI. `crank api` plus a committed header makes a change visible in review. From 1.0, a language version per package, as Rust editions do [13] |
-| Permissions | code called *from* Crank needs `extern` in `crank.toml` (docs/design/enforced-effects-design.md). The host itself is outside the table: it can do anything. An export may take a leading `host: Host`; it is then **removed from the C signature** (probe: `uni_look(void)`), so the header does not show that the function may open files. Write it as a comment in the header |
+| Permissions | code called *from* Crank needs `extern` in `crank.toml` (docs/design/enforced-effects-design.md). The host itself is outside the table: it can do anything. An export cannot take `host: Host` (E325): C cannot hand over a capability |
 
 ### 5.2 What works today, by probe
 
@@ -375,7 +375,7 @@ Order is build order. "Before" means before the rest of the completeness list, "
 | # | Question | Decision | Trade-off |
 | --- | --- | --- | --- |
 | Q1 | Add "another language can call a Crank library with slices, records and errors" to the completeness list, ahead of components? | **Decided: yes**, as F21 | delays the component; self-hosting waits for one more item |
-| Q2 | Should `export extern "C" fn` be the C export and `export fn` only "visible to importers"? | **Decided: yes**, with a warning period | existing embedders rename `uni_x`; one more word at the border |
+| Q2 | Should `export extern "C" fn` be the C export and `export fn` only "visible to importers"? | **Decided: yes**, built without a warning period | existing embedders rename `uni_x`; one more word at the border |
 | Q3 | Is the emitted C a supported product that others may commit and compile? | **Decided: yes**: C11, GCC and Clang, no promise about its inner names | GCC joins CI, and emitter changes need care |
 | Q4 | May a leading `assert` count as a precondition that callers prove under `--no-trap`? | **Open.** Recommended: yes, no new keyword | a message may point at the caller and not at the assert |
 | Q5 | When a trap happens inside a host, only report and end the process? | **Decided: yes**. Recovery means a separate process or a Wasm instance | hosts that want to survive pay for isolation |

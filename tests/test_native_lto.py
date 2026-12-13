@@ -22,7 +22,7 @@ class NativeLTOTests(unittest.TestCase):
     execute = support.NativeIncrementalTests.execute
 
     def test_modes_reuse_objects_and_preserve_multimodule_shared_abi(self):
-        self.main.write_text('import dep.{twice}\nexport fn probe()->i32{return twice(11)} fn main()->i32{return probe()}')
+        self.main.write_text('import dep.{twice}\nexport extern "C" fn probe()->i32{return twice(11)} fn main()->i32{return probe()}')
         self.compile(optimize=True)
         for mode in ("thin", "full"):
             with self.subTest(mode=mode):
@@ -257,7 +257,7 @@ class NativeLTOTests(unittest.TestCase):
         self.dep.write_text('export fn make()->!Buffer(u8){return buffer_fill(3,7 as u8)}')
         self.main.write_text('''import dep.{make}
             fn work()->!i32 {let p=try make() return p[2] as i32}
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
             fn main()->i32 {return probe()}''')
         emitter = CBackend(self.checker())
         emitter.generate()

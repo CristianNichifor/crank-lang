@@ -46,7 +46,7 @@ fn named(n: i32) -> Fault!i32 {
     let value = read(n) catch |e| FAIL_E
     return value + 1
 }
-export fn total(n: i32) -> i32 {
+export extern "C" fn total(n: i32) -> i32 {
     mut sum = 0
     mut i = -3
     rows: while i < n {
@@ -118,7 +118,7 @@ fn scalar(count: i32) -> i32 {
     END
     return sum
 }
-export fn total(n: i32) -> i32 {
+export extern "C" fn total(n: i32) -> i32 {
     let values = [3]i32 { n, 2, 3 }
     mut out = [4]u8 { 0, 0, 0, 0 }
     fill(mut out[0..4], 4)
@@ -142,7 +142,7 @@ fn scalar(count: i32) -> i32 {
     END
     return sum
 }
-export fn bench(rounds: i64) -> i32 {
+export extern "C" fn bench(rounds: i64) -> i32 {
     let values = [8]i32 { 1, 2, 3, 4, 5, 6, 7, 9 }
     mut round: i64 = 0
     mut sum = 0
@@ -218,7 +218,7 @@ fn g(values: []i32) -> i32 {
     }
     return sum
 }
-export fn total(n: i32) -> i32 { let values = [3]i32 { n, 2, 3 } return f(view(values)) + g(view(values)) }
+export extern "C" fn total(n: i32) -> i32 { let values = [3]i32 { n, 2, 3 } return f(view(values)) + g(view(values)) }
 fn main() {}
 """
         c = emitted(source)[0]

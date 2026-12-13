@@ -37,7 +37,7 @@ class ErrorResultTests(unittest.TestCase):
                     if reject {{ return fail("bad") }}
                     return {value}
                 }}
-                export fn read_{ty}(reject: bool) -> {ty} {{
+                export extern "C" fn read_{ty}(reject: bool) -> {ty} {{
                     return get_{ty}(reject) catch {fallback}
                 }}
                 test "{ty} success and failure" {{
@@ -76,7 +76,7 @@ class ErrorResultTests(unittest.TestCase):
                 if mode == 1 { return inner() }
                 return fail("outer")
             }
-            export fn check() -> i32 {
+            export extern "C" fn check() -> i32 {
                 mut n = 0
                 voided(0, mut n) catch assert(false)
                 voided(1, mut n) catch assert(false)
@@ -111,7 +111,7 @@ class ErrorResultTests(unittest.TestCase):
                 return try descend(depth - 1, mut trace)
             }
             fn forward(trace: mut i32) -> !i64 { return descend(4, mut trace) }
-            export fn check() -> i32 {
+            export extern "C" fn check() -> i32 {
                 mut trace = 0
                 let v = forward(mut trace) catch -4
                 return trace * 10 + (v as i32)
@@ -156,7 +156,7 @@ class ErrorResultTests(unittest.TestCase):
                 if flag { return fail("real") }
                 return 8
             }
-            export fn probe(flag: bool) -> i32 {
+            export extern "C" fn probe(flag: bool) -> i32 {
                 mut visits = 0
                 let actual = outer(flag, mut visits)
                 assert(actual == expected(flag))
@@ -185,7 +185,7 @@ class ErrorResultTests(unittest.TestCase):
                 if flag { return fail("inner\u0000é") }
                 return fail("outer\u0000é")
             }
-            export fn probe(flag: bool) -> i32 {
+            export extern "C" fn probe(flag: bool) -> i32 {
                 mut visits = 0
                 let actual = reject_value(flag, mut visits)
                 assert(actual == expected(flag))
@@ -218,14 +218,14 @@ class ErrorResultTests(unittest.TestCase):
                 }
                 return n
             }
-            export fn owner(mode: i32) -> i32 {
+            export extern "C" fn owner(mode: i32) -> i32 {
                 mut trace = 0
                 let n = inspect(mode, mut trace) catch 7
                 assert_eq(live_allocations(), 0)
                 return trace * 10 + n
             }
             fn checked_divisor(n: i32) -> !i32 { return 9 / n }
-            export fn divide(n: i32) -> i32 { return checked_divisor(n) catch 70 }
+            export extern "C" fn divide(n: i32) -> i32 { return checked_divisor(n) catch 70 }
         ''')
         vm = Interpreter(lower(checker))
         for mode, value in enumerate((42, 47, 44)):

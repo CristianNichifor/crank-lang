@@ -32,7 +32,7 @@ class DirectTryPushContractTests(unittest.TestCase):
                 assert_eq(sinks[0].len,1) assert_eq(sinks[0][0],9 as u8)
                 return 53
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',53)
 
     def test_full_destroys_offered_owner_and_unwinds_nested_result_and_defers(self):
@@ -59,7 +59,7 @@ class DirectTryPushContractTests(unittest.TestCase):
                 assert_eq(recovered.number,11)
                 return 59
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',59)
 
     def test_fallible_offered_value_exits_before_push_and_runs_defers(self):
@@ -78,7 +78,7 @@ class DirectTryPushContractTests(unittest.TestCase):
                 assert_eq(trace,19)
                 return 61
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',61)
 
     def test_nonimmediate_error_value_and_catch_paths_remain_ordinary(self):
@@ -94,7 +94,7 @@ class DirectTryPushContractTests(unittest.TestCase):
                 assert_eq(sink.len,0)
                 return 67
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',67)
 
     def test_full_mixed_domain_owner_is_destroyed_before_defer_observes_live_count(self):
@@ -107,7 +107,7 @@ class DirectTryPushContractTests(unittest.TestCase):
                 try buffer_push(mut sink,move offered)
                 return -1
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 let n=produce() catch 71
                 assert_eq(live_allocations(),0)
                 return n
@@ -123,5 +123,5 @@ class DirectTryPushContractTests(unittest.TestCase):
             assert_eq(sink[0],7 as u8)
             return 73
         }
-        export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',73,fuse=False)

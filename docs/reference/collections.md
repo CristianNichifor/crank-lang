@@ -52,9 +52,7 @@ rejects it with E295. New library code must not use it.
 
 - Declarations are private by default.
 - `pub` replaces `export` as the visibility keyword, because `export` reads
-  as a Wasm/C export. Entry-module ABI exports keep a distinct spelling, to be
-  chosen with the interop design; until then `export` in an entry module keeps
-  both meanings.
+  as a Wasm/C export. That is `export extern "C" fn` (SPEC.md, "C exports").
 - `pub(package)` generalizes today's `export(core)`: the declaration is
   importable only by modules in the same package. A package is the directory
   that holds the file, with its subdirectories, inside one collection. Every

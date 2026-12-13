@@ -18,5 +18,5 @@ fn run(rounds: usize) -> !u64 {
     }
     return total
 }
-export fn verify(rounds: usize) -> u64 { return run(rounds) catch 0 }
+export extern "C" fn verify(rounds: usize) -> u64 { return run(rounds) catch 0 }
 fn main() { print(verify(10)) }

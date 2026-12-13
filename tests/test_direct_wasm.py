@@ -144,8 +144,8 @@ class DirectWasmTests(unittest.TestCase):
             self.assertEqual(result.returncode, 6, result.stderr)
 
     def test_float_negation_preserves_signed_zero(self):
-        checker = self.checked('export fn neg32(x: f32) -> f32 { return -x } '
-                               'export fn neg64(x: f64) -> f64 { return -x }')
+        checker = self.checked('export extern "C" fn neg32(x: f32) -> f32 { return -x } '
+                               'export extern "C" fn neg64(x: f64) -> f64 { return -x }')
         cases = [('neg32', ['0']), ('neg32', ['-0']), ('neg64', ['0']), ('neg64', ['-0'])]
         expected = [{'value': bits} for bits in
                     ('80000000', '00000000', '8000000000000000', '0000000000000000')]
@@ -160,7 +160,7 @@ class DirectWasmTests(unittest.TestCase):
                 'export fn id(comptime T: Type, x: T) -> T { return x }')
             entry = directory / 'main.crk'
             entry.write_text('import maths.{apply,id}\n'
-                             'export fn answer(x: i32) -> i32 { return id(i32,apply(x)) }')
+                             'export extern "C" fn answer(x: i32) -> i32 { return id(i32,apply(x)) }')
             _, checker, diagnostics, _ = compile_path(entry)
             self.assertEqual(diagnostics, [])
             self.assertEqual(self.differential(checker, [('answer', ['21'])]), [{'value': '42'}])
@@ -170,7 +170,7 @@ class DirectWasmTests(unittest.TestCase):
         functions, cases, expected = [], [], []
         for i in range(16):
             a, b, cutoff = rng.randint(1, 7), rng.randint(-9, 9), rng.randint(-8, 8)
-            functions.append(f'export fn sample_{i}(x: i32) -> i32 {{ '
+            functions.append(f'export extern "C" fn sample_{i}(x: i32) -> i32 {{ '
                              f'mut y = x * {a} if x < {cutoff} {{ y += {b} }} '
                              f'else {{ y -= {b} }} return y }}')
             for x in (-11, cutoff, 13):
@@ -186,7 +186,7 @@ class DirectWasmTests(unittest.TestCase):
             for label, op in [('add', '+'), ('sub', '-'), ('mul', '*'), ('div', '/'),
                               ('rem', '%'), ('left', '<<'), ('right', '>>')]:
                 name = f'{label}_{ty}'
-                functions.append(f'export fn {name}(a: {ty}, b: {ty}) -> {ty} {{ return a {op} b }}')
+                functions.append(f'export extern "C" fn {name}(a: {ty}, b: {ty}) -> {ty} {{ return a {op} b }}')
                 probes = {'add': [(hi, 0, hi), (hi, 1, None)],
                           'sub': [(hi, 1, hi - 1), (lo, 1, None)],
                           'mul': [(hi, 1, hi), (hi, 2, None)],
@@ -216,7 +216,7 @@ class DirectWasmTests(unittest.TestCase):
         for source in types:
             for target in types:
                 name = f'cast_{source}_{target}'
-                functions.append(f'export fn {name}(x: {source}) -> {target} {{ return x as {target} }}')
+                functions.append(f'export extern "C" fn {name}(x: {source}) -> {target} {{ return x as {target} }}')
                 inputs = ['0', '1', '127', '255']
                 if source in ('i32', 'i64', 'f32', 'f64'):
                     inputs += ['-1', '-128']
@@ -241,32 +241,32 @@ class DirectWasmTests(unittest.TestCase):
                                       ('ge', '>=', 1), ('eq', '==', 0), ('ne', '!=', 1)]:
                 ret = ty if label in ('and', 'or', 'xor') else 'bool'
                 name = f'op_{label}_{ty}'
-                functions.append(f'export fn {name}(a: {ty}, b: {ty}) -> {ret} {{ return a {op} b }}')
+                functions.append(f'export extern "C" fn {name}(a: {ty}, b: {ty}) -> {ret} {{ return a {op} b }}')
                 cases.append((name, ['6', '3']))
                 expected.append({'value': str(result)})
         for ty, minimum in [('i32', '-2147483648'), ('i64', '-9223372036854775808')]:
             name = f'neg_{ty}'
-            functions.append(f'export fn {name}(x: {ty}) -> {ty} {{ return -x }}')
+            functions.append(f'export extern "C" fn {name}(x: {ty}) -> {ty} {{ return -x }}')
             cases.extend([(name, ['7']), (name, [minimum])])
             expected.extend([{'value': '-7'}, {'trap': True}])
         self.assertEqual(self.differential(self.checked('\n'.join(functions)), cases), expected)
 
     def test_float_bits_casts_and_traps(self):
         source = '''
-        export fn divide(a: f64, b: f64) -> f64 { return a / b }
-        export fn narrow(a: f64) -> f32 { return a as f32 }
-        export fn byte(a: f64) -> u8 { return a as u8 }
-        export fn signed(a: u64) -> i64 { return a as i64 }
-        export fn unsigned(a: i64) -> u64 { return a as u64 }
-        export fn root(a: f64) -> f64 { return sqrt(a) }
-        export fn check(a: i32) { assert_eq(a, 7) }
+        export extern "C" fn divide(a: f64, b: f64) -> f64 { return a / b }
+        export extern "C" fn narrow(a: f64) -> f32 { return a as f32 }
+        export extern "C" fn byte(a: f64) -> u8 { return a as u8 }
+        export extern "C" fn to_signed(a: u64) -> i64 { return a as i64 }
+        export extern "C" fn to_unsigned(a: i64) -> u64 { return a as u64 }
+        export extern "C" fn root(a: f64) -> f64 { return sqrt(a) }
+        export extern "C" fn check(a: i32) { assert_eq(a, 7) }
         '''
         cases = [('divide', ['-0', '1']), ('divide', ['1', '0']),
                  ('divide', ['1', '-0']), ('divide', ['NaN', '1']),
                  ('narrow', ['-0']), ('narrow', ['1.0000000596046448']),
                  ('byte', ['-0.75']), ('byte', ['255.99']), ('byte', ['256']),
                  ('byte', ['NaN']), ('byte', ['Infinity']),
-                 ('signed', ['9223372036854775808']), ('unsigned', ['-1']),
+                 ('to_signed', ['9223372036854775808']), ('to_unsigned', ['-1']),
                  ('root', ['-0']), ('root', ['81']), ('root', ['-1']),
                  ('check', ['7']), ('check', ['8'])]
         outcomes = self.differential(self.checked(source), cases)
@@ -278,7 +278,7 @@ class DirectWasmTests(unittest.TestCase):
     def test_generic_validation_follows_concrete_ir(self):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         template = 'fn template(comptime T: Type, x: T) { let a = [0][1048576][1048576]T {} } '
-        checker = self.checked(template + 'export fn answer() -> i32 { return 42 }')
+        checker = self.checked(template + 'export extern "C" fn answer() -> i32 { return 42 }')
         typed = lower(checker)
         self.assertEqual(self.generate(checker), self.generate(typed))
         for program in (checker, typed):
@@ -286,7 +286,7 @@ class DirectWasmTests(unittest.TestCase):
                 self.assertEqual(self.differential(program, [('answer', [])]), [{'value': '42'}])
 
         checker = self.checked(template +
-                               'export fn answer() -> i32 { template(i32, 1) return 42 }')
+                               'export extern "C" fn answer() -> i32 { template(i32, 1) return 42 }')
         for program in (checker, lower(checker)):
             with self.subTest(instantiated=True, input=type(program).__name__):
                 with self.assertRaises(Fault) as caught:
@@ -294,8 +294,8 @@ class DirectWasmTests(unittest.TestCase):
                 self.assertEqual(caught.exception.diagnostic.code, 'W001')
 
     def test_f32_overflow_literals_match_clang_and_interpreter(self):
-        checker = self.checked('export fn positive() -> f32 { return 1e39 } '
-                               'export fn negative() -> f32 { return -1e39 }')
+        checker = self.checked('export extern "C" fn positive() -> f32 { return 1e39 } '
+                               'export extern "C" fn negative() -> f32 { return -1e39 }')
         cases = [('positive', []), ('negative', [])]
         expected = [{'value': '7f800000'}, {'value': 'ff800000'}]
         vm = Interpreter(lower(checker), limit=1000)
@@ -307,11 +307,11 @@ class DirectWasmTests(unittest.TestCase):
         source = """
         fn even(n: i32) -> bool { if n == 0 { return true } return odd(n - 1) }
         fn odd(n: i32) -> bool { if n == 0 { return false } return even(n - 1) }
-        export fn parity(n: i32) -> bool { return even(n) }
+        export extern "C" fn parity(n: i32) -> bool { return even(n) }
         fn explode() -> bool { assert(false) return false }
-        export fn both(a: bool) -> bool { return a and explode() }
-        export fn either(a: bool) -> bool { return a or explode() }
-        export fn invert(a: bool) -> bool { return !a }
+        export extern "C" fn both(a: bool) -> bool { return a and explode() }
+        export extern "C" fn either(a: bool) -> bool { return a or explode() }
+        export extern "C" fn invert(a: bool) -> bool { return !a }
         """
         cases = [('parity', ['12']), ('parity', ['11']), ('both', ['0']),
                  ('both', ['1']), ('either', ['1']), ('either', ['0']),
@@ -323,8 +323,6 @@ class DirectWasmTests(unittest.TestCase):
     def test_unsupported_public_signatures_and_internal_layouts(self):
         sources = {
             'oversize unused argument': 'fn unused(x: [1048576][1048576]i32) {}',
-            'public buffer': 'export fn consume(x: Buffer(u8)) {}',
-            'public capability': 'export fn requires_io() using IO {}',
             'capability main': 'fn main() using IO {}',
         }
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend

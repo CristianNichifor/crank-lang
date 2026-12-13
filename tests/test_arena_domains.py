@@ -138,7 +138,7 @@ class ArenaDomainTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut a),128)
                 return value as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''', 7)
 
     def test_oom_preserves_prefix_and_bump(self):
@@ -159,7 +159,7 @@ class ArenaDomainTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut a),64)
                 return result as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''', 19)
 
     def test_helper_return_retains_local_arena(self):
@@ -174,7 +174,7 @@ class ArenaDomainTests(unittest.TestCase):
                 let b=try allocate(mut a)
                 return b[0] as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',41)
 
     def test_lazy_move_does_not_discharge_outer_obligation(self):
@@ -206,7 +206,7 @@ class ArenaDomainTests(unittest.TestCase):
                 try buffer_push(mut b,29 as u8)
                 return b[0] as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',29)
 
     def test_independent_domains_and_default_clone(self):
@@ -230,7 +230,7 @@ class ArenaDomainTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut other),96)
                 return result
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',24)
 
     def test_creation_errors_slot_exhaustion_and_reuse(self):
@@ -250,13 +250,13 @@ class ArenaDomainTests(unittest.TestCase):
                 try attempt(64)
                 return 8
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         '''.replace('DECLARATIONS',declarations).replace('USES',uses),8)
 
     def test_freestanding_arena_is_rejected(self):
         ir=self.compile('''
             fn work()->!i32 { mut a=try arena(64) return arena_remaining(mut a) as i32 }
-            export fn probe()->i32 { return work() catch -1 }
+            export extern "C" fn probe()->i32 { return work() catch -1 }
         ''')
         for engine in ('direct','clang'):
             with tempfile.TemporaryDirectory() as directory:
@@ -310,7 +310,7 @@ class ArenaDomainTests(unittest.TestCase):
                 if (try make(mut a)).len==0 { return 37 }
                 return 0
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 stop() catch assert(true)
                 assert_eq(live_allocations(),0)
                 let n=work() catch -1

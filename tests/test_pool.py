@@ -188,7 +188,7 @@ fn work() -> !i32 {
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
     return 1
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     let result = work() catch -1
     assert_eq(live_allocations(), 0)
     return result

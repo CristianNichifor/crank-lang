@@ -495,6 +495,7 @@ class ModuleLoader:
             tokens = [t for t in Parser(source, file=path).lossless if t.text.strip()]
             for index, token in enumerate(tokens):
                 if token.kind != "id" or token.text != "export": continue
+                if tokens[index + 1:] and tokens[index + 1].text == "extern": continue  # for C; pub has no such form
                 scoped = index + 1 < len(tokens) and tokens[index + 1].text == "("
                 found.append(Diagnostic(
                     "E807", f"{'export(core)' if scoped else 'export'} is deprecated", token,
@@ -678,7 +679,7 @@ class ModuleLoader:
         for n in decls.values():
             if n.attrs.get("export_core") and not in_core and not n.attrs.get("pub_package"):
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
-            if (n.attrs.get("foreign") or n.attrs.get("c_layout")) and in_core:
+            if (n.attrs.get("foreign") or n.attrs.get("c_layout") or n.attrs.get("c_export")) and in_core:
                 self.error("E374", 'core: modules cannot declare extern "C" functions or types', n.token)
         self.core_only[path] = {name for name, n in [*decls.items(), *program.attrs.get("traits", {}).items()]
                                 if n.attrs.get("export_core")} | set(program.attrs.get("package_constants", ()))
@@ -1004,7 +1005,6 @@ class ModuleLoader:
             if n.kind in {"fn","foreign_allocator","type","context","enum"}:
                 if n.kind in {"type", "enum"} and n.value != original:
                     self.type_spellings[n.value] = original
-                if entry and n.attrs.get("export"): n.attrs["public_name"]=original
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
         from crank_lang.frontend.traits import _shape, conforms, impl_parameters, impl_self_type
@@ -1021,7 +1021,7 @@ class ModuleLoader:
         """Mint the Host token: main(host: Host) becomes main() with a minted local,
         and a root test "name" (host: Host) block gets its own minted test Host.
 
-        Root-module exports whose first parameter is host: Host and root
+        C exports whose first parameter is host: Host and root
         test "name" (host: Host) blocks get the same adapter. It is the only
         caller of core.host.mint outside core.*, so every backend sees an
         ordinary record value and no token exists without an entry.
@@ -1046,9 +1046,9 @@ class ModuleLoader:
                         or p.attrs.get("comptime")):
                     self.error("E143", "A test takes no parameters or exactly (host: Host) from core.host", p.token,
                                'Declare test "name" { } or test "name" (host: Host) { }.')
-            elif unit.kind == "fn" and unit.attrs.get("export"):
-                # Root exports are entered by the host too: a leading host: Host
-                # is minted here and is not part of the exported signature.
+            elif unit.kind == "fn" and unit.attrs.get("c_export"):
+                # C enters a C export too: a leading host: Host is minted here
+                # and is not part of the C signature.
                 params = unit.attrs["params"]
                 if (not params or "Host" not in host or params[0].attrs["type"] != Ty(host["Host"])
                         or params[0].attrs.get("comptime")):

@@ -39,9 +39,9 @@ class WasmDifferentialTests(unittest.TestCase):
         self.assertEqual(result.stdout, '')
 
     def test_matched_noarg_returns(self):
-        source = ('export fn value() -> i32 { return 42 } '
-                  'export fn wide() -> u64 { return 18446744073709551615 } '
-                  'export fn empty() {}')
+        source = ('export extern "C" fn value() -> i32 { return 42 } '
+                  'export extern "C" fn wide() -> u64 { return 18446744073709551615 } '
+                  'export extern "C" fn empty() {}')
         reference = self.fixture('reference', source)
         direct = self.fixture('direct', source)
         result = self.compare(reference, direct)
@@ -50,14 +50,14 @@ class WasmDifferentialTests(unittest.TestCase):
         self.assertEqual(report['compared'], 3)
 
     def test_changed_return_is_rejected(self):
-        reference = self.fixture('reference', 'export fn value() -> i32 { return 42 }')
-        direct = self.fixture('direct', 'export fn value() -> i32 { return 43 }')
+        reference = self.fixture('reference', 'export extern "C" fn value() -> i32 { return 42 }')
+        direct = self.fixture('direct', 'export extern "C" fn value() -> i32 { return 43 }')
         self.assert_mismatch(self.compare(reference, direct))
 
     def test_input_consumption_is_observable_even_with_identical_output(self):
-        reader = self.fixture('reader', 'export fn value(host: Host) { with IO = stdio(host) { '
+        reader = self.fixture('reader', 'export extern "C" fn value(host: Host) { with IO = stdio(host) { '
                               'let result: !Buffer(u8) = read_stdin() } }')
-        idle = self.fixture('idle', 'export fn value() {}')
+        idle = self.fixture('idle', 'export extern "C" fn value() {}')
         result = self.compare(reader, idle, stdin='hello')
         self.assert_mismatch(result)
         self.assertIn('"consumed":5', result.stderr)
@@ -65,13 +65,13 @@ class WasmDifferentialTests(unittest.TestCase):
     def test_signed_zero_difference_is_rejected(self):
         for ty in ('f32', 'f64'):
             with self.subTest(type=ty):
-                reference = self.fixture('reference', f'export fn value() -> {ty} {{ return 0.0 }}')
-                direct = self.fixture('direct', f'export fn value() -> {ty} {{ return -0.0 }}')
+                reference = self.fixture('reference', f'export extern "C" fn value() -> {ty} {{ return 0.0 }}')
+                direct = self.fixture('direct', f'export extern "C" fn value() -> {ty} {{ return -0.0 }}')
                 self.assert_mismatch(self.compare(reference, direct))
 
     def test_result_versus_trap_is_rejected(self):
-        reference = self.fixture('reference', 'export fn value() -> i32 { return 42 }')
-        direct = self.fixture('direct', 'export fn value() -> i32 { assert(false) return 42 }')
+        reference = self.fixture('reference', 'export extern "C" fn value() -> i32 { return 42 }')
+        direct = self.fixture('direct', 'export extern "C" fn value() -> i32 { assert(false) return 42 }')
         for first, second in ((reference, direct), (direct, reference)):
             with self.subTest(reference=first.name):
                 result = self.compare(first, second)
@@ -81,7 +81,7 @@ class WasmDifferentialTests(unittest.TestCase):
     def test_malformed_module_is_rejected_before_execution(self):
         # Executing either valid fixture would hang. Both binaries must be
         # validated before the harness invokes any export.
-        source = 'export fn value() { while true {} }'
+        source = 'export extern "C" fn value() { while true {} }'
         for malformed in ('reference', 'direct'):
             with self.subTest(malformed=malformed):
                 reference = self.fixture('reference', source)
@@ -93,7 +93,7 @@ class WasmDifferentialTests(unittest.TestCase):
                 self.assertEqual(result.stdout, '')
 
     def test_zero_entry_status_is_explicit(self):
-        source = 'export fn value(x: i32) -> i32 { return x }'
+        source = 'export extern "C" fn value(x: i32) -> i32 { return x }'
         reference = self.fixture('reference', source)
         direct = self.fixture('direct', source)
         result = self.compare(reference, direct)

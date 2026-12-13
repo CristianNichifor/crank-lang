@@ -18,8 +18,8 @@ where the tool is installed.
 - **Compile it with `-std=c11`, never with `-ffast-math`.** In its default GNU mode GCC
   may fuse `a * b + c` into one instruction, and floats then differ from the other
   backends. If you need `-std=gnu11`, add `-ffp-contract=off`.
-- **The exports in `module.h` are the interface.** `export fn adler` is `uni_adler`. Every
-  other name, the layout of the text and the runtime inside it may change with each
+- **The exports in `module.h` are the interface.** `export extern "C" fn adler` is
+  the C function `adler`. Every other name, the layout of the text and the runtime inside it may change with each
   compiler version: do not call them and do not patch the file.
 - Only the exports are global symbols, so two modules link into one program when
   their exports have different names.
@@ -34,14 +34,19 @@ where the tool is installed.
 
 ## The library
 
-All recipes use this file. It folds one byte into an Adler-32 checksum.
+All recipes use this file. It computes an Adler-32 checksum. C sees the slice as a
+pointer and a count: `uint32_t adler(const uint8_t *data, size_t data_len);`.
 
 **`checksum.crk`**
 
 ```crk
-export fn adler(state: u32, byte: u8) -> u32 {
-    let low = ((state & 65535) + (byte as u32)) % 65521
-    let high = ((state >> 16) + low) % 65521
+export extern "C" fn adler(data: []u8) -> u32 {
+    mut low: u32 = 1
+    mut high: u32 = 0
+    for byte in data {
+        low = (low + (byte as u32)) % 65521
+        high = (high + low) % 65521
+    }
     return high * 65536 + low
 }
 ```
@@ -55,11 +60,11 @@ Every program below prints `11e60398`, the checksum of `Wikipedia`.
 ```c
 #include "module.h"
 #include <stdio.h>
+#include <string.h>
 
 int main(void) {
-    uint32_t state = 1;
-    for (const char *text = "Wikipedia"; *text; text++) state = uni_adler(state, (uint8_t)*text);
-    printf("%08x\n", (unsigned)state);
+    const char *text = "Wikipedia";
+    printf("%08x\n", (unsigned)adler((const uint8_t *)text, strlen(text)));
 }
 ```
 
@@ -153,13 +158,14 @@ fn main() {
 
 ```rust
 extern "C" {
-    fn uni_adler(state: u32, byte: u8) -> u32;
+    fn adler(data: *const u8, data_len: usize) -> u32;
 }
 
 fn main() {
-    // Sound: the prototype is the one in module.h.
-    let state = b"Wikipedia".iter().fold(1, |state, &byte| unsafe { uni_adler(state, byte) });
-    println!("{state:08x}");
+    let data = b"Wikipedia";
+    // Sound: the prototype is the one in module.h, and the function only borrows the bytes.
+    let sum = unsafe { adler(data.as_ptr(), data.len()) };
+    println!("{sum:08x}");
 }
 ```
 
@@ -198,13 +204,12 @@ pub fn build(b: *std.Build) void {
 ```zig
 const std = @import("std");
 
-extern fn uni_adler(state: u32, byte: u8) u32;
+extern fn adler(data: [*]const u8, data_len: usize) u32;
 extern fn printf(format: [*:0]const u8, ...) c_int;
 
 pub fn main() void {
-    var state: u32 = 1;
-    for ("Wikipedia") |byte| state = uni_adler(state, byte);
-    _ = printf("%08x\n", state);
+    const data = "Wikipedia";
+    _ = printf("%08x\n", adler(data, data.len));
 }
 ```
 
@@ -239,14 +244,15 @@ package main
 // #cgo LDFLAGS: -lm
 // #include "module.h"
 import "C"
-import "fmt"
+import (
+	"fmt"
+	"unsafe"
+)
 
 func main() {
-	state := C.uint32_t(1)
-	for _, letter := range []byte("Wikipedia") {
-		state = C.uni_adler(state, C.uint8_t(letter))
-	}
-	fmt.Printf("%08x\n", uint32(state))
+	data := []byte("Wikipedia")
+	sum := C.adler((*C.uint8_t)(unsafe.Pointer(&data[0])), C.size_t(len(data)))
+	fmt.Printf("%08x\n", uint32(sum))
 }
 ```
 
@@ -271,14 +277,12 @@ import ctypes
 from pathlib import Path
 
 _library = ctypes.CDLL(str(Path(__file__).with_name("module.so")))
-_library.uni_adler.argtypes = [ctypes.c_uint32, ctypes.c_uint8]
-_library.uni_adler.restype = ctypes.c_uint32
+_library.adler.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+_library.adler.restype = ctypes.c_uint32
 
 
 def adler(data: bytes) -> int:
-    state = 1
-    for byte in data: state = _library.uni_adler(state, byte)
-    return state
+    return _library.adler(data, len(data))
 ```
 
 **`make_wheel.py`**

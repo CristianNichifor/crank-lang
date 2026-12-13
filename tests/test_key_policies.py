@@ -31,7 +31,7 @@ class KeyPolicies(unittest.TestCase):
 
     def test_nominal_dispatch_eager_operands_and_ir_erasure(self):
         ir=self.source(POLICY+'''fn next(n:mut i32)->i32 { n+=1 return n }
-export fn probe()->i32 { mut n:i32=0
+export extern "C" fn probe()->i32 { mut n:i32=0
  let same=key_equal(IntKey,next(mut n),next(mut n))
  assert(!same)
  key_policy_check(IntKey,i32)
@@ -65,7 +65,7 @@ fn main() { print(probe()) }
 
     def test_copyable_keys_owning_values_collision_growth_and_take(self):
         ir=self.source('import core.key_map.{Map,new,add,get,take,update,remove,len}\n'+POLICY+'''
-export fn probe()->i32 {
+export extern "C" fn probe()->i32 {
  mut table=try new(i32,Buffer(u8),IntKey,1)
  mut i:i32=0
  while i<24 { let b=try buffer(u8,1) try add(i32,Buffer(u8),IntKey,mut table,i,move b) i+=1 }
@@ -79,7 +79,7 @@ export fn probe()->i32 {
  return count as i32
 }
 fn main() { print(probe()) }
-'''.replace('export fn probe()->i32','fn run()->!i32').replace('fn main() { print(probe()) }','export fn probe()->i32 { return run() catch -1 }\nfn main() { print(probe()) }'))
+'''.replace('export extern "C" fn probe()->i32','fn run()->!i32').replace('fn main() { print(probe()) }','export extern "C" fn probe()->i32 { return run() catch -1 }\nfn main() { print(probe()) }'))
         lines=[];Interpreter(ir,lines.append,limit=2000000).run('main');self.assertEqual(lines,['22'])
         for engine in ('native','clang','direct'):
             out=self.folder/engine
@@ -149,7 +149,7 @@ fn work()->!i32 {
  assert(remove(i32,IntKey,mut values,0))
  return 42
 }
-export fn probe()->i32 {let n=work() catch -1 assert(live_allocations()==0) return n}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert(live_allocations()==0) return n}
 fn main(){print(probe())}
 """)
         lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['42'])

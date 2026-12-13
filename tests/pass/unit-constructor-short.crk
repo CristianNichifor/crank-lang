@@ -36,7 +36,7 @@ fn absent(value: option.Option(i32)) -> bool {
     }
 }
 
-export fn total(code: i32) -> i32 {
+export extern "C" fn total(code: i32) -> i32 {
     let found = pick(code) catch Level.Text("bad")
     let levels = [3]Level { Level.Debug, Level.Info, found }
     mut sum = 0

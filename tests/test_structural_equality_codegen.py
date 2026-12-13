@@ -30,7 +30,7 @@ class StructuralEqualityCodegenTests(unittest.TestCase):
     def test_structural_leaves_do_not_request_comparison_helpers(self):
         for name in COMPARABLE:
             with self.subTest(name=name):
-                source = f'export fn equal(a: {name}, b: {name}) -> bool {{ return [1]{name} {{a}} == [1]{name} {{b}} }}'
+                source = f'export extern "C" fn equal(a: {name}, b: {name}) -> bool {{ return [1]{name} {{a}} == [1]{name} {{b}} }}'
                 _, _, checker, diagnostics = compile_source(source)
                 self.assertEqual(diagnostics, [])
                 backend = DirectWasmBackend(checker)
@@ -53,7 +53,7 @@ class StructuralEqualityCodegenTests(unittest.TestCase):
             'f64': [('0','-0'),('NaN','NaN'),('Infinity','Infinity'),('Infinity','-Infinity'),('1','2')],
         }.items():
             with self.subTest(name=name):
-                source = f'export fn equal(a: {name}, b: {name}) -> bool {{ return [2]{name} {{a,b}} == [2]{name} {{b,a}} }}'
+                source = f'export extern "C" fn equal(a: {name}, b: {name}) -> bool {{ return [2]{name} {{a,b}} == [2]{name} {{b,a}} }}'
                 checker = runner.checked(source)
                 actual = runner.differential(checker, [('equal', list(pair)) for pair in values])
                 decode = float if name in {'f32', 'f64'} else int

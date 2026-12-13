@@ -72,15 +72,15 @@ fn sum(out: []u8) -> i32 {
     while i < out.len { total = total * 10 + (out[i] as i32)  i += 1 }
     return total
 }
-export fn down_at(floor: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  down(mut data, floor as usize)  return sum(data) }
-export fn pairs_at(floor: i32) -> i32 { mut data = [5]u8 {1, 1, 1, 1, 1}  pairs(mut data, floor as usize)  return sum(data) }
-export fn below_at(floor: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  below(mut data, floor as usize)  return sum(data) }
-export fn at_length_at(floor: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  at_length(mut data, floor as usize)  return sum(data) }
-export fn rewound_at(floor: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  rewound(mut data, floor as usize)  return sum(data) }
-export fn digits_at(at: i32, count: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  let status = digits(mut data, at as usize, count as usize)  return status * 100000 + sum(data) }
-export fn last_at(at: i32, count: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  let status = last(mut data, at as usize, count as usize)  return status * 100000 + sum(data) }
-export fn last_unguarded_at(at: i32, count: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  let status = last_unguarded(mut data, at as usize, count as usize)  return status * 100000 + sum(data) }
-export fn loose_at(at: i32, count: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  let status = loose(mut data, at as usize, count as usize)  return status * 100000 + sum(data) }
+export extern "C" fn down_at(floor: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  down(mut data, floor as usize)  return sum(data) }
+export extern "C" fn pairs_at(floor: i32) -> i32 { mut data = [5]u8 {1, 1, 1, 1, 1}  pairs(mut data, floor as usize)  return sum(data) }
+export extern "C" fn below_at(floor: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  below(mut data, floor as usize)  return sum(data) }
+export extern "C" fn at_length_at(floor: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  at_length(mut data, floor as usize)  return sum(data) }
+export extern "C" fn rewound_at(floor: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  rewound(mut data, floor as usize)  return sum(data) }
+export extern "C" fn digits_at(at: i32, count: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  let status = digits(mut data, at as usize, count as usize)  return status * 100000 + sum(data) }
+export extern "C" fn last_at(at: i32, count: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  let status = last(mut data, at as usize, count as usize)  return status * 100000 + sum(data) }
+export extern "C" fn last_unguarded_at(at: i32, count: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  let status = last_unguarded(mut data, at as usize, count as usize)  return status * 100000 + sum(data) }
+export extern "C" fn loose_at(at: i32, count: i32) -> i32 { mut data = [4]u8 {1, 1, 1, 1}  let status = loose(mut data, at as usize, count as usize)  return status * 100000 + sum(data) }
 """
 I32 = (-1, 0, 1, 2, 3, 4, 5)
 PAIRS = [(at, count) for at in (0, 1, 3, 4, 5) for count in (0, 1, 2, 3, 4, 5)]

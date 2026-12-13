@@ -23,7 +23,7 @@ fn exits(mode: i32, trace: mut i32) -> !i32 {
     assert(live_allocations() == 0)
     return trace
 }
-export fn check_exits(mode: i32) -> i32 {
+export extern "C" fn check_exits(mode: i32) -> i32 {
     mut trace = 0
     let captured = exits(mode, mut trace) catch 7
     assert(live_allocations() == 0)

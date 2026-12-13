@@ -133,7 +133,7 @@ fn attempt(budget: usize, outcome: mut Outcome) -> !void {{
     return
 }}
 // -1 allocation failure, -2 any other error, -3 leaked allocation.
-export fn probe(budget: usize) -> i64 {{
+export extern "C" fn probe(budget: usize) -> i64 {{
     mut outcome = Outcome {{ value: 0 as i64 }}
     let result = attempt(budget, mut outcome)
     if live_allocations() != 0 {{ return -3 as i64 }}
@@ -234,7 +234,7 @@ class IndexBehaviorTests(unittest.TestCase):
     def test_wasm_guests_report_matches_oracle(self):
         source = REPORT.read_text().replace('arena(67108864)', 'arena(4194304)')
         self.assertIn('arena(4194304)', source)
-        source += '\nexport fn live()->usize {return live_allocations()}\n'
+        source += '\nexport extern "C" fn live()->usize {return live_allocations()}\n'
         path = self.folder / 'guest-report.crk'
         path.write_text(source)
         ir = checked(path)

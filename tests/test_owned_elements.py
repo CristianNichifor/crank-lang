@@ -17,7 +17,7 @@ fn run()->!i32 {
     try buffer_push(mut rows[0].bytes, 3)
     return rows[0].id*1000+rows[0].inner.x*100+rows[1].inner.x+rows[1].id*10000+(rows[0].bytes.len as i32)*100000
 }
-export fn probe()->i32 {return run() catch 0}
+export extern "C" fn probe()->i32 {return run() catch 0}
 '''
 
 FIELD_REPLACE = '''
@@ -41,7 +41,7 @@ fn run()->!usize {
     h.bytes=move fresh
     return total*100+h.bytes.len
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 
 # Group-by over core.owned_list: one key lookup per row, then the group's
@@ -66,7 +66,7 @@ fn run()->!i32 {
     }
     return groups.storage[0].count*10000+groups.storage[1].count*100+(groups.storage[2].members.len as i32)
 }
-export fn probe()->i32 {return run() catch 0}
+export extern "C" fn probe()->i32 {return run() catch 0}
 '''
 
 # Replacement through a mut parameter and through a buffer element.
@@ -89,7 +89,7 @@ fn run()->!usize {
     rows[0].bytes=try fill(5)
     return h.bytes.len*100+rows[0].bytes.len*10+rows[1].bytes.len
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 
 # A mut element argument lets the callee write and replace fields of the element.
@@ -104,7 +104,7 @@ fn run()->!usize {
     try regrow(mut rows[0], 5)
     return (rows[0].id as usize)*100+buffer_capacity(rows[0].bytes)
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 
 
@@ -142,7 +142,7 @@ fn run()->!usize {
     try regrow(mut rows[0], mut a, 3)
     return total*1000+h.bytes.len*100+rows[0].bytes.len*10
 }
-export fn probe()->usize {let n=run() catch 1 return n+(live_allocations() as usize)}
+export extern "C" fn probe()->usize {let n=run() catch 1 return n+(live_allocations() as usize)}
 '''
 
 
@@ -169,9 +169,9 @@ fn keep()->!usize {
     let failed=attempt(mut h) catch 7
     return h.bytes.len*10+failed
 }
-export fn probe()->usize {return keep() catch 0}
+export extern "C" fn probe()->usize {return keep() catch 0}
 '''
-        source = REPLACE_THROUGH[:REPLACE_THROUGH.index('export fn probe')] + keep
+        source = REPLACE_THROUGH[:REPLACE_THROUGH.index('export extern "C" fn probe')] + keep
         self.compare(source, 37)
 
     def test_arena_backed_field_replacement_destroys_the_old_owner_once(self):
@@ -183,7 +183,7 @@ export fn probe()->usize {return keep() catch 0}
         # the same owner would drop the count below the starting value.
         import tempfile
         from crank_lang.backends.c.backend import build, native_call
-        source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('export fn probe')] + '''fn steps()->!usize {
+        source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('export extern "C" fn probe')] + '''fn steps()->!usize {
     mut a=try arena(4096)
     mut h=Holder{id:1,bytes:try fill(mut a,2)}
     let start=live_allocations()
@@ -200,7 +200,7 @@ export fn probe()->usize {return keep() catch 0}
     if now==start { same+=buffer_capacity(h.bytes)-2 }
     return same
 }
-export fn probe()->usize {let same=steps() catch 0 return same*10+live_allocations()}
+export extern "C" fn probe()->usize {let same=steps() catch 0 return same*10+live_allocations()}
 '''
         ir = self.compile(source)
         with tempfile.TemporaryDirectory() as directory:
@@ -224,7 +224,7 @@ fn run()->!usize {
     }
     return buffer_capacity(h.bytes)
 }
-export fn probe()->usize {let n=run() catch 1 return n*10+(live_allocations() as usize)}
+export extern "C" fn probe()->usize {let n=run() catch 1 return n*10+(live_allocations() as usize)}
 '''.replace('BACKING', raw)
         self.compare(source, 60)
 
@@ -240,7 +240,7 @@ fn keep()->!usize {
     assert_eq(live_allocations(),start)
     return h.bytes.len*10+failed
 }
-export fn probe()->usize {let n=keep() catch 1 return n*10+(live_allocations() as usize)}
+export extern "C" fn probe()->usize {let n=keep() catch 1 return n*10+(live_allocations() as usize)}
 '''
         self.compare(source, 370)
 

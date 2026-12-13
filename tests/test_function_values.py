@@ -67,7 +67,7 @@ class FunctionValueTests(unittest.TestCase):
         self.assertNotIn(9, section_ids(plain))
         valued = direct_module('fn add(x: i32) -> i32 { return x + 1 }\n'
                                'fn apply(f: fn(i32) -> i32, x: i32) -> i32 { return f(x) }\n'
-                               'export fn run(x: i32) -> i32 { return apply(add, x) }\n')
+                               'export extern "C" fn run(x: i32) -> i32 { return apply(add, x) }\n')
         self.assertIn(4, section_ids(valued))
         self.assertIn(9, section_ids(valued))
 

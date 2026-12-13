@@ -1,6 +1,6 @@
 import worker.{make, score}
 
-export fn scalar_adjust(value: i32) -> i32 {
+export extern "C" fn scalar_adjust(value: i32) -> i32 {
     return value + 1
 }
 

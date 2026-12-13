@@ -1,5 +1,5 @@
 // K3 probe: reset and reuse an embedder-owned region in the kernel target.
-export fn reuse(base: usize, bytes: usize) -> usize {
+export extern "C" fn reuse(base: usize, bytes: usize) -> usize {
     let left = reserve_twice(base, bytes) catch 0
     return left
 }

@@ -9,6 +9,6 @@ fn reserve_eight() -> !usize {
     }
 }
 
-export fn sample(seed: u32) -> u32 {
+export extern "C" fn sample(seed: u32) -> u32 {
     return seed
 }

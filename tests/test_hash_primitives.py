@@ -16,30 +16,30 @@ import test_direct_wasm as scalar
 SOURCE = """
 fn word(bytes: []u8, at: usize) -> u64 { return load_u64_le(bytes, at) }
 fn narrow(bytes: []u8, at: usize) -> u64 { return load_u32_le(bytes, at) as u64 }
-export fn add(a: u64, b: u64) -> u64 { return wrapping_add(a, b) }
-export fn mul(a: u64, b: u64) -> u64 { return wrapping_mul(a, b) }
-export fn mix(a: u64, b: u64) -> u64 { return wrapping_mul(wrapping_add(a, b), 11400714819323198485) }
-export fn load(at: usize) -> u64 {
+export extern "C" fn add(a: u64, b: u64) -> u64 { return wrapping_add(a, b) }
+export extern "C" fn mul(a: u64, b: u64) -> u64 { return wrapping_mul(a, b) }
+export extern "C" fn mix(a: u64, b: u64) -> u64 { return wrapping_mul(wrapping_add(a, b), 11400714819323198485) }
+export extern "C" fn load(at: usize) -> u64 {
     let data = [11]u8 {1, 2, 3, 4, 5, 6, 7, 128, 255, 0, 9}
     return word(data, at)
 }
-export fn load_short(at: usize) -> u64 {
+export extern "C" fn load_short(at: usize) -> u64 {
     let data = [7]u8 {1, 2, 3, 4, 5, 6, 7}
     return word(data, at)
 }
-export fn load_exact(at: usize) -> u64 {
+export extern "C" fn load_exact(at: usize) -> u64 {
     let data = [8]u8 {255, 254, 253, 252, 251, 250, 249, 248}
     return word(data, at)
 }
-export fn half(at: usize) -> u64 {
+export extern "C" fn half(at: usize) -> u64 {
     let data = [11]u8 {1, 2, 3, 4, 5, 6, 7, 128, 255, 0, 9}
     return narrow(data, at)
 }
-export fn half_short(at: usize) -> u64 {
+export extern "C" fn half_short(at: usize) -> u64 {
     let data = [7]u8 {1, 2, 3, 4, 5, 6, 7}
     return narrow(data, at)
 }
-export fn half_exact(at: usize) -> u64 {
+export extern "C" fn half_exact(at: usize) -> u64 {
     let data = [8]u8 {255, 254, 253, 252, 251, 250, 249, 248}
     return narrow(data, at)
 }
@@ -121,7 +121,7 @@ class HashPrimitiveTests(unittest.TestCase):
         for body in ('wrapping_add(1 as i64, 2 as i64)', 'wrapping_mul(1 as u64)',
                      'load_u64_le(1 as u64, 0 as usize)', 'load_u32_le(1 as u64, 0 as usize) as u64'):
             with self.subTest(body=body):
-                _, _, _, diagnostics = compile_source(f'export fn f() -> u64 {{ return {body} }}')
+                _, _, _, diagnostics = compile_source(f'export extern "C" fn f() -> u64 {{ return {body} }}')
                 self.assertTrue(diagnostics)
 
 

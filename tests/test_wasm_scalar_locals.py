@@ -40,20 +40,20 @@ class ScalarLocalTests(unittest.TestCase):
             }
             fn reset(x: mut i32) { x = 89 }
             fn captured(x: mut i32) -> i32 { defer reset(mut x) return x }
-            export fn result(flag: bool) -> i32 {
+            export extern "C" fn result(flag: bool) -> i32 {
                 mut trace = 0
                 with Log = Log {digit: 2} {
                     let result = walk(mut trace, flag) catch 9
                     return trace * 10 + result
                 }
             }
-            export fn aliases() -> i32 {
+            export extern "C" fn aliases() -> i32 {
                 mut x = 7
                 x += bump(mut x)
                 let y = captured(mut x)
                 return y * 100 + x
             }
-            export fn loops() -> i32 {
+            export extern "C" fn loops() -> i32 {
                 mut values = [4]i32 {1,2,3,4}
                 mut trace = 0
                 mut value = 8
@@ -84,7 +84,7 @@ class ScalarLocalTests(unittest.TestCase):
             fn pick(c: C) -> i32 { return c.val }
             fn a(context: i32) -> i32 using C { return pick(context) }
             fn b(context: i64) -> i32 using C { context.val += 6 return pick(context) }
-            export fn probe() -> i32 {
+            export extern "C" fn probe() -> i32 {
                 with C = C {val: 17} { return a(0) * 100 + b(4) }
             }
         """)
@@ -94,12 +94,12 @@ class ScalarLocalTests(unittest.TestCase):
     def test_narrow_parameters_float_bits_and_checked_trap(self):
         checker = self.checked("""
             fn force_memory(x: mut i32) { x = 0 }
-            export fn narrow(x: u8, add: bool) -> u8 {
+            export extern "C" fn narrow(x: u8, add: bool) -> u8 {
                 mut y = x
                 if add { y += 1 }
                 return y
             }
-            export fn rounded(x: f32, add: bool) -> f32 {
+            export extern "C" fn rounded(x: f32, add: bool) -> f32 {
                 mut y = x
                 if add { y += 1.0 }
                 return y
@@ -125,8 +125,8 @@ class ScalarLocalTests(unittest.TestCase):
     def test_scalar_values_do_not_reserve_frame_slots(self):
         checker = self.checked("""
             fn set(x: mut f64) { x = 12.0 }
-            export fn promoted(x: f64) -> f64 { mut y = x y += x return y }
-            export fn addressed(x: f64) -> f64 { mut y = x set(mut y) return y }
+            export extern "C" fn promoted(x: f64) -> f64 { mut y = x y += x return y }
+            export extern "C" fn addressed(x: f64) -> f64 { mut y = x set(mut y) return y }
         """)
         generate = MemoryEmitter.generate
         bodies = {}

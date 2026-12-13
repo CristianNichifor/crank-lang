@@ -10,7 +10,7 @@ import copy
 import math
 from crank_lang.semantics import affine
 from collections import deque
-from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
 
@@ -19,13 +19,6 @@ def _mentions_raw_pointer(ty):
     return ty is not None and (ty.name in RAW_POINTER_TYPES or _mentions_raw_pointer(ty.elem))
 
 _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
-
-
-def _crosses_public_abi(fn):
-    """Whether a C or Wasm caller can call the function: scalars by value and no capability."""
-    scalars = NUMBERS | {"bool"}
-    return not fn.attrs.get("using") and (fn.attrs["return"] == VOID or fn.attrs["return"].name in scalars) and all(
-        p.attrs["type"].name in scalars and not p.attrs["mutable"] and not p.attrs.get("readonly") for p in fn.attrs["params"])
 
 
 def _validate_literals(function):
@@ -63,12 +56,16 @@ class ProgramIR:
     records: dict = field(default_factory=dict)
     contexts: dict = field(default_factory=dict)
     tests: list = field(default_factory=list)
-    exports: dict = field(default_factory=dict)
     program: Node | None = None
     binding_info: dict = field(default_factory=dict)
     analysis_stats: dict = field(default_factory=dict)
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     source_native_only_token: object | None = None
+
+    @property
+    def exports(self):
+        """Symbol -> function of each export extern "C" fn, the functions that C and a Wasm host can call."""
+        return {fn.attrs["c_export"]: name for name, fn in self.functions.items() if fn.attrs.get("c_export")}
 
     @staticmethod
     def call_parts(node):
@@ -464,17 +461,7 @@ class Lowerer:
                     if fn.attrs.get("callback"): self.specialize(name, {})
                     continue
                 if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
-                    if fn.attrs.get("export") and self.checker.program_only and not _crosses_public_abi(fn):
-                        fn.attrs["export"] = False
                     self.specialize(name, {})
-                    if fn.attrs.get("export"):
-                        returned = fn.attrs["return"]
-                        if returned.name == "error" and returned.size:
-                            raise Fault("E317", f"An exported function cannot return {returned}", fn.token,
-                                        "Errors do not cross the C boundary; export a scalar adapter that catches the error.")
-                        if any(p.attrs.get("readonly") or borrowed_type(p.attrs["type"]) for p in fn.attrs["params"]) or borrowed_type(fn.attrs["return"]):
-                            raise Fault("E172", "Public borrowed parameters/results require a scalar adapter", fn.token)
-                        self.ir.exports[fn.attrs.get("public_name", name)] = name
             for i, test in enumerate(n for n in self.checker.program.children
                                      if n.kind == "test" and include_tests):
                 fn = copy.deepcopy(test)

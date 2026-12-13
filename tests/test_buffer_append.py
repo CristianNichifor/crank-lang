@@ -40,7 +40,7 @@ BOUNDED = """
         } else { try result }
         return recovered + b[b.len - 1] as i32
     }
-    export fn probe() -> i32 {
+    export extern "C" fn probe() -> i32 {
         let n = work() catch -1
         assert_eq(live_allocations(), 0)
         return n

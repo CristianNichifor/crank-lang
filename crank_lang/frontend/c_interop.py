@@ -201,6 +201,92 @@ def validate_callback(fn, c_records):
         reject(f"Callback result {ret} has no C representation")
 
 
+def validate_c_export(fn, c_records):
+    """E325: the signature of an export extern "C" fn must have a C spelling that needs no unsafe body."""
+    def reject(message, node=fn, hint=""): raise Fault("E325", message, node.token, hint)
+    symbol = fn.attrs["c_export"]
+    if (not symbol.isascii() or symbol in _C_KEYWORDS or symbol == "main" or not symbol[0].isalpha()
+            or symbol in ("memory", "trap_report") or symbol.startswith(("uni_", "UNI_", "u_function_", "crank_"))):
+        reject(f"Reserved or invalid C symbol {symbol}" + (": a C keyword" if symbol in _C_KEYWORDS else ""))
+    from crank_lang.frontend.c_library_names import C_LIBRARY_NAMES
+    rename = f"Give the function another name, such as my_{symbol}."
+    if symbol in _CXX_WORDS:
+        reject(f"C symbol {symbol} is a reserved word or macro of C or C++, so module.h could not declare it", hint=rename)
+    if symbol in C_LIBRARY_NAMES or symbol.startswith("pthread_"):
+        reject(f"C symbol {symbol} is already a name of the C library, which the runtime and the host program call", hint=rename)
+    if fn.attrs.get("using") or fn.attrs.get("constraints") or fn.attrs.get("bounds") or fn.attrs.get("mut_return"):
+        reject("A C export has no using, where clause or mut result")
+    def by_value(ty):
+        record = c_records.get(ty.name)
+        return ty.name in C_SCALAR_TYPES or record is not None and not record.attrs.get("c_opaque")
+    for param in fn.attrs["params"]:
+        ty = param.attrs["type"]
+        if param.attrs.get("comptime"): reject("A C export has no comptime parameters", param)
+        if param.attrs.get("readonly") or not (
+                foreign_slice(ty, c_records) or by_value(ty) and not param.attrs.get("mutable")):
+            reject(f"C export parameter {param.value}: {'mut ' if param.attrs.get('mutable') else ''}{ty} has no C form", param,
+                   'Take numbers, bool, an extern "C" type by value, or a []T or mut []T of numbers or such records.')
+    ret = fn.attrs["return"]
+    if ret.name == "error" and ret.size is None:
+        reject(f"C export result {ret} has no C form: its errors have no codes", fn,
+               "Declare an error enum E and return E!T; C then gets a code, 0 for success.")
+    if ret.name == "error": ret = ret.elem
+    if ret != VOID and not by_value(ret):
+        reject(f"C export result {ret} has no C form", fn, "Return void, a number, bool or an extern \"C\" type, alone or as "
+               "E!T with an error enum; write larger results into a mut []T.")
+
+
+def c_error_enums(functions, records):
+    """C name -> error enum, for each error enum that some C export returns.
+
+    The codes are the positions of the variants, from 1, which is also what the
+    backends store; 0 is success.
+    """
+    import re
+    found = {}
+    for fn in functions:
+        ret = fn.attrs["return"]
+        if ret.name != "error" or ret.size is None or ret.size.name not in records: continue
+        enum = records[ret.size.name]
+        name = re.sub(r"^m\d+__", "", enum.value)
+        if found.setdefault(name, enum) is not enum:
+            raise Fault("E325", f"C exports return two error enums named {name}", fn.token,
+                        "C has one name for both: declare an error enum of another name that includes one of them.")
+        taken = next((v for v in enum.children if v.value in ("success", "message")), None)
+        if taken is not None:
+            raise Fault("E325", f"{name}.{taken.value} has the C name {name}_{taken.value}, which every error enum of a C export defines itself", taken.token)
+    return found
+
+
+def c_error_declarations(enums):
+    """The codes of each error enum as a C enum, and the function that returns the message of a code."""
+    lines = []
+    for name, enum in enums.items():
+        codes = ", ".join(f"{name}_{variant} = {code}" for code, variant in enumerate(("success", *(v.value for v in enum.children))))
+        lines += [_define_once(f"enum {name} {{ {codes} }};"), f"const char *{name}_message(int32_t code);"]
+    return lines
+
+
+def c_error_messages(enum):
+    """The messages by code, and the one for a number that is no code."""
+    return ["success", *(variant.attrs["message"] for variant in enum.children)], "unknown error"
+
+
+def c_error_function(name, enum, c_string):
+    """The C definition of NAME_message, native and Wasm."""
+    messages, unknown = c_error_messages(enum)
+    return "\n".join([
+        "#ifdef __wasm__", f'__attribute__((export_name("{name}_message")))', "#endif",
+        f"const char *{name}_message(int32_t code) {{", f"    static const char *const messages[] = {{{', '.join(map(c_string, messages))}}};",
+        f"    return code >= 0 && code < {len(messages)} ? messages[code] : {c_string(unknown)};", "}"])
+
+
+def export_value_type(fn):
+    """What an export gives back on success."""
+    ret = fn.attrs["return"]
+    return ret.elem if ret.name == "error" else ret
+
+
 def parse_extern_type(parser, t):
     """extern "C" type Name { field: T, ... }  or  extern "C" type Name;"""
     parser.expect("type")
@@ -243,8 +329,11 @@ def resolve_long_long(fn):
             node.attrs[key] = Ty(name)
 
 
-def foreign_prototype(fn, name):
-    """The C prototype of an import or callback, under name; a slice is a pointer and a size_t count."""
+def foreign_prototype(fn, name, argument_names=()):
+    """The C prototype of an import, callback or export, under name; a slice is a pointer and a size_t count.
+
+    argument_names, when given, names every C parameter in order.
+    """
     parameters = []
     for parameter in fn.attrs["params"]:
         ty = parameter.attrs["type"]
@@ -252,7 +341,13 @@ def foreign_prototype(fn, name):
             element = c_type_name(ty.elem, None)
             parameters += [f"{element} *" if parameter.attrs["mutable"] else f"const {element} *", "size_t"]
         else: parameters.append(parameter.attrs.get("c_type") or c_type_name(ty, None))
-    return f"{fn.attrs.get('c_type') or c_type_name(fn.attrs['return'], None)} {name}({', '.join(parameters) or 'void'})"
+    result = fn.attrs["return"]
+    if result.name == "error":  # exports only: a code, and the value through a last pointer
+        if result.elem != VOID: parameters.append(f"{c_type_name(result.elem, None)} *")
+        result = Ty("i32")
+    if argument_names:
+        parameters = [f"{ty}{'' if ty.endswith('*') else ' '}{argument}" for ty, argument in zip(parameters, argument_names, strict=True)]
+    return f"{fn.attrs.get('c_type') or c_type_name(result, None)} {name}({', '.join(parameters) or 'void'})"
 
 
 def import_name(fn):
@@ -299,41 +394,200 @@ def callback_wrapper(fn, inner_symbol):
     return "\n".join(lines)
 
 
+_CXX_WORDS = frozenset("alignas alignof and asm bool catch class concept consteval constexpr constinit const_cast co_await "
+                       "co_return co_yield decltype delete dynamic_cast explicit export false friend mutable namespace new "
+                       "noexcept not nullptr operator or private protected public reinterpret_cast requires static_assert "
+                       "static_cast template this thread_local throw true try typeid typename typeof using virtual wchar_t "
+                       "xor NULL EOF errno stdin stdout stderr linux unix size_t "
+                       "int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t".split())
+
+
+def _c_and_cxx(declaration):
+    """C++ has no _Bool; module.h includes stdbool.h, so bool works in both."""
+    import re
+    return re.sub(r"\b_Bool\b", "bool", declaration)
+
+
+def c_export_prototype(fn):
+    """The declaration of an export in module.h; the count of a slice is named after it."""
+    names, wanted = [], []
+    for param in fn.attrs["params"]: wanted += [param.value, param.value + "_len"][:2 if param.attrs["type"].name == "slice" else 1]
+    if fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID: wanted.append("out")
+    for name in wanted:
+        while name in names or name in _C_KEYWORDS or name in _CXX_WORDS: name += "_"
+        names.append(name)
+    return _c_and_cxx(foreign_prototype(fn, fn.attrs["c_export"], names)) + ";"
+
+
+def c_export_header(functions, c_records, imports, enums, *, checked=True):
+    """The lines module.h adds for C exports. With imports, module.imports.h already defines the records."""
+    lines = ["#include <stdbool.h>", "#include <stddef.h>"]
+    records = []
+    if imports and c_records: lines.append('#include "module.imports.h"')
+    else: records = c_header_records(c_records)
+    if not checked and any(p.attrs["type"].name == "slice" for fn in functions for p in fn.attrs["params"]):
+        records.append("/* Built with --no-trap: a null pointer with a length other than 0 is undefined behavior here. */")
+    return lines, records + c_error_declarations(enums) + [c_export_prototype(fn) for fn in functions]
+
+
+def c_export_wrapper(fn, call, slice_type, guard, trap):
+    """C definition of an export: checks what a C caller can get wrong, then calls the Crank function.
+
+    call gives the C call for an argument list, slice_type the emitted struct of a
+    type and trap the statement for a message; without trap the addresses are not checked.
+    """
+    names, arguments, checks = [], [], []
+    for i, param in enumerate(fn.attrs["params"]):
+        names.append(f"a{i}")
+        if param.attrs["type"].name != "slice":
+            arguments.append(f"a{i}")
+            continue
+        names.append(f"n{i}")
+        if trap: checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
+        arguments.append(f"({slice_type(param.attrs['type'])}){{(void *)a{i}, n{i}}}")
+    if fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID:
+        names.append("out")
+        if trap: checks.append(f"    if (!out) {trap(null_record('the result'))};")
+    return "\n".join([foreign_prototype(fn, fn.attrs["c_export"], names) + " {",
+                      *([f"    {guard}"] if guard else []), *checks,
+                      *_export_call(fn, call(", ".join(arguments)), slice_type), "}"])
+
+
+def _export_call(fn, call, spelling):
+    """Call the Crank function and hand its result to C; an error leaves *out alone."""
+    ret = fn.attrs["return"]
+    if ret.name != "error": return [f"    {'' if ret == VOID else 'return '}{call};"]
+    return [f"    {spelling(ret)} result = {call};", "    if (result.failed) return (int32_t)result.failed;",
+            *(["    *out = result.value;"] if ret.elem != VOID else []), "    return 0;"]
+
+
+def add_c_exports(manifest, ir):
+    """List the C exports in module.json."""
+    for name in ir.exports.values():
+        fn = ir.functions[name]
+        manifest[fn.attrs["c_export"]] = {
+            "symbol": fn.attrs["c_export"], "params": [str(p.attrs["type"]) for p in fn.attrs["params"]],
+            "return": str(fn.attrs["return"]), "c_export": True}
+
+
+def null_slice(param): return f"{param.value} is null but its length is not 0"
+
+
+def null_record(name): return f"the pointer for {name} is null"
+
+
+def wasm_export_uses_memory(fn):
+    """Whether the Wasm signature of an export has an address, so that its host must place bytes in memory."""
+    if fn.attrs["return"].name == "error" and fn.attrs["return"].elem != VOID: return True
+    return any(ty != VOID and ty.name not in C_SCALAR_TYPES for ty in (export_value_type(fn), *(p.attrs["type"] for p in fn.attrs["params"])))
+
+
+def wasm_export_wrapper(fn, call, slice_type, trap):
+    """The same entry point for a Wasm host (HOST-ABI.md, "C exports").
+
+    A record crosses as an address, a record result through a leading one, and
+    usize stays 64 bits wide while addresses and counts have 32.
+    """
+    def spelling(ty): return "uint64_t" if ty.name == "usize" else c_type_name(ty, None)
+    parameters, arguments, checks = [], [], []
+    for i, param in enumerate(fn.attrs["params"]):
+        ty, const = param.attrs["type"], "" if param.attrs["mutable"] else "const "
+        if ty.name == "slice":
+            parameters += [f"{const}{spelling(ty.elem)} *a{i}", f"uint32_t n{i}"]
+            if trap: checks.append(f"    if (!a{i} && n{i}) {trap(null_slice(param))};")
+            arguments.append(f"({slice_type(ty)}){{(void *)a{i}, n{i}}}")
+        elif ty.name in C_SCALAR_TYPES:
+            parameters.append(f"{spelling(ty)} a{i}")
+            arguments.append(f"a{i}")
+        else:
+            parameters.append(f"const {spelling(ty)} *a{i}")
+            if trap: checks.append(f"    if (!a{i}) {trap(null_record(param.value))};")
+            arguments.append(f"*a{i}")
+    result, body = fn.attrs["return"], _export_call(fn, call(", ".join(arguments)), slice_type)
+    if result.name == "error":
+        if result.elem != VOID:
+            parameters.append(f"{spelling(result.elem)} *out")
+            if trap: checks.append(f"    if (!out) {trap(null_record('the result'))};")
+        result = Ty("i32")
+    elif result != VOID and result.name not in C_SCALAR_TYPES:
+        parameters.insert(0, f"{spelling(result)} *r")
+        if trap: checks.insert(0, f"    if (!r) {trap(null_record('the result'))};")
+        result, body = VOID, [f"    *r = {call(', '.join(arguments))};"]
+    symbol = fn.attrs["c_export"]
+    return "\n".join([f'__attribute__((export_name("{symbol}")))',
+                      f"{spelling(result)} uni_export_{symbol}({', '.join(parameters) or 'void'}) {{", *checks, *body, "}"])
+
+
+# The host's way to place arguments: the guest allocator owns the memory, so a
+# host that grew the memory itself would meet the next guest allocation there.
+WASM_EXPORT_ALLOCATOR = """__attribute__((export_name("crank_alloc"))) void *uni_export_alloc(uint32_t size) { return uni_allocate(size); }
+__attribute__((export_name("crank_free"))) void uni_export_free(void *address) { uni_release(address); }"""
+
+
 def c_declarator(ty, name, c_records):
     """A C declaration of name with type ty; function pointers wrap the name."""
+    if ty.name == "array": return c_declarator(ty.elem, f"{name}[{ty.size}]", c_records)
     spelling = c_type_name(ty, c_records)
     if is_c_function(ty): return spelling.replace("(*)", f"(*{name})", 1)
-    if ty.name == "array":
-        return f"{c_type_name(ty.elem, c_records)} {name}[{ty.size}]"
     return f"{spelling} {name}" if not spelling.endswith("*") else f"{spelling}{name}"
 
 
-def c_struct_definitions(c_records):
-    """struct definitions plus layout asserts for module.imports.h (A.1)."""
+def _define_once(line):
+    """Let a C file include two headers with this definition; a different one of the same name stays an error."""
+    from hashlib import sha256
+    guard = "CRANK_DEFINED_" + sha256(line.encode()).hexdigest()[:16].upper()
+    return f"#ifndef {guard}\n#define {guard}\n{line}\n#endif"
+
+
+def c_header_records(c_records):
+    """The structs as module.h and module.imports.h declare them, for C and C++."""
     lines = []
+    for name, record in c_records.items():
+        body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
+        lines.append(f"struct {name};" if record.attrs.get("c_opaque") else _define_once(_c_and_cxx(f"struct {name} {{ {body} }};")))
+    return lines
+
+
+def c_array_names(c_records):
+    """The array types of C record fields -> the struct that generated code holds each one in, inner ones first."""
+    names = {}
+    def add(ty):
+        if ty.name != "array": return
+        add(ty.elem)
+        names.setdefault(ty, f"uni_c_array_{len(names)}")
+    for record in c_records.values():
+        for field in record.children: add(field.attrs["type"])
+    return names
+
+
+def c_struct_definitions(c_records, array_names):
+    """The structs as generated code reads them, plus layout asserts.
+
+    Each field shares an anonymous union with its backend spelling f_<name>,
+    which generated code uses for every record; a union of one layout has that
+    size and alignment, so the layout is the declared one. The backend holds an
+    array in a struct, defined before the first record that has it.
+    """
+    lines, defined = [], set()
+    def held(ty, name):
+        return f"{array_names[ty]} {name}" if ty.name == "array" else c_declarator(ty, name, c_records)
+    def define(ty):
+        if ty.name != "array" or ty in defined: return
+        define(ty.elem)
+        defined.add(ty)
+        lines.append(f"typedef struct {{ {held(ty.elem, f'data[{ty.size}]')}; }} {array_names[ty]};")
     for name, record in c_records.items():
         if record.attrs.get("c_opaque"):
             lines.append(f"struct {name};")
             continue
-        lines.append(f"struct {name} {{ {c_struct_body(record, c_records)} }};")
+        fields = []
+        for field in record.children:
+            ty = field.attrs["type"]
+            define(ty)
+            fields.append(f"union {{ {c_declarator(ty, field.value, c_records)}; {held(ty, 'f_' + field.value)}; }};")
+        lines.append(f"struct {name} {{ {' '.join(fields)} }};")
         lines.extend(c_layout_asserts(name, record, c_records))
     return lines
-
-
-def c_struct_body(record, c_records):
-    """Fields under their declared names, so C code reads p.x as written.
-
-    Each field shares an anonymous union with its backend spelling f_<name>,
-    which generated code uses for every record; a union of one type has that
-    type's size and alignment, so the layout is the declared one.
-    """
-    fields = []
-    for field in record.children:
-        ty = field.attrs["type"]
-        declared = c_declarator(ty, field.value, c_records)
-        backend = c_declarator(ty, f"f_{field.value}", c_records)
-        fields.append(f"union {{ {declared}; {backend}; }};")
-    return " ".join(fields)
 
 
 def c_layout_asserts(name, record, c_records):
@@ -352,21 +606,29 @@ def c_layout_asserts(name, record, c_records):
     return lines
 
 
-def foreign_header_probe(imports_header, c_records, headers):
+def c_field_type_asserts(name, record, c_records):
+    """One assert per field that the header gives it this type: int32_t and float have one size."""
+    lines = []
+    for field in record.children:
+        pointer = c_declarator(field.attrs["type"], "(*)", c_records)
+        lines.append(f'_Static_assert(_Generic(&((struct {name} *)0)->{field.value}, {pointer}: 1, default: 0), "{name}.{field.value} type");')
+    return lines
+
+
+def foreign_header_probe(declarations, c_records, headers):
     """C source that checks Crank's declarations against the user's headers.
 
-    The headers define the structs, so the generated struct definitions are
-    dropped and only the prototypes and layout asserts remain: a prototype
-    that disagrees is a conflicting declaration, a layout that disagrees fails
-    its named assert (INTEROP-DESIGN 1, A.1).
+    The headers define the structs, so only the prototypes and asserts remain: a
+    prototype that disagrees is a conflicting declaration, a field or layout that
+    disagrees fails its named assert (INTEROP-DESIGN 1, A.1).
     """
     from pathlib import Path
-    generated = {line for line in c_struct_definitions(c_records) if line.startswith("struct ")}
-    lines = ["#include <stddef.h>", "#include <stdint.h>"]
+    lines = ["#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>"]
     lines += [f'#include "{Path(header).resolve()}"' for header in headers]
-    lines += [line for line in imports_header.splitlines()
-              if line not in generated and line != "#pragma once"]
-    return "\n".join(lines) + "\n"
+    for name, record in c_records.items():
+        if record.attrs.get("c_opaque"): continue
+        lines += c_layout_asserts(name, record, c_records) + c_field_type_asserts(name, record, c_records)
+    return "\n".join([*lines, *declarations]) + "\n"
 
 
 def foreign_header_mismatches(diagnostics):
@@ -376,12 +638,15 @@ def foreign_header_mismatches(diagnostics):
     for line in diagnostics.splitlines():
         if "error:" not in line: continue
         message = line.split("error:", 1)[1].strip()
-        assertion = re.search(r'"?([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))? (size|alignment|offset)"?$', message)
+        assertion = re.search(r'"?([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))? (size|alignment|offset|type)"?$', message)
         member = re.search(r"no member named '(\w+)' in '(?:struct )?(\w+)'", message)
+        missing = re.search(r"incomplete type 'struct (\w+)'", message)
         conflict = re.search(r"conflicting types for '(\w+)'", message)
         if "static assert" in message and assertion:
             record, field, what = assertion.groups()
             found.append(f"{record}.{field} {what} differs from the header" if field else f"{record} {what} differs from the header")
+        elif missing:
+            found.append(f"struct {missing.group(1)} is not defined in the header")
         elif member:
             found.append(f"{member.group(2)}.{member.group(1)} is not a field of the header's struct {member.group(2)}")
         elif conflict:
@@ -391,12 +656,12 @@ def foreign_header_mismatches(diagnostics):
     return list(dict.fromkeys(found))
 
 
-def run_foreign_header_probe(compiler, imports_header, c_records, headers, directory):
+def run_foreign_header_probe(compiler, declarations, c_records, headers, directory):
     """Compile the probe; a mismatch is E213 naming the record field or function."""
     import subprocess
     from pathlib import Path
     probe = Path(directory) / "foreign-header-probe.c"
-    probe.write_text(foreign_header_probe(imports_header, c_records, headers))
+    probe.write_text(foreign_header_probe(declarations, c_records, headers))
     result = subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wno-unused", str(probe)],
                             capture_output=True, text=True)
     if result.returncode == 0: return

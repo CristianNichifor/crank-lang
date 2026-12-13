@@ -95,7 +95,7 @@ class EmitCTests(Workspace):
         self.assertNotIn(str(self.root), (self.root / 'out/module.c').read_text())
 
     def test_the_dependency_file_survives_odd_names_and_names_the_config(self):
-        self.write({'crank.toml': '[permissions]\nproject = []\n', 'a b/$x#.crk': 'export fn one() -> i32 { return 1 }\n',
+        self.write({'crank.toml': '[permissions]\nproject = []\n', 'a b/$x#.crk': 'export extern "C" fn one() -> i32 { return 1 }\n',
                     'Makefile': "out/module.c:\n\tcrank build 'a b/$$x#.crk' --emit c -o out\n-include out/module.d\n"})
         self.shell("crank build 'a b/$x#.crk' --emit c -o out")
         text = (self.root / 'out/module.d').read_text()
@@ -118,8 +118,8 @@ class EmitCTests(Workspace):
     def test_floats_are_not_fused_under_std_c11(self):
         cpu = Path('/proc/cpuinfo')
         if not cpu.is_file() or ' fma ' not in cpu.read_text(): self.skipTest('needs an x86-64 processor with FMA')
-        self.write({'mul.crk': 'export fn muladd(a: f64, b: f64, c: f64) -> f64 { return a * b + c }\n',
-                    'main.c': '#include "out/module.h"\nint main(int n, char **v) { volatile double a = 1.1, p = a * a; (void)v; return uni_muladd(a, a, -p) != 0; }\n'})
+        self.write({'mul.crk': 'export extern "C" fn muladd(a: f64, b: f64, c: f64) -> f64 { return a * b + c }\n',
+                    'main.c': '#include "out/module.h"\nint main(int n, char **v) { volatile double a = 1.1, p = a * a; (void)v; return muladd(a, a, -p) != 0; }\n'})
         self.shell('crank build mul.crk --emit c --release -o out')
         for compiler in COMPILERS: self.shell(f'{compiler} -std=c11 -O2 -mfma main.c out/module.c -o {compiler}-app && ./{compiler}-app')
 
@@ -127,19 +127,19 @@ class EmitCTests(Workspace):
     def test_two_static_modules_link_into_one_program(self):
         if 'clang' not in COMPILERS: self.skipTest('clang not installed')
         for name in ('one', 'two'):
-            self.write({f'{name}.crk': f'export fn {name}(x: i32) -> i32 {{ return x * 2 }}\n'})
+            self.write({f'{name}.crk': f'export extern "C" fn {name}(x: i32) -> i32 {{ return x * 2 }}\n'})
             self.shell(f'crank build {name}.crk --native-artifact static -o {name}')
-        self.write({'main.c': 'int uni_one(int); int uni_two(int);\nint main(void) { return uni_one(uni_two(3)) != 12; }\n'})
+        self.write({'main.c': 'int one(int); int two(int);\nint main(void) { return one(two(3)) != 12; }\n'})
         for compiler in COMPILERS: self.shell(f'{compiler} main.c one/libmodule.a two/libmodule.a -o {compiler}-app && ./{compiler}-app')
 
     def test_an_import_is_left_to_the_build_that_links(self):
-        self.write({'cube.crk': 'extern "C" fn square(x: i32) -> i32;\nexport fn cube(x: i32) -> i32 { unsafe { return square(x) * x } }\n',
-                    'main.c': 'int uni_cube(int);\nint square(int x) { return x * x; }\nint main(void) { return uni_cube(3) != 27; }\n'})
+        self.write({'cube.crk': 'extern "C" fn square(x: i32) -> i32;\nexport extern "C" fn cube(x: i32) -> i32 { unsafe { return square(x) * x } }\n',
+                    'main.c': 'int cube(int);\nint square(int x) { return x * x; }\nint main(void) { return cube(3) != 27; }\n'})
         self.shell('crank build cube.crk --emit c -o out; crank build cube.crk --native-artifact static -o static')
         for compiler in COMPILERS: self.shell(f'{compiler} main.c out/module.c -o a && ./a; {compiler} main.c static/libmodule.a -o b && ./b')
 
     def test_options_that_need_a_link_are_refused(self):
-        self.write({'main.crk': 'fn main() {}\n', 'one.crk': 'export fn one() -> i32 { return 1 }\n'})
+        self.write({'main.crk': 'fn main() {}\n', 'one.crk': 'export extern "C" fn one() -> i32 { return 1 }\n'})
         for options, message in (('one.crk --emit c --link-library c', 'links nothing'), ('one.crk --emit c --native-artifact shared', 'runs no C compiler'),
                                  ('one.crk --emit c --target wasm', '--emit c'), ('one.crk --native-artifact static --native-lto thin', '--native-lto none'),
                                  ('main.crk --native-artifact static', 'remove main')):

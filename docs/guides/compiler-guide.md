@@ -171,8 +171,8 @@ buffers, independent clones, explicit moves, recursive owner
 destruction, and deferred calls on normal and early exits. Freed blocks are reused;
 allocation failures return language errors. Traps do not run cleanup.
 Stage 5 adds lexical `using`/`with` contexts, formatted `print`, and synchronous
-`read_stdin`/`write_stdout` host I/O. Internal calls pass a hidden context pointer;
-public exports remain scalar and context-free. Unsupported lowering produces `W001`. Every concrete function is checked,
+`read_stdin`/`write_stdout` host I/O. Internal calls pass a hidden context pointer.
+Unsupported lowering produces `W001`. Every concrete function is checked,
 including unused functions and dead branches; uninstantiated generic templates
 remain outside concrete IR. Direct builds do not accept `--release`.
 
@@ -184,7 +184,7 @@ linear memory; scalar-only programs retain the memory-free representation.
 Static string bytes occupy additional memory above the stack, sized at compilation.
 Owning programs allocate from a growable heap above the static data; non-owning
 programs retain fixed memory. See `examples/direct-ownership.crk` for reuse and cleanup.
-The aggregate calling convention is internal; public exports remain scalar.
+The aggregate calling convention is internal; SPEC.md, "C exports", has the one C and Wasm callers use.
 `test --backend all` retains the three full-language
 reference execution paths. `verify` additionally compares every supported fixture
 against direct Wasm and records unsupported cases separately. Differential tests
@@ -205,7 +205,7 @@ uses SpiderMonkey through GJS when available.
 The browser can interpret/check/test edited source, inspect its AST, and **compile
 and run the current source as Wasm**. Select Clang for the full language or Direct
 for the supported subset; start with `direct-scalar.crk`, `direct-aggregates.crk`, or `direct-errors.crk`. Compiling
-also loads the current program’s public exports into the call panel. Wasm executes in a worker with a five-second
+also loads the current program’s C exports into the call panel. Wasm executes in a worker with a five-second
 timeout. The export panel initially loads the prebuilt numeric example; compiling replaces
 it with your current program’s exports. To rebuild the initial example, run `./crank build examples/numeric.crk`.
 

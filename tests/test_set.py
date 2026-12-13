@@ -94,7 +94,7 @@ fn run() -> !i64 {
     if !set.has(mut s, [0]u8 {}.view()) or set.has(mut s, key(40).view()) { return -8 }
     return set.size(mut s) as i64
 }
-export fn probe() -> i64 { return run() catch -100 }
+export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> !void {
     print(try run())
     print(live_allocations())
@@ -132,7 +132,7 @@ fn run() -> !i64 {
     if try set.insert(mut s, [3]u8 {226, 130, 172}.view()) { return -9 }
     return set.size(mut s) as i64
 }
-export fn probe() -> i64 { return run() catch -100 }
+export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> !void {
     print(try run())
     return
@@ -168,7 +168,7 @@ fn run() -> !i64 {
     if !(try set.insert(mut s, view([4]u8 {97, 98, 99, 0}))) { return -6 }
     return set.size(mut s) as i64
 }
-export fn probe() -> i64 { return run() catch -100 }
+export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> !void {
     print(try run())
     return
@@ -211,7 +211,7 @@ fn run() -> !i64 {{
     if set.has(mut s, {array(absent)}.view()) {{ return -5 }}
     return set.size(mut s) as i64
 }}
-export fn probe() -> i64 {{ return run() catch -100 }}
+export extern "C" fn probe() -> i64 {{ return run() catch -100 }}
 fn main() -> !void {{
     print(try run())
     print(live_allocations())
@@ -232,14 +232,14 @@ fn made(n: usize) -> !void {
     if !(try set.insert(mut s, [1]u8 {120}.view())) { return fail("bad") }
     return
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     if made(0) != ok() or made(3) != ok() { return -1 }
     if made(1048577) != too_large() { return -2 }
     if made(18446744073709551615) != too_large() { return -3 }
     if live_allocations() != 0 { return -4 }
     return 1
 }
-export fn biggest() -> i32 {
+export extern "C" fn biggest() -> i32 {
     if made(1048576) == ok() { return 1 }
     return 0
 }
@@ -295,7 +295,7 @@ fn run() -> !i64 {
     if again < first { return -1 }
     return first as i64
 }
-export fn probe() -> i64 {
+export extern "C" fn probe() -> i64 {
     let got = run() catch -100
     if live_allocations() != 0 { return -200 }
     return got

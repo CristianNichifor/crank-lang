@@ -117,7 +117,7 @@ def enumerate_compound_program():
 
     def define(name, params, result, body, args):
         host = 'host: Host, ' if 'stdio(host)' in body else ''
-        functions.append(f'export fn {name}({host}{params}) -> {result} {{ {body} }}')
+        functions.append(f'export extern "C" fn {name}({host}{params}) -> {result} {{ {body} }}')
         cases.extend((name, name, None, tuple(a)) for a in args)
 
     for ty in INTEGERS:

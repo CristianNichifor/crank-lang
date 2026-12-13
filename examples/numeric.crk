@@ -1,11 +1,11 @@
 module demo.numeric
 
 // This numeric subset can also compile to native code and WebAssembly.
-export fn square(x: f64) -> f64 {
+export extern "C" fn square(x: f64) -> f64 {
     return x * x
 }
 
-export fn sum_to(n: i32) -> i32 {
+export extern "C" fn sum_to(n: i32) -> i32 {
     mut result: i32 = 0
     mut i: i32 = 1
     while i <= n {
@@ -15,7 +15,7 @@ export fn sum_to(n: i32) -> i32 {
     return result
 }
 
-export fn clamp(value: f64, low: f64, high: f64) -> f64 {
+export extern "C" fn clamp(value: f64, low: f64, high: f64) -> f64 {
     if value < low { return low }
     if value > high { return high }
     return value

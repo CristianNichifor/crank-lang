@@ -3,6 +3,7 @@ from pathlib import Path
 from hashlib import sha256
 import collections
 import ctypes
+from functools import cached_property
 import json
 import os
 import platform
@@ -84,9 +85,11 @@ SINGLE_CALL_INLINE_NODES = 120
 # callers in other units can inline it.
 NATIVE_HEADER_INLINE_LINES = 200
 C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# C spelling of the types an export may use, in module.h.
-PUBLIC_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in LANGUAGE_INTEGERS} | {
-    "bool": "uint8_t", "f32": "float", "f64": "double", "void": "void"}
+# What C exports and records need of stddef.h and stdint.h: a freestanding unit includes no header (E721).
+FREESTANDING_C_TYPES = "\n".join([
+    *(f"typedef __{kind}{bits}_TYPE__ {kind.lower()}{bits}_t;" for kind in ("INT", "UINT") for bits in (8, 16, 32, 64)),
+    "typedef __SIZE_TYPE__ size_t;", "#undef offsetof", "#define offsetof __builtin_offsetof"])
+# The numbers that native_call passes to and takes from a C export.
 PYCTYPES = {name: getattr(ctypes, "c_" + INTEGER_TYPES[name].public_c_name.removesuffix("_t")) for name in LANGUAGE_INTEGERS} | {
     "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 # Integers narrower than 32 bits other than u8, which every program has: a program
@@ -188,12 +191,13 @@ class CBackend(NativeBoundsFacts):
         else:
             self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir)
         self.region_only = profile == "freestanding" and self.region_enabled
-        external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
+        external = {fn.value for fn in self.ir.tests}
         self.external_functions = external
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
         # Callback bodies are reached from their C symbol wrapper in the entry unit.
-        self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")}
+        self.c_exports = list(self.ir.exports.values())
+        self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")} | set(self.c_exports)
         from crank_lang.backends.c.native_build import internal_function_symbol
         self.function_symbols = {
             name: "uni_" + name if name in external
@@ -294,9 +298,14 @@ class CBackend(NativeBoundsFacts):
                 params = ", ".join(c_type_name(p, None) for p in signature.args) or "void"
                 self.types[ty] = (name, f"typedef {c_type_name(signature.elem, None)} (*{name})({params});")
             return self.types[ty][0]
+        if ty.name == "array": return self.c_arrays.get(ty)
         record = self.ir.records.get(ty.name) if not ty.args else None
         if record is not None and getattr(record, "attrs", {}).get("c_layout"): return f"struct {ty.name}"
         return None
+    @cached_property
+    def c_arrays(self):
+        from crank_lang.frontend.c_interop import c_array_names
+        return c_array_names(self.c_records)
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
         if isinstance(rep, Pointer) and rep.pointee.name == "fn" and rep.pointee.size is None:
@@ -501,8 +510,7 @@ class CBackend(NativeBoundsFacts):
                             calls.setdefault(caller.value, []).append(callee)
                     elif node is not caller and isinstance(node.value, str) and node.value in functions:
                         referenced_values.add(node.value)
-            roots = (set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
-                     | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
+            roots = ({fn.value for fn in self.ir.tests} | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
             reachable, pending = set(roots), list(roots)
             while pending:
                 for callee in calls.get(pending.pop(), ()):
@@ -2487,11 +2495,34 @@ class CBackend(NativeBoundsFacts):
                               for n in self.native_providers.values())]
         standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_sizes or self.c_records else "")
         if self.c_records:
-            # Trusted C sources include this header, so the asserts pin both views.
-            from crank_lang.frontend.c_interop import c_struct_definitions
-            declarations = [*c_struct_definitions(self.c_records), *declarations]
+            # module.c asserts the layout; C++ has no _Static_assert.
+            from crank_lang.frontend.c_interop import c_header_records
+            declarations = [*c_header_records(self.c_records), *declarations]
+        if any("bool" in line for line in declarations): standard_headers += "#include <stdbool.h>\n"
         return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
+
+    def c_export_wrappers(self):
+        """The entry points of export extern "C" fn: C symbols natively, exports of the same name in a Wasm module."""
+        from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_error_enums, c_error_function, c_export_wrapper,
+                                                   wasm_export_uses_memory, wasm_export_wrapper)
+        guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
+                 "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
+        functions = [self.ir.functions[name] for name in self.c_exports]
+        native, wasm = [], []
+        for fn in functions:
+            self.trap_site = fn
+            # A --no-trap build has no checks of addresses: they become the caller's precondition (SPEC.md, "C exports").
+            trap = None if self.no_trap else lambda message: self.trap("R012", message)
+            def call(arguments, name=fn.value): return self.internal_call(name, f"{self.function_symbols[name]}({arguments})")
+            native.append(c_export_wrapper(fn, call, self.ctype, guard, trap))
+            # Pointers, and so C imports, are native-only.
+            if not self.foreign_functions: wasm.append(wasm_export_wrapper(fn, call, self.ctype, trap))
+            self.trap_site = None
+        if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
+        includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
+        return "\n".join([*includes, "#ifndef __wasm__", *native, "#else", *wasm, "#endif",
+                          *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records).items())])
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -2583,13 +2614,11 @@ class CBackend(NativeBoundsFacts):
         for name, fn in self.foreign_functions.items():
             if fn.attrs.get("callback") and name in self.function_symbols:
                 bodies.append(callback_wrapper(fn, self.function_symbols[name]))
-        # Plain scalar exports have a stable public ABI; richer functions remain internal.
+        if self.c_exports: bodies.append(self.c_export_wrappers())
         manifest = {}
-        for public, name in self.ir.exports.items():
-            fn=self.ir.functions[name]
-            if fn.attrs.get("using") or any(p.attrs["mutable"] or p.attrs.get("readonly") or p.attrs["type"].name not in PYCTYPES for p in fn.attrs["params"]) or fn.attrs["return"].name not in PYCTYPES:
-                self.fail(fn,"Public exports currently require scalar parameters/results and no using capability; export a scalar adapter.")
-            manifest[public]={"symbol":"uni_"+name,"params":[str(p.attrs["type"]) for p in fn.attrs["params"]],"return":str(fn.attrs["return"])}
+        if self.c_exports:
+            from crank_lang.frontend.c_interop import add_c_exports
+            add_c_exports(manifest, self.ir)
         if "main" in self.ir.functions:
             fn=self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
@@ -2675,7 +2704,8 @@ class CBackend(NativeBoundsFacts):
         structs = ""
         if self.c_records:
             from crank_lang.frontend.c_interop import c_struct_definitions
-            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
+            # usize has 64 bits on wasm32 too, where size_t has 32.
+            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records, self.c_arrays)).replace("{ size_t ", "{ uint64_t ").replace("; size_t ", "; uint64_t ") + "\n"
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
@@ -2683,6 +2713,8 @@ class CBackend(NativeBoundsFacts):
             prototypes = {import_name(fn): import_declaration(fn) for fn in self.foreign_functions.values()}
             if any("size_t" in line for line in prototypes.values()): header += "#include <stddef.h>\n"
             header += structs + "\n".join(prototypes.values()) + "\n"
+        elif structs and self.profile == "freestanding":
+            header += "\n" + FREESTANDING_C_TYPES + structs.removeprefix("#include <stddef.h>")
         elif structs:
             header += "\n#include <stdint.h>\n" + structs
         if self.provider_enabled:
@@ -2965,14 +2997,17 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         # Clang may fuse a * b + c inside one expression even under -std=c11, where GCC
         # does not; the other products of a build get -ffp-contract=off instead.
         source = "#ifdef __clang__\n#pragma STDC FP_CONTRACT OFF\n#endif\n" + source
-        for name, text in (("module.h", public_header(manifest)), ("module.c", source), ("module.d", dependencies)):
+        for name, text in (("module.h", module_header(emitter)), ("module.c", source), ("module.d", dependencies)):
             (output / name).write_text(text)
             artifacts.append(output / name)
         return artifacts, manifest
     if profile == "freestanding" and target == "native":
-        return build_freestanding_native(emitter, source, manifest, compiler, output, optimize,
-                                         no_trap=no_trap), manifest
-    if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries:
+        artifacts = build_freestanding_native(emitter, source, manifest, compiler, output, optimize, no_trap=no_trap)
+        if emitter.c_exports:
+            (output / "module.h").write_text(module_header(emitter))
+            artifacts.append(output / "module.h")
+        return artifacts, manifest
+    if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries or foreign_headers:
         staging_parent = output.parent
         while not staging_parent.is_dir():
             staging_parent = staging_parent.parent
@@ -3329,16 +3364,6 @@ class _WasmBuild:
 STATIC_LIBRARY = "libmodule.a"
 
 
-def public_header(manifest):
-    """module.h: the C prototypes of the exports."""
-    declarations=[]
-    for name,spec in manifest.items():
-        if name.startswith("__"): continue
-        parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
-        declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
-    return "#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
-
-
 def dependency_file(output, targets, sources):
     """A make rule, as cc -MMD -MP writes it: targets in output, spelled as the caller spelled output,
     depend on every source file read and on the crank.toml that governs them."""
@@ -3354,6 +3379,19 @@ def dependency_file(output, targets, sources):
             + "".join(f"\n{spelled(path)}:\n" for path in files))
 
 
+def module_header(emitter, imports_header=""):
+    """module.h: what C and C++ callers of a native build include."""
+    includes, declarations = [], []
+    if emitter.c_exports:
+        from crank_lang.frontend.c_interop import c_error_enums, c_export_header
+        functions = [emitter.ir.functions[name] for name in emitter.c_exports]
+        includes, declarations = c_export_header(functions, emitter.c_records, bool(imports_header),
+                                                 c_error_enums(functions, emitter.ir.records), checked=not emitter.no_trap)
+    return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
+                      "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
+                      "#ifdef __cplusplus", "}", "#endif", ""])
+
+
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
                      foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
@@ -3362,15 +3400,17 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
-    (output/"module.h").write_text(public_header(manifest))
-    if emitter.foreign_functions or emitter.provider_enabled:
-        (output / "module.imports.h").write_text(emitter.foreign_header())
+    imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
+    (output/"module.h").write_text(module_header(emitter, imports_header))
+
+    if imports_header: (output / "module.imports.h").write_text(imports_header)
     if foreign_headers:
-        if not emitter.foreign_functions:
+        if not emitter.foreign_functions and not emitter.c_exports:
             raise ValueError("--foreign-header checks extern \"C\" declarations; the program has none")
-        from crank_lang.frontend.c_interop import run_foreign_header_probe
-        run_foreign_header_probe(compiler, (output / "module.imports.h").read_text(), emitter.c_records,
-                                 foreign_headers, output)
+        from crank_lang.frontend.c_interop import c_export_prototype, foreign_prototype, run_foreign_header_probe
+        declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in emitter.foreign_functions.values()]
+        declarations += [c_export_prototype(emitter.ir.functions[name]) for name in emitter.c_exports]
+        run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     if debug_dir is not None:
@@ -3390,7 +3430,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_dest = output/"module.wasm"
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
-                        *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
+                        *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
         if emitter.trap_reports:
             # crank_trap_report tells an exhausted stack by its place at address 0.
             wasm_command.append("-Wl,--stack-first")

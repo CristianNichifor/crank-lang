@@ -11,7 +11,7 @@ backend, or `--target native` for a relocatable object (below). The default
 profile remains `hosted`. The combined target rejects the freestanding profile
 rather than silently producing a hosted executable.
 
-The profile starts from public exports, the main entry point and test entry
+The profile starts from the C exports, the main entry point and test entry
 points in concrete typed IR. It includes their transitive callees, checking all
 syntactic branches, deferred arguments and constructor fields. It excludes other
 functions from emission. An unreachable helper may contain hosted operations;

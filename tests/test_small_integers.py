@@ -60,7 +60,7 @@ def program():
         low, high = SMALL[ty]
         bits = 8 if ty == "i8" else 16
         values = list(range(low, high + 1)) if bits == 8 else edges(low, high, bits)
-        source.append(f"export fn {name}_{ty}(a: {ty}, b: {ty}) -> {result or ty} {{ {body} }}")
+        source.append(f"export extern \"C\" fn {name}_{ty}(a: {ty}, b: {ty}) -> {result or ty} {{ {body} }}")
         second = [0] if unary else values
         rows = [expected(a, b) for a in values for b in second]
         plan[f"{name}_{ty}"] = (values, second, [TRAP if row is None else int(row) for row in rows])

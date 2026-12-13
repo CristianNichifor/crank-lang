@@ -32,7 +32,7 @@ class NestedArenaDomainTests(unittest.TestCase):
                 return move result
             }
             fn work()->!i32 { let child=try detached() return child[0] as i32 }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',9)
 
     def test_child_from_other_arena_keeps_only_its_domain(self):
@@ -48,7 +48,7 @@ class NestedArenaDomainTests(unittest.TestCase):
                 return move result
             }
             fn work()->!i32 { mut source=try arena(64) let child=try detached(mut source) return child[0] as i32 }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',31)
 
     def test_generic_identity_preserves_root(self):
@@ -61,7 +61,7 @@ class NestedArenaDomainTests(unittest.TestCase):
                 let result=identity(u8,move child)
                 return result[0] as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',27)
         self.reject('''
             fn identity(comptime T:Type,b:Buffer(T))->Buffer(T) { return move b }
@@ -212,7 +212,7 @@ class NestedArenaDomainTests(unittest.TestCase):
                 try buffer_push(mut b,7 as u8)
                 return copy(mut b[0]) as i32
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         """,7)
 
     def test_arena_list_growth_extraction_and_text(self):
@@ -233,7 +233,7 @@ class NestedArenaDomainTests(unittest.TestCase):
                 let bytes=core_text.into_bytes(move text)
                 return n+last[0] as i32+bytes[1] as i32
             }
-            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',86,pages=4)
 
 
