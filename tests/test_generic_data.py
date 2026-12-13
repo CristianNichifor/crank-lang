@@ -48,7 +48,7 @@ class GenericDataTests(unittest.TestCase):
             ('examples/generic-data.crk', ['Choice(Box(i32)).Value(Box(i32) {value: 7})',
                                            'borrowed sum 15', 'consumed bytes 3']),
             ('tests/pass/generic-data-values.crk', ['Pair(str, Plain) {first: ok, last: Plain {first: 3}}',
-                                                    'Message(i32).Idle', 'Plain {first: 5}']),
+                                                    'Message(i32).Idle()', 'Plain {first: 5}']),
         ]:
             with self.subTest(path=relative):
                 _, checker, ds, _ = compile_path(ROOT / relative)
