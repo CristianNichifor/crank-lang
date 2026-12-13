@@ -102,6 +102,8 @@ def small_integer_typedefs(names):
                    for name, c_name in _SMALL_INTEGERS.items() if name in names and INTEGER_TYPES[name].bits == 16)
 # Integer and bool payloads that make an error result small enough to return by value.
 _INTEGER_RESULTS = frozenset(INTEGER_TYPES) | {"bool"}
+# The values that share one 64-bit word with an error code.
+_HALF_WORD_RESULTS = frozenset(row.name for row in INTEGER_TYPES.values() if row.bits <= 32) | {"bool"}
 
 _ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
 # base:atomic Order members by name; the variant tags are never assumed.
@@ -218,7 +220,7 @@ class CBackend(NativeBoundsFacts):
             name for name, fn in self.ir.functions.items()
             if name not in external and not fn.attrs.get("c_symbol")
             and fn.attrs["return"].name == "error"
-            and fn.attrs["return"].elem.name in _INTEGER_RESULTS - {"i64", "u64", "usize"}}
+            and fn.attrs["return"].elem.name in _HALF_WORD_RESULTS}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
