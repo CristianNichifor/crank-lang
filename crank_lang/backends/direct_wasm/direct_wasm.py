@@ -537,7 +537,6 @@ class DirectWasmBackend:
             self.internal_result_ids = frozenset(id(self.ir.functions[name]) for name in self.internal_results)
             if self.internal_results:
                 self.result_globals = {ty: self.module.declare_global(ty, 0) for ty in ("i32", "i64")}
-                self.failure_globals = (self.module.declare_global("i32", 0), self.module.declare_global("i64", 0))
             for data, offset in self.strings.items():
                 if data:
                     self.module.add_data(offset, data)

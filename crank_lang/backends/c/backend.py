@@ -208,22 +208,16 @@ class CBackend(NativeBoundsFacts):
             for name, fn in self.ir.functions.items()}
         if len(set(self.function_symbols.values())) != len(self.function_symbols):
             raise ValueError("Two functions map to one C symbol")
-        self.internal_results = {
-            name for name, fn in self.ir.functions.items()
-            if name not in external and not fn.attrs.get("c_symbol")
-            and fn.attrs["return"].name == "error" and fn.attrs["return"].size is None
-            and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in _INTEGER_RESULTS)}
         # An E!void result is its code alone.
         self.typed_void_results = {
             name for name, fn in self.ir.functions.items()
             if name not in external and not fn.attrs.get("c_symbol")
-            and fn.attrs["return"].name == "error" and fn.attrs["return"].size is not None
-            and fn.attrs["return"].elem == VOID}
+            and fn.attrs["return"].name == "error" and fn.attrs["return"].elem == VOID}
         # An E!T result with a value of at most 32 bits; a wider one stays a struct.
         self.typed_word_results = {
             name for name, fn in self.ir.functions.items()
             if name not in external and not fn.attrs.get("c_symbol")
-            and fn.attrs["return"].name == "error" and fn.attrs["return"].size is not None
+            and fn.attrs["return"].name == "error"
             and fn.attrs["return"].elem.name in _INTEGER_RESULTS - {"i64", "u64", "usize"}}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
@@ -429,9 +423,7 @@ class CBackend(NativeBoundsFacts):
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
         elif linkage and self.borrowed_lookup(fn): linkage += "UNI_LOOKUP "
         result = self.ctype(fn.attrs['return'])
-        if fn.value in self.internal_results:
-            result = f"UNI_IRES({result})"
-        elif fn.value in self.typed_void_results:
+        if fn.value in self.typed_void_results:
             result = f"UNI_ERES({result})"
         elif fn.value in self.typed_word_results:
             result = f"UNI_CRES({result})"
@@ -458,7 +450,7 @@ class CBackend(NativeBoundsFacts):
     def atomic_body(self, fn, signature):
         """Native C11 body of a base:atomic operation on the cell's storage, else None."""
         match = _ATOMIC_OPERATION.search(fn.value)
-        if not fn.attrs.get("base_atomic") or match is None or fn.value in self.internal_results: return None
+        if not fn.attrs.get("base_atomic") or match is None: return None
         params = {p.value: p for p in fn.attrs["params"]}
         target = params["target"]
         typed = params.get("value") or params.get("expected")
@@ -583,15 +575,14 @@ class CBackend(NativeBoundsFacts):
                 elif hasattr(value, "kind") and hasattr(value, "children"): pending.append(value)
         return True
     def internal_call(self, name, call):
-        if name in self.internal_results: macro = "UNI_IUNPACK"
-        elif name in self.typed_void_results: macro = "UNI_EUNPACK"
+        if name in self.typed_void_results: macro = "UNI_EUNPACK"
         elif name in self.typed_word_results: macro = "UNI_CUNPACK"
         else: return call
         ty = self.ir.functions[name].attrs["return"]
         return f"{macro}({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
         if not self.internal_result: return value
-        macro = "UNI_IPACK" if self.return_type.size is None else "UNI_EPACK" if self.return_type.elem == VOID else "UNI_CPACK"
+        macro = "UNI_EPACK" if self.return_type.elem == VOID else "UNI_CPACK"
         return f"{macro}({self.ctype(self.return_type)}, {value})"
     def below(self, index, bound):
         """Loop condition; a zero-length array loop never runs, and i<0 on
@@ -967,12 +958,9 @@ class CBackend(NativeBoundsFacts):
             # C may have left another byte than 0 and 1 in a bool.
             return self.temporary(BOOL, f"{loaded} != 0") if pointee == BOOL else loaded
         if k == "cast" and n.attrs.get("c_non_null"):
-            # try c.non_null(p): one compare; null fails with c.Error.Null, code 1, or its message.
+            # try c.non_null(p): one compare; null fails with c.Error.Null, code 1.
             pointer = self.expr(n.children[0])
-            if ty.size is not None:
-                return self.temporary(ty, f"({self.ctype(ty)}){{.failed = ({pointer}) == NULL, .value = {pointer}}}")
-            return self.temporary(ty, f"({self.ctype(ty)}){{.failed = ({pointer}) == NULL, "
-                                      f".error = {self.text('c.non_null: null pointer')}, .value = {pointer}}}")
+            return self.temporary(ty, f"({self.ctype(ty)}){{.failed = ({pointer}) == NULL, .value = {pointer}}}")
         if k == "c_function": return n.value
         if k == "deref":
             raw = self.byte_storage(n)
@@ -1016,9 +1004,7 @@ class CBackend(NativeBoundsFacts):
             if type(tag) is str:
                 # A result held by catch |e| (error_handlers).
                 if k == "enum_is": return self.temporary(BOOL, f"({source}).failed != 0")
-                if tag == "error":
-                    typed = self.ty(n.children[0]).size is not None
-                    return self.temporary(ty, f"({self.ctype(ty)}){{.tag=({source}).failed}}" if typed else f"({source}).error")
+                if tag == "error": return self.temporary(ty, f"({self.ctype(ty)}){{.tag=({source}).failed}}")
                 result = self.temporary(ty, f"({source}).value")
                 self.clear(source, self.ty(n.children[0]))
                 return result
@@ -1077,28 +1063,19 @@ class CBackend(NativeBoundsFacts):
             v = self.expr(n.children[0])
             if n.value == "try":
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
-                if self.return_type.size is not None:
-                    if "error_code" in n.attrs:
-                        error = f".failed={n.attrs['error_code']}u"
-                        self.line("UNI_FAILURE_PATH();")
-                    elif "error_codes" in n.attrs:
-                        (_, code), *others = n.attrs["error_codes"]
-                        code = f"{code}u"
-                        for message, other in others: code = f"{v}.error.data[0] == {ord(message[0])} ? {other}u : {code}"
-                        error = f".failed={code}"
-                    else:
-                        runs = n.attrs.get("error_runs", ((1, 0),))
-                        added = f"{runs[0][1] % 2 ** 32}u"
-                        for first, offset in runs[1:]: added = f"({v}.failed >= {first}u ? {offset % 2 ** 32}u : {added})"
-                        error = f".failed={v}.failed" + (f" + {added}" if added != "0u" else "")
-                elif len(n.children) > 1:
-                    from crank_lang.frontend.error_handlers import Node, bridge_call
+                if len(n.children) > 1:  # a try of a test
+                    from crank_lang.frontend.error_handlers import Node, report_call
                     caught = n.children[1].children[1]
-                    typed = self.ty(caught).name != "str"  # a try in a test also reports a string error
-                    self.env["@failure"] = f"({self.ctype(self.ty(caught))}){{.tag={v}.failed}}" if typed else f"{v}.error"
-                    message = self.expr(bridge_call(n, Node("name", n.token, "@failure", attrs=caught.attrs)))
-                    error = f".failed=1, .error={message}"
-                else: error = f".failed=1, .error={v}.error"
+                    self.env["@failure"] = f"({self.ctype(self.ty(caught))}){{.tag={v}.failed}}"
+                    self.expr(report_call(n, Node("name", n.token, "@failure", attrs=caught.attrs)))
+                if "error_code" in n.attrs:
+                    error = f".failed={n.attrs['error_code']}u"
+                    self.line("UNI_FAILURE_PATH();")
+                else:
+                    runs = n.attrs.get("error_runs", ((1, 0),))
+                    added = f"{runs[0][1] % 2 ** 32}u"
+                    for first, offset in runs[1:]: added = f"({v}.failed >= {first}u ? {offset % 2 ** 32}u : {added})"
+                    error = f".failed={v}.failed" + (f" + {added}" if added != "0u" else "")
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
                 # Clang must see that a mapped code is still a failure: with a sum that could
                 # wrap to 0, an inlined caller keeps the success value merged with this path.
@@ -1221,8 +1198,7 @@ class CBackend(NativeBoundsFacts):
         if ty.name == "error":
             out = self.temporary(BOOL, f"{a}.failed == {b}.failed")
             self.line(f"if ({out}) {{"); self.indent += 1
-            if ty.size is None: self.line(f"if ({a}.failed) {out} = uni_str_eq({a}.error, {b}.error);")
-            self.line("else {" if ty.size is None else f"if (!{a}.failed) {{"); self.indent += 1
+            self.line(f"if (!{a}.failed) {{"); self.indent += 1
             eq = "1" if ty.elem == VOID else self.equal(f"{a}.value", f"{b}.value", ty.elem)
             self.line(f"{out} = {eq};"); self.indent -= 1; self.line("}")
             self.indent -= 1; self.line("}")
@@ -1485,15 +1461,10 @@ class CBackend(NativeBoundsFacts):
         self.line(f"*(volatile {self.ctype(self.ty(value))} *)(__UINTPTR_TYPE__)({address}) = {stored};")
         return "0"
     def failure(self, result, ty, message):
-        """The statements that make a builtin's result a failure: the code of its enum, or the message."""
-        if ty.size is not None: return f"{result}.failed = {failure_code(self.ir.records, ty, message)}u;"
-        return f"{result}.failed = 1; {result}.error = {self.text(message)};"
+        """The statement that makes a builtin's result a failure: the code of its enum."""
+        return f"{result}.failed = {failure_code(self.ir.records, ty, message)}u;"
     def runtime_failure(self, result, ty, name, call):
-        """Store the message a runtime function returns, empty for none, or the code it stands for."""
-        if ty.size is None:
-            self.line(f"{result}.error={call};")
-            self.line(f"{result}.failed={result}.error.len != 0;")
-            return
+        """Store the code that the message of a runtime function stands for; an empty one is a success."""
         # The first byte tells the messages of one builtin apart (BUILTIN_FAILURES).
         error = self.temporary(Ty("str"), call)
         first, *others = BUILTIN_FAILURES[name][2]
@@ -1535,7 +1506,7 @@ class CBackend(NativeBoundsFacts):
             else: reader=f"uni_read_all_from({authority}"
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             call=f"{reader},&{result}.value.data,&{result}.value.len)"
-            if ty.size:
+            if len(args) > 2:
                 # The read loops fail with "input read failed" or "allocation
                 # failed" and nothing else, so the first byte tells which.
                 failed, too_large = (cause.attrs["tag"] for cause in args[-2:])
@@ -1543,9 +1514,8 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"{result}.failed=!{error}.len ? 0 : {error}.data[0]=='i' ? {failed} : {too_large};")
                 self.line(f"{result}.value.capacity={result}.value.len;")
                 return result
-            self.line(f"{result}.error={call};")
+            self.runtime_failure(result, ty, name, call)
             self.line(f"{result}.value.capacity={result}.value.len;")
-            self.line(f"{result}.failed={result}.error.len != 0;")
             return result
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
@@ -1753,10 +1723,9 @@ class CBackend(NativeBoundsFacts):
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))
                 self.line(f"if (!({cond})) {self.trap('R010', 'Assertion failed')};")
                 return "0"
-            if name == "fail" and ty.size is not None:
+            if name == "fail":
                 self.line("UNI_FAILURE_PATH();")
                 return self.temporary(ty, f"({self.ctype(ty)}){{.failed={values[0]}.tag}}")
-            if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
             if not never_negative(args[0], self.nonnegative_bindings):
                 self.line(f"if ({values[0]} < 0) {self.trap('R005', 'sqrt requires a nonnegative argument')};")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
@@ -2638,7 +2607,7 @@ class CBackend(NativeBoundsFacts):
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
                 self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
-                self.internal_result = (fn.value in self.internal_results or fn.value in self.typed_void_results
+                self.internal_result = (fn.value in self.typed_void_results
                                         or fn.value in self.typed_word_results)
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
@@ -2686,7 +2655,6 @@ class CBackend(NativeBoundsFacts):
             elif ret.name=="error":
                 messages = error_messages(self.ir.records, ret)
                 if self.profile == "freestanding": report = ""
-                elif messages is None: report = f" uni_write(r.error); uni_write({self.text(chr(10))});"
                 else:
                     # The only reader of the messages: the table exists for a typed main alone.
                     table = ", ".join(self.text(message) for message in messages)

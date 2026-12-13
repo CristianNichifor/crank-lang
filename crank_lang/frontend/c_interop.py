@@ -199,7 +199,7 @@ def validate_callback(fn, c_records):
             reject(f"Callback parameter {param.value}: {param.attrs['type']} has no C representation", param)
     ret = fn.attrs["return"]
     if ret.name == "error":
-        reject("A callback cannot return !T: a C caller cannot see the failure, so handle it with catch")
+        reject("A callback cannot return an error union: a C caller cannot see the failure, so handle it with catch")
     if not foreign_call_type(ret, c_records, allow_void=True):
         reject(f"Callback result {ret} has no C representation")
 
@@ -345,9 +345,6 @@ def validate_c_export(fn, c_records):
             reject(f"C export parameter {param.value}: {'mut ' if param.attrs.get('mutable') else ''}{ty} has no C form", param,
                    'Take numbers, bool, an extern "C" type by value, or a []T or mut []T of numbers or such records.')
     ret = fn.attrs["return"]
-    if ret.name == "error" and ret.size is None:
-        reject(f"C export result {ret} has no C form: its errors have no codes", fn,
-               "Declare an error enum E and return E!T; C then gets a code, 0 for success.")
     if ret.name == "error": ret = ret.elem
     if ret != VOID and not by_value(ret):
         reject(f"C export result {ret} has no C form", fn, "Return void, a number, bool or an extern \"C\" type, alone or as "
@@ -364,7 +361,7 @@ def c_error_enums(functions, records, library):
     found = {}
     for fn in functions:
         ret = fn.attrs["return"]
-        if ret.name != "error" or ret.size is None or ret.size.name not in records: continue
+        if ret.name != "error" or ret.size.name not in records: continue
         enum = records[ret.size.name]
         name = declared_c_name(enum.value)
         if found.setdefault(f"{library}_{name}", enum) is not enum:

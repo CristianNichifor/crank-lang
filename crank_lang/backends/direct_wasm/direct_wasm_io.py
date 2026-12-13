@@ -250,15 +250,8 @@ def printer(backend, ty, node):
 
 
 def set_error(backend, out, ty, message):
-    layout = backend.layouts.layout(ty, "wasm32")
-    if ty.size is not None:
-        return out + const(failure_code(backend.ir.records, ty, message), "i32") + memory_op("i32.store", offset=layout.offset("failed"))
-    string = backend.layouts.layout(Ty("str"), "wasm32")
-    data = message.encode("utf-8")
-    offset = layout.offset("error")
-    code = out + const(1, "i32") + memory_op("i32.store", offset=layout.offset("failed"))
-    code += out + const(backend.strings[data], "i32") + memory_op("i32.store", offset=offset + string.offset("data"))
-    return code + out + const(len(data), "i64") + memory_op("i64.store", offset=offset + string.offset("len"))
+    code = failure_code(backend.ir.records, ty, message)
+    return out + const(code, "i32") + memory_op("i32.store", offset=backend.layouts.layout(ty, "wasm32").offset("failed"))
 
 
 def install_os_helpers(backend):

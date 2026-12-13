@@ -827,15 +827,13 @@ class Interpreter:
             if n.value == "try":
                 self.consume(v)
                 if v.error is not None:
+                    if len(n.children) > 1:  # a try of a test
+                        from crank_lang.frontend.error_handlers import Node, report_call
+                        self.expr(report_call(n, Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)))
                     if "error_code" in n.attrs: v = Result(None, EnumValue(n.attrs["error_code"]))
-                    elif "error_codes" in n.attrs: v = Result(None, EnumValue(dict(n.attrs["error_codes"])[v.error]))
                     elif "error_runs" in n.attrs:
                         from crank_lang.frontend.error_handlers import mapped_code
                         v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag)))
-                    elif len(n.children) > 1:
-                        from crank_lang.frontend.error_handlers import Node, bridge_call
-                        caught = Node("literal", n.token, v.error, attrs=n.children[1].children[1].attrs)
-                        v = Result(None, self.expr(bridge_call(n, caught)))
                     raise Propagate(v)
                 return v.value
             if n.value == "-": return -v
@@ -1191,8 +1189,7 @@ class Interpreter:
     def call(self, n):
         result = self.dispatch_call(n)
         if isinstance(result, Result) and isinstance(result.error, str):
-            ty = n.attrs["resolved"]
-            if ty.size is not None: return Result(None, EnumValue(failure_code(self.checker.records, ty, result.error)))
+            return Result(None, EnumValue(failure_code(self.checker.records, n.attrs["resolved"], result.error)))
         return result
     def dispatch_call(self, n):
         if n.attrs.get("indirect"):
@@ -1212,7 +1209,7 @@ class Interpreter:
         if name == "view": return view_of(self.expr(args[0]))
         if name in {"allocator_read_stdin", "allocator_read_file"}:
             result = self.read_all(name, args)
-            if result.error is not None and n.attrs["resolved"].size:
+            if result.error is not None and len(args) > 2:
                 return Result(error=self.expr(args[-2 if result.error == "input read failed" else -1]))
             return result
         if name == "read_stdin":

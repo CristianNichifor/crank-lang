@@ -90,10 +90,10 @@ class InterpreterRunnerTests(unittest.TestCase):
         self.assertEqual(len(json.loads(out)["failed"]), 4)
 
 
-    def test_try_needs_no_bridge_warning(self):
+    def test_try_needs_no_warning(self):
         status, out, err = crank_test(ROOT / "tests/pass/test-try.crk")
         self.assertEqual(status, 0, err)
-        self.assertNotIn("W311", out + err)
+        self.assertNotIn("warning", out + err)
 
 
 @TOOLS
@@ -133,10 +133,10 @@ class CompiledRunnerTests(unittest.TestCase):
         listed = out[out.index("32 failed:"):]
         for backend in BACKENDS:
             for start, name, line, text in (
-                    ("22:1", "typed", "27:16", "Fault.Broken"), ("31:1", "string in a loop", "34:22", "no luck"),
-                    ("39:1", "held result", "42:17", "no luck"), ("46:1", "owner", "46:27", "two\nlines"),
-                    ("48:1", "builtin", "51:5", "buffer full"), ("54:1", "slab", "58:18", "slab full"),
-                    ("62:1", "checked arithmetic", "64:15", "integer overflow")):
+                    ("22:1", "typed", "27:16", "Fault.Broken"), ("31:1", "try in a loop", "34:22", "Other.NoLuck"),
+                    ("39:1", "held result", "42:17", "Other.NoLuck"), ("46:1", "owner", "46:27", "Other.TwoLines"),
+                    ("48:1", "builtin", "51:5", "Error.BufferFull"), ("54:1", "slab", "58:18", "SlabError.SlabFull"),
+                    ("62:1", "checked arithmetic", "64:15", "Error.Overflow")):
                 with self.subTest(backend=backend, test=name):
                     self.assertIn(f"  {TRY_FAILURES}:{start}: {name} [{backend}]: {TRY_FAILURES}:{line}: error: {text}\n", listed)
             self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:69:11: error: Fault.Late\n", listed)
