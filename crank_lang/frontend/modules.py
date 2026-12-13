@@ -625,6 +625,8 @@ class ModuleLoader:
                         spelled = module_name.replace(".", ":", 1).replace(".", "/")
                         self.error("E203", f'{module_name} is imported as a whole: import "{spelled}"', n.token,
                                    f"Qualify its names: {module_name.rsplit('.', 1)[-1]}.{names[0]}")
+                if path in self.inline_sources and not module_name.startswith(("base:", "core:")):
+                    self.error("E203", "A program given as text has no folder: it can import only base: and core: modules", n.token)
                 self.imports.append((path, module_name, self.real(target), n.token))
                 symbols = self.visit(target, import_token=n.token)
                 # Names the target exports only to its package, hidden from this importer.
