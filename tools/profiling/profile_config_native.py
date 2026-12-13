@@ -146,8 +146,10 @@ def count_edits(source, runtime, loop, key):
     )
     release = literal(source, "    if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }",
                       "native non-null release", runtime)
-    input_copy = literal(source, "            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];",
+    input_copy = literal(source, "    for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];",
                          "input growth byte copy", runtime)
+    growth = literal(source, "#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)\n"
+                     "    uni_u8 *fresh=uni_allocate(next);", "input growth by a copy", runtime)
     copies = matches(source, r"\bmemcpy(?=\()", 8, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
@@ -161,6 +163,8 @@ def count_edits(source, runtime, loop, key):
          " config_profile_allocation_successful_bytes += bytes; }"),
         (release.start(), release.end(),
          "    if (ptr) { ++config_profile_frees; free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }"),
+        # Like a -DUNI_ALLOC_PROFILE build: a growth is one allocation and one release, not a realloc.
+        (growth.start(), growth.end(), "#if 1\n    uni_u8 *fresh=uni_allocate(next);"),
         add_before(source, input_copy, "config_profile_input_growth_copied_bytes += used;"),
         (visit_at, visit_at, loop["indent"] + "    ++config_profile_prior_entry_visits;\n"),
         add_before(source, key, "++config_profile_key_comparisons;"),
@@ -315,6 +319,7 @@ def prepare(dest: Path, tools: dict) -> dict:
             "requests. malloc_calls counts only calls passing that guard and excludes other libc "
             "internal allocations. Both counters exclude source-level size rejections before "
             "uni_allocate. Frees count non-null uni_release calls.",
+            "The counters build grows its input by a copy, where the baseline calls realloc. "
             "Copy counts are input growth loop bytes and explicit generated memcpy request bytes. "
             "They exclude compiler-generated copies and implementation details of libc.",
             "Phase clocks are monotonic, non-nested elapsed intervals inclusive of callees and "
