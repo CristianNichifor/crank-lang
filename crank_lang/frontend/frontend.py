@@ -2052,7 +2052,8 @@ class Binding:
     mutable: bool
     borrowed_alias: bool = False
     alias_mutable: bool = False
-    view_sources: frozenset = frozenset()
+    # For a local that holds views, the names it borrows from; none means static bytes. None: not known here.
+    view_sources: frozenset | None = None
     # The declaring node, recorded only for an index sink (editor tooling).
     site: object = field(default=None, compare=False, repr=False)
     # The index of a range loop: only the loop's own step changes it.
@@ -2270,7 +2271,7 @@ class Checker(ViewTypes):
             return frozenset().union(*(self.shared_roots(a) for a in n.children[1:] if lends(a)))
         if n.kind == "name":
             binding = self.lookup(n.value, n)
-            return binding.view_sources if binding.view_sources else frozenset({n.value})
+            return frozenset({n.value}) if binding.view_sources is None else binding.view_sources
         if n.kind in {"enum_take", "member"} or n.kind == "prefix" and n.value in {"try", "move"}: return self.view_sources(n.children[0])
         if n.kind == "binary" and n.value == "catch": return self.view_sources(n.children[0]) | self.view_sources(n.children[1])
         return frozenset()
@@ -3357,7 +3358,7 @@ class Checker(ViewTypes):
         bindings = self.pattern_bindings(n, declaration, pattern, self.scopes[-1], root)
         for binding in bindings:
             declared = self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False,
-                view_sources=self.view_sources(source) if self.view_value(binding.attrs["type"]) else frozenset())
+                view_sources=self.view_sources(source) if self.view_value(binding.attrs["type"]) else None)
             if self.index_sink is not None: self.index_declaration(binding.value, declared, binding)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def pattern_bindings(self, n, declaration, pattern, scope, root=None):
@@ -3430,7 +3431,7 @@ class Checker(ViewTypes):
             self.expect_type(want, ty, n.children[0])
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
-            sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else frozenset()
+            sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else None
             bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
             if "loop_index" in n.attrs: bound.loop_index = True
             if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])
@@ -3460,7 +3461,7 @@ class Checker(ViewTypes):
             if left.kind == "name" and self.view_record(ty):
                 # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
-                if not self.view_sources(right) <= binding.view_sources:
+                if not self.view_sources(right) <= (binding.view_sources or frozenset()):
                     self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
             self.reject_cell_copy(right, ty)
             if self.raw_derived_slice(right):
@@ -3526,7 +3527,7 @@ class Checker(ViewTypes):
                     for field in bindings:
                         if field.value == "_": continue
                         declared = scope[field.value] = Binding(field.attrs["type"], False, borrowed,
-                            view_sources=self.view_sources(source) if self.view_value(field.attrs["type"]) else frozenset())
+                            view_sources=self.view_sources(source) if self.view_value(field.attrs["type"]) else None)
                         if self.index_sink is not None: self.index_declaration(field.value, declared, field)
                     self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
                     continue
@@ -3536,7 +3537,7 @@ class Checker(ViewTypes):
                 scope = {}
                 if binding not in {None,"_"}:
                     declared = scope[binding] = Binding(payload,False,borrowed,
-                        view_sources=self.view_sources(n.children[0]) if self.view_value(payload) else frozenset())
+                        view_sources=self.view_sources(n.children[0]) if self.view_value(payload) else None)
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"): self.block(n.attrs["else"])
@@ -3611,7 +3612,8 @@ class Checker(ViewTypes):
                 if not self.view_free(self.root_type(source)): path = ()
                 self.active_iteration[root] = self.active_iteration.get(root, ()) + (path,)
             loop_scope = {}
-            declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")))
+            declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")),
+                view_sources=frozenset() if source.kind == "static_table" and self.view_value(ty.elem) else None)
             if self.index_sink is not None: self.index_declaration(n.value, declared, n)
             self.scopes.append(loop_scope)
             self.enter_loop(n)
@@ -5185,7 +5187,7 @@ class Checker(ViewTypes):
         roots = self.read_roots(n)
         for r in list(roots):
             binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
-            if binding is not None: roots |= binding.view_sources
+            if binding is not None: roots |= binding.view_sources or frozenset()
         return roots
     def mark_settled_read(self, argument, want, lent):
         """Whether a call argument may read the roots that earlier arguments lend as mut.
