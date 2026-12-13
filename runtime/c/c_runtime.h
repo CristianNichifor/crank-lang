@@ -29,8 +29,10 @@ typedef signed char uni_i8;
 typedef unsigned char uni_u8;
 typedef int uni_i32;
 typedef unsigned int uni_u32;
-typedef long long uni_i64;
-typedef unsigned long long uni_u64;
+/* The types behind int64_t and uint64_t: C may assume that memory written through
+   another type, long long here, did not change the caller's int64_t. */
+typedef __INT64_TYPE__ uni_i64;
+typedef __UINT64_TYPE__ uni_u64;
 typedef struct { const char *data; uni_u64 len; } uni_str;
 /* A C object spans at most PTRDIFF_MAX bytes and every slice element takes at
    least one byte, so a slice length never exceeds UNI_OBJECT_SIZE_MAX. Stating
@@ -256,9 +258,9 @@ static __attribute__((unused)) void uni_alloc_profile_dump(void) {
     FILE *f=path ? fopen(path,"w") : stderr;
     if (!f) return;
     fprintf(f,"uni-alloc-profile 1 %llu %llu %llu %llu %llu %llu %llu %llu\n",
-        uni_alloc_profile_counts[0][0],uni_alloc_profile_counts[0][1],uni_alloc_profile_counts[0][2],
-        uni_alloc_profile_counts[1][0],uni_alloc_profile_counts[1][1],uni_alloc_profile_counts[1][2],
-        uni_alloc_profile_peak,uni_alloc_profile_live);
+        (unsigned long long)uni_alloc_profile_counts[0][0],(unsigned long long)uni_alloc_profile_counts[0][1],(unsigned long long)uni_alloc_profile_counts[0][2],
+        (unsigned long long)uni_alloc_profile_counts[1][0],(unsigned long long)uni_alloc_profile_counts[1][1],(unsigned long long)uni_alloc_profile_counts[1][2],
+        (unsigned long long)uni_alloc_profile_peak,(unsigned long long)uni_alloc_profile_live);
     if (path) fclose(f);
 }
 /* A threaded build serialises the profile with a spin lock: the peak needs
@@ -294,7 +296,7 @@ static __attribute__((unused)) void uni_float(double x, int precision) {
 }
 #endif
 static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) {
-    if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
+    if (is_unsigned) printf("%llu", (unsigned long long)x); else printf("%lld", (long long)x);
 }
 #endif
 #if defined(__wasm__) || defined(UNI_FREESTANDING)
