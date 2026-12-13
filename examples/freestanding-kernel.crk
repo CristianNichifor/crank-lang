@@ -2,7 +2,7 @@ module demo.freestanding_kernel
 
 // Generate 24-bit samples from the seed and fold them into a 32-bit checksum.
 // Every operation is proven or wrapping, so the object builds with --no-trap.
-export fn checksum(seed: u32, count: u32) -> u32 {
+export extern "C" fn checksum(seed: u32, count: u32) -> u32 {
     let mask: u32 = 16777215
     mut remaining = count
     if remaining > 1048576 { remaining = 1048576 }

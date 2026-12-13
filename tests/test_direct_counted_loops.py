@@ -80,16 +80,16 @@ fn either(data: []u8, start: usize) -> u8 {
     }
     return 2
 }
-export fn twice_at(start: i32) -> i32 { let data = [3]u8 {5, 6, 1}  return twice(data, start as usize) as i32 }
-export fn either_at(start: i32) -> i32 { let data = [3]u8 {5, 6, 1}  return either(data, start as usize) as i32 }
-export fn header_at(start: i32) -> i32 { let data = [7]u8 {1, 2, 3, 4, 5, 6, 7}  return header(data, start as usize) as i32 }
-export fn ahead_at(start: i32) -> i32 { let data = [3]u8 {1, 2, 3}  return ahead(data, start as usize) as i32 }
-export fn beyond_at(start: i32) -> i32 { let data = [3]u8 {1, 2, 3}  return beyond(data, start as usize) as i32 }
-export fn skip_at(start: i32) -> i32 { let data = [4]u8 {32, 32, 7, 32}  mut pos = start as usize  skip(data, mut pos)  return pos as i32 }
-export fn total_at() -> i32 { let data = [4]u8 {1, 2, 3, 4}  return total(data) as i32 }
-export fn late_at(start: i32) -> i32 { let data = [3]u8 {1, 2, 3}  return late(data, start as usize) as i32 }
-export fn reversed_at(start: i32) -> i32 { let data = [3]u8 {0, 2, 3}  return reversed(data, start as usize) as i32 }
-export fn moved_at(start: i32) -> i32 { let data = [5]u8 {1, 2, 3, 4, 5}  return moved(data, start as usize) as i32 }
+export extern "C" fn twice_at(start: i32) -> i32 { let data = [3]u8 {5, 6, 1}  return twice(data, start as usize) as i32 }
+export extern "C" fn either_at(start: i32) -> i32 { let data = [3]u8 {5, 6, 1}  return either(data, start as usize) as i32 }
+export extern "C" fn header_at(start: i32) -> i32 { let data = [7]u8 {1, 2, 3, 4, 5, 6, 7}  return header(data, start as usize) as i32 }
+export extern "C" fn ahead_at(start: i32) -> i32 { let data = [3]u8 {1, 2, 3}  return ahead(data, start as usize) as i32 }
+export extern "C" fn beyond_at(start: i32) -> i32 { let data = [3]u8 {1, 2, 3}  return beyond(data, start as usize) as i32 }
+export extern "C" fn skip_at(start: i32) -> i32 { let data = [4]u8 {32, 32, 7, 32}  mut pos = start as usize  skip(data, mut pos)  return pos as i32 }
+export extern "C" fn total_at() -> i32 { let data = [4]u8 {1, 2, 3, 4}  return total(data) as i32 }
+export extern "C" fn late_at(start: i32) -> i32 { let data = [3]u8 {1, 2, 3}  return late(data, start as usize) as i32 }
+export extern "C" fn reversed_at(start: i32) -> i32 { let data = [3]u8 {0, 2, 3}  return reversed(data, start as usize) as i32 }
+export extern "C" fn moved_at(start: i32) -> i32 { let data = [5]u8 {1, 2, 3, 4, 5}  return moved(data, start as usize) as i32 }
 """
 STARTS = (0, 1, 2, 3, 4, 5, 8)
 

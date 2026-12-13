@@ -52,7 +52,7 @@ part of the process.
 ```uni
 extern "C" fn example_add(a: i32, b: i32) -> i32;
 
-export fn add(a: i32, b: i32) -> i32 {
+export extern "C" fn add(a: i32, b: i32) -> i32 {
     unsafe {
         return example_add(a, b)
     }
@@ -150,7 +150,6 @@ if (code) fprintf(stderr, "%s\n", ParseError_message(code));
 
 A symbol that the C library also has, such as `write` or `index`, is refused
 (E325): the runtime and the host program would call the Crank function instead.
-`crank fix c-exports` leaves such a function as it is and says why.
 
 ## Names and module visibility
 
@@ -164,7 +163,7 @@ signature, including whether each byte-slice parameter is read-only or mutable;
 their native prototypes are coalesced. Conflicting signatures are rejected.
 Reserved C identifiers, `main`, and generated `uni_`, `UNI_`, and
 `u_function_` names are rejected. The generated `module.imports.h` records the C
-prototypes; `module.h` describes guest exports.
+prototypes; `module.h` declares the C exports.
 
 The unsafe author must ensure the linked definition actually matches its declared
 prototype, calling convention and behavioral preconditions. Object format and

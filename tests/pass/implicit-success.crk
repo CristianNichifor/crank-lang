@@ -53,7 +53,7 @@ fn apply(f: ref fn(i32) -> !void, value: i32) -> !void {
     try f(value)
 }
 
-export fn total(value: i32) -> i32 {
+export extern "C" fn total(value: i32) -> i32 {
     mut seen = 0
     nothing() catch return -1
     check(value) catch |e| {

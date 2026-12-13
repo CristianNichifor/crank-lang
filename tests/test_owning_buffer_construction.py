@@ -61,7 +61,7 @@ class OwningBufferTests(unittest.TestCase):
                 assert_eq(b.len, 0)
                 return (live_allocations() + b.len) as i32
             }
-            export fn probe(n: usize) -> i32 {
+            export extern "C" fn probe(n: usize) -> i32 {
                 let result = reserve(n) catch -1
                 assert_eq(live_allocations(), 0)
                 return result
@@ -94,7 +94,7 @@ class OwningBufferTests(unittest.TestCase):
                 return len as i32
             }
             fn oom() -> !void { return fail("allocation failed") }
-            export fn probe(cap: usize, n: usize) -> i32 {
+            export extern "C" fn probe(cap: usize, n: usize) -> i32 {
                 let value = work(cap, n) catch -1
                 assert_eq(live_allocations(), 0)
                 return value
@@ -133,7 +133,7 @@ class OwningBufferTests(unittest.TestCase):
                 let owned = try buffer_pop(mut rows)
                 return owned.bytes[0] as i32
             }
-            export fn probe() -> i32 {
+            export extern "C" fn probe() -> i32 {
                 let value = work() catch -1
                 assert_eq(live_allocations(), 0)
                 return value
@@ -144,7 +144,7 @@ class OwningBufferTests(unittest.TestCase):
                 try buffer_push(mut rows, Item {bytes: try buffer(u8, 0)})
                 return rows.len as i32
             }
-            export fn recovery() -> i32 {
+            export extern "C" fn recovery() -> i32 {
                 let value = fresh() catch -1
                 assert_eq(live_allocations(), 0)
                 return value
@@ -191,7 +191,7 @@ class OwningBufferTests(unittest.TestCase):
                 try buffer_push(mut items, Item {id: 42, bytes: try buffer(u8, 0)})
                 return items[0].id
             }
-            export fn probe(n: usize) -> i32 {
+            export extern "C" fn probe(n: usize) -> i32 {
                 let value = grow(n) catch -1
                 assert_eq(live_allocations(), 0)
                 return value

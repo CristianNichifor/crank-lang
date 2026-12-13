@@ -1,4 +1,5 @@
 """export extern "C" fn: other languages call a Crank library by its own symbols, without a C shim."""
+import ctypes
 import os
 from pathlib import Path
 import resource
@@ -317,31 +318,23 @@ class SignatureTests(CExportTestCase):
     def test_a_body_without_export_stays_a_callback(self):
         self.rejected('extern "C" fn f(d: []u8) { }\n', 'E215', '')
 
+    def test_export_is_the_one_spelling(self):
+        self.rejected('pub extern "C" fn f() { }\n', 'E325', 'Only export gives a function to C')
+        self.assertNotIn('E807', self.crank('check', self.source('export extern "C" fn f() { }\n'), '--deprecations'))
 
-class MigrationTests(CExportTestCase):
-    OLD = 'export fn add(a: i32, b: i32) -> i32 { return a + b }\n\n// keep\npub fn short(n: i32) -> i32 { return n }\n'
 
-    @unittest.skipUnless(CLANG, 'needs clang')
-    def test_export_fn_still_works_and_warns(self):
-        found = self.build(self.OLD)
-        self.assertIn('error[E819]: export fn add creates the C symbol uni_add and 1 more; this is deprecated', found)
-        self.assertIn('int32_t uni_add(int32_t arg0, int32_t arg1);', (self.out / 'module.h').read_text())
-        self.assertNotIn('E819', self.build(self.OLD, '--no-deprecations'))
-        self.assertNotIn('E819', self.build(CHECKSUM))
-
-    def test_fix(self):
-        path = self.source(self.OLD)
-        self.assertIn('+export extern "C" fn add', self.crank('fix', 'c-exports', path, '--diff'))
-        self.crank('fix', 'c-exports', path, '--check', status=1)
-        self.assertEqual(path.read_text(), self.OLD)
-        self.assertIn('short: E325', self.crank('fix', 'c-exports', path))
-        self.assertEqual(path.read_text(), self.OLD.replace('export fn add', 'export extern "C" fn add'))
-        self.crank('fix', 'c-exports', path, '--check')
-        self.crank('build', path, '--target', 'wasm', '--wasm-backend', 'direct', '-o', self.out)
-        binary = (self.out / 'module.wasm').read_bytes()
-        self.assertIn(b'\x03add\x00', binary)  # still an export, under its own name
-        self.assertIn(b'\x09uni_short\x00', binary)
-        self.assertIn('not a file', self.crank('fix', 'c-exports', self.root, status=1))
+class VisibilityTests(CExportTestCase):
+    def test_export_fn_gives_c_and_wasm_nothing(self):
+        source = 'export fn visible(n: i32) -> i32 { return n }\npub fn raw(s: []u8) -> !str { return "" }\n'
+        builds = [('--target', 'wasm', '--wasm-backend', 'direct')] + ([('--target', 'native'), ('--target', 'wasm')] if CLANG else [])
+        for options in builds:
+            with self.subTest(options=options):
+                self.crank('build', self.source(source), *options, '-o', self.out)
+                self.assertEqual((self.out / 'module.json').read_text(), '{}\n')
+                if 'native' in options:
+                    self.assertNotIn('visible', (self.out / 'module.h').read_text())
+                    self.assertFalse(hasattr(ctypes.CDLL(self.out / 'module.so'), 'uni_visible'))
+                else: self.assertNotIn(b'visible\x00', (self.out / 'module.wasm').read_bytes())
 
 
 if __name__ == '__main__':

@@ -125,7 +125,7 @@ fn workload(rounds: usize, markers: bool, mode: usize) -> !u64 {
 
 // Zero means construction/read failure, and cannot equal the oracle cases used
 // by the harness. Public signatures remain scalar; no owner survives a call.
-export fn benchmark(rounds: usize) -> u64 {
+export extern "C" fn benchmark(rounds: usize) -> u64 {
     let digest = workload(rounds, true, 1) catch 0
     assert_eq(live_allocations(), 0)
     return digest
@@ -134,31 +134,31 @@ export fn benchmark(rounds: usize) -> u64 {
 // Construction-only control: same populated state, boundary markers, invariants,
 // and cleanup. It skips read_phase and returns 64 * 131 + 63, independent of rounds.
 // A harness reports this raw control separately; it must not subtract its time.
-export fn control(rounds: usize) -> u64 {
+export extern "C" fn control(rounds: usize) -> u64 {
     let digest = workload(rounds, true, 0) catch 0
     assert_eq(live_allocations(), 0)
     return digest
 }
 
-export fn verify(rounds: usize) -> u64 {
+export extern "C" fn verify(rounds: usize) -> u64 {
     let digest = workload(rounds, false, 1) catch 0
     assert_eq(live_allocations(), 0)
     return digest
 }
 
-export fn clone_benchmark(rounds: usize) -> u64 {
+export extern "C" fn clone_benchmark(rounds: usize) -> u64 {
     let digest = workload(rounds, true, 2) catch 0
     assert_eq(live_allocations(), 0)
     return digest
 }
 
-export fn verify_clone(rounds: usize) -> u64 {
+export extern "C" fn verify_clone(rounds: usize) -> u64 {
     let digest = workload(rounds, false, 2) catch 0
     assert_eq(live_allocations(), 0)
     return digest
 }
 
-export fn probe() -> i32 { return verify(12) as i32 }
+export extern "C" fn probe() -> i32 { return verify(12) as i32 }
 
 fn main() -> void {
     let digest = benchmark(10000)

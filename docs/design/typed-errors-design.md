@@ -263,8 +263,8 @@ Boundaries:
 - **Component Model (D5).** An error enum is a WIT `enum`; `E!T` is
   `result<T, E>` with no `Result(T, E)` type invented for it. `!T` stays
   `result<T, string>`.
-- **C (D5).** Errors still do not cross the C boundary. A crossing error
-  enum is E317.
+- **C (D5).** A C export returns an error enum as a code and writes the value
+  through a pointer (SPEC.md, "C exports").
 - **Host table (D3.2).** The errno and WASI table generates one error
   enum with messages instead of a string table. The D6 resolver matches
   `fs.Error.NotFound`, not the text `not found`.
@@ -295,7 +295,6 @@ The registry row is still to be added on `docs/design-order`.
 | E314 | `catch |e| { ... }` block can fall through, or the binding escapes |
 | E315 | `via` target is not a named infallible `fn(E1) -> E2` without `using` |
 | E316 | `!T` in an exported signature of `base:` or `core:` (W310 until slice T8) |
-| E317 | Error enum in a C signature; `crank build` only |
 | W310 | As E316, during migration |
 | W311 | `try` of `E!U` in a `!T` function used the migration bridge (section 10) |
 

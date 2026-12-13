@@ -37,7 +37,7 @@ fn deliver(d: Delivery) -> !i32 {
         }
     }
 }
-export fn transfer(n: usize) -> i32 {
+export extern "C" fn transfer(n: usize) -> i32 {
     dirty() catch assert(false)
     assert_eq(live_allocations(), 0)
     let result = deliver(Delivery.Ready(make_table(n))) catch 91

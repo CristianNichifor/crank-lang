@@ -18,12 +18,12 @@ fn missing() -> !void { fail "not available" }
 fn fallback(count: mut i32) -> i32 { count += 1 return 7 }
 fn mark(count: mut i32) { count += 1 }
 
-export fn recover(value: i32) -> i32 { return checked(value) catch 99 }
-export fn aggregate(value: i32) -> i32 {
+export extern "C" fn recover(value: i32) -> i32 { return checked(value) catch 99 }
+export extern "C" fn aggregate(value: i32) -> i32 {
     let result = pair(value) catch Pair {first: 7, second: 8}
     return result.first + result.second
 }
-export fn lazy() -> i32 {
+export extern "C" fn lazy() -> i32 {
     mut count = 0
     assert_eq((checked(3) catch fallback(mut count)), 6)
     assert_eq(count, 0)
@@ -32,14 +32,14 @@ export fn lazy() -> i32 {
     missing() catch mark(mut count)
     return count
 }
-export fn repeated(count: i32) -> i32 {
+export extern "C" fn repeated(count: i32) -> i32 {
     mut total = 0
     for i in 0..count {
         total += recursive(6) catch 3
     }
     return total
 }
-export fn strings() -> bool {
+export extern "C" fn strings() -> bool {
     let message = "hé\u0000🙂"
     return message.len == 8 and message == "hé\u0000🙂" and message != "hé"
 }

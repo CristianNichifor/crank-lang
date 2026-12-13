@@ -54,8 +54,8 @@ class DirectCliTests(unittest.TestCase):
     def test_wasm_host_formats_unsigned_scalar_exports(self):
         with tempfile.TemporaryDirectory() as temp:
             source, output = Path(temp) / 'main.crk', Path(temp) / 'out'
-            source.write_text('export fn wide() -> u64 { return 18446744073709551615 } '
-                              'export fn narrow() -> u32 { return 4294967295 }')
+            source.write_text('export extern "C" fn wide() -> u64 { return 18446744073709551615 } '
+                              'export extern "C" fn narrow() -> u32 { return 4294967295 }')
             result = self.run_cli('build', source, '--target', 'wasm', '--wasm-backend', 'direct', '-o', output)
             self.assertEqual(result.returncode, 0, result.stderr)
             for name, expected in [('wide', '18446744073709551615'), ('narrow', '4294967295')]:

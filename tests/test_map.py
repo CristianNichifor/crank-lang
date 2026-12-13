@@ -166,7 +166,7 @@ fn in_arena() -> !i32 {
     if len(i32, mut m) != 4 or size(mut s) != 3 { return 34 }
     return 0
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     let a = heap() catch -1
     if a != 0 { return a }
     let b = in_arena() catch -2
@@ -222,7 +222,7 @@ fn text_hash(wire: []u8) -> !u64 {
     mut t = try from_slice(wire)
     return hash_unstable(mut t)
 }
-export fn probe(word: u32, length: usize) -> u64 {
+export extern "C" fn probe(word: u32, length: usize) -> u64 {
     let bytes = [6]u8 {
         255, (word & 255) as u8, ((word >> 8) & 255) as u8,
         ((word >> 16) & 255) as u8, (word >> 24) as u8, 255
@@ -357,7 +357,7 @@ fn run() -> !i32 {
     try set(i32, mut m, k, 1)
     return len(i32, mut m) as i32
 }
-export fn probe() -> i32 { return run() catch -1 }
+export extern "C" fn probe() -> i32 { return run() catch -1 }
 fn main() {}
 """, 'max.crk')
         out = self.folder / 'max-native'
@@ -423,7 +423,7 @@ fn run() -> !i32 {
     if !check(mut m, second) { return -5 }
     return (second - first) as i32
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     let v = run() catch -100
     if live_allocations() != 0 { return -200 }
     return v
@@ -456,7 +456,7 @@ fn run() -> !i32 {
     if buffer_capacity(owned) != 5 { return -2 }
     return (buffer_capacity(owned) + buffer_capacity(plain)) as i32
 }
-export fn probe() -> i32 { return run() catch -100 }
+export extern "C" fn probe() -> i32 { return run() catch -100 }
 fn main() -> !void {
     print(try run())
     return

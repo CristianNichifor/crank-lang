@@ -33,7 +33,7 @@ fn run()->!usize {
     let one=ps[0]
     return copied+kept*10000000+field(one)*1000000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 BUFFER_EXPECTED = 106 + 9 * 1000 + 8 * 10000 + 2 * 100000 + 3 * 1000000 + 14 * 10000000 + 42 * 1000000000
 SLAB = '''
@@ -66,7 +66,7 @@ fn run()->!usize {
     let root=try build(mut nodes,4)
     return check(nodes,root)+nodes.len*1000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 OWNING = '''
 type Inner { x: i32, y: i32 }
@@ -108,7 +108,7 @@ fn run()->!usize {
     let b=Box.Full(ps[1])
     return sum(ps)+get(b)*1000+(ps[0].a as usize)*1000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 MATCH_FOR_EXPECTED = (3 + 40 + 200) + (8 + 90 + 700) + (7 + 20 + 300) * 1000 + 1000000
 OWNING_FIELD = '''
@@ -121,7 +121,7 @@ fn run()->!i32 {
     let local=rows[0].inner
     return idx(rows)*10+alias(rows)+local.x*100000
 }
-export fn probe()->i32 {return run() catch 0}
+export extern "C" fn probe()->i32 {return run() catch 0}
 '''
 
 

@@ -7,7 +7,7 @@ fn run(depth: i32) -> i32 {
     if depth == 0 { return type_0().first }
     return checked_i32_add(run(depth - 1))
 }
-export fn private_names() -> i32 { return run(3) }
+export extern "C" fn private_names() -> i32 { return run(3) }
 fn main() -> !void {
     let data = try allocate()
     assert_eq(release(move data), 2)

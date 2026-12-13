@@ -45,7 +45,7 @@ class RefReturnViewTests(unittest.TestCase):
                 assert_eq(left.len,2) assert_eq(right[2],9 as u8)
                 return 43
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',43)
 
     def test_arena_field_backing_and_post_last_use_reset(self):
@@ -63,7 +63,7 @@ class RefReturnViewTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut space),96)
                 return 47
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',47)
 
     def test_ref_view_defers_try_and_owning_iteration_pin_original_roots(self):
@@ -86,7 +86,7 @@ class RefReturnViewTests(unittest.TestCase):
                 assert_eq(trace,1) assert_eq(packets.len,1)
                 return 53
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',53)
 
     def test_live_returned_view_blocks_owner_mutations_moves_and_resets(self):
@@ -132,7 +132,7 @@ class RefReturnViewTests(unittest.TestCase):
             type Plain{data:[2]u8}
             fn data(record:ref Plain)->[]u8 {return record.data.view()}
             fn empty(record:ref Plain)->[]u8 {return data(record)[2..2]}
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 let record=Plain{data:[2]u8{4,5}}
                 let view=data(record) let zero=empty(record)
                 assert_eq(view[1],5 as u8) assert_eq(zero.len,0)
@@ -189,7 +189,7 @@ class RefReturnViewTests(unittest.TestCase):
                 for item in texts.storage {assert_eq(relay(item),[2]u8{104,105})}
                 return 61
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',61)
 
     def test_ref_record_element_view_keeps_arena_slab_dependency(self):
@@ -205,7 +205,7 @@ class RefReturnViewTests(unittest.TestCase):
                 assert_eq(arena_remaining(mut space),96)
                 return 67
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',67)
         self.reject('''type Plain{data:[2]u8}
             fn data(record:ref Plain)->[]u8 {return record.data.view()}
@@ -231,7 +231,7 @@ class RefReturnViewTests(unittest.TestCase):
                 assert_eq(raw[0],0 as u8) assert_eq(raw[63],85 as u8)
                 return 71
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         '''.replace('BACKING',raw),71)
 
     def test_returned_slice_remains_readonly_and_nonstorable(self):
@@ -259,5 +259,5 @@ class RefReturnViewTests(unittest.TestCase):
                 assert_eq(fallback.len,1)
                 return view[0] as i32
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',7)

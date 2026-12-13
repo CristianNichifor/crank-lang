@@ -95,7 +95,7 @@ class ArenaConfigTests(unittest.TestCase):
         # carves rather than failing the arena constructor or input buffer.
         source = REPORT.read_text().replace('arena(67108864)', 'arena(8192)')
         self.assertIn('arena(8192)', source)
-        source += '\nexport fn live()->usize {return live_allocations()}\n'
+        source += '\nexport extern "C" fn live()->usize {return live_allocations()}\n'
         path = self.folder / 'small-report.crk'
         path.write_text(source)
         ir = checked(path)
@@ -176,7 +176,7 @@ fn work()->!i32 {
     assert_eq(try map.get(usize,mut index,[1]u8 {97}.view()),7)
     return total as i32
 }
-export fn probe()->i32 {
+export extern "C" fn probe()->i32 {
     let answer=work() catch -1
     assert_eq(live_allocations(),0)
     return answer

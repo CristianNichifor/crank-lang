@@ -87,9 +87,7 @@ NATIVE_HEADER_INLINE_LINES = 200
 FREESTANDING_C_TYPES = "\n".join([
     *(f"typedef __{kind}{bits}_TYPE__ {kind.lower()}{bits}_t;" for kind in ("INT", "UINT") for bits in (8, 16, 32, 64)),
     "typedef __SIZE_TYPE__ size_t;", "#undef offsetof", "#define offsetof __builtin_offsetof"])
-# C spelling of the types an export may use, in module.h.
-PUBLIC_CTYPES = {name: INTEGER_TYPES[name].public_c_name for name in LANGUAGE_INTEGERS} | {
-    "bool": "uint8_t", "f32": "float", "f64": "double", "void": "void"}
+# The numbers that native_call passes to and takes from a C export.
 PYCTYPES = {name: getattr(ctypes, "c_" + INTEGER_TYPES[name].public_c_name.removesuffix("_t")) for name in LANGUAGE_INTEGERS} | {
     "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 # Integers narrower than 32 bits other than u8, which every program has: a program
@@ -190,12 +188,12 @@ class CBackend(NativeBoundsFacts):
         else:
             self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir)
         self.region_only = profile == "freestanding" and self.region_enabled
-        external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
+        external = {fn.value for fn in self.ir.tests}
         self.external_functions = external
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
         # Callback bodies are reached from their C symbol wrapper in the entry unit.
-        self.c_exports = self.ir.c_exports
+        self.c_exports = list(self.ir.exports.values())
         self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")} | set(self.c_exports)
         from crank_lang.backends.c.native_build import internal_function_symbol
         self.function_symbols = {
@@ -512,8 +510,7 @@ class CBackend(NativeBoundsFacts):
                             calls.setdefault(caller.value, []).append(callee)
                     elif node is not caller and isinstance(node.value, str) and node.value in functions:
                         referenced_values.add(node.value)
-            roots = (set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
-                     | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
+            roots = ({fn.value for fn in self.ir.tests} | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
             reachable, pending = set(roots), list(roots)
             while pending:
                 for callee in calls.get(pending.pop(), ()):
@@ -2562,13 +2559,7 @@ class CBackend(NativeBoundsFacts):
             if fn.attrs.get("callback") and name in self.function_symbols:
                 bodies.append(callback_wrapper(fn, self.function_symbols[name]))
         if self.c_exports: bodies.append(self.c_export_wrappers())
-        # Plain scalar exports have a stable public ABI; richer functions remain internal.
         manifest = {}
-        for public, name in self.ir.exports.items():
-            fn=self.ir.functions[name]
-            if fn.attrs.get("using") or any(p.attrs["mutable"] or p.attrs.get("readonly") or p.attrs["type"].name not in PYCTYPES for p in fn.attrs["params"]) or fn.attrs["return"].name not in PYCTYPES:
-                self.fail(fn,"Public exports currently require scalar parameters/results and no using capability; export a scalar adapter.")
-            manifest[public]={"symbol":"uni_"+name,"params":[str(p.attrs["type"]) for p in fn.attrs["params"]],"return":str(fn.attrs["return"])}
         if self.c_exports:
             from crank_lang.frontend.c_interop import add_c_exports
             add_c_exports(manifest, self.ir)
@@ -2923,7 +2914,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native":
         artifacts = build_freestanding_native(emitter, source, manifest, compiler, output, optimize, no_trap=no_trap)
         if emitter.c_exports:
-            (output / "module.h").write_text(module_header(emitter, manifest))
+            (output / "module.h").write_text(module_header(emitter))
             artifacts.append(output / "module.h")
         return artifacts, manifest
     if foreign or foreign_inputs or bitcode_inputs or libraries or foreign_headers:
@@ -3266,20 +3257,14 @@ class _WasmBuild:
         self.thread.join()
 
 
-def module_header(emitter, manifest, imports_header=""):
+def module_header(emitter, imports_header=""):
     """module.h: what C and C++ callers of a native build include."""
-    declarations=[]
-    for name,spec in manifest.items():
-        if name.startswith("__") or "c_export" in spec: continue
-        parameters=", ".join(PUBLIC_CTYPES[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
-        declarations.append(f"{PUBLIC_CTYPES[spec['return']]} {spec['symbol']}({parameters});")
-    includes = []
+    includes, declarations = [], []
     if emitter.c_exports:
         from crank_lang.frontend.c_interop import c_error_enums, c_export_header
         functions = [emitter.ir.functions[name] for name in emitter.c_exports]
-        includes, exported = c_export_header(functions, emitter.c_records, bool(imports_header),
-                                             c_error_enums(functions, emitter.ir.records), checked=not emitter.no_trap)
-        declarations += exported
+        includes, declarations = c_export_header(functions, emitter.c_records, bool(imports_header),
+                                                 c_error_enums(functions, emitter.ir.records), checked=not emitter.no_trap)
     return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
                       "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
                       "#ifdef __cplusplus", "}", "#endif", ""])
@@ -3294,7 +3279,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
-    (output/"module.h").write_text(module_header(emitter, manifest, imports_header))
+    (output/"module.h").write_text(module_header(emitter, imports_header))
 
     if imports_header: (output / "module.imports.h").write_text(imports_header)
     if foreign_headers:

@@ -147,10 +147,10 @@ class ScalarCContractTests(ScalarCTestCase):
 
     def test_conflicting_c_signatures_across_modules_reject(self):
         (self.root / 'first.crk').write_text(DECL +
-            'export fn first()->i32 {unsafe {return foreign_value(1)}}')
+            'export extern "C" fn first()->i32 {unsafe {return foreign_value(1)}}')
         (self.root / 'second.crk').write_text(
             'extern "C" fn foreign_value(x:i64)->i32;'
-            'export fn second()->i32 {unsafe {return foreign_value(2)}}')
+            'export extern "C" fn second()->i32 {unsafe {return foreign_value(2)}}')
         diagnostic = self.reject('''import first.{first}
             import second.{second}
             fn main()->i32 {return first()+second()}''', 'Conflicting', 'E210')
@@ -176,7 +176,7 @@ class ScalarCContractTests(ScalarCTestCase):
         ir = self.compile(DECL + '''
             fn wrap(comptime T:Type,x:T)->i32 {unsafe {return foreign_value(1)}}
             fn recur(n:i32)->i32 {if n==0 {return wrap(i32,1)} return recur(n-1)}
-            export fn probe()->i32 {return recur(2)}
+            export extern "C" fn probe()->i32 {return recur(2)}
             fn main()->i32 {return probe()}
         ''')
         for fn in ir.functions.values():
@@ -285,7 +285,7 @@ class NativeScalarCTests(ScalarCTestCase):
             extern "C" fn negative_zero(x:f64)->i32;
             extern "C" fn tick()->void;
             extern "C" fn ticks()->i32;
-            export fn probe()->i32 {unsafe {
+            export extern "C" fn probe()->i32 {unsafe {
                 let signed32:i32=-2147483647
                 let unsigned32:u32=4294967295
                 let signed64:i64=-9223372036854775807
@@ -430,10 +430,10 @@ class NativeScalarCTests(ScalarCTestCase):
         import resource
         def no_core():
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        obj = self.object('extern int32_t uni_probe(void);\n'
-                          'int32_t reenter(void) {return uni_probe();}')
+        obj = self.object('extern int32_t probe(void);\n'
+                          'int32_t reenter(void) {return probe();}')
         self.native('''extern "C" fn reenter()->i32;
-            export fn probe()->i32 {unsafe {return reenter()}}
+            export extern "C" fn probe()->i32 {unsafe {return reenter()}}
             fn main()->i32 {return probe()}''', [obj])
         result = subprocess.run([self.output / 'program'], capture_output=True,
                                 timeout=10, preexec_fn=no_core)

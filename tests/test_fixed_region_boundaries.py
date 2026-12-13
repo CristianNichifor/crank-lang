@@ -33,7 +33,7 @@ fn work()->!i32 {
     }
     return ANSWER
 }
-export fn probe()->i32 {
+export extern "C" fn probe()->i32 {
     let result=work() catch -1 assert_eq(live_allocations(),0) return result
 }
 '''.replace('BACKING',backing(size)).replace('BODY',body).replace('SIZE',str(size)).replace('USED',str(used)).replace('ANSWER',str(answer))

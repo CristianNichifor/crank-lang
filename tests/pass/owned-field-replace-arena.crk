@@ -26,7 +26,7 @@ fn run() -> !usize {
     try regrow(mut rows[0], mut a, 3)
     return total * 1000 + h.bytes.len * 100 + rows[0].bytes.len * 10
 }
-export fn probe() -> usize {let n = run() catch 1 return n + (live_allocations() as usize)}
+export extern "C" fn probe() -> usize {let n = run() catch 1 return n + (live_allocations() as usize)}
 fn main() { print(probe()) }
 test "arena-backed owning fields are replaced with the old owner destroyed once" {
     assert_eq(probe(), 18430)

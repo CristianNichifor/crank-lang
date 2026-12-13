@@ -12,7 +12,7 @@ fn allocation_probe(length: usize) -> !i32 {
     assert_eq(source[0], 31)
     return copy[0] as i32
 }
-export fn allocation(length: usize) -> i32 {
+export extern "C" fn allocation(length: usize) -> i32 {
     let answer = allocation_probe(length) catch 7
     assert(live_allocations() == 0)
     return answer

@@ -82,7 +82,7 @@ class IndexedTransferTests(unittest.TestCase):
                 assert_eq(rows[0].bytes.len, 1)
                 return rows.len as i32
             }
-            export fn probe(index:usize) -> i32 {
+            export extern "C" fn probe(index:usize) -> i32 {
                 let result = work(index) catch -1
                 assert_eq(live_allocations(), 0)
                 return result
@@ -117,8 +117,8 @@ class IndexedTransferTests(unittest.TestCase):
                 try buffer_push(mut rows, 3)
                 return buffer_swap_remove(mut rows, index)
             }
-            export fn change(index:usize) -> i32 { return replace(index) catch -1 }
-            export fn take(index:usize) -> i32 { return remove(index) catch -1 }
+            export extern "C" fn change(index:usize) -> i32 { return replace(index) catch -1 }
+            export extern "C" fn take(index:usize) -> i32 { return remove(index) catch -1 }
         ''')
         ir = lower(checker)
         for name in ('change', 'take'):

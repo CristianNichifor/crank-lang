@@ -52,9 +52,7 @@ rejects it with E295. New library code must not use it.
 
 - Declarations are private by default.
 - `pub` replaces `export` as the visibility keyword, because `export` reads
-  as a Wasm/C export. Entry-module ABI exports keep a distinct spelling, to be
-  chosen with the interop design; until then `export` in an entry module keeps
-  both meanings.
+  as a Wasm/C export. That is `export extern "C" fn` (SPEC.md, "C exports").
 - `pub(package)` generalizes today's `export(core)`: the declaration is
   importable only by modules in the same package. A package is the directory
   that holds the file, with its subdirectories, inside one collection. Every
@@ -273,7 +271,6 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E807 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
 | E808 | warning: a `value.method()` call that `method(value)` can replace; `Trait.method(value)`, `os.args` and `time.now` have no such form and do not warn (on by default; `crank fix-imports --calls` rewrites it) |
 | E818 | warning: a source file still named `.uni`; rename it to `.crk` (on by default; `--no-deprecations` silences it) |
-| E819 | warning: `export fn` in the entry module creates a `uni_` C symbol; write `export extern "C" fn` (native builds; `--no-deprecations` silences it; `crank fix c-exports` rewrites it) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 

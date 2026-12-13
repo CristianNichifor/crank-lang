@@ -77,10 +77,10 @@ class LiteralShiftTests(unittest.TestCase):
             counts = [0, 1, bits - 1, bits] + ([-1] if ty.startswith('i') else [])
             for label, op in OPS:
                 dynamic = f'dynamic_{label}_{ty}'
-                functions.append(f'export fn {dynamic}(x: {ty}, n: {ty}) -> {ty} {{ return x {op} n }}')
+                functions.append(f'export extern "C" fn {dynamic}(x: {ty}, n: {ty}) -> {ty} {{ return x {op} n }}')
                 for count in counts:
                     literal = f'{label}_{ty}_' + ('minus_one' if count == -1 else str(count))
-                    functions.append(f'export fn {literal}(x: {ty}) -> {ty} {{ return x {op} {count} }}')
+                    functions.append(f'export extern "C" fn {literal}(x: {ty}) -> {ty} {{ return x {op} {count} }}')
                     for x in values(ty, bits, count):
                         want = expected(ty, op, x, count)
                         vectors.append((literal, [x], want))
@@ -96,9 +96,9 @@ class LiteralShiftTests(unittest.TestCase):
 
     def test_shift_order_in_addressable_storage(self):
         source = (FIXTURES / 'literal-shift-effects.crk').read_text() + """
-            export fn checked(x: i32) -> i32 { return bad_count(x) catch 42 }
-            export fn negative(x: i32) -> i32 { return bad_negative(x) catch 21 }
-            export fn effects(x: i32) -> i32 {
+            export extern "C" fn checked(x: i32) -> i32 { return bad_count(x) catch 42 }
+            export extern "C" fn negative(x: i32) -> i32 { return bad_negative(x) catch 21 }
+            export extern "C" fn effects(x: i32) -> i32 {
                 mut row = Row {value: x, calls: 0}
                 let a = take(mut row) << 0
                 let b = take(mut row) << 1
@@ -106,7 +106,7 @@ class LiteralShiftTests(unittest.TestCase):
                 assert_eq(row.calls, 3)
                 return a + b + c
             }
-            export fn narrow(x: u8) -> u8 {
+            export extern "C" fn narrow(x: u8) -> u8 {
                 let lanes = [2]u8 {0, x}
                 return lanes[1] << 7
             }
@@ -128,7 +128,7 @@ class LiteralShiftTests(unittest.TestCase):
             parts = []
             for label, op in OPS:
                 for k in (0, 1, bits - 1):
-                    parts.append(f'export fn {label}_{k}(x:{ty})->{ty} {{ return x {op} {k} }}')
+                    parts.append(f'export extern "C" fn {label}_{k}(x:{ty})->{ty} {{ return x {op} {k} }}')
             candidate = DirectWasmBackend(self.checked('\n'.join(parts)))
             candidate.generate()
             with self.subTest(ty=ty):
@@ -136,7 +136,7 @@ class LiteralShiftTests(unittest.TestCase):
                     self.assertNotIn(('arithmetic', op, ty), candidate.numeric_forms)
             for rhs in (str(bits), f'(1 as {ty})', 'n', *(['-1'] if ty.startswith('i') else [])):
                 with self.subTest(ty=ty, rhs=rhs):
-                    src = '\n'.join(f'export fn {label}(x:{ty}, n:{ty})->{ty} {{ return x {op} {rhs} }}'
+                    src = '\n'.join(f'export extern "C" fn {label}(x:{ty}, n:{ty})->{ty} {{ return x {op} {rhs} }}'
                                     for label, op in OPS)
                     fallback = DirectWasmBackend(self.checked(src))
                     fallback.generate()
@@ -145,8 +145,8 @@ class LiteralShiftTests(unittest.TestCase):
 
     def test_freestanding_budget_evidence_for_checked_shift(self):
         checker = self.checked("""
-            export fn bit(x: u8) -> u8 { return x << 7 }
-            export fn rotate_part(x: u32) -> u32 { return x >> 3 }
+            export extern "C" fn bit(x: u8) -> u8 { return x << 7 }
+            export extern "C" fn rotate_part(x: u32) -> u32 { return x >> 3 }
         """)
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp)

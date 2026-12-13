@@ -20,11 +20,11 @@ fn scan(bytes: []u8, from: i32) -> u8 {
     while i < from + 1 { last = bytes[i]  i += 1 }
     return last
 }
-export fn array_at(index: i32) -> i32 { let values = [3]i32 {10, 20, 30}  return values[index] }
-export fn slice_at(index: i32) -> u8 { let data = [3]u8 {1, 2, 3}  return pick(data, index) }
-export fn wide_at(index: i64) -> u8 { let data = [3]u8 {1, 2, 3}  return wide(data, index) }
-export fn loop_at(index: i32) -> u8 { let data = [3]u8 {1, 2, 3}  return scan(data, index) }
-export fn store_at(index: i32) -> i32 { mut values = [3]i32 {10, 20, 30}  values[index] = 7  return values[0] }
+export extern "C" fn array_at(index: i32) -> i32 { let values = [3]i32 {10, 20, 30}  return values[index] }
+export extern "C" fn slice_at(index: i32) -> u8 { let data = [3]u8 {1, 2, 3}  return pick(data, index) }
+export extern "C" fn wide_at(index: i64) -> u8 { let data = [3]u8 {1, 2, 3}  return wide(data, index) }
+export extern "C" fn loop_at(index: i32) -> u8 { let data = [3]u8 {1, 2, 3}  return scan(data, index) }
+export extern "C" fn store_at(index: i32) -> i32 { mut values = [3]i32 {10, 20, 30}  values[index] = 7  return values[0] }
 fn within(values: [4]i32) -> i32 {
     mut sum = 0
     mut i: usize = 0
@@ -43,9 +43,9 @@ fn rewound(values: [4]i32) -> i32 {
     while i < 4 { sum += values[i]  i += 3  sum += values[i]  }
     return sum
 }
-export fn within_at(seed: i32) -> i32 { let values = [4]i32 {seed, 2, 3, 4}  return within(values) }
-export fn beyond_at(seed: i32) -> i32 { let values = [4]i32 {seed, 2, 3, 4}  return beyond(values) }
-export fn rewound_at(seed: i32) -> i32 { let values = [4]i32 {seed, 2, 3, 4}  return rewound(values) }
+export extern "C" fn within_at(seed: i32) -> i32 { let values = [4]i32 {seed, 2, 3, 4}  return within(values) }
+export extern "C" fn beyond_at(seed: i32) -> i32 { let values = [4]i32 {seed, 2, 3, 4}  return beyond(values) }
+export extern "C" fn rewound_at(seed: i32) -> i32 { let values = [4]i32 {seed, 2, 3, 4}  return rewound(values) }
 """
 I32 = (-(1 << 31), -3, -1, 0, 2, 3, (1 << 31) - 2)
 I64 = (-(1 << 63), -(1 << 32), -1, 0, 2, 3, 1 << 32, (1 << 63) - 1)

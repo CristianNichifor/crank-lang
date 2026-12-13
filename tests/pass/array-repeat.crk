@@ -17,7 +17,7 @@ fn weight(cell: Cell) -> i32 {
     }
 }
 
-export fn total(seed: i32) -> i32 {
+export extern "C" fn total(seed: i32) -> i32 {
     mut counts = [SIZE * 2]i32 { repeat 0 }
     counts[3] += seed
     counts[23] += 1

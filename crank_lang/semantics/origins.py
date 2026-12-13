@@ -1386,11 +1386,6 @@ class Brands:
 
     def run(self):
         functions = self.ir.functions
-        exports = getattr(self.ir, "exports", None) or ()
-        for name, function in functions.items():
-            if (function.attrs.get("export") or name in exports) and (self.has_id(function.attrs["return"]) or any(
-                    self.has_id(p.attrs["type"]) for p in function.attrs["params"])):
-                self.fail("E244", "Exported function must declare the slab of each Id (in name); the declaration is not implemented yet", function)
         while True:
             self.changed = False
             for name, function in functions.items():

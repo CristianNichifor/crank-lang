@@ -78,7 +78,7 @@ fn failed(trace: mut i32) -> !usize {
     let wrapped = Choice.Some(move owned)
     return consume(move wrapped, try fail_arg())
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     assert_eq(lengths() catch 0, 1212)
     assert_eq(finished() catch 0, 262)
     assert_eq(empty_finish() catch 1, 0)
@@ -91,7 +91,7 @@ fn read_at(i: usize) -> !i32 {
     let bytes = try finish_dirty()
     return bytes[i] as i32
 }
-export fn read_end(i: usize) -> i32 {return read_at(i) catch -1}
+export extern "C" fn read_end(i: usize) -> i32 {return read_at(i) catch -1}
 fn write_finished() -> !void using IO {
     let bytes = try finish_dirty()
     try write_stdout(bytes)

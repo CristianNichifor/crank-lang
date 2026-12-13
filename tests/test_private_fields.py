@@ -99,12 +99,12 @@ class PrivateFieldTests(unittest.TestCase):
                 'enum EntryKind { A, B }\ncontext EntryCtx { n: i32 }\nfn main() { print(probe()) }\n')
         # Each body exercises a separate resolution path: call, literal, signature
         # type, type operand, enum arm and capability.
-        for body in ['export fn probe() -> i32 { return entry_secret() }\n',
-                     'export fn probe() -> i32 { let p = EntryHidden {x: 5} return p.x }\n',
-                     'fn take(h: EntryHidden) -> i32 { return 1 }\nexport fn probe() -> i32 { return 1 }\n',
-                     'export fn probe() -> i32 { let r = buffer_reserve(EntryHidden, 0) catch return 0 return 1 }\n',
-                     'fn arm(k: EntryKind) -> i32 { match k { EntryKind.A { return 1 } EntryKind.B { return 2 } } }\nexport fn probe() -> i32 { return 1 }\n',
-                     'fn ctx() -> i32 using EntryCtx { return context.n }\nexport fn probe() -> i32 { return 1 }\n']:
+        for body in ['export extern "C" fn probe() -> i32 { return entry_secret() }\n',
+                     'export extern "C" fn probe() -> i32 { let p = EntryHidden {x: 5} return p.x }\n',
+                     'fn take(h: EntryHidden) -> i32 { return 1 }\nexport extern "C" fn probe() -> i32 { return 1 }\n',
+                     'export extern "C" fn probe() -> i32 { let r = buffer_reserve(EntryHidden, 0) catch return 0 return 1 }\n',
+                     'fn arm(k: EntryKind) -> i32 { match k { EntryKind.A { return 1 } EntryKind.B { return 2 } } }\nexport extern "C" fn probe() -> i32 { return 1 }\n',
+                     'fn ctx() -> i32 using EntryCtx { return context.n }\nexport extern "C" fn probe() -> i32 { return 1 }\n']:
             with self.subTest(body=body):
                 self.rejected(main, ('E101', 'E102', 'E130'), extra={'back.crk': 'module back\n' + body})
 

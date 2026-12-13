@@ -79,7 +79,7 @@ class OwnedListTests(unittest.TestCase):
                 try owned_list.push(Item,mut list,try blank())
                 return (owned_list.len(Item,mut list) as i32) + (list.storage[0].bytes[0] as i32)
             }
-            export fn probe()->i32 {
+            export extern "C" fn probe()->i32 {
                 let v=work() catch -1
                 assert_eq(live_allocations(),0)
                 return v
@@ -94,7 +94,7 @@ class OwnedListTests(unittest.TestCase):
                 assert_eq(buffer_capacity(list.storage),4)
                 return owned_list.len(Item,mut list) as i32
             }
-            export fn recover()->i32 {
+            export extern "C" fn recover()->i32 {
                 let v=small() catch -1
                 assert_eq(live_allocations(),0)
                 return v
@@ -230,7 +230,7 @@ class OwnedListTests(unittest.TestCase):
                 mut list=owned_list.List(i32){storage:move storage}
                 return owned_list.len(i32,mut list)
             }
-            export fn probe()->usize {return work() catch 0}
+            export extern "C" fn probe()->usize {return work() catch 0}
         """)
         vm = Interpreter(ir)
         self.assertEqual(vm.run('probe'), 2)

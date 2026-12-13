@@ -33,7 +33,7 @@ class TryPushTests(unittest.TestCase):
                 assert_eq(b[0],17 as u8) assert_eq(b[1],19 as u8)
                 return (try buffer_pop(mut b)) as i32
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',19)
 
     def test_owned_items_and_fixed_region_reset_reuse(self):
@@ -51,7 +51,7 @@ class TryPushTests(unittest.TestCase):
                 arena_reset(mut a) assert_eq(live_allocations(),0)
                 return answer
             }
-            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         '''.replace('BACKING',raw),31)
 
     def test_only_immediate_try_push_omits_local_error_union_slots(self):
@@ -63,7 +63,7 @@ class TryPushTests(unittest.TestCase):
                 try immediate(mut b) try saved(mut b)
                 return b[0] as i32+b[1] as i32
             }
-            export fn probe()->i32 {return work() catch -1}
+            export extern "C" fn probe()->i32 {return work() catch -1}
         ''')
         slots={}
         original=MemoryEmitter.slot
@@ -99,7 +99,7 @@ class TryPushTests(unittest.TestCase):
     def test_default_and_opt_in_preserve_the_two_lowering_modes(self):
         ir=self.compile('''fn push(b:mut Buffer(u8))->!void {try buffer_push(mut b,7 as u8) return}
             fn work()->!i32 {mut b=try buffer_reserve(u8,1) try push(mut b) return b[0] as i32}
-            export fn probe()->i32 {return work() catch -1}''')
+            export extern "C" fn probe()->i32 {return work() catch -1}''')
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         default,_=DirectWasmBackend(ir).generate()
         disabled,_=DirectWasmBackend(ir,fuse_try_push=False).generate()

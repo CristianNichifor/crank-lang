@@ -35,7 +35,7 @@ fn build(n: i32) -> !i32 {
     let first = take(move s)
     return seen + first + take(move t)
 }
-export fn compute(n: i32) -> i32 { return build(n) catch -1 }
+export extern "C" fn compute(n: i32) -> i32 { return build(n) catch -1 }
 fn main() { print(compute(5)) print(Shape.Rect PRINTED) }
 """
 RECORDS = """type Rect { w: i32, h: i32 }

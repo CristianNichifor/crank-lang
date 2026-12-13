@@ -56,8 +56,8 @@ fn overflow() -> !usize {
     let root = try build(mut nodes, 2)
     return check(nodes, root)
 }
-export fn probe() -> usize { return run() catch 0 }
-export fn full() -> usize { return overflow() catch 77 }
+export extern "C" fn probe() -> usize { return run() catch 0 }
+export extern "C" fn full() -> usize { return overflow() catch 77 }
 export fn both() -> usize { return (run() catch 0) + (overflow() catch 77) }
 '''
 EXPECTED = 31 + 31 * 1000 + 11 * 100000 + 1 * 10000000
@@ -72,8 +72,8 @@ class SlabPlaceTests(unittest.TestCase):
         self.compare(TREE, EXPECTED)
 
     def test_full_slab_propagates_from_the_fused_push(self):
-        self.compare(TREE.replace('export fn probe() -> usize { return run() catch 0 }', '')
-                     .replace('export fn full()', 'export fn probe()').replace('export fn both() -> usize { return (run() catch 0) + (overflow() catch 77) }', ''), 77)
+        self.compare(TREE.replace('export extern "C" fn probe() -> usize { return run() catch 0 }', '')
+                     .replace('export extern "C" fn full()', 'export extern "C" fn probe()').replace('export fn both() -> usize { return (run() catch 0) + (overflow() catch 77) }', ''), 77)
 
     def test_copied_elements_produce_identical_results(self):
         ir = self.compile(TREE)

@@ -124,9 +124,9 @@ class TrapReportTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_reports_are_taken_once_and_need_no_import(self):
         source = self.directory / "twice.crk"
-        source.write_text("export fn trap_report() -> i32 { return 3 }\n"
-                          "export fn at(i: i32) -> i32 {\n    let values = [2]i32 { 7, 8 }\n    return values[i]\n}\n"
-                          "export fn half(n: i32) -> i32 { return 8 / n }\n")
+        source.write_text("export extern \"C\" fn trap_report() -> i32 { return 3 }\n"
+                          "export extern \"C\" fn at(i: i32) -> i32 {\n    let values = [2]i32 { 7, 8 }\n    return values[i]\n}\n"
+                          "export extern \"C\" fn half(n: i32) -> i32 { return 8 / n }\n")
         script = """
 import {readFile} from 'node:fs/promises';
 const {instantiate} = await import(process.argv[1]);
@@ -134,7 +134,7 @@ const bytes = await readFile(process.argv[2]);
 const plain = (await WebAssembly.instantiate(bytes, {})).instance.exports;
 const {exports} = await instantiate(bytes);
 const lines = [];
-for (const [name, value] of [['uni_at', 5], ['uni_half', 0]])
+for (const [name, value] of [['at', 5], ['half', 0]])
   try { exports[name](value); } catch (error) { lines.push(error.message, error instanceof WebAssembly.RuntimeError); }
 console.log(JSON.stringify([lines, exports.uni_trap_report(), exports.uni_at(1), exports.trap_report(), plain.uni_at(0)]));
 """
@@ -175,7 +175,7 @@ console.log(JSON.stringify([lines, exports.uni_trap_report(), exports.uni_at(1),
 
     def test_release_and_freestanding_wasm_have_no_report(self):
         source = self.directory / "quiet.crk"
-        source.write_text("export fn half(n: i32) -> i32 { return 8 / n }\n")
+        source.write_text("export extern \"C\" fn half(n: i32) -> i32 { return 8 / n }\n")
         output = self.directory / "quiet"
         for options in ({"optimize": True}, {"profile": "freestanding"}):
             with self.subTest(backend="clang", **options):

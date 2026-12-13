@@ -1403,6 +1403,7 @@ class Parser:
             n = self.decl()
             if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "const", "type_alias", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, constants, type aliases and traits can be exported", t)
             if n.attrs.get("callback"):
+                if pub or scope is not None: raise Fault("E325", "Only export gives a function to C", t, f'Write export extern "C" fn {n.value}')
                 # With export, a body is a C entry point and an ordinary Crank function everywhere else.
                 for key in ("foreign", "foreign_abi", "callback"): del n.attrs[key]
                 n.attrs["c_export"] = n.attrs.pop("c_symbol")
@@ -3060,8 +3061,6 @@ class Checker(ViewTypes):
                             self.fail('E172', 'Views of owning elements are read-only', p)
                         if borrowed_type(p.attrs["type"]) and p.attrs["mutable"]:
                             self.fail("E172", "Borrowed descriptors are immutable", p)
-                        if p.attrs["type"].name == "NativeAllocator" and n.attrs.get("export"):
-                            self.fail("E172", "NativeAllocator cannot appear in the export ABI", p)
                         if p.attrs["type"].name in ALLOCATOR_TYPES and not p.attrs["mutable"]:
                             self.fail("E172", "Arena parameters must be mutable borrows", p)
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
@@ -3079,14 +3078,6 @@ class Checker(ViewTypes):
                     else: self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
                     if self.index_sink is not None and n.kind == "fn":
                         self.index_sink.return_annotation(n.token, n.value, self.nominal_declarations(self.ret))
-                    if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
-                        for p in params:
-                            if self.capability_type(p.attrs["type"]):
-                                self.fail("E143", "A host capability cannot be a parameter of a public export", p,
-                                          "Only main receives a Host; export a scalar adapter.")
-                        if self.capability_type(self.ret):
-                            self.fail("E144", "A host capability cannot escape through a public export", n,
-                                      "Keep capabilities in locals, parameters and record fields.")
                     if self.mut_view_record(self.ret):
                         # The caller's one exclusive argument becomes the record's only writable source.
                         mutable = [p for p in params if p.attrs["mutable"]]

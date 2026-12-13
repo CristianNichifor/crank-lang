@@ -5,13 +5,7 @@ core-Wasm integration contract, not WASI or the Component Model canonical ABI.
 Guest `usize` values remain 64-bit; host buffer pointers and lengths below are
 unsigned wasm32 offsets/counts carried in i32 values.
 
-## Scalar export adapters
-
-`export fn` exports accept and return plain scalar values only;
-owners, aggregate/reference parameters and context-bearing functions need scalar
-adapters. The generated `module.h` uses fixed-width C integers, including a
-64-bit `usize` and an 8-bit `bool`. Public aggregate layout and raw-pointer FFI
-are not established by this internal layout machinery.
+## Argument checks
 
 `native_call` and `runtime/js/wasm-call.mjs` validate integer arguments before loading or
 invoking the module: decimal strings must denote values in the declared integer
@@ -186,8 +180,8 @@ line is `file:line:col: error[CODE]: message` and a newline, with the code and
 position the interpreter gives the same fault, cut at 999 bytes. Call it after a
 trap; it returns each line once. Nothing is imported, so a host that ignores the
 export runs the module as before and sees a plain `unreachable`. The export is
-not in `module.json`. A program's own exports start with `uni_`, and `trap_report`
-is refused as the name of a C export, so the names cannot meet.
+not in `module.json`. `trap_report` is refused as the name of a C export, so the
+names cannot meet.
 
 An exhausted stack is the trap R011, `error[R011]: Stack overflow`, without a
 position. For the C or Direct Wasm stack in linear memory, `trap_report` returns

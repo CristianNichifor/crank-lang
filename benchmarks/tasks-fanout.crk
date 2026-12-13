@@ -18,7 +18,7 @@ fn fanout(rounds: u64) -> !u64 {
     return sum
 }
 
-export fn verify(rounds: u64) -> u64 {
+export extern "C" fn verify(rounds: u64) -> u64 {
     return fanout(rounds) catch 0
 }
 

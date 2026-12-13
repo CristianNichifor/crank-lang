@@ -15,12 +15,12 @@ from crank_lang.frontend.frontend import Ty, VOID
 
 def needs_memory(ir):
     """Whether some C export has an address in its Wasm signature."""
-    return any(wasm_export_uses_memory(ir.functions[name]) for name in ir.c_exports)
+    return any(wasm_export_uses_memory(ir.functions[name]) for name in ir.exports.values())
 
 
 def error_texts(backend):
     """(enum name, addresses by code, address for another number); interned before the static data ends."""
-    functions = [backend.ir.functions[name] for name in backend.ir.c_exports]
+    functions = [backend.ir.functions[name] for name in backend.ir.exports.values()]
     for name, enum in c_error_enums(functions, backend.ir.records).items():
         messages, unknown = c_error_messages(enum)
         yield name, *([backend.intern_string(text + "\0", enum)[0] for text in texts] for texts in (messages, [unknown]))
@@ -32,10 +32,12 @@ def define_c_exports(backend):
         code = b"".join(local_get(0) + const(number, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
                         + const(address, "i32") + OP["return"] + OP["end"] for number, address in enumerate(addresses))
         module.define_function(module.declare_function(("i32",), "i32", export=f"{name}_message"), (), code + const(unknown, "i32"))
-    for name in backend.ir.c_exports:
+    for name in backend.ir.exports.values():
         fn = backend.ir.functions[name]
         parameters, result, code = entry_point(backend, fn, backend.functions[name])
-        module.define_function(module.declare_function(parameters, result, export=fn.attrs["c_export"]), (), code)
+        if code == b"".join(map(local_get, range(len(parameters)))) + call(backend.functions[name]):
+            module.export_function(fn.attrs["c_export"], backend.functions[name])  # numbers and no stack to reset
+        else: module.define_function(module.declare_function(parameters, result, export=fn.attrs["c_export"]), (), code)
     add_c_exports(backend.manifest, backend.ir)
     if backend.profile != "freestanding" and needs_memory(backend.ir):
         module.define_function(module.declare_function(("i32",), "i32", export="crank_alloc"), (),

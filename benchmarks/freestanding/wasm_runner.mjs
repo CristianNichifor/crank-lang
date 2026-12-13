@@ -12,8 +12,8 @@ if (imports.length !== 0) throw new Error(`unexpected Wasm imports: ${JSON.strin
 const instantiateStarted = measured ? now() : 0n;
 const instance = new WebAssembly.Instance(module);
 const instantiated = measured ? now() : 0n;
-const checksum = instance.exports.uni_checksum;
-if (typeof checksum !== "function") throw new Error("missing Wasm uni_checksum function");
+const checksum = instance.exports.checksum;
+if (typeof checksum !== "function") throw new Error("missing Wasm checksum function");
 
 function check(actual, seed, count, expected) {
     if (actual !== expected) {

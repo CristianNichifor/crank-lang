@@ -196,7 +196,7 @@ def enumerate_program():
 
     def define(name, params, result, body):
         signature = ', '.join(f'{p}: {t}' for p, t in zip('ab', params))
-        functions.append(f'export fn {name}({signature}) -> {result} {{ return {body} }}')
+        functions.append(f'export extern "C" fn {name}({signature}) -> {result} {{ return {body} }}')
         return name
 
     for ty in INTEGERS:

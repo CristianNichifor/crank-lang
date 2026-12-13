@@ -1,4 +1,4 @@
-// expect: E144
+// expect: E325
 import core.host.{Stream}
-export fn escape(seed: i32) -> !Stream { return fail("no stream") }
+export extern "C" fn escape(seed: i32) -> !Stream { return fail("no stream") }
 fn main() { }

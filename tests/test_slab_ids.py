@@ -38,7 +38,7 @@ fn run()->!usize {
     return seen+before*100000+full*1000000
         +nodes.len*10000000+id_index(again)*100000000+(nodes[again].right as usize)*1000000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 STALE = '''
 fn run()->!usize {
@@ -49,7 +49,7 @@ fn run()->!usize {
     let c=try slab_push(mut items,5 as u32)
     return (items[b] as usize)+id_index(a)+id_index(c)
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 TREE = '''
 enum Child { None, Some(Id(Node)) }
@@ -80,7 +80,7 @@ fn run()->!usize {
     let root=try build(mut nodes,4)
     return check(mut nodes,root)+nodes.len*1000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 GRAPH = '''
 enum Link { None, Some(Id(Item)) }
@@ -129,7 +129,7 @@ fn run()->!usize {
     }
     return total(mut evens,even)+total(mut odds,odd)*1000+hops*100000+dropped*10000000+evens.len*100000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 GRAPH_EXPECTED = (((((8 * 3 + 6) * 3 + 4) * 3 + 2) * 3 + 0) + ((5 * 3 + 3) * 3 + 1) * 1000
                   + 41 * 100000 + 2 * 10000000 + 6 * 100000000)
@@ -161,7 +161,7 @@ class SlabTests(unittest.TestCase):
         link = ('enum Child { None, Some(Id(Node)) }\ntype Node { next: Child }\n'
                 'fn run()->!usize { mut s=try slab_reserve(Node,2) mut t=try slab_reserve(Node,2) '
                 'let a=try slab_push(mut s,Node{next:Child.None()}) let b=try slab_push(mut t,Node{next:Child.None()}) ')
-        tail = '\nexport fn probe()->usize {return run() catch 0}\n'
+        tail = '\nexport extern "C" fn probe()->usize {return run() catch 0}\n'
         cases = (
             (two + 'return t[a] as usize }', 'E240'),
             (two + 'mut c=a if s.len>1 {c=b} return s[c] as usize }', 'E240'),
@@ -176,11 +176,10 @@ class SlabTests(unittest.TestCase):
              + two + 'let c=try make() return 0 }', 'E242'),
             (two + 'mut c=a mut n:usize=0 while n<2 { mut u=try slab_reserve(u32,1) if n==1 {n=n+(u[c] as usize)} '
              'c=try slab_push(mut u,1 as u32) n=n+1 } return n }', ('E240', 'E242')),
-            (two + 'return 0 }\nexport fn leak(s: mut Slab(u32), a: Id(u32))->usize { return s[a] as usize }', 'E244'),
         )
         for source, code in cases:
             with self.subTest(source=source[-90:]):
-                self.reject(source + ('' if 'export fn leak' in source else tail), (code,) if isinstance(code, str) else code)
+                self.reject(source + tail, (code,) if isinstance(code, str) else code)
 
     def test_proven_indexes_lose_their_check_and_no_other(self):
         source = TREE.replace('return check(mut nodes,root)+nodes.len*1000',
@@ -308,7 +307,7 @@ fn run()->!usize {
         +back(items[one].prev)*1000000000000+back(items[zero].prev)*100000000000000
         +score(kept)*10000000000000000+score(lost)*1000000000000000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 NICHE_EXPECTED = (12 + 11 * 100 + 10 * 10**4 + 7 * 10**6 + 10 * 10**8 + 22 * 10**10
                   + 20 * 10**12 + 3 * 10**14 + 12 * 10**16 + 7 * 10**18)
@@ -325,11 +324,11 @@ fn run()->!usize {
     if Link.None()==Link.None() {n=n+1000}
     return n
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 CAP = '''
 fn fits(n: usize)->!usize { mut s=try slab_reserve(u8,n) return s.len+1 }
-export fn probe()->usize {
+export extern "C" fn probe()->usize {
     return (fits(8) catch 0)+(fits(67108865) catch 0)*10+(fits(4294967295) catch 0)*100
         +(fits(4294967296) catch 0)*1000
 }

@@ -8,7 +8,7 @@ fn read_len() -> !usize using IO {
 }
 fn expected_input_error() -> !usize { fail "input read failed" }
 fn expected_limit_error() -> !usize { fail "allocation failed" }
-export fn length(host: core_host.Host) -> i64 {
+export extern "C" fn length(host: core_host.Host) -> i64 {
     with IO = core_host.stdio(host) {
         let n = read_len()
         assert_eq(live_allocations(), 0)
@@ -17,11 +17,11 @@ export fn length(host: core_host.Host) -> i64 {
         return (n catch 0) as i64
     }
 }
-export fn probe() -> i32 { return 73 }
-export fn text() { print("ready") }
+export extern "C" fn probe() -> i32 { return 73 }
+export extern "C" fn text() { print("ready") }
 fn write_result() -> !void using IO { return write_stdout([1]u8 {42}) }
 fn expected_write_error() -> !void { fail "output write failed" }
-export fn write_failed(host: core_host.Host) -> bool {
+export extern "C" fn write_failed(host: core_host.Host) -> bool {
     with IO = core_host.stdio(host) { return write_result() == expected_write_error() }
 }
 fn echo() -> !void using IO {
@@ -43,13 +43,13 @@ fn formatted() -> !void {
     print([0]i32 {}, b, view(b), row, Item.Empty, Item.Value(row))
     print()
 }
-export fn format_values() { formatted() catch assert(false) assert_eq(live_allocations(), 0) }
+export extern "C" fn format_values() { formatted() catch assert(false) assert_eq(live_allocations(), 0) }
 fn main(host: core_host.Host) -> !void {
     with IO = core_host.stdio(host) { try echo() }
     assert_eq(live_allocations(), 0)
 }
 test "format numeric and aggregate values in evaluation order" { format_values() }
-export fn split_text(host: core_host.Host) {
+export extern "C" fn split_text(host: core_host.Host) {
     with IO = core_host.stdio(host) {
         write_stdout([2]u8 {239, 187}) catch assert(false)
         write_stdout([2]u8 {191, 240}) catch assert(false)

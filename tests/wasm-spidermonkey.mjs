@@ -27,5 +27,5 @@ const instance = new WebAssembly.Instance(module, {env: {
 memory = instance.exports.memory;
 const status = instance.exports.uni_run();
 const echo = events.splice(0);
-instance.exports.uni_format_values();
+instance.exports.format_values();
 print(JSON.stringify({status, echo, formatted: events}));

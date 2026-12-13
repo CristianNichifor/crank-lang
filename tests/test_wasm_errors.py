@@ -121,7 +121,7 @@ class WasmErrorTests(unittest.TestCase):
         fn accept(value: !i32) -> i32 { return value catch 99 }
         fn returned() -> !i32 { return 7 }
         fn rejected() -> !i32 { return fail("bad") }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             let bound: !i32 = 1
             mut assigned: !i32 = rejected()
             assigned = 2
@@ -142,7 +142,7 @@ class WasmErrorTests(unittest.TestCase):
         source = '''
         fn nested() -> !!i32 { return 7 }
         fn parameter(value: !!i32) -> i32 { return (value catch 8) catch 9 }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             let inner: !i32 = 7
             let outer: !!i32 = 7
             assert(inner == 7)
@@ -166,7 +166,7 @@ class WasmErrorTests(unittest.TestCase):
         fn tiny() -> !u8 { let ignored = try wide_fail() return 1 }
         fn expected_small() -> !i32 { return fail("small") }
         fn expected_large() -> !u8 { return fail("large") }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             let expected: !i32 = expected_small()
             assert(back() == expected)
             let tiny_expected: !u8 = expected_large()
@@ -190,7 +190,7 @@ class WasmErrorTests(unittest.TestCase):
         fn wide() -> !u64 { return 18446744073709551615 }
         fn floating() -> !f64 { return -0.0 }
         fn number() -> !u8 { return 255 }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             assert_eq((message(true) catch "fallback").len, 3)
             assert((message(false) catch "fallback") == "fallback")
             assert(truth() catch false)
@@ -201,8 +201,8 @@ class WasmErrorTests(unittest.TestCase):
                 Choice.Values(v) { return v[0] + v[1] }
             }
         }
-        export fn unsigned_value() -> u64 { return wide() catch 0 }
-        export fn zero() -> f64 { return floating() catch 1.0 }
+        export extern "C" fn unsigned_value() -> u64 { return wide() catch 0 }
+        export extern "C" fn zero() -> f64 { return floating() catch 1.0 }
         """
         checker = self.checked(source)
         vm = Interpreter(lower(checker))
@@ -233,7 +233,7 @@ class WasmErrorTests(unittest.TestCase):
             while try stop_bool() { tick(mut count) }
             return tick(mut count)
         }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             mut count = 0
             assert_eq((args(mut count) catch 99), 99)
             assert_eq(count, 1)
@@ -255,7 +255,7 @@ class WasmErrorTests(unittest.TestCase):
         fn mark(count: mut i32) { count += 10 }
         fn fine() -> !void { return }
         fn failed() -> !void { return fail("void") }
-        export fn value() -> i32 {
+        export extern "C" fn value() -> i32 {
             mut count = 0
             assert_eq((ok() catch tick(mut count)), 4)
             assert_eq((bad() catch (ok() catch tick(mut count))), 4)
@@ -274,9 +274,9 @@ class WasmErrorTests(unittest.TestCase):
         source = '''
         type Pair { byte: u8, real: f64 }
         fn success(number: f64) -> !Pair { return Pair {byte: 7, real: number} }
-        export fn same(number: f64) -> bool { return success(number) == success(number) }
+        export extern "C" fn same(number: f64) -> bool { return success(number) == success(number) }
         fn failure(message: str) -> !Pair { return fail(message) }
-        export fn failed(number: f64) -> bool {
+        export extern "C" fn failed(number: f64) -> bool {
             mut left: !Pair = success(number)
             left = failure("hé")
             let right: !Pair = failure("hé")
@@ -293,7 +293,7 @@ class WasmErrorTests(unittest.TestCase):
     def test_static_strings_utf8_nul_and_lengths(self):
         source = r'''
         fn identity(value: str) -> str { return value }
-        export fn value() -> usize {
+        export extern "C" fn value() -> usize {
             let text = identity("hé\u0000🙂")
             assert(text == "hé\u0000🙂")
             assert(text != "hé\u0000🙃")
@@ -332,8 +332,8 @@ class WasmErrorTests(unittest.TestCase):
         source = '''
         fn divide(value: i32) -> !i32 { return 1 / value }
         fn index_at(value: usize) -> !i32 { let a = [2]i32 {7,8} return a[value] }
-        export fn division(value: i32) -> i32 { return divide(value) catch 99 }
-        export fn indexed(value: usize) -> i32 { return index_at(value) catch 99 }
+        export extern "C" fn division(value: i32) -> i32 { return divide(value) catch 99 }
+        export extern "C" fn indexed(value: usize) -> i32 { return index_at(value) catch 99 }
         '''
         actual = self.differential(self.checked(source),
                                   [('division', ['0']), ('division', ['1']),
@@ -350,7 +350,7 @@ class WasmErrorTests(unittest.TestCase):
             let result = try descend(depth - 1)
             return result + local[0]
         }}
-        export fn repeated(count: i32) -> i32 {{
+        export extern "C" fn repeated(count: i32) -> i32 {{
             mut total = 0
             mut i = 0
             while i < count {{ total += descend(8) catch 3 i += 1 }}
@@ -367,7 +367,7 @@ class WasmErrorTests(unittest.TestCase):
         source = f'''
         fn text() -> str {{ return {encoded} }}
         fn use_frame() -> i32 {{ let a = [8]i32 {{1,2,3,4,5,6,7,8}} return a[7] }}
-        export fn value() -> usize {{
+        export extern "C" fn value() -> usize {{
             let before = text()
             mut i = 0
             while i < 1000 {{ assert_eq(use_frame(), 8) i += 1 }}
@@ -382,21 +382,6 @@ class WasmErrorTests(unittest.TestCase):
         self.assertEqual(actual, [{'value': str(len(message.encode('utf-8'))), 'output': []},
                                   {'value': '1', 'output': [message, '\n']},
                                   {'value': str(len(message.encode('utf-8'))), 'output': []}])
-
-    def test_public_error_exports_rejected(self):
-        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-        sources = [
-            'export fn value() -> !i32 { return 1 }',
-            'export fn value(x: !i32) -> i32 { return x catch 0 }',
-            'export fn bytes() -> !Buffer(u8) { return buffer(u8, 2) }',
-        ]
-        for source in sources:
-            with self.subTest(source=source):
-                checker = self.checked(source)
-                for program in (checker, lower(checker)):
-                    with self.assertRaises(Fault) as caught:
-                        DirectWasmBackend(program).generate()
-                    self.assertEqual(caught.exception.diagnostic.code, 'W001')
 
 
 if __name__ == '__main__':

@@ -67,7 +67,7 @@ class WasmOwnershipTests(unittest.TestCase):
                 digit = 1
                 return x
             }
-            export fn value() -> i32 {
+            export extern "C" fn value() -> i32 {
                 mut x = 3
                 let captured = inner(mut x)
                 return x * 10 + captured
@@ -94,7 +94,7 @@ class WasmOwnershipTests(unittest.TestCase):
                 }
                 return x
             }
-            export fn value() -> i32 {
+            export extern "C" fn value() -> i32 {
                 mut x = 0
                 let captured = inner(mut x, false) catch 0
                 assert_eq(x, 129)
@@ -134,7 +134,7 @@ class WasmOwnershipTests(unittest.TestCase):
                 assert(live_allocations() == 1)
                 return (result catch 7) + (data[0] as i32)
             }
-            export fn value(length: usize) -> i32 {
+            export extern "C" fn value(length: usize) -> i32 {
                 let result = probe(length) catch 0
                 assert(live_allocations() == 0)
                 return result

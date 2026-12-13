@@ -283,25 +283,6 @@ def export_value_type(fn):
     return ret.elem if ret.name == "error" else ret
 
 
-def implicit_c_symbols(program):
-    """The entry module's export fn declarations that a native build also gives a C symbol, uni_NAME."""
-    from crank_lang.ir.ir import _crosses_public_abi
-    return [n for n in program.children if n.kind == "fn" and n.attrs.get("export") and n.attrs.get("module_id", 0) == 0
-            and not n.attrs.get("foreign") and not n.attrs.get("c_export")
-            and not any(p.attrs["comptime"] for p in n.attrs["params"]) and _crosses_public_abi(n)]
-
-
-def implicit_c_symbol_warning(program):
-    """E819 at the first such function, or None."""
-    from crank_lang.frontend.frontend import Diagnostic
-    found = implicit_c_symbols(program)
-    if not found: return None
-    names = [n.attrs.get("public_name", n.value) for n in found]
-    more = f" and {len(names) - 1} more" if len(names) > 1 else ""
-    return Diagnostic("E819", f"export fn {names[0]} creates the C symbol uni_{names[0]}{more}; this is deprecated", found[0].token,
-                      f'Write export extern "C" fn {names[0]} for the C symbol {names[0]}; crank fix c-exports rewrites the file')
-
-
 def parse_extern_type(parser, t):
     """extern "C" type Name { field: T, ... }  or  extern "C" type Name;"""
     parser.expect("type")
@@ -468,12 +449,12 @@ def _export_call(fn, call, spelling):
 
 
 def add_c_exports(manifest, ir):
-    """List the C exports in module.json; a uni_ export of the same name keeps its entry."""
-    for name in ir.c_exports:
+    """List the C exports in module.json."""
+    for name in ir.exports.values():
         fn = ir.functions[name]
-        manifest.setdefault(fn.attrs["c_export"], {
+        manifest[fn.attrs["c_export"]] = {
             "symbol": fn.attrs["c_export"], "params": [str(p.attrs["type"]) for p in fn.attrs["params"]],
-            "return": str(fn.attrs["return"]), "c_export": True})
+            "return": str(fn.attrs["return"]), "c_export": True}
 
 
 def null_slice(param): return f"{param.value} is null but its length is not 0"

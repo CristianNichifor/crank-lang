@@ -442,12 +442,6 @@ class DirectWasmBackend:
                     self.memory = True
                 self.type(p.attrs["type"], p)
             block(fn.children)
-        for name in self.ir.exports.values():
-            fn = self.ir.functions[name]
-            if (fn.attrs.get("using") or is_aggregate(fn.attrs["return"]) or fn.attrs["return"].name == "ref"
-                    or any(p.attrs["mutable"] or p.attrs.get("readonly") or is_aggregate(p.attrs["type"]) or p.attrs["type"].name == "ref"
-                           for p in fn.attrs["params"])):
-                self.fail(fn, "public exports require scalar parameters/results and no using capability; export a scalar adapter")
         if "main" in self.ir.functions:
             fn = self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
@@ -457,10 +451,10 @@ class DirectWasmBackend:
                 # A typed main is the only reader of its enum's messages.
                 for message in error_messages(self.ir.records, fn.attrs["return"]) or ():
                     self.intern_string(message, fn)
-        if self.ir.c_exports and self.profile != "freestanding":
+        if self.ir.exports and self.profile != "freestanding":
             from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
             self.needs_allocator |= needs_memory(self.ir)  # for crank_alloc
-        if self.ir.c_exports:
+        if self.ir.exports:
             from crank_lang.backends.direct_wasm.wasm_c_exports import error_texts
             list(error_texts(self))
         if self.needs_allocator:
@@ -518,7 +512,7 @@ class DirectWasmBackend:
         if self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
-            if self.ir.c_exports and not self.region_only:
+            if self.ir.exports and not self.region_only:
                 from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
                 if needs_memory(self.ir): maximum = None  # a freestanding module has no crank_alloc: its host grows the memory
             if self.wasm_memory_pages is not None:
@@ -532,7 +526,7 @@ class DirectWasmBackend:
         if self.memory:
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
             from crank_lang.backends.direct_wasm.wasm_abi import internal_result
-            reserved = set(self.ir.exports.values()) | set(self.ir.c_exports) | {fn.value for fn in self.ir.tests} | {"main"}
+            reserved = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests} | {"main"}
             self.internal_results = frozenset(name for name, fn in self.ir.functions.items()
                                               if name not in reserved and internal_result(fn.attrs["return"]))
             self.internal_result_ids = frozenset(id(self.ir.functions[name]) for name in self.internal_results)
@@ -583,7 +577,7 @@ class DirectWasmBackend:
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
             # language code does.
-            keep = {self.functions[name] for name in (*self.ir.exports.values(), *self.ir.c_exports)}
+            keep = {self.functions[name] for name in self.ir.exports.values()}
             keep.update(self.functions[fn.value] for fn in self.ir.tests)
             keep.update(self.module.table_functions())
             if "main" in self.functions:
@@ -596,10 +590,7 @@ class DirectWasmBackend:
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
             self.module.define_function(index, tuple(function.locals), thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(fold_offsets(function.code)))))))))
-        for public, name in self.ir.exports.items():
-            fn = self.ir.functions[name]
-            self.export(public, "uni_" + name, self.functions[name], fn)
-        if self.ir.c_exports:
+        if self.ir.exports:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
         for i, fn in enumerate(self.ir.tests):

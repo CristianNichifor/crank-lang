@@ -38,7 +38,7 @@ fn work() -> !i32 {
     try owned_list.push(mut list, try item(9))
     return (try take(mut list)) as i32
 }
-export fn probe() -> i32 {
+export extern "C" fn probe() -> i32 {
     let value = work() catch -1
     assert_eq(live_allocations(), 0)
     return value

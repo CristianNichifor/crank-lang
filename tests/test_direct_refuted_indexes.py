@@ -32,9 +32,9 @@ fn guarded(data: []u8, at: usize) -> i32 {
     if at > 5 and data[at] == 2 { return -1 }
     return data[at] as i32
 }
-export fn tail_at(index: i32) -> i32 { let data = [4]u8 {1, 2, 3, 9}  return tail(data, index as usize) }
-export fn stepped_at(index: i32) -> i32 { let data = [4]u8 {1, 2, 3, 9}  return stepped(data, index as usize) }
-export fn guarded_at(index: i32) -> i32 { let data = [4]u8 {1, 2, 3, 9}  return guarded(data, index as usize) }
+export extern "C" fn tail_at(index: i32) -> i32 { let data = [4]u8 {1, 2, 3, 9}  return tail(data, index as usize) }
+export extern "C" fn stepped_at(index: i32) -> i32 { let data = [4]u8 {1, 2, 3, 9}  return stepped(data, index as usize) }
+export extern "C" fn guarded_at(index: i32) -> i32 { let data = [4]u8 {1, 2, 3, 9}  return guarded(data, index as usize) }
 """
 I32 = (-(1 << 31), -1, 0, 1, 2, 3, 4, 5, 6, (1 << 31) - 2)
 

@@ -30,7 +30,7 @@ fn run()->!usize {
     return nodes[0].left+nodes[0].right*10+nodes[1].left*1000+nodes[1].right*10000
         +(first+second*10+full)*1000000+counter*1000000000+(p as usize)*100000000000
 }
-export fn probe()->usize {return run() catch 0}
+export extern "C" fn probe()->usize {return run() catch 0}
 '''
 
 

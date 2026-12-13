@@ -37,6 +37,6 @@ fn work() -> !i32 {
     assert_eq(key_set.size(mut words), 1)
     return 42
 }
-export fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}
+export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}
 fn main() {print(probe())}
 test "owning keys borrow lookup and transfer insertion" {assert_eq(probe(), 42)}

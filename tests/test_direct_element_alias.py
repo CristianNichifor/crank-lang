@@ -31,7 +31,7 @@ fn shadow(nodes:[]Node)->usize {
     return copy.left*100+nodes[1].left
 }
 fn same(a:Padded,b:Padded)->bool {return a==b}
-export fn probe()->i64 {
+export extern "C" fn probe()->i64 {
     let nodes=[5]Node{Node{left:1,right:4},Node{left:2,right:3},Node{left:0,right:0},Node{left:0,right:0},Node{left:0,right:0}}
     let grid=[2][2]u8{[2]u8{1,2},[2]u8{6,7}}
     mut owned=[2]Node{Node{left:7,right:8},Node{left:3,right:0}}
@@ -41,7 +41,7 @@ export fn probe()->i64 {
     assert_eq(same(Padded{tag:1,value:2},Padded{tag:1,value:2}),true)
     return check(nodes.view(),0)*1000+(owned[0].left as i64)
 }
-export fn bounds()->i64 {let nodes=[1]Node{Node{left:0,right:0}} return check(nodes.view(),1)}
+export extern "C" fn bounds()->i64 {let nodes=[1]Node{Node{left:0,right:0}} return check(nodes.view(),1)}
 '''
 
 

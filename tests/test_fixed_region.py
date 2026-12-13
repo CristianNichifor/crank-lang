@@ -22,7 +22,7 @@ def backing(size, byte=85):
 
 def probe(body, extra=''):
     return extra + '\nfn work()->!i32 {\n' + body + '''\n}
-export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
 '''
 
 
@@ -203,7 +203,7 @@ class FixedRegionTests(unittest.TestCase):
             return 0'''
         # The error is expected and all cleanup must precede the adapter's live0.
         source=extra+'\nfn work()->!i32 {\n'+body+'''\n}
-            export fn probe()->i32 {let n=work() catch 31 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch 31 assert_eq(live_allocations(),0) return n}
         '''
         self.compare(source,31)
         source=probe(f'''

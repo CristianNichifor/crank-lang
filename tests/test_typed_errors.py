@@ -317,17 +317,6 @@ class TypedErrors(unittest.TestCase):
                     with self.subTest(engine=engine, call=call):
                         self.assertEqual([text for text in texts if text in emitted], list(present))
 
-    def test_every_build_rejects_a_root_export_of_a_typed_result(self):
-        with tempfile.TemporaryDirectory() as root:
-            for visibility in ('export', 'pub', 'pub(package)'):
-                source = Path(root) / 'main.crk'
-                source.write_text(f'error A {{ X }}\n{visibility} fn f() -> A!i32 {{ return fail(A.X()) }}\nfn main() -> i32 {{ return 0 }}\n')
-                for engine, flags in ENGINES.items():
-                    ran = crank('build', source, *flags, '-o', Path(root) / engine, check=False)
-                    with self.subTest(engine=engine, visibility=visibility):
-                        self.assertNotEqual(ran.returncode, 0)
-                        self.assertIn(b'error[E317]', ran.stdout + ran.stderr)
-
     def test_a_module_with_exports_outside_the_abi_can_be_checked_tested_and_run(self):
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / 'main.crk'

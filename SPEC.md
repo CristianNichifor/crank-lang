@@ -1196,7 +1196,7 @@ that the id indexing `s[id]` was minted by the slab place `s`.
 - Closure: `slab_push(mut s, v)` and assignment through `s[id]` accept only
   values whose ids are all branded `s` (E241). Ids are not stored through
   `mut` parameters, aliases, contexts or `Buffer` elements, and do not cross
-  foreign calls or exports (E243, E244).
+  foreign calls or exports (E243, E325).
 - Invalidation: `slab_clear(mut s)`, `move s`, assignment to `s`, the end
   of the scope that owns `s`, and a call whose callee does any of these to
   the slab parameter bound to `s` withdraw the fact. Every binding whose
@@ -1497,9 +1497,8 @@ docs/STDLIB-DESIGN.md, branch `docs/design-stdlib`). A token is an affine value
 of a `core.host` type whose fields are private: `Stream { handle: i32,
 rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
 
-- **One root.** `fn main(host: Host)` (or a root export, below) receives the
-  only `Host`. The entry
-  adapter rewrites it during module resolution to `fn main()` with a local
+- **One root.** `fn main(host: Host)` (or an entry-module C export, below)
+  receives the only `Host`. The entry adapter rewrites it during module resolution to `fn main()` with a local
   minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
   backend therefore sees an ordinary record value and behaves identically.
   `main` takes `()` or `(host: Host)`; any other parameter list is E143.
@@ -1507,11 +1506,10 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   own `Host`, minted by the same adapter when the test runs, so tests reach
   `stdio`, `os.args` and `core.fs` the way `main` does. A test takes `()` or
   `(host: Host)`; any other parameter list is E143.
-- **Not exportable.** A token in a parameter of a public C or Wasm export
-  (an entry-module `export fn`) is E143; a token in its result, including
-  `!Stream`, is E144. The one exception is a leading `host: Host` on an
-  entry-module export: the host enters exports as it enters `main` and test
-  blocks, so the same adapter mints it and removes it from the exported signature.
+- **Not exportable.** A token in a parameter or result of a C export is E325.
+  The one exception is a leading `host: Host` on one in the entry module: the
+  host enters exports as it enters `main` and test blocks, so the same adapter
+  mints it and removes it from the C signature.
 - **Prelude.** `Host` and `stdio` are in scope in every non-core module
   without an import (an explicit `import core.host.{Host, stdio}` still
   works). `core.host` is loaded only when a module names one of them, so
@@ -1719,12 +1717,8 @@ bytes where `!i32` takes 32. No message is stored, copied or compared.
 static message and a newline and exits 1, as `!T` does. The messages of an
 error enum are emitted only when `main` returns it in the hosted profile, the
 program passes it to `error_message` or a `try` bridges it to a string; no
-other program contains any message bytes. Errors do not cross the public C and
-Wasm ABI: `crank build` of a root module that exports a function returning `E!T`
-is E317 on every backend, unless a comptime parameter keeps the function out of
-the ABI. `crank check`, `crank test` and `crank run` enter only `main` and the
-tests, so there an exported function that no C or Wasm caller could use (E317,
-E172, B001) is an ordinary internal function.
+other program contains any message bytes. "C exports" has the form an
+error takes for a C or Wasm caller.
 
 ## Modules and target contract
 
@@ -1825,12 +1819,10 @@ capability arguments, and intrinsic operations. The plans are per-operation reci
 not a complete target-independent lowered program. Clang emits native or core Wasm.
 There is no SSA optimization pipeline or custom native debug backend.
 
-An `export fn` of the entry module with a scalar signature and no context still
-gets the C symbol `uni_NAME`, declared in `module.h`. This is deprecated: a
-native build warns E819 (silenced by `--no-deprecations`), and `crank fix
-c-exports` rewrites the entry file to `export extern "C" fn` ("C exports"). Wasm symbols/signatures appear in
-`module.json`. Richer types and contexts remain internal. This is not a WIT /
-Component Model ABI.
+`export extern "C" fn` ("C exports") is the only way to give C or a Wasm host a
+function; `export fn` and `pub fn` only let another module import it, in the entry
+module too. `module.json` lists the C exports with their signatures. This is not
+a WIT / Component Model ABI.
 
 `main` accepts no parameters or context and returns void/i32/!void/!i32. Integers
 become exit status; returned errors print a message and exit 1. Wasm exposes an
@@ -2201,8 +2193,8 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
 - Parameters: every integer type, `f32`, `f64`, `bool`, an `extern "C" type` by
   value, and `[]T` or `mut []T` of integers, floats or such records. Results: the
   same types without slices, `void`, or `E!T` of one of these with an error enum
-  `E`. Anything else is **E325**: `!T`, owners, `str`, pointers, `[]bool`, comptime parameters, `using` and `where`. In the
-  entry module a leading `host: Host` is allowed and is not part of the C signature.
+  `E`. Anything else is **E325**: `!T`, owners, `str`, pointers, `[]bool`, comptime
+  parameters, `using` and `where`. In the entry module a leading `host: Host` is allowed and is not part of the C signature.
 - A slice is a pointer and a `size_t` count named `NAME_len`; `usize` is
   `size_t` and `bool` is C `bool`. The memory is borrowed for the call. C must
   pass a valid, aligned pointer, and no overlapping `mut` slice.
@@ -2533,10 +2525,8 @@ Diagnostics use the handles range E240 to E249 of the diagnostic registry
 (docs/design/design-order.md section 3, branch `docs/design-order`): E240 wrong
 index or slab type, id of another slab, or ambiguous brand; E241 stored
 value links outside its own slab; E242 id used after its slab was cleared,
-moved or destroyed; E243 ids or slab storage leaving the slab; E244 exported
-function with an `Id` parameter or result (the `in name` declaration is not
-implemented, so such exports are rejected); E245 reserved for view-carrying
-records. Slice 2a assigned the rest of the range: E246 non-copyable slab
+moved or destroyed; E243 ids or slab storage leaving the slab; E244 free; E245
+reserved for view-carrying records. Slice 2a assigned the rest of the range: E246 non-copyable slab
 element, E247 slab or buffer operand mismatch, E248 `id_index` operand,
 E249 id used as a number.
 

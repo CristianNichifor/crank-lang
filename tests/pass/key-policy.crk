@@ -14,6 +14,6 @@ fn work() -> !i32 {
     assert(key_map.remove(mut table, 18))
     return key_map.len(mut table) as i32
 }
-export fn probe() -> i32 { let n = work() catch -1 assert(live_allocations() == 0) return n }
+export extern "C" fn probe() -> i32 { let n = work() catch -1 assert(live_allocations() == 0) return n }
 fn main() {print(probe())}
 test "policy collisions grow and transfer without leaks" {assert(probe() == 38)}

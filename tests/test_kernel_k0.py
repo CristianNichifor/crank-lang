@@ -66,7 +66,7 @@ fn sum_all(v: []u8) -> u32 {
     return total
 }
 
-export fn count_letters() -> u32 {
+export extern "C" fn count_letters() -> u32 {
     mut n: u32 = 0
     for c in 'a'..'z' {
         n = n ^ 1
@@ -74,7 +74,7 @@ export fn count_letters() -> u32 {
     return n
 }
 
-export fn negative_start() -> i32 {
+export extern "C" fn negative_start() -> i32 {
     mut n: i32 = 0
     for i in (-3 as i32)..4 {
         n = n ^ 1
@@ -82,7 +82,7 @@ export fn negative_start() -> i32 {
     return n
 }
 
-export fn at_max(m: u8) -> u32 {
+export extern "C" fn at_max(m: u8) -> u32 {
     mut n: u32 = 0
     for i in m..255 {
         n = n ^ 1
@@ -90,7 +90,7 @@ export fn at_max(m: u8) -> u32 {
     return n
 }
 
-export fn at_max_i32(m: i32) -> u32 {
+export extern "C" fn at_max_i32(m: i32) -> u32 {
     mut n: u32 = 0
     for i in m..2147483647 {
         n = n ^ 1
@@ -98,7 +98,7 @@ export fn at_max_i32(m: i32) -> u32 {
     return n
 }
 
-export fn nested(a: usize, b: usize) -> u32 {
+export extern "C" fn nested(a: usize, b: usize) -> u32 {
     mut n: u32 = 0
     outer: for i in 0..a {
         for j in 0..b {
@@ -110,14 +110,14 @@ export fn nested(a: usize, b: usize) -> u32 {
     return n
 }
 
-export fn reversed(a: usize) -> u32 {
+export extern "C" fn reversed(a: usize) -> u32 {
     mut n: u32 = 0
     for i in a..0 { n = n ^ 1 }
     for i in 5..5 { n = n ^ 1 }
     return n
 }
 
-export fn checksum() -> u32 {
+export extern "C" fn checksum() -> u32 {
     let a = [4]u8 { 1, 2, 3, 4 }
     return sum_all(a)
 }
@@ -125,7 +125,7 @@ export fn checksum() -> u32 {
 
 RANGE_LOOP_REJECTS = {
     "an addition in the body": ("""module demo.bad
-export fn f(a: usize) -> usize {
+export extern "C" fn f(a: usize) -> usize {
     mut n: usize = 0
     for i in 0..a {
         n = i + 1
@@ -134,7 +134,7 @@ export fn f(a: usize) -> usize {
 }
 """, "case.crk:5:15: error[E720]: checked usize add"),
     "an end that can trap": ("""module demo.bad
-export fn f(a: usize, b: usize) -> usize {
+export extern "C" fn f(a: usize, b: usize) -> usize {
     mut n: usize = 0
     for i in 0..a + b {
         n = n ^ 1
@@ -150,7 +150,7 @@ fn f(v: []u8, w: []u8) -> u8 {
     }
     return n
 }
-export fn g() -> u8 {
+export extern "C" fn g() -> u8 {
     let a = [2]u8 { 1, 2 }
     return f(a, a)
 }
@@ -201,13 +201,13 @@ class NativeFreestandingTests(unittest.TestCase):
             subprocess.run(["clang", "-shared", "-nostdlib", str(native / "module.o"), "-o", str(library)],
                            check=True, capture_output=True)
             lib = ctypes.CDLL(str(library))
-            lib.uni_at_max.argtypes, lib.uni_at_max_i32.argtypes = [ctypes.c_uint8], [ctypes.c_int32]
-            lib.uni_nested.argtypes, lib.uni_reversed.argtypes = [ctypes.c_size_t] * 2, [ctypes.c_size_t]
-            lib.uni_negative_start.restype = ctypes.c_int32
+            lib.at_max.argtypes, lib.at_max_i32.argtypes = [ctypes.c_uint8], [ctypes.c_int32]
+            lib.nested.argtypes, lib.reversed.argtypes = [ctypes.c_size_t] * 2, [ctypes.c_size_t]
+            lib.negative_start.restype = ctypes.c_int32
             for name in ("checksum", "count_letters", "at_max", "at_max_i32", "nested", "reversed"):
-                getattr(lib, "uni_" + name).restype = ctypes.c_uint32
-            got = [lib.uni_checksum(), lib.uni_count_letters(), lib.uni_negative_start(), lib.uni_at_max(250),
-                   lib.uni_at_max(255), lib.uni_at_max_i32(2147483640), lib.uni_nested(10, 5), lib.uni_reversed(3)]
+                getattr(lib, name).restype = ctypes.c_uint32
+            got = [lib.checksum(), lib.count_letters(), lib.negative_start(), lib.at_max(250),
+                   lib.at_max(255), lib.at_max_i32(2147483640), lib.nested(10, 5), lib.reversed(3)]
             self.assertEqual(got, expected)
             for name, extra in (("direct", ("--wasm-backend", "direct")), ("clang", ())):
                 wasm = Path(directory) / name
@@ -219,9 +219,9 @@ class NativeFreestandingTests(unittest.TestCase):
                     continue
                 script = ("import fs from 'fs';"
                           "const m=await WebAssembly.instantiate(fs.readFileSync(process.argv[2]),{});"
-                          "const e=m.instance.exports;console.log(JSON.stringify([e.uni_checksum(),e.uni_count_letters(),"
-                          "e.uni_negative_start(),e.uni_at_max(250),e.uni_at_max(255),e.uni_at_max_i32(2147483640),"
-                          "e.uni_nested(10n,5n),e.uni_reversed(3n)].map(Number)))")
+                          "const e=m.instance.exports;console.log(JSON.stringify([e.checksum(),e.count_letters(),"
+                          "e.negative_start(),e.at_max(250),e.at_max(255),e.at_max_i32(2147483640),"
+                          "e.nested(10n,5n),e.reversed(3n)].map(Number)))")
                 (wasm / "run.mjs").write_text(script)
                 node = subprocess.run(["node", str(wasm / "run.mjs"), str(wasm / "module.wasm")],
                                       capture_output=True, text=True, timeout=60)
@@ -253,7 +253,7 @@ class NativeFreestandingTests(unittest.TestCase):
             library = output / "module.so"
             subprocess.run(["clang", "-shared", "-nostdlib", str(output / "module.o"), "-o", str(library)],
                            check=True, capture_output=True)
-            function = ctypes.CDLL(str(library)).uni_mix_checksum
+            function = ctypes.CDLL(str(library)).mix_checksum
             function.argtypes, function.restype = [ctypes.c_uint64] * 2, ctypes.c_uint64
             for seed, rounds in [(0, 0), (7, 1000), (2**64 - 1, 300)]:
                 self.assertEqual(function(seed, rounds), mix_checksum(seed, rounds))
@@ -275,7 +275,7 @@ class NativeFreestandingTests(unittest.TestCase):
             library = output / "module.so"
             subprocess.run(["clang", "-shared", "-nostdlib", str(output / "module.o"), "-o", str(library)],
                            check=True, capture_output=True)
-            function = ctypes.CDLL(str(library)).uni_checksum
+            function = ctypes.CDLL(str(library)).checksum
             function.argtypes, function.restype = [ctypes.c_uint32] * 2, ctypes.c_uint32
             self.assertEqual(kernel_checksum(0, 1), 33152)
             for seed, count in [(0, 1), (7, 1000), (2**32 - 1, 300), (12345, 2**32 - 1)]:
@@ -291,7 +291,7 @@ class NativeFreestandingTests(unittest.TestCase):
             self.assertEqual(evidence["integer_division_instructions"], 0)
 
     def test_unproven_shift_is_e720_at_the_operator(self):
-        source = "module demo.case\nexport fn f(a: u32) -> u32 {\n    return (a ^ 1) << 3\n}\n"
+        source = "module demo.case\nexport extern \"C\" fn f(a: u32) -> u32 {\n    return (a ^ 1) << 3\n}\n"
         for target in ("native", "wasm"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "case.crk"
@@ -302,8 +302,8 @@ class NativeFreestandingTests(unittest.TestCase):
 
     def test_unproven_index_and_division_are_e720(self):
         cases = {
-            "index": "export fn f(xs: []u8, i: usize) -> u8 { return xs[i] }",
-            "checked i32 div": "export fn g(a: i32, b: i32) -> i32 { return a / b }",
+            "index": "export extern \"C\" fn f(xs: []u8, i: usize) -> u8 { return xs[i] }",
+            "checked i32 div": "export extern \"C\" fn g(a: i32, b: i32) -> i32 { return a / b }",
         }
         for operation, body in cases.items():
             with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
@@ -316,7 +316,7 @@ class NativeFreestandingTests(unittest.TestCase):
     def test_literal_divisor_is_proven(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "case.crk"
-            source.write_text("module demo.case\nexport fn h(a: u32) -> u32 { return (a / 3) >> 1 }\n")
+            source.write_text("module demo.case\nexport extern \"C\" fn h(a: u32) -> u32 { return (a / 3) >> 1 }\n")
             result = build(source, Path(directory) / "out", "--no-trap")
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -333,11 +333,11 @@ class HostedLiteralShiftTests(unittest.TestCase):
     a hosted Direct Wasm build leaves none, with or without --no-trap."""
 
     LITERAL = """
-export fn shl32(x: u32) -> u32 { return int.wrapping_shift_left(x, 31) }
-export fn rotl64(x: u64) -> u64 { return int.rotate_left(x, 13) }
-export fn rotr32(x: u32) -> u32 { return int.rotate_right(x, 1) }
+export extern "C" fn shl32(x: u32) -> u32 { return int.wrapping_shift_left(x, 31) }
+export extern "C" fn rotl64(x: u64) -> u64 { return int.rotate_left(x, 13) }
+export extern "C" fn rotr32(x: u32) -> u32 { return int.rotate_right(x, 1) }
 """
-    DYNAMIC = "export fn shl(x: u32, n: u32) -> u32 { return int.wrapping_shift_left(x, n) }"
+    DYNAMIC = "export extern \"C\" fn shl(x: u32, n: u32) -> u32 { return int.wrapping_shift_left(x, n) }"
 
     def evidence(self, source, output, **options):
         from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct

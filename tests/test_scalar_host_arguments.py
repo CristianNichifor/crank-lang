@@ -17,7 +17,7 @@ TYPES = ('i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'bool')
 @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'Clang/Node required')
 class ScalarHostArguments(unittest.TestCase):
     def test_exact_boundaries_match_native_and_both_wasm_backends(self):
-        source = '\n'.join(f'export fn take_{t}(x:{t})->{t} {{return x}}' for t in TYPES)
+        source = '\n'.join(f'export extern "C" fn take_{t}(x:{t})->{t} {{return x}}' for t in TYPES)
         _, _, checker, errors = compile_source(source)
         self.assertEqual(errors, [])
         with tempfile.TemporaryDirectory() as tmp:

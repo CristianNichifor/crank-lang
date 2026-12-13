@@ -44,7 +44,7 @@ fn consumed(wire: []u8) -> !i32 {
     if back.len != wire.len { return -22 }
     return result
 }
-export fn probe(word: u32, length: usize) -> i32 {
+export extern "C" fn probe(word: u32, length: usize) -> i32 {
     if length > 4 { return -2 }
     let bytes = [6]u8 {
         255, (word & 255) as u8, ((word >> 8) & 255) as u8,
@@ -92,8 +92,8 @@ fn run(bad: bool) -> !i32 {
     if live_allocations() != 0 { return -7 }
     return 1
 }
-export fn valid() -> i32 { return run(false) catch -100 }
-export fn malformed() -> i32 { return run(true) catch -100 }
+export extern "C" fn valid() -> i32 { return run(false) catch -100 }
+export extern "C" fn malformed() -> i32 { return run(true) catch -100 }
 fn main() {}
 """
 
