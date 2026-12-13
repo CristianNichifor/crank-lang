@@ -277,7 +277,7 @@ class Gen:
                     continue
                 lines.append(f'{pad}{r.choice(arrays)}[{self.index(env, 1)}] = {self.expr(env, "i32", 2)}')
             elif kind == 'match':
-                variant = r.choice(('Keep()', 'Add', 'Scale', 'Mark'))
+                variant = r.choice(('Keep', 'Add', 'Scale', 'Mark'))
                 if variant == 'Add':
                     variant = f'Add({self.expr(env, "i32", 2)})'
                 elif variant == 'Scale':
