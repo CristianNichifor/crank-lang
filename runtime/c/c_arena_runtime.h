@@ -160,6 +160,15 @@ static __attribute__((unused)) void uni_release(void *pointer) {
 #endif
 #endif
 }
+#if !defined(UNI_REGION_ONLY) && !defined(__wasm__)
+/* Of a block from uni_allocate, never one of an arena. */
+static __attribute__((unused)) void *uni_resize(void *pointer, uni_u64 bytes) {
+    bytes=(bytes+15)&~15ULL;
+    uni_domain_block *block=realloc(((uni_domain_block *)pointer)-1,(size_t)(16+bytes));
+    if (block) block->size=bytes;
+    return block ? block+1 : 0;
+}
+#endif
 #ifndef UNI_REGION_ONLY
 static __attribute__((unused)) uni_u64 uni_arena_create(uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;
