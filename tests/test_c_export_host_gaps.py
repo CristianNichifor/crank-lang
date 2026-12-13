@@ -147,7 +147,7 @@ class HostGapTests(unittest.TestCase):
             (self.folder / f'{name}.crk').write_text(f'pub extern "C" type Pt {{ {fields} }}\nexport extern "C" fn {name}_id(p: Pt) -> Pt {{ return p }}\n')
         self.built('same', 'import geo.{geo_id}\nimport map.{map_id}\nexport extern "C" fn one() -> i32 { return 1 }\n')
         self.check_header('same')
-        self.assertIn('the record Pt has the C name Pt, which the record Pt of ', self.refused(
+        self.assertIn('the record Pt has the C name Pt, which another record in ', self.refused(
             'different', 'import geo.{geo_id}\nimport other.{other_id}\nexport extern "C" fn one() -> i32 { return 1 }\n'))
 
     def test_the_imports_header_has_the_declared_names_in_order(self):
@@ -166,6 +166,51 @@ class HostGapTests(unittest.TestCase):
         host = ('#include <stdio.h>\n#include "library/module.h"\n'
                 'int main(void) { struct R r = {0}; set(&r, 1); printf("%d%d%d\\n", r.a, r.b[0], r.b[1]); return 0; }\n')
         self.assertEqual(self.host(host, self.folder / 'library/module.so'), '101\n')
+
+    def test_the_header_of_imports_defines_a_struct_once(self):
+        (self.folder / 'area.crk').write_text('extern "C" type Pt { z: f64 }\nextern "C" fn size(p: Pt) -> f64;\n'
+                                              'pub fn area() -> f64 { unsafe { return size(Pt { z: 1.0 }) } }\n')
+        (self.folder / 'size.c').write_text('struct Pt { double z; };\ndouble size(struct Pt p) { return p.z; }\n')
+        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'size.c', '-o', 'size.o').returncode, 0)
+        done = self.build('library', 'import area.{area}\nextern "C" type Pt { x: i32 }\n'
+                                     'export extern "C" fn mine(p: Pt) -> i32 { return p.x + (area() as i32) }\n', '--foreign-object', 'size.o')
+        if done.returncode:
+            self.assertIn('error[E325]', done.stdout + done.stderr)
+            return
+        done = self.run_tool('clang', '-fsyntax-only', self.folder / 'library/module.imports.h')
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_bool_array_that_c_filled_reads_as_true(self):
+        (self.folder / 'fill.c').write_text('#include <string.h>\nvoid fill(_Bool *p) { memset(p, 2, 2); }\n')
+        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'fill.c', '-o', 'fill.o').returncode, 0)
+        self.built('filled', 'import "base:c"\nextern "C" fn fill(p: MutPtr(bool)) -> void;\n'
+                             'fn main() {\n    mut b = [2]bool { false, false }\n    unsafe { fill(c.pointer_of(mut b)) }\n'
+                             '    let t = [2]bool { true, true }\n    print(b[0] == true, b == t)\n}\n', '--foreign-object', 'fill.o')
+        self.assertEqual(self.run_tool('./filled/program').stdout, 'true true\n')
+
+    def test_imports_that_need_two_records_of_one_name(self):
+        for name, kind in (('geo', 'i32'), ('map', 'i64'), ('handle', None)):
+            body = f'type Pt {{ x: {kind} }}' if kind else 'type Pt;'
+            (self.folder / f'{name}.crk').write_text(f'extern "C" {body}\nextern "C" fn {name}_c(p: Ptr(Pt)) -> i32;\n'
+                                                     f'pub fn {name}(p: Ptr(Pt)) -> i32 {{ unsafe {{ return {name}_c(p) }} }}\n')
+        use = 'export extern "C" fn one() -> i32 { return 1 }\n'
+        text = self.refused('clash', 'import geo.{geo}\nimport map.{map}\n' + use)
+        self.assertRegex(text, r'map.crk:1:\d+: error\[E325\]: C imports need two different records named Pt, the other one in .*geo.crk:1')
+        self.assertNotIn('E325', (lambda done: done.stdout + done.stderr)(self.build('opaque', 'import geo.{geo}\nimport handle.{handle}\n' + use)))
+
+    def test_two_libraries_whose_files_have_one_name(self):
+        for name in ('one', 'two'):
+            (self.folder / name).mkdir()
+            self.built(f'{name}/lib', SHARED.replace('NAME', name), '--library-name', name)
+            (self.folder / name / 'lib/module.h').rename(self.folder / name / 'module.h')
+        for kind in ('module.so', 'module.c'):
+            with self.subTest(kind):
+                self.assertEqual(self.host(SHARED_HOST, *(self.folder / name / 'lib' / kind for name in ('one', 'two'))), 'low in one low in two\n')
+        for name, problem in (('my-lib', 'is not a C name'), ('1st', 'is not a C name'), ('union', 'is a C keyword'),
+                              ('class', 'is a reserved word'), ('read', 'of the C library'), ('uni_x', 'reserved for the runtime')):
+            done = self.build('named', SHARED.replace('NAME', 'go'), '--library-name', name)
+            self.assertEqual(done.returncode, 1)
+            self.assertRegex(done.stderr, f'E325: --library-name {name} .*{problem}')
 
 
 if __name__ == '__main__': unittest.main()
