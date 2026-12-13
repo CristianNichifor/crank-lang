@@ -7,12 +7,8 @@ freestanding checksum example through its own CLI. The example's SHA-256 must
 match the prior run. Clang uses `--release` and the direct emitter uses its
 production settings.
 
-Validate a frozen candidate without collecting timings:
-
-```sh
-python tools/bench/benchmark_literal_shifts.py verify --candidate CANDIDATE_COMMIT \
-  --output-dir outputs/literal-shifts-verify
-```
+The tool is no longer in the repository, because it builds a baseline from before the current command line. It is in the history, for example `benchmark_literal_shifts.py`
+in commit `444c7092`. Its `verify` mode validated a frozen candidate without timings.
 
 The verifier checks 88 independent oracle vectors on each variant, matching
 freestanding profile evidence and an import-free Node instantiation. The
@@ -23,12 +19,7 @@ all non-custom sections in original order with canonical section lengths. Its
 expected digest was derived from the prior Clang artifact after matching that
 artifact's full SHA-256 to the archived metadata.
 
-In the approved project quiet window after the full gate:
-
-```sh
-python tools/bench/benchmark_literal_shifts.py measure --candidate CANDIDATE_COMMIT \
-  --output-dir outputs/literal-shifts-local
-```
+Its `measure` mode ran in the approved project quiet window after the full gate.
 
 Nine rounds pair all four variants with the same seed and 1,048,576 samples
 per call. Build and execution order are randomized independently within each
