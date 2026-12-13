@@ -266,7 +266,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         source = DECL + CONTROL + '''
         import "core:owned_list"
         import "base:mem"
-        error Error { include owned_list.Error }
+        error Error { include mem.Error, include mem.PopError }
         fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
         fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
@@ -331,6 +331,8 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_provider_only_all_callbacks_reject_public_adapter_reentry(self):
         source = DECL + '''
+        import "base:mem"
+        error Error { include mem.Error }
         fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             let b=try allocator_reserve(mut p,u8,0)

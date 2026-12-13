@@ -235,7 +235,7 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
                         'fn view_passthrough(s:[]u8)->[]u8 { return s }\n'
                         'import "base:mem"\n'
                         'error Error { include mem.Error }\n'
-                        'fn owner()->Error!Buffer(u8) { return buffer_fill(1,7 as u8) }\n')
+                        'fn owner()->Error!Buffer(u8) { return try buffer_fill(1,7 as u8) }\n')
             path.write_text(ordinary)
             session = FunctionReuseSession()
             observed = {'origin': [], 'literal': []}

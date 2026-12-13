@@ -259,7 +259,7 @@ class RecheckCarryTests(unittest.TestCase):
 
             write()
             base = revision()
-            assert base is not None and len(base) == 2 and base == revision()
+            assert base is not None and len(base) == 3 and base == revision()
             write(SHAPES.replace('Outcome.Empty { return 1 }', 'Outcome.Empty { return 7 }'),
                   MAIN.replace('data[0] = 4', 'data[0] = 5'))
             assert revision() == base

@@ -102,8 +102,8 @@ class OwnedLoweringTests(unittest.TestCase):
             export fn identity(comptime T:Type, value:T)->T { return value }
         '''
         main = '''
-            error Error { Failed }
             import helpers.{increment,identity}
+            import "base:mem"
             type Pair { first:i32, second:i32 }
             fn main()->i32 {
                 let ready = identity(bool,true)
@@ -129,6 +129,7 @@ class OwnedLoweringTests(unittest.TestCase):
                 mut data = try buffer(u8,2)
                 return borrowed(ref data)
             }
+            error Error { include mem.Error }
         '''
 
         with tempfile.TemporaryDirectory() as directory:
@@ -281,9 +282,9 @@ class OwnedLoweringTests(unittest.TestCase):
         from crank_lang.frontend.frontend import Ty
 
         checker = self.checked('''
-            error Error { Failed }
             fn main()->i32 { return checked(1) catch 0 }
             fn checked(value:i32)->Error!i32 { return value }
+            error Error { Failed }
         ''')
         lowerer = Lowerer(checker)
         lowerer._transfer_owned_functions = True

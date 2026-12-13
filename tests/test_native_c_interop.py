@@ -25,7 +25,8 @@ from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
-DECL = 'import "base:mem"\nerror Error { include mem.Error }\nextern "C" fn foreign_value(x:i32)->i32;\n'
+FOREIGN = 'extern "C" fn foreign_value(x:i32)->i32;\n'
+DECL = 'import "base:mem"\nerror Error { include mem.Error }\n' + FOREIGN
 
 
 class ScalarCTestCase(unittest.TestCase):
@@ -135,7 +136,7 @@ fn visit(s:mut []u8)->Error!void {
             verify_ir(malformed)
 
     def test_module_visibility_does_not_create_guest_export_adapter(self):
-        (self.root / 'dep.crk').write_text('export ' + DECL)
+        (self.root / 'dep.crk').write_text('export ' + FOREIGN)
         ir = self.compile('import dep.{foreign_value}\n'
                           'fn main()->i32 {unsafe {return foreign_value(3)}}')
         self.assertEqual(len(ir.foreign_functions), 1)
@@ -146,7 +147,7 @@ fn visit(s:mut []u8)->Error!void {
         self.assertNotIn('foreign_value', ir.exports)
         _, manifest = CBackend(ir).generate()
         self.assertNotIn('foreign_value', manifest)
-        (self.root / 'dep.crk').write_text(DECL)
+        (self.root / 'dep.crk').write_text(FOREIGN)
         self.reject('import dep.{foreign_value}\nfn main() {}')
 
     def test_conflicting_c_signatures_across_modules_reject(self):

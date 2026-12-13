@@ -114,7 +114,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
         self.reject(DECL+'fn probe()->Error!void { '+OPEN+'return }')
 
     def test_no_return_storage_embedding_or_generic_authorities(self):
-        sources = ['fn leak()->Error!NativeAllocator { unsafe { return native_allocator(pool) } }',
+        sources = ['fn leak()->Error!NativeAllocator { unsafe { return try native_allocator(pool) } }',
                    'type Box { a:NativeAllocator }', 'fn take(a:NativeAllocator) {}',
                    'export extern "C" fn take(a:mut NativeAllocator) {}',
                    'type Box(T) { value:T } fn take(a:Box(NativeAllocator)) {}',
@@ -137,10 +137,10 @@ class NativeProviderFrontendTests(unittest.TestCase):
 
     def test_module_visibility_and_exact_symbol_identity(self):
         module = 'export extern "C" allocator foreign_pool;'
-        ir = self.compile('import storage.{foreign_pool}\nerror Error { Failed }\nfn probe()->Error!void { unsafe { mut a=try native_allocator(foreign_pool) return } }', {'storage.crk': module})
+        ir = self.compile('import storage.{foreign_pool}\nimport "base:mem"\nerror Error { include mem.Error }\nfn probe()->Error!void { unsafe { mut a=try native_allocator(foreign_pool) return } }', {'storage.crk': module})
         self.assertEqual(next(iter(ir.native_providers.values())).attrs['c_symbol'], 'foreign_pool')
         self.reject('import storage.{foreign_pool}\nfn main() {}', {'storage.crk': module.replace('export ', '')})
-        self.reject('import storage.{open}\nerror Error { Failed }\nfn probe()->Error!void { unsafe { mut a=try native_allocator(foreign_pool) return } }',
+        self.reject('import storage.{open}\nimport "base:mem"\nerror Error { include mem.Error }\nfn probe()->Error!void { unsafe { mut a=try native_allocator(foreign_pool) return } }',
                     {'storage.crk': 'extern "C" allocator foreign_pool; export fn open() {}'})
 
     def test_symbol_collision_and_reserved_symbols(self):

@@ -4,6 +4,7 @@ import test_arena_domains as helpers
 
 PRELUDE='''
 import "base:mem"
+import "core:text"
 error Error { include mem.Error, include mem.PopError, include mem.ArenaError, include text.Error, Empty = "empty", Expected = "expected" }
 fn reserve(comptime T:Type,capacity:usize)->Error!Buffer(T){return try buffer_reserve(T,capacity)}
 fn reserve_in(comptime T:Type,source:mut Allocator,capacity:usize)->Error!Buffer(T){return try allocator_reserve(mut source,T,capacity)}
@@ -207,7 +208,6 @@ class OwningSliceTests(unittest.TestCase):
     def test_returned_list_slice_keeps_private_text_owners_and_forwards_element_ref(self):
         self.compare('''
             import "core:owned_list"
-            import "core:text"
             fn relay(values:[]text.Text)->[]text.Text{return values}
             fn work()->Error!i32 {
                 mut texts=try owned_list.new(text.Text)

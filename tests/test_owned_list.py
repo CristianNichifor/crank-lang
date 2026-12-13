@@ -10,7 +10,8 @@ from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault, Ty
-from crank_lang.interpreter.runtime import Cell, Interpreter, Result
+from crank_lang.interpreter.runtime import Cell, EnumValue, Interpreter, Result
+from crank_lang.frontend.error_handlers import failure_code
 import test_direct_wasm as scalar
 from test_packet_program import frame
 
@@ -158,7 +159,8 @@ error Error { include mem.Error }
                     'cap': Cell(0 if synthetic else cap),
                 })
                 self.assertEqual(requests, expected)
-                self.assertEqual(result, Result() if length < cap else Result(error='allocation failed'))
+                failed = failure_code(vm.checker.records, ir.functions['probe'].attrs['return'], 'allocation failed')
+                self.assertEqual(result, Result() if length < cap else Result(error=EnumValue(failed)))
                 self.assertEqual(vm.live, 0)
 
     def test_geometric_request_above_byte_limit_retries_valid_minimum(self):

@@ -13,12 +13,13 @@ from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import compile_source
 
 LIMIT = 64
+HEADER = 'import "base:mem"\nerror Error { include mem.Error }\n'
 
 
 def chain(n, top_down=False):
-    decls = ["import \"base:mem\"\nerror Error { include mem.Error }\ntype L0 { bytes: Buffer(u8) }"] + [
-        f"import \"base:mem\"\nerror Error {{ include mem.Error }}\ntype L{k} {{ rows: Buffer(L{k - 1}) }}" for k in range(1, n + 1)]
-    return "\n".join(reversed(decls) if top_down else decls) + "\n"
+    decls = ["type L0 { bytes: Buffer(u8) }"] + [
+        f"type L{k} {{ rows: Buffer(L{k - 1}) }}" for k in range(1, n + 1)]
+    return HEADER + "\n".join(reversed(decls) if top_down else decls) + "\n"
 
 
 def use(*types):

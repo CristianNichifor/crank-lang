@@ -201,8 +201,9 @@ class NativeIncrementalTests(unittest.TestCase):
         (self.root / "other.crk").write_text('''import dep.{keep}
             export fn number()->i32 {return keep(i32,7)}''')
         self.main.write_text('''import dep.{keep,allocate,grow}
-            error Error { Failed }
             import other.{number}
+            import "base:mem"
+            error Error { include mem.ArenaError }
             fn work()->Error!i32 {
                 let bytes=try allocate()
                 assert_eq(live_allocations(),1)

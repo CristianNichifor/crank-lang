@@ -256,7 +256,8 @@ class NativeLTOTests(unittest.TestCase):
     def test_thin_lto_objects_preserve_sanitized_owner_cleanup(self):
         self.dep.write_text('import "base:mem"\npub error Error { include mem.Error }\nexport fn make()->Error!Buffer(u8){return try buffer_fill(3,7 as u8)}')
         self.main.write_text('''import dep.{make}
-            error Error { Failed }
+            import "base:mem"
+            error Error { include mem.Error }
             fn work()->Error!i32 {let p=try make() return p[2] as i32}
             export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
             fn main()->i32 {return probe()}''')

@@ -9,7 +9,8 @@ from crank_lang.backends.shared.backend_cleanup import DestructionPlans, ForEach
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.frontend.frontend import Fault, Ty, compile_source
 from crank_lang.ir.ir import lower
-from crank_lang.interpreter.runtime import Cell, Interpreter, Result
+from crank_lang.interpreter.runtime import Cell, EnumValue, Interpreter, Result
+from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.backends.direct_wasm.wasm_binary import Module
 import test_direct_wasm as scalar
 
@@ -233,7 +234,8 @@ class OwningBufferTests(unittest.TestCase):
         rows.data = storage
         def grow():
             return vm.invoke(vm.checker.functions['grow'], {'rows': Cell(rows)})
-        self.assertEqual(grow(), Result(error='allocation failed'))
+        failed = failure_code(vm.checker.records, vm.checker.functions['grow'].attrs['return'], 'allocation failed')
+        self.assertEqual(grow(), Result(error=EnumValue(failed)))
         self.assertFalse(storage.fail)
         self.assertIs(rows.data, storage)
         self.assertEqual((len(rows), len(rows.data), vm.live), (2, 2, 3))
@@ -248,9 +250,9 @@ class OwningBufferTests(unittest.TestCase):
         self.assertTrue(all(owner['bytes'].released for owner in originals))
 
     def test_generic_pop_grow_recheck_copyable_elements(self):
-        for result, body in [('!T', 'buffer_pop(mut rows)'),
-                             ('Error!void', 'buffer_grow(mut rows, 0)')]:
-            source = (f'import "base:mem"\nerror Error {{ include mem.Error, include mem.PopError }}\nfn apply(comptime T:Type, rows:mut Buffer(T))->Error{result} {{ return try {body} }}'
+        for result, body in [('T', 'buffer_pop(mut rows)'),
+                             ('void', 'buffer_grow(mut rows, 0)')]:
+            source = (f'import "base:mem"\nerror Error {{ include mem.Error, include mem.PopError }}\nfn apply(comptime T:Type, rows:mut Buffer(T))->Error!{result} {{ return try {body} }}'
                       ' fn main()->Error!void { mut rows=try buffer(i32,1) try apply(i32,mut rows) return }')
             # Copyable specializations are admitted by the uniform descriptor.
             lower(self.checked(source))
