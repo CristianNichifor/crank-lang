@@ -189,7 +189,7 @@ class BorrowedResultTests(unittest.TestCase):
     def test_whole_error_reference_cannot_be_stored_or_mutably_reborrowed(self):
         for source in (
             'type Stored{value:Error!ref i32}',
-            'fn bad(value:mut !ref i32){}',
+            'fn bad(value:mut Error!ref i32){}',
             'fn bad(value:ref ref i32){}',
         ):
             with self.subTest(source=source):self.reject(source,('E103','E120','E122','E130','E172'))
