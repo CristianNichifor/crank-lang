@@ -135,7 +135,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | No validated text type | `core.text.Text` exists (`core/text.crk`: `from_slice`, `from_bytes` validate); `bytes(s)` and `view(s)` give a read-only `[]u8` over a `str` (#130, SPEC.md:127-145) | `docs/design-stdlib` (`core.str`, D3.7); `docs/reference/text.md` | E3 (met in `core.text`) |
-| `str` cannot be stored in buffers | "Strings, slices, errors ... are excluded" (SPEC.md:136-137) | `docs/design-stdlib`; `docs/design-handles` | E3 |
+| Slices and errors cannot be stored in buffers | "Slices, errors, contexts ... are excluded" (SPEC.md, Ownership). A `str` is stored like a number in buffers, lists and slabs, because its bytes are static | `docs/design-stdlib`; `docs/design-handles` | E3 (met for `str`) |
 | No general formatting; `print` takes one supported value | `print` unchanged. `core.format_float` prints shortest round-trip `f64` and `f32` (#121, Ryu tables in `runtime/c/c_float_ryu.h`); no format strings | `docs/design/text-format-design.md`; `feat/format-f1`, `feat/format-f2`, `feat/float-format` | E3 |
 | No character or code-point type, no string escapes beyond JSON and `\xNN` | Code points are walked by a library iterator, `core.code_points.CodePoints` over a `Text` (`core/code_points.crk`, merged by #122; #126 made its step cheaper); there is still no scalar `char` type | `docs/design/text-format-design.md` should own the type | X3 (iteration met) |
 | No interning | `core/text_intern.crk` merged by #116 | `docs/design-stdlib` (`core.intern`); `feat/text-intern` (merged by #116) | X3 (met) |

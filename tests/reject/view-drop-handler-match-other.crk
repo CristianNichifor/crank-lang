@@ -1,0 +1,36 @@
+// expect: E715
+// The failed call made no value, but an arm destroys first when it returns.
+import base.drop.{Drop}
+
+error Reason { Closed, Busy }
+
+type Guard { name: []u8, n: u64 }
+
+impl Drop for Guard {
+    fn drop(self: mut Self) { print("drop", self.name[0]) }
+}
+
+fn open(text: []u8, good: bool) -> Reason!Guard {
+    if good { return Guard { name: text, n: 1 } }
+    fail Reason.Closed
+}
+
+fn eat(bytes: Buffer(u8)) { print("eat", bytes.len) }
+
+fn work(good: bool) -> !void {
+    let bytes = try clone(view("abc"))
+    let all = view(bytes)
+    let first = Guard { name: all, n: 2 }
+    let guard = open(all, good) catch |e| {
+        match e {
+            Reason.Closed {
+                eat(move bytes)
+                return
+            }
+            Reason.Busy { return }
+        }
+    }
+    print(guard.n, first.n)
+}
+
+fn main() -> !void { try work(false) }

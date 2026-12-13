@@ -132,7 +132,8 @@ ALWAYS_INLINE = "static inline __attribute__((always_inline)) "
 
 
 def c_string(text):
-    """A C string literal; octal escapes have a bounded length, unlike hexadecimal ones."""
+    """A C string literal; octal escapes have a bounded length, unlike hexadecimal ones.
+    A question mark is escaped because two of them may start a trigraph."""
     return '"' + ''.join(chr(c) if 32 <= c < 127 and chr(c) not in '\\"?' else f"\\{c:03o}" for c in text.encode("utf-8")) + '"'
 
 
@@ -372,10 +373,7 @@ class CBackend(NativeBoundsFacts):
             self.scopes.current.add_owner(name, ty, temporary=True)
         return name
     def text(self, s):
-        b = s.encode("utf-8")
-        # Octal escapes have a bounded length, unlike C hexadecimal escapes.
-        value = '"' + ''.join(chr(c) if 32 <= c < 127 and chr(c) not in '\\"' else f"\\{c:03o}" for c in b) + '"'
-        return f"(uni_str){{{value}, {len(b)}ULL}}"
+        return f"(uni_str){{{c_string(s)}, {len(s.encode('utf-8'))}ULL}}"
     def ty(self, n): return n.attrs["resolved"]
     def signature(self, fn):
         params = []

@@ -1,0 +1,28 @@
+// Two question marks and one more character are a trigraph in C; here they are only text.
+error Doubt { What = "what??!", All = "??(??)??'??<??>??-??/??=" }
+
+const TEXTS: [3]str = [3]str { "??=", "a??/b", "???=?" }
+
+const BYTES: [1][]u8 = [1][]u8 { "x??)" }
+
+fn ask(n: u64) -> Doubt!u64 {
+    if n == 0 { fail Doubt.What }
+    if n == 1 { fail Doubt.All }
+    return n
+}
+
+test "??= in a test name" { assert_eq(view("??=").len, 3) }
+
+fn main() {
+    print("??=", "??/", "??(", "??)")
+    print("??'", "??<", "??!", "??>", "??-")
+    for text in TEXTS { print(text, text.len) }
+    print(BYTES[0].len, BYTES[0][3])
+    for n in [3]u64 { 0, 1, 2 } {
+        let value = ask(n) catch |e| {
+            print(error_message(e))
+            continue
+        }
+        print(value)
+    }
+}
