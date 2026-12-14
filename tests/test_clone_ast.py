@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ('examples/generic-data.crk', 'selfhost/parser-driver.crk',
           'examples/compiler-workload/main.crk', 'core/map.crk', 'core/key_set.crk')
 
-# Values a copy shares with its source: scalars plus immutable types.
-SHARED = frozenset({str, int, bool, float, bytes, type(None), Ty, affine.Affine})
+# Values a copy shares with its source: scalars, immutable types and constant tables.
+SHARED = frozenset({str, int, bool, float, bytes, type(None), Ty, affine.Affine, frontend.StaticTable})
 
 
 def immutable_tuple(value):

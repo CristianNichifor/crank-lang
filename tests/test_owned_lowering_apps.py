@@ -94,14 +94,14 @@ error Error { include mem.Error }
     def test_declarations_share_no_mutable_state_except_the_root_token(self):
         # Transfer hands a declaration graph to the IR without copying it, so
         # nothing mutable in it may be reachable from another declaration.
-        from crank_lang.frontend.frontend import Node, Token, Ty
+        from crank_lang.frontend.frontend import Node, StaticTable, Token, Ty
 
         def reachable(root):
             seen, pending = {}, [root]
             while pending:
                 value = pending.pop()
                 kind = type(value)
-                if kind in (str, int, float, bool, bytes, type(None), Ty, frozenset):
+                if kind in (str, int, float, bool, bytes, type(None), Ty, frozenset, StaticTable):
                     continue
                 if id(value) in seen:
                     continue

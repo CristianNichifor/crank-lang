@@ -101,9 +101,9 @@ def canonical_ir_sha256(ir):
     potentially large subgraphs. No semantic/dynamic record fields are omitted.
     """
     from crank_lang.semantics.affine import Affine
-    from crank_lang.frontend.frontend import Node, Token, Ty
+    from crank_lang.frontend.frontend import Node, StaticTable, Token, Ty
     from crank_lang.ir.ir import ProgramIR
-    allowed = (ProgramIR, Node, Token, Ty, Affine)
+    allowed = (ProgramIR, Node, Token, Ty, Affine, StaticTable)
     digest = hashlib.sha256()
     seen, active = {}, set()
 
@@ -153,7 +153,7 @@ def canonical_ir_sha256(ir):
         active.add(identity)
         emit(type(value).__name__); emit(str(seen[identity]))
         if type(value) in allowed:
-            visit(vars(value))
+            visit({name: getattr(value, name) for name in StaticTable.__slots__} if type(value) is StaticTable else vars(value))
         elif type(value) is dict:
             emit(str(len(value)))
             for k in value:
