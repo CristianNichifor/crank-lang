@@ -260,6 +260,14 @@ fn main() -> Error!void { print(try run()) }
                     run = subprocess.run([out / 'program'], check=True, capture_output=True)
                     self.assertEqual(run.stdout, b'13\n')
 
+    def test_a_bare_id_enum_is_no_c_union(self):
+        # A union member may alias the slab's data pointer, which each store would then reload.
+        with tempfile.TemporaryDirectory() as directory:
+            build(self.compile(TREE), directory, target='native', optimize=False)
+            c = (Path(directory) / 'module.c').read_text()
+        self.assertRegex(c, r'typedef struct \{ struct \{ uni_u32 v_2; \} payload; \} uni_type_\w+;')
+        self.assertNotRegex(c, r'union \{ uni_u32 v_2; \}')
+
     def test_element_past_the_length_still_traps(self):
         source = READERS.replace('element(items, 1) * 10000', 'element(items, 2) * 10000')
         self.assertNotEqual(source, READERS)
