@@ -12,6 +12,7 @@ import unittest
 
 from crank_lang.frontend.c_interop import c_record_layout, pointer_converts, nullability_violation
 from crank_lang.frontend.frontend import Node, Ty
+from tools.checks.conformance import checked
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -466,6 +467,15 @@ class NativeSliceFromTest(unittest.TestCase):
         out = self.build(SLICE_FROM_C, MUT_SLICE_FROM_PROGRAM)
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['31'])
+
+    def test_a_later_variable_is_not_a_slice_from_view(self):
+        # The ids of freed bindings come back, so one function is not enough to see it.
+        source = 'import "base:c"\nfn first(p: Ptr(u8)) -> u8 { unsafe { let t = c.slice_from(p, 4) return t[0] } }\n'
+        source += ''.join(f'fn f{i}(n: u64) -> u64 {{ mut s: u64 = {i} for j in 0..3 {{ s += n }} return s }}\n' for i in range(30))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'main.crk'
+            path.write_text(source + 'fn main() { print(f1(1)) }\n')
+            checked(path)
 
     def test_returning_a_slice_from_view_is_e371(self):
         with self.assertRaises(subprocess.CalledProcessError) as caught:
