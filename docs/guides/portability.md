@@ -87,9 +87,10 @@ files there, and reaches nothing outside through `..`, an absolute path or a
 symbolic link.
 
 Showcase (`showcase` group): [`applications/link_check`](../../applications/link_check/README.md)
-is built with `--wasi` and run twice. Round 0 gives it its sample folder and checks the
-report against `sample.txt`; round 1 gives it no folder and checks status 2 and the
-message.
+and [`applications/search`](../../applications/search/README.md) are built with `--wasi`
+and run twice each, the search with the argument `pump`. Round 0 gives the program its
+sample folder and checks the output against `sample.txt`; round 1 gives it no folder
+and checks status 2 and the message.
 
 The other expected outputs are written into the script and were taken from the
 reference interpreter when the corpus was assembled.

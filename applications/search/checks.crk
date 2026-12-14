@@ -1,0 +1,78 @@
+module applications.search.checks
+
+import "core:option"
+import "matching:find"
+import "matching:wildcard"
+import "project:options"
+
+// Tests of the matching library and of the arguments.
+
+// The position of wanted in text, or 1000 when it is not there.
+fn place(text: []u8, wanted: []u8, from: usize) -> usize {
+    return option.unwrap_or(find.find(text, wanted, from), 1000)
+}
+
+test "a text is found at every distance from the ends" {
+    let text = view("aab aabaab, and then a much longer line aabb")
+    assert_eq(place(text, "a", 0), 0)
+    assert_eq(place(text, "aabaab", 0), 4)
+    assert_eq(place(text, "aabb", 0), 40)
+    assert_eq(place(text, "aabb", 41), 1000)
+    assert_eq(place(text, "b", 43), 43)
+    assert_eq(place(text, "b", 44), 1000)
+    assert_eq(place(text, text, 0), 0)
+    assert_eq(place("aab", "aabb", 0), 1000)
+    assert_eq(place("", "a", 0), 1000)
+    for at in 0..40 { assert_eq(place(text[at..text.len], "aabb", 0), 40 - at) }
+}
+
+test "lines and characters are counted" {
+    assert_eq(find.count_newlines("a\n\nb\n"), 3 as u64)
+    assert_eq(find.count_characters("über"), 4 as u64)
+}
+
+test "bytes above 127 are only themselves" {
+    assert_eq(place("........ Ã¼ ü", "ü", 0), 14)
+    assert_eq(place("........ Ã¼ ü", "Ã", 0), 9)
+}
+
+test "a pattern fits the whole name" {
+    assert(wildcard.matches("notes.txt", "*.txt"))
+    assert(wildcard.matches("notes.txt", "n*t*"))
+    assert(wildcard.matches("a.b.txt", "*.txt"))
+    assert(wildcard.matches("über", "?ber"))
+    assert(wildcard.matches("", "*"))
+    assert(wildcard.matches("a*b", "a*b"))
+    assert(!wildcard.matches("notes.txt", "*.tx"))
+    assert(!wildcard.matches("notes.txt", "notes"))
+    assert(!wildcard.matches("notes", "notes?"))
+    assert(!wildcard.matches("a", ""))
+}
+
+test "options come in any order" {
+    let all = try options.parse("-n\x00*.md\x00pump\x00--count\x00")
+    assert_eq(all.text, "pump")
+    assert_eq(all.name, "*.md")
+    assert(all.count)
+    let plain = try options.parse("--\x00--count\x00")
+    assert_eq(plain.text, "--count")
+    assert_eq(plain.name, "")
+    assert(!plain.count)
+}
+
+// The message of the error that the arguments give, or "" when there is none.
+fn refusal(arguments: []u8) -> str {
+    let parsed = options.parse(arguments) catch |why| { return error_message(why) }
+    return ""
+}
+
+test "wrong arguments are refused" {
+    let usage = "usage: search [--count] [--name PATTERN] TEXT"
+    assert_eq(refusal(""), usage)
+    assert_eq(refusal("a\x00b\x00"), usage)
+    assert_eq(refusal("a\x00--name\x00"), usage)
+    assert_eq(refusal("a\x00--name\x00\x00"), usage)
+    assert_eq(refusal("--lines\x00a\x00"), usage)
+    assert_eq(refusal("\x00"), "the text to search for is empty")
+    assert_eq(refusal("a\nb\x00"), "the text to search for goes over more than one line")
+}
