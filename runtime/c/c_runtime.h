@@ -512,10 +512,10 @@ static inline uni_i64 uni_monotonic_ns(void) {
 /* A full slab moves to one of next bytes; on failure it stays as it was. The C
    library can remap a large slab, where a copy faults in every page of both.
    Only an allocation and a release keep the counts of a profiled build and the
-   peak of a --memory-limit build, which every backend charges alike; they are
-   out of line, because inline they would cost the reader's caller registers. */
+   peak of a --memory-limit build, which every backend charges alike. Not cold:
+   Clang would compile the copy for size, a byte in each round. */
 #if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)
-static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
+static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
     uni_u8 *fresh=uni_allocate(next);
     if (!fresh) return 0;
     for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
