@@ -1009,6 +1009,9 @@ def variant_record_name(enum, variant): return f"{enum}@{variant}"
 # An array { repeat value } is written out element by element, as if the source did it. Clang takes
 # time quadratic in such an initialiser for Wasm (17 s at 8192 bytes), so the number of values is bounded.
 REPEAT_LIMIT = 8192
+# Above this many values a backend fills the array from one value (attrs["filled"]). Written out, each
+# value is a C variable, and Clang takes the array apart into that many registers.
+WRITTEN_OUT_LIMIT = 64
 
 
 def repeatable(node):
@@ -3842,6 +3845,7 @@ class Checker(ViewTypes):
             if repeated and n.children:
                 if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
                 self.check_repeated(n.children[0])
+                if written_values(n) > WRITTEN_OUT_LIMIT: n.attrs["filled"] = True
             return ty
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]

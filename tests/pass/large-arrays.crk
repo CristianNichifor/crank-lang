@@ -1,0 +1,96 @@
+// Arrays too large to write out as one value each: made, copied, returned, in fields and nested.
+type Pixel { color: u8, depth: u32 }
+type Page { id: i32, bytes: [512]u8, tail: u8 }
+enum Cell { Empty, Full(i32) }
+
+fn filled(value: u8) -> [512]u8 {
+    return [512]u8 { repeat value }
+}
+fn page(id: i32, value: u8) -> Page {
+    return Page { id: id, bytes: [512]u8 { repeat value }, tail: 255 }
+}
+fn sum(values: [512]u8) -> u64 {
+    mut total: u64 = 0
+    for value in values { total += value as u64 }
+    return total
+}
+fn weight(cell: Cell) -> i32 {
+    match cell {
+        Cell.Empty { return 1 }
+        Cell.Full(value) { return value }
+    }
+}
+
+fn bytes() -> void {
+    mut zero = [512]u8 { repeat 0 }
+    zero[511] = 7
+    print(sum(zero), zero[0], zero[511])
+
+    let a = filled(3)
+    mut b = a
+    b[1] = 9
+    print(sum(a), sum(b), a == b, a == filled(3))
+
+    mut first = page(1, 2)
+    let second = first
+    first.bytes[511] = 0
+    first.bytes = filled(5)
+    print(first.id, sum(first.bytes), first.tail, sum(second.bytes), second.tail)
+}
+
+fn nested() -> void {
+    mut grid = [8][65]i32 { repeat [65]i32 { repeat -2 } }
+    grid[7][64] = 5
+    let rows = grid
+    mut total: i32 = 0
+    for row in rows { for value in row { total += value } }
+    print(total, rows[0][64], rows[7][64])
+
+    let pixels = [100]Pixel { repeat Pixel { color: 7, depth: 70000 } }
+    print(pixels[0].color, pixels[99].depth, pixels[37] == pixels[98])
+
+    let cells = [70]Cell { repeat Cell.Full(total) }
+    let empty = [65]Cell { repeat Cell.Empty }
+    print(weight(cells[69]), weight(empty[64]))
+}
+
+fn scalars(total: i32) -> void {
+    let halves = [130]f64 { repeat -0.5 }
+    let flags = [65]bool { repeat total < 0 }
+    let wide = [100]u64 { repeat 18446744073709551615 }
+    let names = [66]str { repeat "ab" }
+    print(halves[129], flags[64], wide[99], names[65])
+}
+
+fn rounds_and_numbers() -> void {
+    mut rounds: u64 = 0
+    mut again = filled(1)
+    for i in 0..3 {
+        again = [512]u8 { repeat again[i] }
+        again[i] += 1
+        again[i + 1] += 1
+        rounds += sum(again)
+    }
+    print(rounds, again[0])
+
+    let written = [300]i32 { 0, 1, 2, -3, 4, 5, -6, 7, 8, -9, 10, 11, -12, 13, 14, -15, 16, 17, -18, 19, 20, -21, 22, 23, -24, 25, 26, -27, 28, 29, -30, 31, 32, -33, 34, 35, -36, 37, 38, -39, 40, 41, -42, 43, 44, -45, 46, 47, -48, 49, 50, -51, 52, 53, -54, 55, 56, -57, 58, 59, -60, 61, 62, -63, 64, 65, -66, 67, 68, -69, 70, 71, -72, 73, 74, -75, 76, 77, -78, 79, 80, -81, 82, 83, -84, 85, 86, -87, 88, 89, -90, 91, 92, -93, 94, 95, -96, 97, 98, -99, 100, 101, -102, 103, 104, -105, 106, 107, -108, 109, 110, -111, 112, 113, -114, 115, 116, -117, 118, 119, -120, 121, 122, -123, 124, 125, -126, 127, 128, -129, 130, 131, -132, 133, 134, -135, 136, 137, -138, 139, 140, -141, 142, 143, -144, 145, 146, -147, 148, 149, -150, 151, 152, -153, 154, 155, -156, 157, 158, -159, 160, 161, -162, 163, 164, -165, 166, 167, -168, 169, 170, -171, 172, 173, -174, 175, 176, -177, 178, 179, -180, 181, 182, -183, 184, 185, -186, 187, 188, -189, 190, 191, -192, 193, 194, -195, 196, 197, -198, 199, 200, -201, 202, 203, -204, 205, 206, -207, 208, 209, -210, 211, 212, -213, 214, 215, -216, 217, 218, -219, 220, 221, -222, 223, 224, -225, 226, 227, -228, 229, 230, -231, 232, 233, -234, 235, 236, -237, 238, 239, -240, 241, 242, -243, 244, 245, -246, 247, 248, -249, 250, 251, -252, 253, 254, -255, 256, 257, -258, 259, 260, -261, 262, 263, -264, 265, 266, -267, 268, 269, -270, 271, 272, -273, 274, 275, -276, 277, 278, -279, 280, 281, -282, 283, 284, -285, 286, 287, -288, 289, 290, -291, 292, 293, -294, 295, 296, -297, 298, 299 }
+    mut mixed: i32 = 0
+    for value in written { mixed += value }
+    print(mixed, written[299], written[3])
+}
+
+fn main() -> void {
+    bytes()
+    nested()
+    scalars(-3)
+    rounds_and_numbers()
+}
+
+test "a large array is filled, copied and compared" {
+    let a = filled(4)
+    mut b = a
+    assert(a == b)
+    b[511] = 5
+    assert(a != b)
+    assert_eq(sum(b), 2049)
+}

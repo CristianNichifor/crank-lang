@@ -13,7 +13,7 @@ import subprocess
 import threading
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
-from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
+from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
@@ -1078,6 +1078,20 @@ class CBackend(NativeBoundsFacts):
     def eager(self, operands):
         _, values = self.sequence(plan_eager(self.ty(n) for n in operands), operands)
         return [values[i] for i in range(len(operands))]
+    def filled_array(self, n, ty):
+        """A large { repeat value }: the value once, then a loop, which Clang makes a memset where it can."""
+        value = self.adapt(self.expr(n.children[0]), self.ty(n.children[0]), ty.elem)
+        name, index = self.fresh(), self.fresh("fill")
+        self.line(f"{self.ctype(ty)} {name};")
+        self.line(f"for (uni_u64 {index} = 0; {index} < {ty.size}ULL; ++{index}) {name}.data[{index}] = {value};")
+        return name
+    def written_numbers(self, n, ty):
+        """The C initialiser of a large array written out as numbers, which needs no variable for each, or None."""
+        if len(n.children) <= WRITTEN_OUT_LIMIT or ty.elem.name not in NUMBERS: return None
+        values = [c.value if c.kind == "literal" else -c.children[0].value
+                  if c.kind == "prefix" and c.value == "-" and c.children[0].kind == "literal" else None for c in n.children]
+        if None in values or any(self.ty(c) != ty.elem for c in n.children): return None
+        return ", ".join(self.numeric_literal(value, ty.elem) for value in values)
     def constructor(self, operands, ty, build):
         steps = plan_constructor((self.ty(n) for n in operands), ty)
         return self.sequence(steps, operands,
@@ -1149,6 +1163,9 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"memcpy(&{value}, {raw}, sizeof({self.ctype(ty)}));")
                 return value
             return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
+        if k == "array" and attrs.get("filled"): return self.filled_array(n, ty)
+        if k == "array" and (written := self.written_numbers(n, ty)) is not None:
+            return self.temporary(ty, f"({self.ctype(ty)}){{.data={{{written}}}}}")
         if k == "array":
             return self.constructor(n.children, ty, lambda values:
                 f"({self.ctype(ty)}){{.data={{{', '.join(self.adapt(v,self.ty(c),ty.elem) for v,c in zip(values,n.children)) or '0'}}}}}")
