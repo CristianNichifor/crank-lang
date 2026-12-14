@@ -131,6 +131,22 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual(self.refusal("crank.toml", allowed, 'project = ["files"]'), "E410")
         self.assertEqual(self.refusal("crank.toml", allowed, 'project = ["output"]'), "E410")
 
+    def test_nothing_outside_the_folder_can_be_opened(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = shutil.copytree(APPLICATION, Path(folder) / "link_check")
+            text = (copy / "main.crk").read_text().replace("run(host.files, host.stdout)", "elsewhere(host)")
+            (copy / "main.crk").write_text(text + '''
+fn elsewhere(host: ref core_host.Host) -> Failure!Totals {
+    let root = try dir.open_path(host.anywhere, "/etc")
+    defer dir.discard(move root)
+    return run(root, host.stdout)
+}
+''')
+            _, checker, diagnostics, _ = compile_path(copy / "main.crk")
+            self.assertEqual([d.message for d in diagnostics], [])
+            with self.assertRaises(Fault) as caught: lower(checker)
+            self.assertIn("project uses anywhere, which its permissions do not allow", caught.exception.diagnostic.message)
+
     def test_the_library_that_reads_the_text_may_not_print(self):
         start = "pub fn next(page: []u8, s: mut Scan) -> option.Option(Link) {\n"
         self.assertEqual(self.refusal("markdown/links.crk", start, start + "    print(page.len)\n"), "E410")

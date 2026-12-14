@@ -1,27 +1,33 @@
 import "core:host" as core_host
+import "core:dir"
 import "core:fs"
 import "core:io"
+import "core:path"
 
 error Failure {
     include fs.Error,
     include io.Error,
+    include path.Error,
 }
 
-// stdin holds a path: write it in two pieces through a File, read it back in
-// 4-byte chunks, then read from a File opened only for writing.
-fn fill(out: mut core_host.File) -> fs.Error!void {
+// stdin holds a path: write it in two pieces through a FileCap, read it back in
+// 4-byte chunks, then read from a FileCap opened only for writing.
+fn fill(out: mut core_host.FileCap) -> fs.Error!void {
     try fs.write(mut out, view("hello "))
     return fs.write(mut out, view("world\n"))
 }
 
 fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
-    let path = try io.read_stream(host.stdin, mut space)
-    mut out = try fs.create(host.files, path)
+    let named = try io.read_stream(host.stdin, mut space)
+    let folder = try dir.open_path(host.anywhere, path.folder(named))
+    defer dir.discard(move folder)
+    let at = try path.parse(mut space, path.last(named))
+    mut out = try dir.create(folder, at)
     let filled = fill(mut out)
     try fs.close(move out)
     try filled
-    mut input = try fs.open_read(host.files, path)
+    mut input = try dir.open_read(folder, at)
     defer fs.discard(move input)
     mut chunk = [4]u8 { 0, 0, 0, 0 }
     mut total: usize = 0
@@ -34,8 +40,8 @@ fn main(host: core_host.Host) -> Failure!void {
         pieces = pieces + 1
     }
     print(total, pieces)
-    // A File carries only the right it was opened with.
-    mut again = try fs.create(host.files, path)
+    // A FileCap carries only the right it was opened with.
+    mut again = try dir.create(folder, at)
     let denied = fs.read(mut again, mut chunk)
     try fs.close(move again)
     try denied

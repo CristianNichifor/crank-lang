@@ -3,7 +3,7 @@ import "core:host" as core_host
 import "core:dir"
 import "core:fs"
 fn main(host: core_host.Host) -> fs.Error!void {
-    let root = try dir.open_working(host.files)
+    let root = try dir.open_path(host.anywhere, ".")
     let raw = view("../secret")
     let file = try dir.open_read(root, raw)
     return

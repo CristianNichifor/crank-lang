@@ -3,19 +3,21 @@ module applications.search.options
 import "core:bytes"
 
 pub error Error {
-    Usage = "usage: search [--count] [--name PATTERN] TEXT",
+    Usage = "usage: search [--count] [--name PATTERN] TEXT [FOLDER or FILE]",
     TextIsEmpty = "the text to search for is empty",
     TextHasLines = "the text to search for goes over more than one line",
 }
 
-// Views of the arguments. An empty name lets every file through.
-pub type Options { text: []u8, name: []u8, count: bool }
+// Views of the arguments. An empty name lets every file through, and without a
+// place the search goes over the working directory.
+pub type Options { text: []u8, name: []u8, place: []u8, count: bool }
 
 // Each argument ends with a NUL.
 pub fn parse(arguments: []u8) -> Error!Options {
     // Where the text and the name are: a local view cannot change.
     mut text = bytes.Part { start: 0, end: 0 }
     mut name = bytes.Part { start: 0, end: 0 }
+    mut where = bytes.Part { start: 0, end: 0 }
     mut count = false
     mut found = false
     mut wants_name = false
@@ -32,8 +34,8 @@ pub fn parse(arguments: []u8) -> Error!Options {
             name = place
             wants_name = false
         } else if only_text or word.len < 2 or word[0] != '-' {
-            if found { fail Error.Usage }
-            text = place
+            if found and (where.end > 0 or word.len == 0) { fail Error.Usage }
+            if found { where = place } else { text = place }
             found = true
         } else if word == "--" { only_text = true }
         else if word == "--count" or word == "-c" { count = true }
@@ -43,5 +45,5 @@ pub fn parse(arguments: []u8) -> Error!Options {
     if !found or wants_name { fail Error.Usage }
     if text.start == text.end { fail Error.TextIsEmpty }
     for byte in arguments[text.start..text.end] { if byte == '\n' { fail Error.TextHasLines } }
-    return Options { text: arguments[text.start..text.end], name: arguments[name.start..name.end], count }
+    return Options { text: arguments[text.start..text.end], name: arguments[name.start..name.end], place: arguments[where.start..where.end], count }
 }

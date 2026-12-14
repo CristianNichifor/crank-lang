@@ -16,10 +16,16 @@ IMPORTS = {
     "write_bytes": (("i32", "i32"), "i32"),
     "monotonic_ns": ((), "i64"),
     "write_error": (("i32", "i32"), "i32"),
-    "file_open": (("i32", "i32", "i32"), "i32"),
+    "path_open": (("i32", "i32", "i32"), "i32"),
     "file_read": (("i32", "i32", "i32"), "i32"),
+    "file_read_at": (("i32", "i32", "i32", "i64"), "i32"),
     "file_write": (("i32", "i32", "i32"), "i32"),
     "file_close": (("i32",), "i32"),
+    "file_sync": (("i32",), "i32"),
+    "dir_create": (("i32", "i32", "i32", "i32"), "i32"),
+    "dir_change": (("i32", "i32", "i32", "i32"), "i32"),
+    "dir_rename": (("i32", "i32", "i32", "i32", "i32"), "i32"),
+    "dir_mode": (("i32", "i32", "i32"), "i32"),
     "dir_open": (("i32", "i32", "i32", "i32"), "i32"),
     "dir_list": (("i32", "i32", "i32"), "i32"),
     "args": (("i32", "i32"), "i32"),
@@ -28,10 +34,16 @@ IMPORTS = {
 OS_QUERIES = {"os.args": "args", "os.env": "env"}
 # The env import behind each handle primitive of core.fs, core.dir and core.io.
 FILE_IMPORTS = {
-    "host_file_open": "file_open",
+    "host_path_open": "path_open",
     "host_file_read": "file_read",
+    "host_file_read_at": "file_read_at",
     "host_file_write": "file_write",
     "host_file_close": "file_close",
+    "host_file_sync": "file_sync",
+    "host_dir_create": "dir_create",
+    "host_dir_change": "dir_change",
+    "host_dir_rename": "dir_rename",
+    "host_dir_mode": "dir_mode",
     "allocator_read_file": "file_read",
     "host_stdin_read": "read",
     "host_dir_open": "dir_open",
@@ -458,21 +470,31 @@ def emit_file(emitter, name, args):
     if name == "host_stdin_read":
         code, into = emit_into(emitter, args[0].children[0])
         return code + into + request
-    if name == "host_file_open":
+    if name == "host_path_open":
         code, path = emit_bytes(emitter, args[0])
-        part, mode = emitter.capture(emitter.expr(args[1]), Ty("i32"))
-        return code + part + path + local_get(mode) + request
+        part, directory = emitter.capture(emitter.expr(args[1]), Ty("i32"))
+        return code + part + path + local_get(directory) + request
     code, handle = emitter.capture(emitter.expr(args[0]), Ty("i32"))
-    if name == "host_file_close":
+    if name in {"host_file_close", "host_file_sync"}:
         return code + local_get(handle) + request
     if name in {"host_file_read", "host_dir_list"}:
         part, into = emit_into(emitter, args[1].children[0])
         return code + part + local_get(handle) + into + request
+    if name == "host_file_read_at":
+        part, into = emit_into(emitter, args[1].children[0])
+        where, at = emitter.capture(emitter.expr(args[2]), Ty("u64"))
+        return code + part + where + local_get(handle) + into + local_get(at) + request
     part, data = emit_bytes(emitter, args[1])
-    code += part + local_get(handle) + data
+    last = b""
     if name in {"host_dir_open", "host_dir_open_file"}:
-        code += const(int(name == "host_dir_open"), "i32")
-    return code + request
+        last = const(int(name == "host_dir_open"), "i32")
+    elif name == "host_dir_rename":
+        target, last = emit_bytes(emitter, args[2])
+        part += target
+    elif len(args) == 3:
+        how, value = emitter.capture(emitter.expr(args[2]), Ty("i32"))
+        part, last = part + how, local_get(value)
+    return code + part + local_get(handle) + data + last + request
 
 
 def emit_bytes(emitter, node):
