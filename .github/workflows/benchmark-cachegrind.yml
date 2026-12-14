@@ -125,9 +125,12 @@ jobs:
           python3 scripts/bench_cachegrind.py build --tree . --out "$RUNNER_TEMP/cg/candidate"
       - name: Cachegrind base against candidate (gates on instructions)
         if: steps.docs.outputs.docs-only != 'true'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
         run: >-
           python3 scripts/bench_cachegrind.py cachegrind --base "$RUNNER_TEMP/cg/base"
           --candidate "$RUNNER_TEMP/cg/candidate" --out "$RUNNER_TEMP/cg/report"
+          --base-commit "$BASE_SHA"
       - name: Paired timing (direction only)
         if: ${{ !cancelled() && steps.docs.outputs.docs-only != 'true' }}
         timeout-minutes: 20

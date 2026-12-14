@@ -26,6 +26,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -33,6 +34,7 @@ import sys
 import time
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
 WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count')
 KEYS = ('unified-release', 'c')
 # Only our builds are gated; the C port is a control and is never gated.
@@ -41,6 +43,9 @@ GATED_KEYS = ('unified-release',)
 # by more than 0.1% against base fails the job. Cache misses and branch
 # mispredicts are reported only: they follow the simulated model, not the code.
 MAX_INSTRUCTION_INCREASE = 0.001
+# A rise the owner accepts, tied to one base commit; the limit itself stays.
+ACCEPTED = 'benchmarks/cachegrind/accepted.txt'
+ACCEPTED_LINE = re.compile(r'(\d+(?:\.\d+)?)% \[([^\s/\]]+)/([^\s/\]]+) ([0-9a-f]{40})\] (\S.*)')
 # Fixed simulated caches: results must not follow the host CPU.
 CACHES = ('--I1=32768,8,64', '--D1=32768,8,64', '--LL=8388608,16,64')
 SEED = 173205
@@ -105,12 +110,39 @@ def parse_cachegrind(path):
             'raw': raw}
 
 
-def gate(results, max_increase=MAX_INSTRUCTION_INCREASE, keys=GATED_KEYS):
+def accepted_rises(text, base_commit):
+    """{(workload, key): (highest rise, line)} that the ACCEPTED text allows over base_commit.
+
+    A line for another commit has no effect, so it ends with the merge that it
+    was written for. A malformed line is an error whatever its commit.
+    """
+    accepted = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        found = ACCEPTED_LINE.fullmatch(line.rstrip())
+        if not found or not Fraction(found[1]):
+            raise SystemExit(f'{ACCEPTED}: expected "PERCENT% [PROGRAM/BUILD BASE] reason" with a positive '
+                             f'percent and the full hash of the base commit, got: {line!r}')
+        percent, workload, key, commit, _ = found.groups()
+        if workload not in WORKLOADS or key not in GATED_KEYS:
+            raise SystemExit(f'{ACCEPTED}: {workload}/{key} is not a gated program, got: {line!r}')
+        if commit != base_commit:
+            continue
+        if (workload, key) in accepted:
+            raise SystemExit(f'{ACCEPTED}: a second line for {workload}/{key} and this base: {line!r}')
+        accepted[workload, key] = Fraction(percent) / 100, line.rstrip()
+    return accepted
+
+
+def gate(results, max_increase=MAX_INSTRUCTION_INCREASE, keys=GATED_KEYS, accepted=None):
     """Rows whose candidate instruction count exceeds base by more than max_increase.
 
     results maps workload -> key -> {'base': metrics, 'candidate': metrics}.
     Exactly max_increase is allowed; a base of zero fails on any instruction.
+    accepted, from accepted_rises(), raises the limit of the rows it names.
     """
+    accepted = accepted or {}
     offenders = []
     for workload, builds in results.items():
         for key in keys:
@@ -118,7 +150,10 @@ def gate(results, max_increase=MAX_INSTRUCTION_INCREASE, keys=GATED_KEYS):
                 continue
             base = builds[key]['base']['instructions']
             candidate = builds[key]['candidate']['instructions']
-            if candidate > base * (1 + Fraction(str(max_increase))):  # exact at the edge
+            limit = Fraction(str(max_increase))  # exact at the edge
+            if (workload, key) in accepted:
+                limit = max(limit, accepted[workload, key][0])
+            if candidate > base * (1 + limit):
                 offenders.append((workload, key, base, candidate))
     return offenders
 
@@ -151,6 +186,7 @@ def ratio(base, candidate):
 
 
 def cachegrind(args):
+    accepted = accepted_rises((ROOT / ACCEPTED).read_text(), args.base_commit)
     base, candidate = load(args.base), load(args.candidate)
     metrics = ('instructions', 'd1_misses', 'll_misses', 'branch_mispredicts')
     rows, report = [], {'caches': CACHES, 'size': candidate['size'], 'results': {}}
@@ -176,10 +212,17 @@ def cachegrind(args):
              '| Program | Build | Instructions | D1 misses | LL misses | Branch mispredicts |',
              '| --- | --- | ---: | ---: | ---: | ---: |']
     lines += ['| ' + ' | '.join(row) + ' |' for row in rows]
-    offenders = gate(report['results'], args.max_instruction_increase)
+    offenders = gate(report['results'], args.max_instruction_increase, accepted=accepted)
     lines += ['', f"Gate: Crank release instructions may rise at most {args.max_instruction_increase:.1%}; "
               'C ports are controls and misses/mispredicts are report only. '
               + ('**FAILED**' if offenders else 'passed') + '.']
+    if accepted:
+        lines += ['', f'Rises accepted for this base ({ACCEPTED}):', '']
+        for (workload, key), (_, line) in accepted.items():
+            result = report['results'].get(workload, {}).get(key)
+            measured = (f"{ratio(result['base']['instructions'], result['candidate']['instructions']) - 1:+.3%}"
+                        if result else 'not measured')
+            lines.append(f'- {line} (measured {measured})')
     if offenders:
         lines += ['', '```', gate_message(offenders, args.max_instruction_increase), '```']
     (args.out / 'cachegrind.md').write_text('\n'.join(lines) + '\n')
@@ -293,6 +336,8 @@ def main():
             p.add_argument('--max-instruction-increase', type=float, default=MAX_INSTRUCTION_INCREASE,
                            help='fail when a Crank build executes more than this fraction above base '
                                 '(default %(default)s, i.e. 0.1%%)')
+            p.add_argument('--base-commit', metavar='HASH',
+                           help=f'full hash of the base tree; only lines of {ACCEPTED} for it count')
     args = parser.parse_args()
     if args.command != 'build':
         args.out.mkdir(parents=True, exist_ok=True)

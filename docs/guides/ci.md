@@ -235,7 +235,10 @@ release runtimes.
 candidate and runs both under Cachegrind (see
 [docs/guides/bench-measurement.md](bench-measurement.md)). The job fails when any Crank
 release build executes more than 0.1% more instructions (`Ir`) than base; the
-failure message and the summary list every offending program. C ports are
+failure message and the summary list every offending program. A line
+`PERCENT% [PROGRAM/BUILD BASE] reason` in `benchmarks/cachegrind/accepted.txt`
+accepts a higher rise, by the owner's decision, against exactly that base
+commit; the summary prints it, and it has no effect on later bases. C ports are
 controls and are never gated; simulated D1/LL misses, branch mispredicts and
 the paired timing are report only. It runs on same-repository pull requests to
 `dev` (never forks), on pushes to `dev` and `bench/**`, and by hand. It is
