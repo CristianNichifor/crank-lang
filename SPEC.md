@@ -91,9 +91,10 @@ that are no text are an array: `[2]u8 { 'a', '\xff' }`.
 A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
 
-Precedence, low to high: `catch`; `or`; `and`; `|`; `^`; `&`; `== !=`;
-`< <= > >=`; `<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! try mut move`;
-call/member/index/range postfix. Binary operators associate left. Assignment is a
+Precedence, low to high: `catch`; `or`; `and`; `== !=`; `< <= > >=`; `|`; `^`; `&`;
+`<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! try mut move`;
+call/member/index/range postfix. Binary operators associate left. `flags & mask != 0`
+is therefore `(flags & mask) != 0`, unlike in C. Assignment is a
 statement. Boolean operators and `catch` short-circuit. Prefix `mut` is permitted
 only in a mutable call argument; `move` only in ownership-transfer positions.
 

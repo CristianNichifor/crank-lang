@@ -1,0 +1,2 @@
+// expect: E103
+fn main() { let flags = 6 print(flags & (4 != 0)) }

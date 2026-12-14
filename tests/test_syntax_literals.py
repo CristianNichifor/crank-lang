@@ -93,6 +93,27 @@ class ByteLiteralTests(SameCode):
         self.assert_four_backends(ROOT / "tests/pass/byte-literals.crk", 2)
 
 
+class BitOperatorPrecedenceTests(unittest.TestCase):
+    def shape(self, text):
+        def walk(n): return f"({walk(n.children[0])}{n.value}{walk(n.children[1])})" if n.kind == "binary" else str(n.value)
+        return walk(Parser(text).expr())
+
+    def test_bit_operators_bind_tighter_than_comparisons(self):
+        for compare in ("==", "!=", "<", "<=", ">", ">="):
+            for bit in ("&", "^", "|"):
+                self.assertEqual(self.shape(f"a {bit} b {compare} c"), f"((a{bit}b){compare}c)")
+                self.assertEqual(self.shape(f"a {compare} b {bit} c"), f"(a{compare}(b{bit}c))")
+
+    def test_the_other_levels_keep_their_order(self):
+        self.assertEqual(self.shape("a | b ^ c & d << e + f * g"), "(a|(b^(c&(d<<(e+(f*g))))))")
+        self.assertEqual(self.shape("a or b and c == d < e | f"), "(aor(band(c==(d<(e|f)))))")
+
+    def test_a_comparison_is_no_operand_of_a_bit_operator(self):
+        # So no program that compiled before the levels changed means something else now.
+        for body in ("(a == 1) & (b == 2)", "a & (b != 0)", "(a < b) | a", "true ^ false"):
+            self.assertEqual(codes(f"fn main() {{ let a = 1 let b = 2 print(a, b, {body}) }}"), ["E103"], body)
+
+
 class ByteEscapeTests(SameCode):
     def text(self, literal):
         try: return Parser(literal).expr().value

@@ -1240,8 +1240,8 @@ LEAVING = frozenset({"fail", "return", "break", "continue"})
 
 
 class Parser:
-    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
-                  "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
+    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "==": 4, "!=": 4,
+                  "<": 5, ">": 5, "<=": 5, ">=": 5, "|": 6, "^": 7, "&": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
     def __init__(self, source, *, symbols=None, file="", internal=False):
         # internal: source synthesised by the closure lowering, the only
