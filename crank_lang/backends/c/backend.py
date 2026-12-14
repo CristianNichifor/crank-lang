@@ -1344,6 +1344,8 @@ class CBackend(NativeBoundsFacts):
         if ty == BOOL and self.c_bools: return f"(!{a} == !{b})"
         return f"({a} == {b})"
     unchecked_sums = frozenset()
+    # The whole body of the loop being emitted, when it is one statement.
+    only_step = None
     repeated_indexes = frozenset()
     wrapping_add = 0
     SUM_BITS = {row.name: row.bits for row in INTEGER_TYPES.values() if not row.signed}
@@ -2319,6 +2321,9 @@ class CBackend(NativeBoundsFacts):
     def stmt(self, n):
         enclosing = self.trap_site
         if self.no_trap or self.trap_reports: self.trap_site = n
+        # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
+        # `while c { i += 1 }` add 0 or 1 and test c twice.
+        self.exact_step = n if self.steps_exactly(n) and n is not self.only_step else None
         stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
         outer = self.enter_statement(n)
@@ -2414,7 +2419,7 @@ class CBackend(NativeBoundsFacts):
                 snapshot = self.temporary(self.ty(lhs), self.adapt(value, self.ty(rhs), self.ty(lhs)), track=False)
                 self.line(f"memcpy({raw}, &{snapshot}, sizeof({self.ctype(self.ty(lhs))}));")
                 return
-            if id(n) in self.unchecked_sums or (self.no_trap and "step_proof" in n.attrs):
+            if id(n) in self.unchecked_sums or self.exact_step is n or (self.no_trap and "step_proof" in n.attrs):
                 self.wrapping_add += 1
                 try: self.sequence(plan_assignment(self.ty(rhs), self.ty(lhs), n.value), n.children)
                 finally: self.wrapping_add -= 1
@@ -2444,6 +2449,7 @@ class CBackend(NativeBoundsFacts):
             self.proven = outer
             self.scopes.restore(join_owners(after_body, self.scopes.snapshot()))
         elif k == "while":
+            if len(n.attrs["body"]) == 1: self.only_step = n.attrs["body"][0]
             condition = self.range_end(n)
             self.line("while (1) {"); self.indent += 1
             condition = condition or self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]

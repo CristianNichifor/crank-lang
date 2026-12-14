@@ -48,6 +48,10 @@ class NativeBoundsFacts:
         """Parameter positions whose length bounds the result of `call` (see bounds_facts)."""
         return facts_rules.callee_result_bounds(call, self.ir, self.__dict__.setdefault("result_bounds", {}))
 
+    def steps_exactly(self, n):
+        """Whether `n` is `i += k` and a proven `i + j < len` keeps it below the limit of its type."""
+        return facts_rules.exact_step(n, self.proven)
+
     def stepped_facts(self, n):
         """Facts that still hold after `n` when it is `i += k` or `i -= k`."""
         return facts_rules.stepped_facts(n, self.proven, getattr(self, "address_taken", ()))
