@@ -1,0 +1,9 @@
+// expect: E183
+trait Grow { type Next fn next(self: ref Self) -> Next }
+type Box(comptime T: Type) { value: T }
+impl(comptime T: Type) Grow for Box(T) { fn next(self: ref Box(T)) -> Box(Box(T)) { return Box(Box(T)) { value: Box(T) { value: self.value } } } }
+fn g(comptime T: Type, x: Box(T), n: usize) -> usize {
+    if n == 0 { return 0 }
+    return g(Grow.next(x), n - 1)
+}
+fn main() { print(g(Box(i32) { value: 1 }, 3)) }

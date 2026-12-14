@@ -1,0 +1,8 @@
+// expect: E183
+trait Deep { fn deep(self: ref Self, n: usize) -> usize }
+type Box(comptime T: Type) { value: T }
+impl(comptime T: Type) Deep for Box(T) { fn deep(self: ref Box(T), n: usize) -> usize {
+        if n == 0 { return 0 }
+        return Deep.deep(Box(Box(T)) { value: Box(T) { value: self.value } }, n - 1)
+} }
+fn main() { print(Deep.deep(Box(i32) { value: 1 }, 3)) }

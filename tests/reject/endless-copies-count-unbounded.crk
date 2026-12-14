@@ -1,0 +1,7 @@
+// expect: E181
+// Refused at the definition, before any copy is made.
+fn f(comptime N: usize, n: usize) -> usize {
+    if n == 0 { return N }
+    return f(N + 1, n - 1)
+}
+fn main() { print(f(1, 3)) }

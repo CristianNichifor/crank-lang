@@ -223,7 +223,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E180 | array length uses a non-integer or non-comptime parameter, or `repeat` fills a length that is not a constant |
 | E181 | compile-time value outside its proven range, or an array `repeat` that writes out too many values |
 | E182 | unsatisfied or unprovable compile-time `where` constraint |
-| E183 | storage, generic specialization or owner analysis exceeds its bounded nesting or work budget |
+| E183 | storage, type arguments or a chain of copies nests too deep, or owner analysis exceeds its work budget |
 | E184 | key policy does not declare `hash` and `equal` exactly once |
 | E185 | key-policy function has no checked body |
 | E190 | malformed enum declaration (no variants, or parentheses on a payload-free variant), an unknown variant, a variant built with a missing or extra payload, or a match on an enum out of scope |
@@ -345,7 +345,7 @@ the decision. Each names the principle (P1-P8) that decides it.
 | D1-1 | Operator overloading | No. Operators keep built-in meaning; user ordering is `a.cmp(b)` (P5) |
 | D1-2 | `Copy` marker bound, associated constants | Defer until a library slice needs one; bounded `T` stays possibly owning (P1) |
 | D1-3 | Owning `dyn` and erased closures | Defer; when added they take an explicit allocator, E231 (P5) |
-| D1-4 | Dictionary-passing instances under the 256-specialisation limit | Specialise always; revisit only if the self-hosted compiler hits E183, with counts (P4, P8) |
+| D1-4 | Dictionary-passing instances | Specialise always, without a limit on the number (docs/status/completeness.md, section 6) (P4, P8) |
 | D1-5 | `impl Trait` infers one type argument | Accept as a recorded departure limited to unnameable closure types (P5) |
 
 **D2 handles**

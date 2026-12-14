@@ -181,12 +181,26 @@ An impossible symbolic requirement can describe a function with no valid instanc
 Runtime index/range checks remain; a bound on N does not establish a slice's length.
 
 Limits: integer comptime values `0..2147483647`, 128 expression nodes, 32 nonzero
-symbol terms, 63-bit coefficient magnitudes, 32 declared constraints per function,
-and 256 distinct generic function specializations per compilation (including imports),
-separate from the 256 concrete generic-data instance limit.
+symbol terms, 63-bit coefficient magnitudes and 32 declared constraints per function.
 Forwarded symbolic arguments must be proven within the integer domain. Specialization
 reuses identical type/value argument tuples, including recursive calls. Exceeding
 a limit produces a diagnostic; these limits do not bound total source or build size.
+
+**Copies without end.** A program may have any number of specializations, of generic
+functions, of generic data and for closures. What is refused is a chain of copies that
+never ends:
+
+- A type argument nests at most 64 levels: `Buffer(i32)` has one, `Buffer([]i32)` two.
+  A function that calls itself, directly or through others, with a larger type each
+  time reaches the limit and is **E183**. The message names the function that starts
+  the chain and its first copies: `main starts a chain of copies of f whose types nest
+  more than 64 levels: main -> f(i32) -> f(Buffer(i32)) -> f(Buffer(Buffer(i32))) -> ...`.
+  A condition at run time does not end the chain, since every call in the body asks for
+  its copy. A chain whose type names pass 4096 characters first is E183 too.
+- A function with a `ref fn` parameter that passes a new closure to itself more than 64
+  times in one chain is E183. Passing on the closure it was given is not such a chain.
+- Compile-time integers cannot make one. A call that counts up or down has no proof that
+  its argument stays in the range, so it is E181 or E182 at the definition.
 
 A call passes every comptime argument or none. With none, the checker infers the
 whole comptime block from the types of that call's runtime arguments and rewrites
@@ -2467,7 +2481,8 @@ type: a borrowed callable that the callee may call or pass on to another
   `ref fn` parameter replaced by those captures, and `f(x)` in the clone is
   a direct call. The environment is the call's own arguments: no allocation
   and no indirect call. A `ref` capture of a number or `bool` is passed by
-  value, since the borrow already forbids writes during the call.
+  value, since the borrow already forbids writes during the call. The number of such
+  copies has no limit; a chain of them without end is E183 ("Copies without end").
 - Unlike thin `fn` values (E711), a `ref fn` type may take and return any
   value type, including records, slices and `E!T`, since every call is direct.
 - `try` in the body returns from the closure.
@@ -2593,7 +2608,7 @@ with the base program. Existing move rules apply after substitution: `move` on
 copyable T copies without consuming its source, and an owning T requires explicit transfer. See the
 [generic function contract](docs/reference/generic-functions.md).
 
-A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/reference/generic-data-contract.md) specifies identity, admission and storage behavior.
+A compilation admits any number of distinct instances ("Copies without end"), at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/reference/generic-data-contract.md) specifies identity, admission and storage behavior.
 
 ## Slabs and ids
 

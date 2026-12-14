@@ -5,7 +5,6 @@ MAX_VALUE = (1 << 31) - 1
 MAX_ARRAY = 1_048_576
 MAX_TERMS = 32
 MAX_NODES = 128
-MAX_SPECIALIZATIONS = 256
 
 
 def fail(message, token, code="E180"):

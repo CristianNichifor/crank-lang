@@ -11,6 +11,7 @@ import math
 from crank_lang.semantics import affine
 from collections import deque
 from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.frontend.instance_chains import InstanceChains
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
 
@@ -154,6 +155,7 @@ class Lowerer:
         self.pending = deque()
         self.specializations = {}
         self.specialization_sites = {}
+        self.chains = InstanceChains(self.data, self._spelled_function)
         self.active_instantiation = None
         self._active_source_function = None
         # Functions that call themselves, the only ones E712 examines.
@@ -196,6 +198,13 @@ class Lowerer:
         if isinstance(value, dict): return {k: self.subst(v, mapping) for k, v in value.items()}
         return value
 
+    def _spelled_function(self, name):
+        from crank_lang.frontend.closures import display
+        lowered, source = self.ir.functions.get(name), self.checker.functions.get(name)
+        if lowered is not None and "test_name" in lowered.attrs: return f'the test "{lowered.attrs["test_name"]}"'
+        method = source is not None and (source.attrs.get("trait_impl") or source.attrs.get("trait_dispatch"))
+        return f"{method[0]}.{method[1]}" if method else display(self.checker, name.split("__for_mut_")[0])
+
     def specialize(self, name, mapping, site=None):
         original = self.checker.functions[name]
         signature = self.function_signatures[name]
@@ -205,14 +214,16 @@ class Lowerer:
             key = self.specializations[identity]
             self._record_reuse_recipe(original, mapping, site, key)
             return key
-        if mapping and sum(bool(k[1]) for k in self.specializations) >= affine.MAX_SPECIALIZATIONS:
-            raise Fault("E183", "Module exceeds 256 compile-time specializations", original.token)
         key = name
         if mapping:
             key = name + "__ct_" + str(len(self.specializations))
             while key in self.source_function_names or key in self.ir.functions: key += "_"
         self.specializations[identity] = key
         if mapping and site is not None: self.specialization_sites[key] = site
+        asking = self._active_source_function
+        grows = bool(mapping) and self.chains.record(
+            key, name, tuple(mapping[param.value] for param in signature.params if param.comptime),
+            asking.value if asking is not None else None, site if self.active_instantiation is None else self.token)
         integer_names = {param.value for param in signature.params
                          if param.comptime and param.type == Ty("usize")}
         for condition in affine.constraints(original.attrs.get("constraints", []),integer_names):
@@ -247,7 +258,8 @@ class Lowerer:
         else:
             fn = replayed
         self.ir.functions[key] = fn
-        self.pending.append((fn, self._with_associated_types(original, mapping, site), replayed is not None))
+        (self.pending.appendleft if grows else self.pending.append)(
+            (fn, self._with_associated_types(original, mapping, site), replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
         return key
 
@@ -499,7 +511,11 @@ class Lowerer:
                         self.ir.functions[fn.value] = reused
                         self._self_recursive.add(fn.value)
                         continue
-                self.node(fn, mapping)
+                try: self.node(fn, mapping)
+                except Fault as error:
+                    link = self.chains.links.get(fn.value)
+                    if link is None or not link.grows or not getattr(error, "long_name", False): raise
+                    raise self.chains.fault(fn.value, error.diagnostic.token, "whose type names exceed 4096 characters") from None
                 if cacheable:
                     self._function_reuse.capture(fn, tuple(self._active_recipe_list),
                                                  recipes_valid=not self._active_recipe_invalid)

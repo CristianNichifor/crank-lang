@@ -46,7 +46,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | **met**: registry in docs/design/design-order.md section 3, `tests/test_diagnostic_registry.py` #155 |
 | F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | partial: b `applications/log_summary` #171 and c `applications/config_check` #177, a `applications/search` and d `applications/link_check` run on four backends (`tests/test_search.py`, `tests/test_link_check.py`); a and d also run under Wasmtime in CI with one folder. e is open |
 | F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: json is above 1.25x C (1.29x on medium and large input), sort (1.25x) and word-count (1.24x) on large input are at the limit, run 49266380539 (section 5) |
-| F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | partial: measured 2026-12-14, and both limits are too low: a compiler needs about 1,000 function and 250 data instances, at most about 4,300 and 650 (estimates, section 6). The limits are still 256 (SPEC.md, "Static rules"). Proposal: no limit on the count, a limit of 64 on the nesting of type arguments |
+| F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | **met** in batch 10: measured (section 6), and the limits are gone: a compiler needs about 1,000 function and 250 data instances, at most about 4,300 and 650 (estimates). Only a chain of copies without end is refused, E183 (SPEC.md, "Copies without end"; tests/test_endless_copies.py, `tests/pass/many-copies.crk`, `tests/reject/endless-copies-*.crk`) |
 | F21 | Another language can call a Crank library with slices, records and errors: `export extern "C" fn`, then error enums across the border | Replacing a program step by step starts at a C symbol; decided ahead of components (docs/design/language-direction.md section 8, Q1) | **met**: C exports with slices, records and typed errors, on native and both Wasm backends, #180 (SPEC.md, "C exports"; tests/test_c_exports.py, tests/test_c_exports_wasm.py, tests/test_c_export_errors.py); emitted C, static library and recipes, #180 (docs/guides/calling-crank.md, tests/test_recipes.py); trap reports with the hook `LIBRARY_on_trap`, #181 (tests/test_library_trap_reports.py). Not part of this item: owned handles for C, and a trap still ends the process |
 | F22 | An independent safety review: someone who did not write the checks attacks ownership, origins, cleanup and the `unsafe` border on four backends; no known hole is open, and each found one is a reject fixture | "Memory safe" is the main claim, and reviews of batch 5 still found holes | open: only reviews within the project so far (reject fixtures `view-drop-*`, `nested-view-*`, `const-table-for-*`, #179) |
 
@@ -208,7 +208,8 @@ another one.
 
 ## 6. Specialisation limits (F20)
 
-Measured 2026-12-14 at c2b6b394, with the limits raised in a scratch copy.
+Measured 2026-12-14 at c2b6b394, with the limits of 256 functions and 256 data
+instances raised in a scratch copy. They are gone since.
 
 **How many instances a compiler needs.** A self-hosted compiler was begun and
 parked (`refs/archive/feat/selfhost-s2`, b5b66e4c). Counted with the compiler of
@@ -248,16 +249,19 @@ and 42 ms in release. An instance of a `core:map` function costs more, 12 ms in
 `--emit c` and 58 ms in release, because it has more code. So Clang pays for the
 code, and a limit on the count saves nothing for a program that needs it.
 
-**What the limit protects from.** Only templates that ask for ever larger types.
-Chains over integers are refused before any instance is made (E181, E182), and
-chains over generic data end at the 4,096 characters of a type name (E183).
-Chains such as `f(Buffer(T))` and `f([]T)` end only at the limit of 256;
-without it the compiler fails with a Python RecursionError.
+**Closures.** Each literal passed to a `ref fn` parameter copies the function that
+takes it; that limit was 256 copies per function. A program with 1,024 such calls
+against the same program with the loops written out, CPU seconds, one run: check 7.6
+against 4.1, `--emit c` 12.0 against 6.2, native debug 16.1 against 11.7, release
+31.7 against 22.0. So a copy costs 3 to 10 ms, 4,096 of them check in 27.4 s (about four
+times as long as 1,024), and this limit is gone too.
 
-**Proposal.** Remove both limits on the count, and refuse a type argument nested
-deeper than 64 levels with E183 and the chain of calls (a simpler form of rule
-G5.3 in [docs/design/generics-design.md](../design/generics-design.md)). 64 is
-already the limit for storage levels. Remove the count in `Lowerer.specialize`
-with it: it walks all instances for each new one. At 5,120 instances `crank check`
-takes 22.9 s with that walk and 17.7 s without (least of 2 runs). The limit of 256 closure specialisations per function
-(`crank_lang/frontend/closures.py`) was not measured.
+**What replaces the limits.** They protected only from functions that ask for ever
+larger types. Now a type argument nests at most 64 levels, and the compiler
+follows one path of such a chain first, so a function that calls itself twice ends
+there too and not after 2^64 copies (SPEC.md, "Copies without end"). Chains over
+integers are refused at the definition (E181, E182).
+
+**What the count cost.** The check of the limit walked all instances for each new one,
+and so did the inference of type arguments. At 5,120 instances the compiler makes
+58.3 million Python calls with both and 37.1 million without (cProfile, `check`).
