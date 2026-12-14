@@ -121,7 +121,7 @@ class ByteEscapeTests(SameCode):
 
     def test_bytes_of_a_string(self):
         for literal, text in ((r'"\x41"', "A"), (r'"\x00\x7f"', "\0\x7f"), (r'"a\xc3\xA9b"', "aéb"), (r'"\xf0\x9f\x99\x82"', "🙂"),
-                              (r'"\\x41"', r"\x41"), (r'"\\\x41\n\""', '\\A\n"'), (r'"\u00e9\x21"', "é!"),
+                              (r'"\\x41"', r"\x41"), (r'"\0é"', "\0é"), (r'"a\01\\0\x00"', "a\x001\\0\0"), (r'"\\\x41\n\""', '\\A\n"'), (r'"\u00e9\x21"', "é!"),
                               (r'"\ud83d\ude42\x21"', "🙂!")):
             self.assertEqual(self.text(literal), text, literal)
 
@@ -139,7 +139,7 @@ class ByteEscapeTests(SameCode):
 
     @unittest.skipUnless(TOOLS, "needs clang and node")
     def test_fixture_on_four_backends(self):
-        self.assert_four_backends(ROOT / "tests/pass/byte-escapes.crk", 3)
+        self.assert_four_backends(ROOT / "tests/pass/byte-escapes.crk", 4)
 
 
 class OpenConstructorTests(SameCode):

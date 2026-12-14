@@ -692,20 +692,20 @@ def byte_literal(text):
 
 
 # "\\x" is a backslash and an x, so every escape is read whole.
-_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|((?:\\[^x]|[^\\])+)')
+_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|(\\0)|((?:\\[^x0]|[^\\])+)')
 
 
 def _string_value(t):
-    r"""The text of a string token: JSON escapes, and \xNN for one byte of its UTF-8."""
+    r"""The text of a string token: JSON escapes, \0, and \xNN for one byte of its UTF-8."""
     import json
-    if "\\x" not in t.text: return json.loads(t.text)
+    if "\\x" not in t.text and "\\0" not in t.text: return json.loads(t.text)
     parts, at, body = [], 0, t.text[1:-1]
     while at < len(body):
         part = _STRING_PARTS.match(body, at)
         if part is None:
             raise Fault("E001", "Invalid string escape", t, "Write two hexadecimal digits after \\x, as in \\x1b.")
-        byte, text = part.groups()
-        parts.append(bytes([int(byte, 16)]) if byte else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
+        byte, nul, text = part.groups()
+        parts.append(bytes([int(byte, 16)]) if byte else b"\0" if nul else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
         at = part.end()
     data = b"".join(parts)
     try: return data.decode("utf-8")

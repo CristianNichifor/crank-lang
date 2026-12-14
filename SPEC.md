@@ -76,7 +76,7 @@ and `repeat(` calls a function. Records use `Name { field: value }`, where `fiel
 alone is short for `field: field`, also in a variant with named fields. An owning
 field keeps the long form `field: move field` (E160). Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON
-escapes and `\xNN`. A byte literal `'a'` is another spelling of the number 97: one
+escapes, `\0` and `\xNN`. A byte literal `'a'` is another spelling of the number 97: one
 printable ASCII character other than `'` and `\`, one of `\n \r \t \0 \\ \'`, or
 `\xNN`, the byte with that value from `'\x00'` to `'\xff'`. It stands wherever a
 number may, match ranges (`'a'..='z'`) included, and prints as a number.
@@ -84,7 +84,8 @@ Anything else between single quotes is E001; text is a string in double quotes.
 
 In a string `\xNN`, with exactly two hexadecimal digits, is one byte of its
 UTF-8 text: `"\xc3\xa9"` is `"é"` and `"\x1b[0m"` starts with an escape
-character. A `str` always holds UTF-8, so a string whose bytes together are not
+character. `\0` is the zero byte, whatever follows it: `"\01"` is that byte and a `1`.
+A `str` always holds UTF-8, so a string whose bytes together are not
 valid UTF-8, such as `"\xff"`, is E001, also where a `[]u8` is expected. Bytes
 that are no text are an array: `[2]u8 { 'a', '\xff' }`.
 
