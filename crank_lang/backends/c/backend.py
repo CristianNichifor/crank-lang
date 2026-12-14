@@ -595,21 +595,33 @@ class CBackend(NativeBoundsFacts):
         if len(nodes) > self.PREDICATE_NODES or any(n.kind in {"while", "for"} for n in nodes): return False
         callees = [self.ir.call_parts(n)[0] for n in nodes if n.kind == "call"]
         return all(leaf(self.ir.functions[name]) for name in callees if name in self.ir.functions)
+    def has_loop(self, statements):
+        pending = list(statements)
+        while pending:
+            n = pending.pop()
+            if n.kind == "while" or n.kind == "for": return True
+            for key in ("body", "else"): pending.extend(n.attrs.get(key) or ())
+        return False
     def loop_after_fast_path(self, fn):
-        # A loop that a loop-free function returns after its own tests (core.map
-        # lookup_next after lookup) stays a call. Inlined, the rare loop takes
-        # the registers of every caller's fast path.
+        # A loop that goes on with the parameters of a loop-free function, after
+        # that function's own tests (core.map lookup_next after lookup), stays
+        # a call. Inlined, the rare loop takes the registers of the fast path.
+        # The compiler asks for every function, so only statements are read.
         if "_after_fast_path" not in self.__dict__:
-            from crank_lang.semantics.arena_provenance import walk
-            functions, found = self.ir.functions, set()
-            loops = {name: any(n.kind in {"while", "for"} for n in walk(f)) for name, f in functions.items()}
-            for caller in functions.values():
+            found = set()
+            for caller in self.ir.functions.values():
                 body = caller.children
-                if loops[caller.value] or len(body) < 2 or body[-1].kind != "return" or not body[-1].children: continue
-                if not any(s.kind == "if" and s.attrs["body"] and s.attrs["body"][-1].kind == "return" for s in body[:-1]): continue
+                if len(body) < 2 or body[-1].kind != "return" or not body[-1].children: continue
                 call = body[-1].children[0]
-                name = self.ir.call_parts(call)[0] if call.kind == "call" else None
-                if loops.get(name) and name in self.single_call_functions(): found.add(name)
+                if call.kind != "call": continue
+                name, arguments = self.ir.call_parts(call)
+                callee = self.ir.functions.get(name)
+                own = {p.attrs["binding"] for p in caller.attrs["params"]}
+                if (callee is not None and any(p.attrs.get("readonly") for p in callee.attrs["params"])
+                        and all(a.kind == "name" and a.attrs.get("binding") in own for a in arguments)
+                        and self.has_loop(callee.children) and not self.has_loop(body)
+                        and any(s.kind == "if" and s.attrs["body"] and s.attrs["body"][-1].kind == "return" for s in body[:-1])):
+                    found.add(callee.value)
             self._after_fast_path = found
         return fn.value in self._after_fast_path
     def atomic_body(self, fn, signature):
