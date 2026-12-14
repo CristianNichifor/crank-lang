@@ -9,4 +9,4 @@ fn run(host: i32) -> Error!void {
         let a = try spawn tasks, work(1)
     }
 }
-fn main() -> Error!void { try run(1) }
+fn main(host: Host) -> Error!void { try run(1) }
